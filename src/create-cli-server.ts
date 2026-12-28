@@ -1878,6 +1878,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     return out;
                 },
             };
+            secretsApi.subjectLabels = async (kind, ids) => {
+                const provider = ({ user: 'users', plugin: 'plugins', flow: 'flows', token: 'tokens', group: 'groups' } as Record<string, string>)[kind];
+                const out = new Map<string, string>();
+                if (!provider) return out;
+                for (const c of await builder.choices.lookup(provider, kind === 'flow' && ids.length === 1 ? ids[0] : undefined)) if (c.label && ids.includes(c.value)) out.set(c.value, c.label);
+                return out;
+            };
             secretsRouter = createSecretsRouter(secretsApi);
 
             // Connections: on the same settled store, after the vault (secret fields are its managed secrets)

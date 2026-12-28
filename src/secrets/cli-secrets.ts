@@ -646,8 +646,11 @@ export class CliSecrets implements ICliSecrets {
     private listWhere(filter: CliSecretFilter, visible: (record: CliSecretRecord) => boolean): { items: CliSecretInfo[]; total: number } {
         const sort = filter.sort ?? 'name';
         const sign = filter.dir === 'desc' ? -1 : 1;
-        const all = [...this.records.values()]
-            .filter((r) => (filter.environment === undefined ? !r.environment : r.environment === filter.environment))
+        const resolved = filter.resolved === true && filter.environment !== undefined;
+        const source = resolved
+            ? [...this.records.values()].filter((r) => !r.environment).map((r) => this.records.get(secretKey(r.name, filter.environment)) ?? r)
+            : [...this.records.values()].filter((r) => (filter.environment === undefined ? !r.environment : r.environment === filter.environment));
+        const all = source
             .filter(visible)
             .filter((r) => matchesText(filter.q, r.name, r.description))
             .filter((r) => filter.owner === undefined || r.owner === filter.owner)
@@ -665,7 +668,7 @@ export class CliSecrets implements ICliSecrets {
                 if (ka !== undefined && kb !== undefined && ka !== kb) return (ka < kb ? -1 : 1) * sign;
                 return (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) * (sort === 'name' ? sign : 1);
             })
-            .map((r) => this.info(r));
+            .map((r) => (resolved && !r.environment ? { ...this.info(r), fallback: true as const } : this.info(r)));
         if (filter.page === undefined && filter.size === undefined) return { items: all, total: all.length };
         const size = filter.size ?? 20;
         const page = filter.page ?? 1;

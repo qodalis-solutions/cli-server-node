@@ -50,6 +50,8 @@ export interface CliSecretsApiOptions {
     allowAnonymous?: (permission: string) => boolean;
     /** The limit of the reveal routes per caller (default 30 a minute). */
     revealRateLimit?: { max: number; windowMs: number };
+    /** Names for the subjects of rules: the labels of the ids of one kind (`user`, `group`, `plugin`, `flow`, `token`); an id it cannot resolve is left out. Read-only, never stored. */
+    subjectLabels?: (kind: string, ids: string[]) => Promise<Map<string, string>>;
     /** The folder the commands read `--file` from (`<dataDir>/secrets-input`). */
     inputDir?: string;
     /** Set by the router: the limits of exports and of tries at opening a file, shared with the commands. */
@@ -213,6 +215,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         const e = envOf(req, res);
         if (!e) return;
         if (e.env) filter.environment = e.env;
+        if (e.env && q.resolved === 'true') filter.resolved = true;
         const result = await viewOf(req).list(filter);
         res.json({ items: result.items.map((i) => listItem(i, options.usedBy(i.name))), total: result.total });
     });
@@ -389,7 +392,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const opened = await openRestore(req, res);
             if (!opened) return;
             const counts = countRows(opened.plan.rows);
-            res.json({ items: opened.plan.rows, counts, overwrites: counts.update, total: opened.plan.rows.length, ...(opened.exportedAt ? { exportedAt: opened.exportedAt } : {}) });
+            res.json({ items: opened.plan.rows, counts, overwrites: counts.update, total: opened.plan.rows.length, historyRestored: false, ...(opened.exportedAt ? { exportedAt: opened.exportedAt } : {}) });
         } catch (err) {
             fail(res, err);
         }
@@ -401,7 +404,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (!opened) return;
             const result = await applyTransfer(viewOf(req), opened.plan, opened.names);
             audit(req, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
-            res.json(result);
+            res.json({ ...result, historyRestored: false });
         } catch (err) {
             fail(res, err);
         }
@@ -490,7 +493,20 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
 
     /** What a folder is as the API shows it. */
-    const folderDetail = (req: Request, given: string) => {
+    /** The rules (or one subject) with a read-only `label` beside each subject the server can name. */
+    const labelled = async <T extends { subject: { kind: string; id: string; label?: string } }>(items: T[]): Promise<T[]> => {
+        if (!options.subjectLabels || !items.length) return items;
+        const byKind = new Map<string, Set<string>>();
+        for (const i of items) byKind.set(i.subject.kind, (byKind.get(i.subject.kind) ?? new Set()).add(i.subject.id));
+        const names = new Map<string, Map<string, string>>();
+        for (const [kind, ids] of byKind) names.set(kind, await options.subjectLabels(kind, [...ids]).catch(() => new Map<string, string>()));
+        return items.map((i) => {
+            const label = names.get(i.subject.kind)?.get(i.subject.id);
+            return label ? { ...i, subject: { ...i.subject, label } } : i;
+        });
+    };
+    const labelledAccess = async <A extends { rules: Array<{ subject: { kind: string; id: string; label?: string } }> }>(access: A): Promise<A> => ({ ...access, rules: await labelled(access.rules) });
+    const folderDetail = async (req: Request, given: string) => {
         const view = viewOf(req);
         const path = given === '' ? SECRET_ROOT_FOLDER : given;
         const shown = path === SECRET_ROOT_FOLDER ? '' : path;
@@ -498,13 +514,14 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         const listed = view.folders().find((f) => f.path === path);
         if (!record && !listed && path !== SECRET_ROOT_FOLDER) return undefined;
         if (record && !listed && !secrets.permitFolder(path, personOf(req), 'read').allowed) return undefined;
+        const [rules, inherited] = [await labelled(record?.rules ?? []), await labelled(secrets.inheritedRules(path))];
         return {
             path: shown,
             ...(record?.description ? { description: record.description } : {}),
-            rules: record?.rules ?? [],
+            rules,
             inherit: record?.inherit !== false,
             count: path === SECRET_ROOT_FOLDER ? view.overview().total : (listed?.count ?? 0),
-            inherited: secrets.inheritedRules(path),
+            inherited,
             ...(record ? { explicit: true, ...(record.createdAt ? { createdAt: record.createdAt } : {}), ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}) } : {}),
         };
     };
@@ -523,7 +540,9 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (secrets.describeSync(name) && !view.sees(name)) return bad(res, `no secret ${name}`, 'not_found', 404);
             const subject = text(req.query.subject) ?? '';
             try {
-                return void res.json({ name, action, ...secrets.checkSubject(name, subject, action as CliSecretAction) });
+                const checked = secrets.checkSubject(name, subject, action as CliSecretAction);
+                const [withLabel] = await labelled([{ subject: checked.subject }]);
+                return void res.json({ name, action, ...checked, subject: withLabel.subject });
             } catch (err) {
                 return fail(res, err);
             }
@@ -542,7 +561,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 }
                 if (method === 'GET') {
                     if (!need(req, res, SECRETS_READ)) return;
-                    const detail = folderDetail(req, path);
+                    const detail = await folderDetail(req, path);
                     return detail ? void res.json(detail) : bad(res, `no folder ${path}`, 'not_found', 404);
                 }
                 if (method === 'PUT') {
@@ -560,7 +579,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                         ...(body.inherit !== undefined ? { inherit: body.inherit as boolean } : {}),
                     });
                     audit(req, 'secrets.folder.put', rulesChange ? `${path} (rules)` : path);
-                    return void res.status(known ? 200 : 201).json(folderDetail(req, path));
+                    return void res.status(known ? 200 : 201).json(await folderDetail(req, path));
                 }
                 if (method === 'DELETE') {
                     if (!need(req, res, SECRETS_WRITE)) return;
@@ -620,7 +639,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (action.length === 0) {
                 if (method === 'GET') {
                     if (!need(req, res, SECRETS_READ)) return;
-                    const info = await view.describe(name);
+                    let info = await view.describe(name);
+                    // `resolved`: an environment without a value of its own answers the base value, marked
+                    if (!info && e.env && req.query.resolved === 'true') {
+                        const base = await view.describe(baseName);
+                        if (base) info = { ...base, fallback: true };
+                    }
                     if (!info) return bad(res, `no secret ${name}`, 'not_found', 404);
                     return void res.json({ ...listItem(info, []), usedBy: e.env ? [] : options.usedBy(name) });
                 }
@@ -713,12 +737,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (!Array.isArray(body.rules)) return bad(res, 'rules is a list', 'invalid', 400, { fields: { rules: 'must be a list' } });
                 const info = await secrets.setRules(name, body.rules as never, body.inherit as boolean | undefined);
                 audit(req, 'secrets.rules', `${name}: ${(body.rules as unknown[]).length} rule(s)${body.inherit === false ? ', not inherited' : ''}`);
-                return void res.json({ ...listItem(info, []), access: secrets.explainAccess(name) });
+                return void res.json({ ...listItem(info, []), access: await labelledAccess(secrets.explainAccess(name)) });
             }
             if (verb === 'access' && action.length === 1 && method === 'GET') {
                 if (!need(req, res, SECRETS_READ)) return;
                 if (!(await view.describe(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
-                return void res.json(secrets.explainAccess(name));
+                return void res.json(await labelledAccess(secrets.explainAccess(name)));
             }
             if (verb === 'versions') {
                 if (action.length === 1 && method === 'GET') {

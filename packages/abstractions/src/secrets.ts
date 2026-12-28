@@ -157,6 +157,8 @@ export interface CliSecretInfo {
     lastUsedAt?: string;
     /** The environments that have a value of their own besides the base (a base record only). */
     environments?: string[];
+    /** In a resolved list or read: the value shown is the base one because the environment has none of its own. */
+    fallback?: true;
     /** The environment this record is the value of (an environment record only; `name` is the secret's name). */
     environment?: string;
 }
@@ -242,6 +244,8 @@ export interface CliSecretFilter {
     neverUsed?: boolean;
     /** Lists the values of this environment (each with its own state) instead of the base values. */
     environment?: string;
+    /** With `environment`: every secret the environment resolves (its own value, else the base value, marked `fallback`). */
+    resolved?: boolean;
     sort?: 'name' | 'updatedAt' | 'lastUsedAt' | 'expiresAt';
     dir?: 'asc' | 'desc';
 }
