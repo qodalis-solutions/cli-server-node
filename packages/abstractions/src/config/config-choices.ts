@@ -51,6 +51,34 @@ export interface CliConfigItems {
     keyField?: string;
 }
 
+/** How an old plugin version's settings become a connection (the per-plugin upgrade step; the old keys are no longer settings, their stored values are read raw). */
+export interface CliConnectionLegacy {
+    /** The old key that held the URL, connection string or file. */
+    from?: string;
+    /** A fixed connection type. */
+    type?: string;
+    /** The old key that held the dialect (the connection type). */
+    typeFrom?: string;
+    /** The type when the old key holds nothing (the old setting's default). */
+    typeDefault?: string;
+    /** The old key that held the connection's name; the plugin id when it is absent or not a valid name. */
+    nameFrom?: string;
+    /** The name when the old key holds nothing (the old setting's default). */
+    nameDefault?: string;
+    /** Old key to connection field (a MongoDB database, an Elasticsearch node). */
+    extra?: Record<string, string>;
+    /** What an empty old value resolved to: `none`, `default`, or a fixed connection name (written only when that connection exists). */
+    emptyMeans?: 'none' | 'default' | string;
+}
+
+/** A data explorer provider's old settings that become a stored source (needs the data explorer's source service). */
+export interface CliLegacySourceDeclaration {
+    nameFrom: string;
+    descriptionFrom?: string;
+    /** Old key to source field. */
+    options: Record<string, string>;
+}
+
 /** A `connection` setting: which connection it takes (resolution, existence and kind checks come with the connections service). */
 export interface CliConfigConnectionDeclaration {
     /** The kind of connection (`sql`, `redis`, ...). */
@@ -59,6 +87,8 @@ export interface CliConfigConnectionDeclaration {
     types?: string[];
     /** `none` (no connection) is a valid value. */
     optional?: boolean;
+    /** The old settings this one replaces: the upgrade step converts them once. */
+    legacy?: CliConnectionLegacy;
 }
 
 /** A connection name: letters, digits, `_`, `.` and `-` (never `none` or `default`). */

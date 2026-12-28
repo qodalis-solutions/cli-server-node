@@ -5,3 +5,4 @@ export * from './cli-connections';
 export * from './connection-settings';
 export * from './connections-controller';
 export * from './connections-command';
+export * from './connection-upgrade';

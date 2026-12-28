@@ -56,6 +56,7 @@ import {
     cliEventBusWithSource,
 } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
+import { legacyConnectionSettings, upgradePluginSettings, type CliLegacySources, type CliUpgradeSecrets } from '../connections/connection-upgrade';
 
 /** The server's data directory unless `dataDir` is given: `./qcli-data` (from the working directory). */
 export const DEFAULT_DATA_DIR = 'qcli-data';
@@ -167,7 +168,11 @@ export interface CliServerPluginsHost {
         readonly cacheBackend?: string;
         readonly notifications?: ICliNotifications;
         readonly secrets?: { scoped(pluginId: string): ICliSecrets };
-        readonly connections?: ICliConnections & { resolveDeclared(declaration: CliConfigConnectionDeclaration, value: string): CliResolvedConnection | undefined };
+        readonly connections?: ICliConnections & {
+            resolveDeclared(declaration: CliConfigConnectionDeclaration, value: string): CliResolvedConnection | undefined;
+            upgraded(): string[];
+            markUpgraded(id: string): Promise<void>;
+        };
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
             readonly providerStores: ReadonlyMap<string, unknown>;
@@ -803,6 +808,26 @@ export class CliServerPlugins implements ICliServerPlugins {
                 ownProviders.push(provider);
                 state.settings = id;
                 await provider.ready();
+                // The per-plugin upgrade of old connection settings: only for a version that declares it, once the connections service exists
+                const connections = host.builder.connections;
+                if (connections && (options.legacySource || legacyConnectionSettings(sections).length > 0)) {
+                    await upgradePluginSettings({
+                        pluginId: candidate.name,
+                        provider,
+                        sections,
+                        ...(options.legacySource ? { legacySource: options.legacySource } : {}),
+                        codeOptions: candidate.options,
+                        connections,
+                        // The data explorer's stored sources, once that plugin shares them (a later start converts a provider's source)
+                        ...(() => {
+                            const sources = host.builder.pluginServices.get<CliLegacySources>('data-explorer.sources');
+                            return sources ? { sources } : {};
+                        })(),
+                        ...(host.builder.secrets ? { secrets: host.builder.secrets as unknown as CliUpgradeSecrets } : {}),
+                        dataDir,
+                        logger,
+                    });
+                }
                 return provider;
             },
             audit: async (entry) => {

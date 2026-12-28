@@ -273,6 +273,32 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return found;
     }
 
+    private legacy = new Map<string, CliConfigValue>();
+
+    /**
+     * What a setting this version no longer has held under its old key and the upgrade step could not convert yet (a failed step leaves it
+     * stored): a plugin falls back to it for the run. Undefined once converted or when there was none.
+     */
+    legacyValue(key: string): CliConfigValue | undefined {
+        return this.legacy.has(key) ? cloneCliConfigValue(this.legacy.get(key) as CliConfigValue) : undefined;
+    }
+
+    /** Set by the server's upgrade step: the old values still stored (`{}` once converted). */
+    setLegacyValues(values: Record<string, CliConfigValue>): this {
+        this.legacy = new Map(Object.entries(values));
+        return this;
+    }
+
+    /** The default of a setting for this run only (nothing is stored): the old code options a plugin turned into a code connection. */
+    setRuntimeDefault(sectionId: string, key: string, value: CliConfigValue): this {
+        const setting = this.section(sectionId)?.settings.find((s) => s.key === key);
+        if (setting) {
+            setting.default = value;
+            setting.source = 'code';
+        }
+        return this;
+    }
+
     /** Resolves once the stored values are loaded and applied. */
     ready(): Promise<void> {
         return this.loading ?? Promise.resolve();
