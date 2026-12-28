@@ -12,7 +12,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
-import { CliSecrets, CliSecretsCommandProcessor, ConfigStoreSecretStore, JsonFileSecretStore, createSecretsRouter, generateSecretKey, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
+import { CliSecrets, CliSecretsCommandProcessor, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -1669,13 +1669,15 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.pluginServices.set(CLI_SECRETS_SERVICE, secrets);
             // `{{ secrets.NAME }}` in flows resolves from the vault after the host's map and QCLI_FLOW_SECRET_<NAME> (unless a host set the service)
             if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.getSync(name) ?? null });
+            // Secret settings: stored providers keep them in the vault as references (those registered before the vault get the resolver now)
+            builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
+            secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
             secretsApi = {
                 secrets,
                 backend: store instanceof JsonFileSecretStore ? 'file' : store instanceof ConfigStoreSecretStore ? 'settings-store' : 'custom',
-                // Tasks A3 (secret settings) and A5 (connections) fill these in
-                usedBy: () => [],
-                plainTextSettings: async () => [],
-                migrate: async () => ({ moved: 0, failed: 0 }),
+                usedBy: (name) => secrets.usages(name),
+                plainTextSettings: () => findPlainTextSettings(builder.configRegistry),
+                migrate: () => migratePlainTextSettings(builder.configRegistry, secrets),
                 audit: async (entry) => {
                     await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
                 },

@@ -83,6 +83,7 @@ export function toCliConfigEntryView(entry: CliConfigEntry, writable: boolean): 
         ...(entry.validation ? { validation: { ...entry.validation, ...(entry.validation.options ? { options: [...entry.validation.options] } : {}) } } : {}),
         ...(entry.required ? { required: true } : {}),
         ...(entry.editor ? { editor: entry.editor } : {}),
+        ...(sensitive && entry.secretRef ? { secretRef: entry.secretRef } : {}),
     };
 }
 

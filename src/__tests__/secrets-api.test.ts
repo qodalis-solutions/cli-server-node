@@ -134,6 +134,16 @@ describe('the secrets API', () => {
         expect(entry).toMatchObject({ actor: 'revealer', details: 'token: support case 1' });
     });
 
+    it('a reveal whose audit write fails answers 500 without the value', async () => {
+        const { cli, tokens } = await rig();
+        await request(cli.app).put(`${V1}/secrets/token`).set(bearer(tokens.writer)).send({ value: SECRET }).expect(201);
+        cli.builder.setConfigAuditStore({ log: async () => Promise.reject(new Error('audit store down')) } as never);
+        const res = await request(cli.app).post(`${V1}/secrets/token/reveal`).set(bearer(tokens.revealer)).send({ reason: 'support case 2' });
+        expect(res.status).toBe(500);
+        expect(res.body).toMatchObject({ code: 'audit_failed' });
+        expect(JSON.stringify(res.body)).not.toContain(SECRET);
+    });
+
     it('every change and the reveal produce an audit entry with the name and the actor and never the value', async () => {
         const { cli, tokens, audit } = await rig();
         await request(cli.app).put(`${V1}/secrets/a`).set(bearer(tokens.writer)).send({ value: SECRET }).expect(201);
@@ -170,7 +180,7 @@ describe('the secrets API', () => {
     it('GET /status: generated key on a default server, writable; none before the first write', async () => {
         const { cli, tokens, dataDir } = await rig();
         const before = (await request(cli.app).get(`${V1}/secrets/status`).set(bearer(tokens.writer)).expect(200)).body;
-        expect(before).toMatchObject({ backend: 'file', keySource: 'none', writable: true, unreadable: 0, needsRekey: 0, plainTextSettings: 0, previousKids: [] });
+        expect(before).toMatchObject({ backend: 'file', keySource: 'none', writable: true, unreadable: 0, needsRekey: 0, plainTextSettings: [], previousKids: [] });
         expect(fs.existsSync(path.join(dataDir, 'secrets.key'))).toBe(false);
         expect(fs.existsSync(path.join(dataDir, 'secrets.json'))).toBe(false);
         await request(cli.app).put(`${V1}/secrets/x`).set(bearer(tokens.writer)).send({ value: 'v' }).expect(201);

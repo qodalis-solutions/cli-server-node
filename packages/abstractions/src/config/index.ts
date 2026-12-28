@@ -27,6 +27,8 @@ export {
     CLI_CONFIG_SECRET_MASK,
     CLI_CONFIG_PROVIDER_ID,
     CLI_CONFIG_KEY,
+    CliConfigSecretRefValue,
+    CliConfigSecretResolver,
     CliConfigEntryView,
     CliConfigSectionView,
     CliConfigProviderView,
@@ -48,6 +50,7 @@ export {
     inferCliConfigEntryType,
     cloneCliConfigValue,
     cliConfigValuesEqual,
+    isCliConfigSecretRef,
 } from './config-validation';
 export {
     ICliConfigStore,

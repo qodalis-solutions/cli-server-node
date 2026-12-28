@@ -1,4 +1,5 @@
-import type { CliConfigEntry, CliConfigEntryType, CliConfigValue } from './config-types';
+import { CLI_SECRET_NAME_PATTERN } from '../secrets';
+import type { CliConfigEntry, CliConfigEntryType, CliConfigSecretRefValue, CliConfigValue } from './config-types';
 
 const DURATION = /^(\d+)(ms|s|m|h|d)$/;
 const DURATION_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -22,6 +23,11 @@ export function formatCliConfigDuration(ms: number): string {
         if (whole % DURATION_MS[unit] === 0) return `${whole / DURATION_MS[unit]}${unit}`;
     }
     return `${whole}ms`;
+}
+
+/** True for `{ secretRef: '<name>' }`, the value that points a secret setting at a shared secret. */
+export function isCliConfigSecretRef(value: unknown): value is CliConfigSecretRefValue {
+    return isPlainObject(value) && typeof value.secretRef === 'string' && Object.keys(value).length === 1;
 }
 
 function isEmpty(value: unknown): boolean {
@@ -81,6 +87,10 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
     switch (entry.type) {
         case 'string':
         case 'secret': {
+            if (entry.type === 'secret' && isPlainObject(value)) {
+                if (!isCliConfigSecretRef(value)) return 'must be a string or { "secretRef": "<name>" }';
+                return CLI_SECRET_NAME_PATTERN.test(value.secretRef) ? undefined : 'secretRef must be the name of a secret';
+            }
             if (typeof value !== 'string') return 'must be a string';
             const error = lengthRules(value);
             if (error) return error;
