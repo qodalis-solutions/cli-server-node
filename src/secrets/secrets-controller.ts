@@ -26,6 +26,8 @@ import { ActorRateLimit } from '../connections/rate-limit';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
 import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
+import { SECRET_EXPORT_CONTENT_TYPE, SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
+import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type ImportBody, type TransferPlan } from './secrets-transfer';
 
 export type { CliPlainTextSetting, CliSecretUse };
 
@@ -50,6 +52,10 @@ export interface CliSecretsApiOptions {
     revealRateLimit?: { max: number; windowMs: number };
     /** The folder the commands read `--file` from (`<dataDir>/secrets-input`). */
     inputDir?: string;
+    /** Set by the router: the limits of exports and of tries at opening a file, shared with the commands. */
+    transferLimits?: { exports: ActorRateLimit; openings: ActorRateLimit };
+    /** The limit of exports per person (default 3 an hour). */
+    exportRateLimit?: { max: number; windowMs: number };
     /** The caller of a command as the rules of the vault judge them (default: the CLI caller, `secrets:admin` held). */
     callerPerson?: () => SecretPerson;
     /** The audit entries about a secret (its name in the details), newest first; without it the activity has no audit part. */
@@ -91,6 +97,11 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const router = Router();
     const { secrets } = options;
     const reveals = new ActorRateLimit(options.revealRateLimit?.max ?? 30, options.revealRateLimit?.windowMs ?? 60_000);
+    /** At most 3 exports an hour per person (spec 1b.7) and 20 tries an hour at opening a file (a passphrase cannot be guessed here). */
+    const exports = new ActorRateLimit(options.exportRateLimit?.max ?? 3, options.exportRateLimit?.windowMs ?? 3_600_000);
+    const openings = new ActorRateLimit(options.exportRateLimit ? options.exportRateLimit.max * 7 : 20, options.exportRateLimit?.windowMs ?? 3_600_000);
+    // The commands go through the same limits
+    options.transferLimits = { exports, openings };
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
     /** Who the rules judge: the signed-in person (or the token's owner) and whether they hold `secrets:admin`. */
     const personOf = (req: Request): SecretPerson => {
@@ -136,7 +147,18 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const status = err.code === 'invalid' ? 400 : err.code === 'scope' || err.code === 'forbidden' ? 403 : err.code === 'too_large' ? 413 : err.code === 'not_found' ? 404 : 409;
             return bad(res, err.message, err.code, status);
         }
-        throw err;
+        // Anything else is ours: answered, never left hanging
+        console.error(`secrets: ${(err as Error)?.message ?? err}`);
+        res.status(500).json({ error: 'internal error', code: 'internal' });
+    };
+    /** Takes a slot of a limit; answers 429 when the caller has none. */
+    const take = (limit: ActorRateLimit, req: Request, res: Response, what: string): boolean => {
+        const key = actorOf(req);
+        if (limit.reserve(key) !== undefined) return true;
+        const retryAfterSeconds = Math.max(1, Math.ceil(limit.retryAfterMs(key) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        bad(res, `too many ${what}: wait a while`, 'rate_limited', 429, { retryAfterSeconds });
+        return false;
     };
     /** Takes a slot of the reveal limit; answers 429 when the caller has none. */
     const slot = (req: Request, res: Response): boolean => {
@@ -256,6 +278,113 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         try {
             const result = await secrets.rekey();
             audit(req, 'secrets.rekey', `${result.rewrapped} re-wrapped, ${result.unreadable} unreadable`);
+            res.json(result);
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+
+    // Import (spec 1b.7): the preview and the chosen rows; the content is read, judged and dropped, never logged or kept
+    const importPlan = async (req: Request, res: Response): Promise<{ plan: TransferPlan; body: ImportBody & { names?: unknown; comment?: unknown } } | undefined> => {
+        const body = (req.body ?? {}) as ImportBody & { names?: unknown; comment?: unknown };
+        if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 200)) return void bad(res, 'comment is text of at most 200 characters', 'invalid', 400, { fields: { comment: 'at most 200 characters' } });
+        if (body.names !== undefined && (!Array.isArray(body.names) || body.names.some((n) => typeof n !== 'string'))) return void bad(res, 'names is a list of names', 'invalid', 400, { fields: { names: 'must be a list of names' } });
+        const plan = await buildImport(viewOf(req), body, actorOf(req), typeof body.comment === 'string' ? body.comment : undefined);
+        return { plan, body };
+    };
+    router.post('/import/preview', async (req, res) => {
+        if (!need(req, res, SECRETS_WRITE)) return;
+        try {
+            const made = await importPlan(req, res);
+            if (made) res.json({ rows: made.plan.rows, counts: countRows(made.plan.rows) });
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+    router.post('/import', async (req, res) => {
+        if (!need(req, res, SECRETS_WRITE)) return;
+        try {
+            const made = await importPlan(req, res);
+            if (!made) return;
+            const folder = typeof made.body.folder === 'string' && made.body.folder ? `, folder ${made.body.folder}` : '';
+            const env = typeof made.body.env === 'string' && made.body.env ? `, environment ${made.body.env}` : '';
+            const result = await applyTransfer(viewOf(req), made.plan, made.body.names as string[] | undefined);
+            audit(req, 'secrets.import', `${result.created} created, ${result.updated} updated, ${result.same} unchanged${folder}${env}`);
+            res.json(result);
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+
+    // Export as an encrypted file and restore from one (spec 1b.7): the passphrase is in no log, audit entry or answer
+    router.post('/export', async (req, res) => {
+        if (!need(req, res, SECRETS_ADMIN)) return;
+        const body = (req.body ?? {}) as { paths?: unknown; passphrase?: unknown; history?: unknown };
+        const fields: Record<string, string> = {};
+        if (typeof body.passphrase !== 'string' || body.passphrase.length < SECRET_EXPORT_MIN_PASSPHRASE) fields.passphrase = `needs at least ${SECRET_EXPORT_MIN_PASSPHRASE} characters`;
+        else if (body.passphrase.length > 1024) fields.passphrase = 'is too long';
+        if (body.paths !== undefined && (!Array.isArray(body.paths) || body.paths.some((p) => typeof p !== 'string' || !isValidSecretName(p.replace(/^\/+|\/+$/g, ''))))) fields.paths = 'must be a list of secret names or folders';
+        if (body.history !== undefined && typeof body.history !== 'boolean') fields.history = 'must be true or false';
+        if (Object.keys(fields).length) return bad(res, 'the export needs a passphrase of at least 12 characters', 'invalid', 400, { fields });
+        if (!take(exports, req, res, 'exports')) return;
+        try {
+            const paths = body.paths as string[] | undefined;
+            const { items, skipped } = viewOf(req).exportItems({ ...(paths?.length ? { paths } : {}), history: body.history === true });
+            if (items.length === 0) return bad(res, 'there is nothing to export', 'invalid', 400, { fields: { paths: 'no secret matches' } });
+            const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: new Date().toISOString(), items }), body.passphrase as string);
+            try {
+                await auditNow(req, 'secrets.export', `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${body.history === true ? ', with history' : ''}`);
+            } catch {
+                return bad(res, 'the export could not be audited, so the file is not returned', 'audit_failed', 500);
+            }
+            res.setHeader('Content-Type', `${SECRET_EXPORT_CONTENT_TYPE}; charset=utf-8`);
+            res.setHeader('Content-Disposition', `attachment; filename="secrets-${new Date().toISOString().slice(0, 10)}.qcli"`);
+            res.setHeader('X-Qcli-Secrets-Count', String(items.length));
+            res.send(file);
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+    /** Opens the file of a restore request; the same answer for a wrong passphrase and for a file that is not one. */
+    const openRestore = async (req: Request, res: Response): Promise<{ plan: TransferPlan; exportedAt?: string; names?: string[] } | undefined> => {
+        const body = (req.body ?? {}) as { file?: unknown; passphrase?: unknown; names?: unknown; comment?: unknown };
+        const fields: Record<string, string> = {};
+        if (typeof body.file !== 'string' && (!body.file || typeof body.file !== 'object')) fields.file = 'must be the file';
+        else if (typeof body.file === 'string' && body.file.length > 2_000_000) fields.file = 'is too large';
+        if (typeof body.passphrase !== 'string' || body.passphrase === '') fields.passphrase = 'is required';
+        if (body.names !== undefined && (!Array.isArray(body.names) || body.names.some((n) => typeof n !== 'string'))) fields.names = 'must be a list of names';
+        if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 200)) fields.comment = 'at most 200 characters';
+        if (Object.keys(fields).length) return void bad(res, 'the file and the passphrase are required', 'invalid', 400, { fields });
+        if (!take(openings, req, res, 'tries at opening a file')) return;
+        let plain: string;
+        try {
+            plain = await openExportFile(body.file as string | object, body.passphrase as string);
+        } catch (err) {
+            if (err instanceof SecretExportFileError) return void bad(res, err.message, err.code, 400);
+            throw err;
+        }
+        const { items, exportedAt } = itemsOfExport(plain);
+        const plan = await buildRestore(viewOf(req), items, actorOf(req), typeof body.comment === 'string' ? body.comment : undefined);
+        return { plan, ...(exportedAt ? { exportedAt } : {}), ...(body.names ? { names: body.names as string[] } : {}) };
+    };
+    router.post('/restore/preview', async (req, res) => {
+        if (!need(req, res, SECRETS_ADMIN)) return;
+        try {
+            const opened = await openRestore(req, res);
+            if (!opened) return;
+            const counts = countRows(opened.plan.rows);
+            res.json({ rows: opened.plan.rows, counts, overwrites: counts.update, total: opened.plan.rows.length, ...(opened.exportedAt ? { exportedAt: opened.exportedAt } : {}) });
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+    router.post('/restore', async (req, res) => {
+        if (!need(req, res, SECRETS_ADMIN)) return;
+        try {
+            const opened = await openRestore(req, res);
+            if (!opened) return;
+            const result = await applyTransfer(viewOf(req), opened.plan, opened.names);
+            audit(req, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
             res.json(result);
         } catch (err) {
             fail(res, err);
