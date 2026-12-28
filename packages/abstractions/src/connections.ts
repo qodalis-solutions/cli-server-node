@@ -94,6 +94,8 @@ export interface CliConnectionUse {
     source?: string;
     plugin?: string;
     requiresRestart?: boolean;
+    /** The setting is empty and only falls back to this connection as the default of its kind: it does not name it, so it never blocks deleting the connection. */
+    implicit?: true;
 }
 
 export type CliConnectionChange = 'created' | 'updated' | 'deleted' | 'default';

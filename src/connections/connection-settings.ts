@@ -16,8 +16,9 @@ export function settingsUsingConnection(registry: CliConfigRegistry, connections
     for (const provider of registry.providers) {
         if (!hasConnectionSettings(provider)) continue;
         for (const s of provider.connectionSettings()) {
-            const names = s.value === name || (s.value === '' && connections.resolveDeclared(s.connection, '')?.name === name);
-            if (names) uses.push({ kind: 'setting', provider: provider.id, section: s.section, key: s.key, ...(s.requiresRestart ? { requiresRestart: true } : {}) });
+            const explicit = s.value === name;
+            const implicit = !explicit && s.value === '' && connections.resolveDeclared(s.connection, '')?.name === name;
+            if (explicit || implicit) uses.push({ kind: 'setting', provider: provider.id, section: s.section, key: s.key, ...(s.requiresRestart ? { requiresRestart: true } : {}), ...(implicit ? { implicit: true as const } : {}) });
         }
     }
     return uses;

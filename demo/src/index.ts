@@ -9,8 +9,14 @@ import { DemoModule } from './demo-module';
 import { registerDemoEvents } from './demo-events';
 import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
 import { dockerPluginEntry } from '@qodalis/cli-server-plugin-docker';
-import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
+import { SqlDataExplorerProvider, dataExplorerSqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-sql';
+import { dataExplorerMongoPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mongo';
 import { addDemoDataExplorerPlugin } from './demo-data-explorer';
+import { dataExplorerPostgresPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-postgres';
+import { dataExplorerMysqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mysql';
+import { dataExplorerMssqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mssql';
+import { dataExplorerRedisPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-redis';
+import { dataExplorerElasticsearchPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-elasticsearch';
 import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
 import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
 import { MssqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mssql';
@@ -165,6 +171,9 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // The weather plugin through its entry point, as the plugin store installs it: the commands, its API
         // (/api/v1/qcli/weather), the Console's Weather page and the `weather` settings (default location)
         builder.addPlugin(weatherPluginEntry);
+        // The data explorer provider plugins through their entry points: each brings its source type and tests the connections of its types, so the Console can
+        // add a source (and test a connection) of any of them. The sources and databases the demo registers in code below stay.
+        for (const entry of [dataExplorerSqlPluginEntry, dataExplorerPostgresPluginEntry, dataExplorerMysqlPluginEntry, dataExplorerMssqlPluginEntry, dataExplorerMongoPluginEntry, dataExplorerRedisPluginEntry, dataExplorerElasticsearchPluginEntry]) builder.addPlugin(entry);
         // Docker: opt-in, only when an endpoint is given (QCLI_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
         if (process.env.QCLI_DOCKER_ENDPOINT) {
             builder.addPlugin(dockerPluginEntry, {
@@ -189,7 +198,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // Data Explorer — a connection for stored sources: a provider plugin (e.g. data-explorer-sql, `addPlugin`) registers the
         // source type, then `data sources add demo --connection demo-file` (or the Console) makes a source on it that holds no address
         // -----------------------------------------------------------
-        builder.addConnection('demo-file', { type: 'sqlite', settings: { file: './demo.db' }, description: 'The demo SQLite file' });
+        builder.addConnection('demo-file', { type: 'sqlite', settings: { file: path.resolve('./demo.db') }, description: 'The demo SQLite file' });
 
         // -----------------------------------------------------------
         // Data Explorer — SQL Provider
