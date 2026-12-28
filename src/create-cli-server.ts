@@ -12,6 +12,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
+import { CliSecrets, CliSecretsCommandProcessor, ConfigStoreSecretStore, JsonFileSecretStore, createSecretsRouter, generateSecretKey, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -115,6 +116,7 @@ import {
 } from './notifications';
 import { describeEventTransport, describeCacheStore } from './health/start-descriptions';
 import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
+import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -401,6 +403,14 @@ export interface CliServerOptions {
      */
     dataDir?: string;
     /**
+     * The secrets vault (`/api/v1/qcli/secrets`, the `secrets` command, `context.secrets`). The master key comes from `QCLI_SECRETS_KEY`,
+     * `QCLI_SECRETS_KEY_FILE`, `key` here, else a key generated into `<dataDir>/secrets.key` on the first secret that is stored (a shared
+     * settings store needs one of the first three: its copies must use the same key). `previousKeys` (and `QCLI_SECRETS_KEY_PREVIOUS`) are
+     * older keys that still open records until `secrets rekey`. Records go to `file` (`QCLI_SECRETS_FILE`, default `<dataDir>/secrets.json`),
+     * or into the default settings store when that one is shared (Redis, database), or into the host's `store`.
+     */
+    secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string };
+    /**
      * Server plugins installed at runtime from the marketplace (the admin plugin installs them): loaded at startup
      * from `<dataDir>/server-plugins` (`dir` to keep them elsewhere); `false` loads none.
      */
@@ -520,6 +530,13 @@ export interface CliServerResult {
 }
 
 export function createCliServer(options: CliServerOptions = {}): CliServerResult {
+    // A malformed master key stops the server first, with the variable named, before anything runs; nothing is created on disk
+    const secretKeys: CliSecretKeys = loadSecretKeys({
+        env: process.env,
+        dataDir: resolveDataDir(options.dataDir),
+        code: { key: options.secrets?.key, previousKeys: options.secrets?.previousKeys },
+        allowGenerated: false,
+    });
     const { basePath = '/api/qcli', cors: corsOption, configure, enableShell = false, shell, trustProxy = false } = options;
     // The live list of allowed origins (CORS, sockets, MCP, CSRF): the `cors` config provider changes its items
     const allowedOrigins: string[] = [...(options.allowedOrigins ?? [])];
@@ -630,6 +647,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.appInfo = resolveAppInfo(options.app);
     const dataDir = resolveDataDir(options.dataDir);
     builder.useServerPlugins(new CliServerPlugins(dataDir, options.serverPlugins ?? {}));
+    // The secrets vault starts when the default settings store has settled (plugins of load order 20 are done); its routes and command exist from now on
+    let secretsApi: CliSecretsApiOptions | undefined;
+    let secretsRouter: ReturnType<typeof createSecretsRouter> | undefined;
+
     // Notifications: set up before the host's code (configure) and the plugins publish; events once the bus exists
     let notificationBus: ICliEventBus | undefined;
     builder.notifications.configure({
@@ -1214,6 +1235,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             }),
         );
 
+        // The secrets vault: every route needs secrets:read, writing, revealing and the admin routes their own (checked per route)
+        routePermissions.push({ path: '/api/v1/qcli/secrets', read: 'secrets:read' });
+        app.use('/api/v1/qcli/secrets', (req, res, next) => (secretsRouter ? secretsRouter(req, res, next) : res.status(503).json({ error: 'the secrets vault is not started yet', code: 'not_ready' })));
+
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
         app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
@@ -1297,6 +1322,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 void builder.auditSink?.({ timestamp: Date.now(), event: 'cache.clear', username: actor, actor, details });
             }),
         );
+    }
+    if (cliRoutes && !registry.findProcessor('secrets')) {
+        builder.addProcessor(new CliSecretsCommandProcessor(() => secretsApi));
     }
     if (cliRoutes && !registry.findProcessor('events')) {
         builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller(), eventSubscribers, (event, details) => {
@@ -1608,6 +1636,56 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (!cliRoutes) return;
             wireFilesystem(true);
             wireDataExplorer();
+        },
+        coreStoresSettled: async () => {
+            // Records sit in the default settings store when that one is shared (database, Redis), else in a JSON file; a host passes its own store
+            const sharedStore = builder.configRegistry.hasDefaultStore && builder.config.registry.defaultStore.source === 'database';
+            const store: ICliSecretStore =
+                options.secrets?.store ??
+                (sharedStore
+                    ? new ConfigStoreSecretStore(builder.config.registry.defaultStore)
+                    : new JsonFileSecretStore(options.secrets?.file ?? process.env.QCLI_SECRETS_FILE?.trim() ?? join(dataDir, 'secrets.json'), createLogger('Secrets')));
+            const secretsBus = eventBus.systemView('core');
+            const secrets = new CliSecrets({
+                store,
+                keys: secretKeys,
+                logger: createLogger('Secrets'),
+                // The key file is created on the first write, never before, and only where this copy alone uses it
+                ...(store.shared ? {} : { generateKey: () => generateSecretKey(dataDir) }),
+                redact: registerSecretRedaction,
+                publish: (name, change) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name, change, origin: instanceId })).catch(() => undefined),
+            });
+            await secrets.start();
+            // Another copy changed a secret: read the store again (a lost event is caught by the periodic refresh of a shared store)
+            secretsBus.subscribe(
+                CLI_SECRETS_CHANGED_EVENT,
+                (event) => {
+                    if (event.data.origin !== instanceId) void secrets.refresh().catch(() => undefined);
+                },
+                { title: 'Reads the secrets vault again after another copy changed it', system: true },
+            );
+            restart.onShutdown('secrets', () => secrets.stop());
+            builder.setSecrets(secrets);
+            builder.pluginServices.set(CLI_SECRETS_SERVICE, secrets);
+            // `{{ secrets.NAME }}` in flows resolves from the vault after the host's map and QCLI_FLOW_SECRET_<NAME> (unless a host set the service)
+            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.getSync(name) ?? null });
+            secretsApi = {
+                secrets,
+                backend: store instanceof JsonFileSecretStore ? 'file' : store instanceof ConfigStoreSecretStore ? 'settings-store' : 'custom',
+                // Tasks A3 (secret settings) and A5 (connections) fill these in
+                usedBy: () => [],
+                plainTextSettings: async () => [],
+                migrate: async () => ({ moved: 0, failed: 0 }),
+                audit: async (entry) => {
+                    await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
+                },
+                can: (req, permission) => {
+                    const ctx = req.qcliServerAuth;
+                    if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
+                    return !anonymousRefusal([permission]);
+                },
+            };
+            secretsRouter = createSecretsRouter(secretsApi);
         },
     });
     // Plugins that failed to load or need configuration, once this start loaded them (after the host's mounts)

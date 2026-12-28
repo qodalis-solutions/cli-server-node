@@ -48,6 +48,7 @@ import {
     type CliConfigValue,
     type ICliPluginServices,
     type ICliNotifications,
+    type ICliSecrets,
     cliEventBusWithSource,
 } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
@@ -161,6 +162,7 @@ export interface CliServerPluginsHost {
         readonly deploymentId?: string;
         readonly cacheBackend?: string;
         readonly notifications?: ICliNotifications;
+        readonly secrets?: { scoped(pluginId: string): ICliSecrets };
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
             readonly providerStores: ReadonlyMap<string, unknown>;
@@ -184,6 +186,8 @@ export interface CliServerPluginsHost {
     mount(plugin: { prefix: string; router: unknown }): void;
     /** Wires what the plugins set on the builder at runtime (filesystem storage, data explorer sources). */
     afterLoad(): void;
+    /** Called once, when the default settings store has settled (after the plugins of load order 20, before every other plugin): starts the secrets vault. */
+    coreStoresSettled?(): Promise<void> | void;
 }
 
 /** The `qodalis` block of a package, when it declares a server plugin; undefined otherwise. */
@@ -349,6 +353,7 @@ export class CliServerPlugins implements ICliServerPlugins {
     private authLoaded = false;
     /** Plugins at `CONFIG_STORE` still to load: the settings of those before them wait in memory for the store. */
     private configStorePending = false;
+    private coreStoresPending = true;
     /** Settings providers registered while a config store was pending (moved to the file store if none came). */
     private parked: string[] = [];
     private authWaiters: Array<() => void> = [];
@@ -526,7 +531,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             const candidate = candidates[i];
             const resolved = resolution.plugins[i];
             if (effective(i) > CLI_PLUGIN_LOAD_ORDER.AUTH) this.releaseAuth();
-            if (effective(i) > CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE) this.settleConfigStore(host);
+            if (effective(i) > CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE) await this.settleConfigStore(host);
             // Every hard dependency must be loaded by now
             const atLoad = pluginDependenciesAtLoad(resolved.dependencies, (id) => this._states.some((s) => s.name === id && s.status === 'loaded'), (id) => hostIds.has(id));
             if (atLoad.some((d) => d.status === 'not-loaded')) {
@@ -540,7 +545,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             }
         }
         this.releaseAuth();
-        this.settleConfigStore(host);
+        await this.settleConfigStore(host);
         try {
             host.afterLoad();
         } catch (err) {
@@ -553,15 +558,25 @@ export class CliServerPlugins implements ICliServerPlugins {
      * After the `CONFIG_STORE` plugins: when none set the default store, the parked settings move to the plugins'
      * settings file (the default store, if one was set, already took them).
      */
-    private settleConfigStore(host: CliServerPluginsHost): void {
-        if (!this.configStorePending) return;
-        this.configStorePending = false;
-        const registry = host.builder.configRegistry;
-        if (!registry.hasDefaultStore) {
-            const file = this.settingsFile();
-            for (const id of this.parked) if (!registry.providerStores.has(id)) registry.moveProvider(id, file);
+    private async settleConfigStore(host: CliServerPluginsHost): Promise<void> {
+        if (this.configStorePending) {
+            this.configStorePending = false;
+            const registry = host.builder.configRegistry;
+            if (!registry.hasDefaultStore) {
+                const file = this.settingsFile();
+                for (const id of this.parked) if (!registry.providerStores.has(id)) registry.moveProvider(id, file);
+            }
+            this.parked = [];
         }
-        this.parked = [];
+        // The core services that sit on the settled default store (the secrets vault): once, before the first plugin after load order 20
+        if (this.coreStoresPending) {
+            this.coreStoresPending = false;
+            try {
+                await host.coreStoresSettled?.();
+            } catch (err) {
+                this.logger.error(`starting the core services failed: ${(err as Error).message}`);
+            }
+        }
     }
 
     private settingsFileStore?: JsonFileConfigStore;
@@ -747,6 +762,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),
+            ...(host.builder.secrets ? { secrets: host.builder.secrets.scoped(candidate.name) } : {}),
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
             services: host.builder.pluginServices,

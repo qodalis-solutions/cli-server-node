@@ -144,3 +144,35 @@ export class SecretValueError extends CliSecretError {
         super('invalid', message);
     }
 }
+
+/** The event that tells the other copies of a server a secret changed (`{ name, change, origin }`, never a value). */
+export const CLI_SECRETS_CHANGED_EVENT = 'secrets:changed';
+/** What a registered value is replaced with in log output. */
+export const CLI_SECRET_MASK = '••••';
+
+const REDACTIONS_KEY = Symbol.for('qodalis.cli-server.secret-redactions');
+type Redactions = { values: Set<string>; ordered?: string[] };
+/** One registry per process, shared by every copy of this package (plugins carry their own). */
+function redactions(): Redactions {
+    const holder = globalThis as unknown as Record<symbol, Redactions | undefined>;
+    return (holder[REDACTIONS_KEY] ??= { values: new Set<string>() });
+}
+
+/** Registers a value the server must never print (log lines, errors); values shorter than 8 characters are ignored. */
+export function registerSecretRedaction(value: string): void {
+    if (typeof value !== 'string' || value.length < 8) return;
+    const r = redactions();
+    if (r.values.has(value)) return;
+    r.values.add(value);
+    r.ordered = undefined;
+}
+
+/** Text with every registered value replaced by {@link CLI_SECRET_MASK} (longest first). */
+export function redactSecretValues(text: string): string {
+    const r = redactions();
+    if (r.values.size === 0 || typeof text !== 'string' || text === '') return text;
+    const ordered = (r.ordered ??= [...r.values].sort((a, b) => b.length - a.length));
+    let out = text;
+    for (const value of ordered) if (out.includes(value)) out = out.split(value).join(CLI_SECRET_MASK);
+    return out;
+}

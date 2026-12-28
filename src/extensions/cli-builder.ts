@@ -26,6 +26,7 @@ import { CliConfigService } from '../config/cli-config-service';
 import { RecoveryPing } from '../health-recovery';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
+import type { CliSecrets } from '../secrets/cli-secrets';
 import { CliServiceHealth } from '../health/service-health';
 import { CliAttentionService, serviceAttentionProvider } from '../health/attention-service';
 import { resolveAppInfo } from '../health/app-info';
@@ -154,6 +155,20 @@ export class CliBuilder {
      * a key, `resolve(key)` removes it once the condition ended. Kept in `<dataDir>/notifications.json`.
      */
     readonly notifications = new CliNotificationService();
+
+    private _secrets?: CliSecrets;
+    /**
+     * The secrets vault, unscoped (the host and the core use it; a plugin gets `context.secrets`, scoped to it). Undefined before the
+     * settings store has settled (the plugins of load order 20 are done) and on a server started without a vault.
+     */
+    get secrets(): CliSecrets | undefined {
+        return this._secrets;
+    }
+
+    /** Set by the server when the vault started. */
+    setSecrets(secrets: CliSecrets): void {
+        this._secrets = secrets;
+    }
 
     /** The app's name, version and build time (`GET /status` -> `app`); `createCliServer({ app })` sets it. */
     appInfo: CliAppInfo = resolveAppInfo();
