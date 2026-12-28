@@ -23,6 +23,8 @@ export interface FlowStepCatalogEntry {
     requiredPermissions: string[];
     /** A custom action's own permission list (absent for other types). */
     actionPermissions?: string[];
+    /** The step renders `{{ secrets.NAME }}` in its settings (a form offers the server's secrets). */
+    secrets?: true;
     available: boolean;
     /** Why a type is not available, when it says. */
     unavailableReason?: string;
@@ -104,6 +106,7 @@ export class FlowStepRegistry {
                 ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}),
                 requiredPermissions: [...(step.requiredPermissions ?? [])],
                 ...(step.actionPermissions ? { actionPermissions: [...step.actionPermissions] } : {}),
+                ...(step.secrets ? { secrets: true as const } : {}),
                 available: step.available?.() ?? true,
                 ...(step.unavailableReason?.() ? { unavailableReason: step.unavailableReason() } : {}),
                 plugin,
@@ -178,7 +181,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         description: 'Starts when a matching event is published and the filter is true',
         configSchema: objectSchema(
             {
-                event: str('Event', { format: 'event-type', description: 'An exact event type, or `ns:*`' }),
+                event: str('Event', { format: 'event-type', choices: { provider: 'event-types', allowCustom: true }, description: 'An exact event type, or `ns:*`' }),
                 filter: str('Filter', { format: 'expression', description: 'An expression over { event, data, id, timestamp, source }' }),
             },
             ['event'],
@@ -192,7 +195,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         configSchema: objectSchema(
             {
                 cron: str('Cron', { format: 'cron', description: '5 fields: minute hour day-of-month month day-of-week' }),
-                timeZone: str('Time zone', { format: 'time-zone', description: 'An IANA time zone, UTC by default' }),
+                timeZone: str('Time zone', { format: 'time-zone', choices: { provider: 'time-zones', allowCustom: true }, description: 'An IANA time zone, UTC by default' }),
                 input: { type: 'object', title: 'Input', description: 'Fixed values passed to every run as trigger.input (the run also gets scheduledAt)' },
             },
             ['cron'],
@@ -323,7 +326,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         requiredPermissions: ['flows:cache'],
         configSchema: objectSchema(
             {
-                namespace: str('Namespace', { verbatim: true, description: 'flows.steps, or a namespace of the option cacheNamespaces; written out, not a template' }),
+                namespace: str('Namespace', { verbatim: true, choices: { provider: 'flows.cache-namespaces' }, description: 'flows.steps, or a namespace of the option cacheNamespaces; written out, not a template' }),
                 tags: { type: 'array', title: 'Tags', description: 'Tags of the namespace; every entry with one is deleted (at most 50)', items: { type: 'string' } },
                 keys: { type: 'array', title: 'Keys', description: 'Keys of the namespace (at most 50)', items: { type: 'string' } },
             },
@@ -339,7 +342,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         description: 'Publishes an event on the server\'s bus (source `flows`)',
         ports: ['out'],
         requiredPermissions: ['events:publish'],
-        configSchema: objectSchema({ event: str('Event', { format: 'event-type' }), data: { type: 'object', title: 'Data' }, delaySeconds: { type: 'number', title: 'Delay (seconds)', description: 'Deliver the event after this many seconds, at most 7 days: it waits in the scheduled events store until it is due', minimum: 0, maximum: 604800 } }, ['event']),
+        configSchema: objectSchema({ event: str('Event', { format: 'event-type', choices: { provider: 'event-types', allowCustom: true } }), data: { type: 'object', title: 'Data' }, delaySeconds: { type: 'number', title: 'Delay (seconds)', description: 'Deliver the event after this many seconds, at most 7 days: it waits in the scheduled events store until it is due', minimum: 0, maximum: 604800 } }, ['event']),
         outputSchema: objectSchema({ id: { type: 'string' }, notBefore: { type: 'string' } }),
     });
     registry.register({
@@ -355,7 +358,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
                 title: str('Title'),
                 message: str('Message', { format: 'multiline' }),
                 link: str('Link'),
-                requiredPermission: str('Required permission', { format: 'permission' }),
+                requiredPermission: str('Required permission', { format: 'permission', choices: { provider: 'permissions', allowCustom: true } }),
             },
             ['title', 'message'],
         ),
@@ -398,7 +401,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         description: 'Starts another flow with this input. With `wait` (default) the step ends with that run\'s output, or fails with `subflow_failed`; cancelling this run cancels it. Counts against the depth limit of flows that start flows',
         ports: ['out'],
         requiredPermissions: ['flows:run'],
-        configSchema: objectSchema({ flow: str('Flow', { format: 'flow' }), input: { type: 'object', title: 'Input', description: 'Strings are templates' }, wait: { type: 'boolean', title: 'Wait', default: true } }, ['flow']),
+        configSchema: objectSchema({ flow: str('Flow', { format: 'flow', choices: { provider: 'flows' } }), input: { type: 'object', title: 'Input', description: 'Strings are templates' }, wait: { type: 'boolean', title: 'Wait', default: true } }, ['flow']),
         outputSchema: { type: 'object' },
     });
     registry.register({
@@ -421,7 +424,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         ports: ['out', 'timeout'],
         configSchema: objectSchema(
             {
-                event: str('Event', { format: 'event-type', description: 'An exact event type, or `ns:*`' }),
+                event: str('Event', { format: 'event-type', choices: { provider: 'event-types', allowCustom: true }, description: 'An exact event type, or `ns:*`' }),
                 match: { type: 'object', title: 'Match', description: 'Event paths and the values they must equal, for example data.jobId: abc; the values are templates rendered when the wait starts, compared by equality when an event arrives', additionalProperties: true },
                 filter: str('Filter', { format: 'event-filter', description: 'An expression over { event: { type, id, data, timestamp, source }, data }; written without braces' }),
                 timeout: str('Timeout', { format: 'duration', description: 'How long to wait, for example 30m or 2d (at most 30 days)' }),

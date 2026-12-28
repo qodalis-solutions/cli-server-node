@@ -24,9 +24,9 @@ export function createDockerFlowSteps(service: () => DockerFlowService): FlowSte
             configSchema: {
                 type: 'object',
                 properties: {
-                    container: { type: 'string', title: 'Container', description: 'Its name or id', format: 'docker-container' },
+                    container: { type: 'string', title: 'Container', description: 'Its name or id', format: 'docker-container', choices: { provider: 'docker.containers', paramsFrom: { host: 'host' }, allowCustom: true } },
                     action: { type: 'string', title: 'Action', enum: [...ACTIONS], default: 'restart' },
-                    host: { type: 'string', title: 'Docker host', description: 'A host of the plugin (default: the local one)' },
+                    host: { type: 'string', title: 'Docker host', description: 'A host of the plugin (default: the local one)', choices: { provider: 'docker.hosts' } },
                 },
                 required: ['container', 'action'],
             },

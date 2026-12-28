@@ -1,3 +1,5 @@
+import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import { createFlowsChoices } from './choices';
 import type { Router } from 'express';
 import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration, type FlowGuards, type TasksMyWorkPort } from '@qodalis/cli-server-abstractions';
 import type {
@@ -70,6 +72,8 @@ const DAY_MS = 86_400_000;
 export type FlowsPluginScheduler = FlowsJobScheduler;
 
 export interface CliFlowsPluginResult {
+    /** The choice providers of the plugin, registered by `mountPlugin`. */
+    choices: CliChoiceRegistration[];
     /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
     copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     /** The API (`/api/v1/qcli/flows`). */
@@ -645,6 +649,7 @@ export class CliFlowsBuilder {
             actions,
             tasks,
             shared: [{ name: 'flows', value: service }],
+            choices: createFlowsChoices(() => service, () => settings().cacheNamespaces),
             store,
             registry,
             worker,

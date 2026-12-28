@@ -1,3 +1,5 @@
+import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import { createJobsChoices } from './choices';
 import {
     ICliJob,
     ICliConfigProvider,
@@ -36,6 +38,8 @@ import { JOBS_EVENTS, JOB_DEFINITION_EVENTS } from './events';
 import type { CliEventDeclaration, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
 
 export interface CliJobsPluginResult {
+    /** The choice providers of the plugin, registered by `mountPlugin`. */
+    choices: CliChoiceRegistration[];
     /** Default mount prefix for this plugin. */
     prefix: '/api/v1/qcli/jobs';
     /** Express router for the jobs API. */
@@ -327,6 +331,7 @@ export class CliJobsBuilder {
             prefix: '/api/v1/qcli/jobs',
             router,
             scheduler,
+            choices: createJobsChoices(() => scheduler),
             copyRuns: { jobs: () => scheduler.isRunning },
             installedPlugin: jobsInstalledPlugin,
             events: [...JOBS_EVENTS, ...JOB_DEFINITION_EVENTS],

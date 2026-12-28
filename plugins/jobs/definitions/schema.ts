@@ -11,6 +11,8 @@ export interface JobKindInfo {
     /** The JSON Schema subset of the kind's settings; property names are the keys of `run` (of `run.with` for a flows step type). */
     configSchema: Record<string, unknown>;
     available: boolean;
+    /** The kind's settings may read `{{ secrets.NAME }}` (the Console then offers the server's secrets); only with the flows plugin. */
+    secrets?: true;
 }
 
 export interface FlowStepKindSource {
@@ -21,6 +23,7 @@ export interface FlowStepKindSource {
     available: boolean;
     requiredPermissions?: string[];
     configSchema: Record<string, unknown>;
+    secrets?: boolean;
 }
 
 const COMMAND_KIND: JobKindInfo = {
@@ -78,11 +81,13 @@ const FLOW_KIND: JobKindInfo = {
  * `action.command` or `action.http` (they are the kinds `command` and `http`).
  */
 export function jobKinds(flowsInstalled: boolean, steps: FlowStepKindSource[] = []): JobKindInfo[] {
-    const kinds: JobKindInfo[] = [COMMAND_KIND, HTTP_KIND, { ...FLOW_KIND, available: flowsInstalled }];
+    // The two kinds that send a value out of the process read `secrets` once the flows plugin is there
+    const secrets = flowsInstalled ? { secrets: true as const } : {};
+    const kinds: JobKindInfo[] = [{ ...COMMAND_KIND, ...secrets }, { ...HTTP_KIND, ...secrets }, { ...FLOW_KIND, available: flowsInstalled }];
     if (flowsInstalled) {
         for (const step of steps) {
             if (!step.available || !isActionKind(step.type, step.ports)) continue;
-            kinds.push({ type: step.type, title: step.title, group: step.group, requiredPermissions: step.requiredPermissions ?? [], configSchema: step.configSchema, available: true });
+            kinds.push({ type: step.type, title: step.title, group: step.group, requiredPermissions: step.requiredPermissions ?? [], configSchema: step.configSchema, available: true, ...(step.secrets ? { secrets: true as const } : {}) });
         }
     }
     return kinds;

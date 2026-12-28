@@ -1,3 +1,5 @@
+import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import { createTasksChoices } from './choices';
 import type { CliConsoleModulePage } from '@qodalis/cli-server-abstractions';
 import { tasksConsolePage } from './console-page';
 import type { Router } from 'express';
@@ -32,6 +34,8 @@ export interface TasksJobScheduler {
 
 /** What `build()` returns: mount it with `mountPlugin` (or `builder.addPlugin(tasksPluginEntry)`). */
 export interface CliTasksPluginResult {
+    /** The choice providers of the plugin, registered by `mountPlugin`. */
+    choices: CliChoiceRegistration[];
     prefix: string;
     router: Router;
     permissions: Array<{ name: string; description: string; group: string }>;
@@ -274,6 +278,7 @@ export class CliTasksBuilder {
                 processors: [new CliTasksCommandProcessor(actions)],
             },
             mcpProviders: [new TasksMcpToolProvider(actions)],
+            choices: createTasksChoices(() => service),
             shared: [{ name: 'tasks', value: service }, { name: 'flows.guards:tasks', value: service.flowGuards() }],
             flowSteps: { plugin: 'tasks', steps: createTasksFlowSteps(service, actions) },
             whenNotified: () => service.whenNotified(),

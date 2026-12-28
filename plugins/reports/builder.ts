@@ -1,3 +1,5 @@
+import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import { createReportsChoices } from './choices';
 import { randomBytes } from 'crypto';
 import { join } from 'path';
 import type { Router } from 'express';
@@ -32,6 +34,8 @@ export const REPORTS_DEFINITION_SOURCES_PREFIX = 'reports.definitionSources:';
 export const REPORTS_PROVIDERS_PREFIX = 'reports.providers:';
 
 export interface CliReportsPluginResult {
+    /** The choice providers of the plugin, registered by `mountPlugin`. */
+    choices: CliChoiceRegistration[];
     /** The admin API (`/api/v1/qcli/reports`). */
     prefix: typeof REPORTS_PREFIX;
     router: Router;
@@ -376,6 +380,7 @@ export class CliReportsBuilder {
             consolePages: page ? [page] : [],
             mcpProviders: [new ReportsMcpToolProvider(service)],
             attentionProviders: [{ name: SOURCE_ATTENTION_KIND, getAsync: () => service.definitionSources.attention() }],
+            choices: createReportsChoices(() => service),
             service,
             store,
             ready,
