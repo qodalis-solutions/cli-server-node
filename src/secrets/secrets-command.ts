@@ -678,9 +678,9 @@ const ruleParams = [
     new CliCommandParameterDescriptor('inherit', 'The rules of the folders above still count (default)', false, 'boolean'),
     new CliCommandParameterDescriptor('no-inherit', 'Only these rules count: the rules above are cut off', false, 'boolean'),
 ];
-const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<CliSecretRule & { source: { kind: string; path: string } }> }): void => {
+const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<CliSecretRule & { origin: { kind: string; path: string } }> }): void => {
     if (!access.rules.length) out.info(access.inherit ? 'No rules apply: the permissions decide.' : 'No rules apply, and the rules above are cut off.');
-    else out.table(access.rules.map((r) => [`${r.subject.kind}:${printable(r.subject.id)}`, r.actions.join(', '), `${r.source.kind} ${printable(r.source.path)}`]), [col.code('Who'), col.text('Actions'), col.text('From')]);
+    else out.table(access.rules.map((r) => [`${r.subject.kind}:${printable(r.subject.id)}`, r.actions.join(', '), `${r.origin.kind} ${printable(r.origin.path)}`]), [col.code('Who'), col.text('Actions'), col.text('From')]);
     if (!access.inherit) out.info('The rules of the folders above do not apply here.');
 };
 
@@ -739,7 +739,7 @@ class SecretsFolderProcessor extends SecretsProcessor {
                 if (flag(command, 'json')) out.text(JSON.stringify(detail));
                 else {
                     out.info(`${printable(path)}${detail.description ? `: ${printable(detail.description)}` : ''} (${detail.count} secret(s))`);
-                    rulesText(out, { inherit: detail.inherit, rules: detail.rules.map((r) => ({ ...r, source: { kind: 'folder', path } })) });
+                    rulesText(out, { inherit: detail.inherit, rules: detail.rules.map((r) => ({ ...r, origin: { kind: 'folder', path } })) });
                 }
                 return 0;
             }
@@ -981,7 +981,7 @@ class SecretsImportProcessor extends SecretsProcessor {
                 comment,
             );
             if (!flag(command, 'apply')) {
-                if (flag(command, 'json')) out.text(JSON.stringify({ rows: plan.rows, counts: countRows(plan.rows) }));
+                if (flag(command, 'json')) out.text(JSON.stringify({ items: plan.rows, counts: countRows(plan.rows) }));
                 else rowsTable(out, plan.rows);
                 return 0;
             }
@@ -1065,7 +1065,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
             const plan: TransferPlan = await buildRestore(view(options), itemsOfExport(plain).items, getCliCaller()?.userName ?? 'anonymous', text(command, 'comment'));
             if (!flag(command, 'apply')) {
                 const counts = countRows(plan.rows);
-                if (flag(command, 'json')) out.text(JSON.stringify({ rows: plan.rows, counts, overwrites: counts.update, total: plan.rows.length }));
+                if (flag(command, 'json')) out.text(JSON.stringify({ items: plan.rows, counts, overwrites: counts.update, total: plan.rows.length }));
                 else {
                     rowsTable(out, plan.rows);
                     if (counts.update) out.info(`${counts.update} existing secret(s) would be overwritten.`);

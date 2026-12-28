@@ -78,6 +78,8 @@ const keyOf = (record: CliSecretRecord): string => secretKey(record.name, record
 /** The sealed envelope of a history entry, with the identity its AAD names. */
 const sealedOf = (record: CliSecretRecord, entry: CliSecretHistoryEntry): { name: string; environment?: string } & CliSecretHistoryEntry => ({ name: record.name, ...(record.environment ? { environment: record.environment } : {}), ...entry });
 /** A folder path is segments of a name, 1 to 8. */
+/** The record that holds the rules of the root folder (everything), kept among the folder records under this internal path. */
+export const SECRET_ROOT_FOLDER = '$root';
 const folderPathProblem = (path: unknown): string | undefined => {
     if (typeof path !== 'string' || path === '') return 'a folder is a path of 1 to 8 segments of letters, digits and _ . -';
     const parts = path.split('/');
@@ -446,6 +448,8 @@ export class CliSecrets implements ICliSecrets {
             const folder = this.folderRecs.get(path);
             if (folder) levels.push({ path, rules: folder.rules, inherit: folder.inherit !== false });
         }
+        const root = this.folderRecs.get(SECRET_ROOT_FOLDER);
+        if (root) levels.push({ path: SECRET_ROOT_FOLDER, rules: root.rules, inherit: root.inherit !== false });
         return levels;
     }
 
@@ -458,6 +462,8 @@ export class CliSecrets implements ICliSecrets {
             const folder = this.folderRecs.get(p);
             levels.push({ path: p, rules: folder?.rules ?? [], inherit: folder?.inherit !== false });
         }
+        const root = this.folderRecs.get(SECRET_ROOT_FOLDER);
+        if (root && path !== SECRET_ROOT_FOLDER) levels.push({ path: SECRET_ROOT_FOLDER, rules: root.rules, inherit: root.inherit !== false });
         return levels;
     }
 
@@ -486,15 +492,22 @@ export class CliSecrets implements ICliSecrets {
         return evaluateSecretAccess({ levels, subject: { ...person, admin: false }, action }).reason === 'rule';
     }
 
+    /** The effective rules a folder gets from the folders above it (and the root), nearest first, each with where it comes from. */
+    inheritedRules(path: string): Array<CliSecretRule & { origin: { kind: 'folder'; path: string } }> {
+        const levels = this.folderLevels(path === '' ? SECRET_ROOT_FOLDER : path);
+        const above = path === '' || path === SECRET_ROOT_FOLDER ? [] : effectiveLevels(levels).slice(1);
+        return above.flatMap((l) => l.rules.map((r) => ({ subject: { ...r.subject }, actions: [...r.actions], origin: { kind: 'folder' as const, path: l.path === SECRET_ROOT_FOLDER ? '' : l.path } })));
+    }
+
     /** The rules that apply to a secret and where each comes from. */
-    explainAccess(name: string): { inherit: boolean; rules: Array<CliSecretRule & { source: { kind: 'secret' | 'folder'; path: string } }>; effective: string[]; cutAt?: string } {
+    explainAccess(name: string): { inherit: boolean; rules: Array<CliSecretRule & { origin: { kind: 'secret' | 'folder'; path: string } }>; effective: string[]; cutAt?: string } {
         const base = splitSecretKey(name).name;
         const levels = this.levelsOf(base);
         const effective = effectiveLevels(levels);
         const cut = effective.find((l) => l.inherit === false);
         return {
             inherit: this.records.get(base)?.inherit !== false,
-            rules: effective.flatMap((l) => l.rules.map((r) => ({ subject: { ...r.subject }, actions: [...r.actions], source: { kind: (l.path === base ? 'secret' : 'folder') as 'secret' | 'folder', path: l.path } }))),
+            rules: effective.flatMap((l) => l.rules.map((r) => ({ subject: { ...r.subject }, actions: [...r.actions], origin: { kind: (l.path === base ? 'secret' : 'folder') as 'secret' | 'folder', path: l.path === SECRET_ROOT_FOLDER ? '' : l.path } }))),
             effective: effective.map((l) => l.path),
             ...(cut ? { cutAt: cut.path } : {}),
         };
@@ -675,6 +688,7 @@ export class CliSecrets implements ICliSecrets {
         const out = new Map<string, { path: string; count: number; description?: string; explicit?: true }>();
         for (const [path, count] of counts) out.set(path, { path, count });
         for (const folder of this.folderRecs.values()) {
+            if (folder.path === SECRET_ROOT_FOLDER) continue;
             if ((counts.get(folder.path) ?? 0) === 0 && !folderVisible(folder.path)) continue;
             const parts = folder.path.split('/');
             for (let i = 1; i < parts.length; i++) {
@@ -1247,7 +1261,7 @@ export class CliSecrets implements ICliSecrets {
     /** Makes or changes a folder record: a description, the rules of everything below it, whether the rules above still count. Fields left out stay. */
     async putFolder(path: string, input: { description?: string | null; rules?: CliSecretRule[]; inherit?: boolean }): Promise<{ folder: CliSecretFolderRecord; created: boolean }> {
         return this.write(async () => {
-            const problem = folderPathProblem(path);
+            const problem = path === SECRET_ROOT_FOLDER ? undefined : folderPathProblem(path);
             if (problem) throw new SecretValueError(problem);
             const problems: Record<string, string> = {};
             let rules: CliSecretRule[] | undefined;

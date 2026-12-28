@@ -1036,6 +1036,17 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             .filter((p) => !caller || caller.hasPermission(p.name))
             .map((p) => ({ value: p.name, description: p.description, group: p.group })),
     );
+    // The plugins a secret rule can name (the subject `plugin:<id>`): the server plugins by name, and the installed packages
+    builder.choices.add(
+        'plugins',
+        () => {
+            const seen = new Map<string, { value: string; label?: string; description?: string }>();
+            for (const s of builder.serverPlugins.states()) seen.set(s.name, { value: s.name, description: s.package });
+            for (const p of builder.installedPlugins) if (!seen.has(p.id)) seen.set(p.id, { value: p.id, label: p.name, ...(p.description ? { description: p.description } : {}) });
+            return [...seen.values()].sort((a, b) => a.value.localeCompare(b.value));
+        },
+        { permission: ['secrets:read', 'secrets:admin', 'config:read'] },
+    );
     builder.choices.add('mcp-tools', async () =>
         (await collectMcpTools([...mcpFeatureProviders, ...builder.mcpToolProviders, commandsMcpProvider])).map((t) => ({ value: t.name, ...(t.description ? { description: t.description } : {}) })),
     );
