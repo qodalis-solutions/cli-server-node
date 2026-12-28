@@ -36,6 +36,15 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         history: false,
     },
     {
+        type: 'secrets:changed',
+        description: 'A secret was set or deleted: the other copies read the vault again (the name, never the value)',
+        group: 'Secrets',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+        sample: { name: 'db:password', change: 'set', origin: 'instance-1' },
+    },
+    {
         type: 'server:heartbeat',
         description: 'A copy of the server says what it runs, its health and its event numbers (every 15 seconds, on a shared transport): the other copies keep the last one for 2 minutes',
         group: 'Server',

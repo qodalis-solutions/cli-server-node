@@ -1,4 +1,5 @@
 import type { ICliCache } from './cache/cli-cache';
+import type { ICliSecrets } from './secrets';
 import type { CliEventRelay } from './events/cli-event-transport';
 
 /** What a plugin gets of an outbox: `enqueue(session, type, data?, audience?, options?)` answers the event id. */
@@ -197,6 +198,8 @@ export interface CliPluginBuilder {
     replaceConfigStore?(store: ICliConfigStore): unknown;
     /** The server's notifications (undefined on servers before it). */
     readonly notifications?: ICliNotifications;
+    /** The secrets vault, unscoped: undefined until the settings store has settled (plugins of load order 20 and earlier see none) and on servers before it. */
+    readonly secrets?: ICliSecrets;
 }
 
 /** The settings of a plugin: one {@link CliStoredConfigProvider}, registered with the server's config providers. */
@@ -263,6 +266,11 @@ export interface CliPluginContext {
      * `resolve(key)` removes it once the condition ended. Undefined on servers before it.
      */
     readonly notifications?: ICliNotifications;
+    /**
+     * The secrets vault scoped to this plugin: it reads shared secrets and its own and writes its own only. Undefined for a plugin that loads
+     * before the settings store settled (load order 20 and earlier) and on servers before it.
+     */
+    readonly secrets?: ICliSecrets;
     /**
      * Registers the plugin's settings as a config provider (a {@link CliStoredConfigProvider}: defaults, validation,
      * values kept in the config store) and resolves once its stored values are loaded: read them with

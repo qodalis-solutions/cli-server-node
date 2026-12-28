@@ -2,6 +2,7 @@
  * Circular buffer capturing application logs for the Qodalis Console.
  */
 import { format } from 'util';
+import { redactSecretValues } from '@qodalis/cli-server-abstractions';
 
 /** A single log entry captured by the ring buffer. */
 export interface LogEntry {
@@ -160,7 +161,7 @@ export class LogRingBuffer {
      */
     push(entry: LogEntry): void {
         // Safety net: entries are served to the Console and broadcast to sockets
-        entry.message = redactSecrets(entry.message);
+        entry.message = redactSecretValues(redactSecrets(entry.message));
         entry.level = entry.level.toUpperCase() as LogEntry['level'];
         const rank = LOG_LEVELS.indexOf(entry.level);
         if (rank >= 0 && rank < LOG_LEVELS.indexOf(this._minLevel)) return;
