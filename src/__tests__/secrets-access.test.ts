@@ -177,8 +177,8 @@ describe('the vault with rules', () => {
         const again = make();
         await again.start();
         expect(again.explainAccess('prod/db').rules).toEqual([
-            { subject: { kind: 'user', id: 'ann' }, actions: ['read', 'write'], source: { kind: 'secret', path: 'prod/db' } },
-            { subject: { kind: 'group', id: 'dev' }, actions: ['read'], source: { kind: 'folder', path: 'prod' } },
+            { subject: { kind: 'user', id: 'ann' }, actions: ['read', 'write'], origin: { kind: 'secret', path: 'prod/db' } },
+            { subject: { kind: 'group', id: 'dev' }, actions: ['read'], origin: { kind: 'folder', path: 'prod' } },
         ]);
         again.stop();
     });
@@ -276,8 +276,8 @@ describe('the HTTP routes with rules', () => {
         expect(access.body.inherit).toBe(true);
         expect(access.body.rules).toEqual(
             expect.arrayContaining([
-                { subject: { kind: 'user', id: 'other' }, actions: ['read'], source: { kind: 'secret', path: 'prod/api' } },
-                { subject: { kind: 'group', id: 'readers' }, actions: ['read'], source: { kind: 'folder', path: 'prod' } },
+                { subject: { kind: 'user', id: 'other' }, actions: ['read'], origin: { kind: 'secret', path: 'prod/api' } },
+                { subject: { kind: 'group', id: 'readers' }, actions: ['read'], origin: { kind: 'folder', path: 'prod' } },
             ]),
         );
         expect((await call('put', '/prod/api/-/rules', tokens.admin, { rules: [{ subject: { kind: 'robot', id: 'x' }, actions: ['read'] }] })).status).toBe(400);

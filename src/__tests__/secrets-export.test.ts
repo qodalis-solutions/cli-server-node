@@ -147,7 +147,7 @@ describe('export and restore through the API', () => {
         const preview = await b.call('post', '/restore/preview', b.tokens.admin, { file, passphrase: PASS });
         expect(preview.status).toBe(200);
         const body = b.json(preview);
-        expect(body.rows.map((r: { name: string; environment?: string; action: string }) => [r.name, r.environment ?? null, r.action]).sort()).toEqual(
+        expect(body.items.map((r: { name: string; environment?: string; action: string }) => [r.name, r.environment ?? null, r.action]).sort()).toEqual(
             [['api-key', null, 'update'], ['api-key', 'prod', 'create'], ['docs/notes', null, 'create'], ['prod/db', null, 'create']].sort(),
         );
         expect(body).toMatchObject({ overwrites: 1, counts: { create: 3, update: 1, same: 0, invalid: 0 } });
@@ -193,7 +193,7 @@ describe('export and restore through the API', () => {
         // a managed-looking clash: the target has "docs" as a secret already, so docs/notes would need a folder named like a secret? no: use a type clash
         await b.call('put', '/prod/db', b.tokens.admin, { value: 'text-not-login' });
         const preview = b.json(await b.call('post', '/restore/preview', b.tokens.admin, { file, passphrase: PASS }));
-        expect(preview.rows.find((r: { name: string }) => r.name === 'prod/db')).toMatchObject({ action: 'invalid' });
+        expect(preview.items.find((r: { name: string }) => r.name === 'prod/db')).toMatchObject({ action: 'invalid' });
         const all = await b.call('post', '/restore', b.tokens.admin, { file, passphrase: PASS });
         expect(all.status).toBe(400);
         expect(b.cli.builder.secrets!.describeSync('api-key')).toBeUndefined();
@@ -250,7 +250,7 @@ describe('export and restore through the API', () => {
         fs.copyFileSync(stored, path.join(b.dataDir, 'secrets-input', 'in.qcli'));
         fs.writeFileSync(path.join(b.dataDir, 'secrets-input', 'pass.txt'), PASS);
         const preview = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file pass.txt --json', b.tokens.admin)).text);
-        expect(preview.rows).toHaveLength(2);
+        expect(preview.items).toHaveLength(2);
         expect(b.cli.builder.secrets!.describeSync('api-key')).toBeUndefined();
         const done = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file pass.txt --apply --json', b.tokens.admin)).text);
         expect(done).toMatchObject({ created: 2 });

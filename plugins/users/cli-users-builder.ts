@@ -606,7 +606,7 @@ export class CliUsersBuilder {
             installedPlugins: [auditPlugin.installedPlugin],
             consolePages,
             dashboardPages: consolePages,
-            choices: createUsersChoices(userStore, groupStore),
+            choices: createUsersChoices(userStore, groupStore, apiTokenStore),
             configProviders: [
                 createUsersConfigProvider(authService, {
                     protectServer,

@@ -24,7 +24,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { ActorRateLimit } from '../connections/rate-limit';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
-import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
+import { SECRET_ROOT_FOLDER, type CliPlainTextSetting, type CliSecretUse, type CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
 import { SECRET_EXPORT_CONTENT_TYPE, SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
 import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type ImportBody, type TransferPlan } from './secrets-transfer';
@@ -244,6 +244,20 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         ]);
     });
 
+    // Create a folder: the body names the path (the same as PUT on the folder)
+    router.post('/folders', async (req, res) => {
+        const path = (req.body ?? {}).path;
+        if (typeof path !== 'string' || path === '') return bad(res, 'path is the path of the folder', 'invalid', 400, { fields: { path: 'is required' } });
+        const { path: _path, ...rest } = req.body as Record<string, unknown>;
+        req.body = rest;
+        await collection(req, res, ['folders', ...path.split('/')], 'PUT');
+    });
+
+    router.get('/environments', async (req, res) => {
+        if (!need(req, res, SECRETS_READ)) return;
+        res.json({ current: secrets.environment ?? null, known: secrets.knownEnvironments() });
+    });
+
     router.get('/overview', async (req, res) => {
         if (!need(req, res, SECRETS_READ)) return;
         const plain = await options.plainTextSettings();
@@ -296,7 +310,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         if (!need(req, res, SECRETS_WRITE)) return;
         try {
             const made = await importPlan(req, res);
-            if (made) res.json({ rows: made.plan.rows, counts: countRows(made.plan.rows) });
+            if (made) res.json({ items: made.plan.rows, counts: countRows(made.plan.rows) });
         } catch (err) {
             fail(res, err);
         }
@@ -347,7 +361,9 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     });
     /** Opens the file of a restore request; the same answer for a wrong passphrase and for a file that is not one. */
     const openRestore = async (req: Request, res: Response): Promise<{ plan: TransferPlan; exportedAt?: string; names?: string[] } | undefined> => {
-        const body = (req.body ?? {}) as { file?: unknown; passphrase?: unknown; names?: unknown; comment?: unknown };
+        const body = (req.body ?? {}) as { file?: unknown; passphrase?: unknown; names?: unknown; comment?: unknown; content?: unknown };
+        // The Console sends the text of the file as `content`
+        if (body.file === undefined && body.content !== undefined) body.file = body.content;
         const fields: Record<string, string> = {};
         if (typeof body.file !== 'string' && (!body.file || typeof body.file !== 'object')) fields.file = 'must be the file';
         else if (typeof body.file === 'string' && body.file.length > 2_000_000) fields.file = 'is too large';
@@ -373,7 +389,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const opened = await openRestore(req, res);
             if (!opened) return;
             const counts = countRows(opened.plan.rows);
-            res.json({ rows: opened.plan.rows, counts, overwrites: counts.update, total: opened.plan.rows.length, ...(opened.exportedAt ? { exportedAt: opened.exportedAt } : {}) });
+            res.json({ items: opened.plan.rows, counts, overwrites: counts.update, total: opened.plan.rows.length, ...(opened.exportedAt ? { exportedAt: opened.exportedAt } : {}) });
         } catch (err) {
             fail(res, err);
         }
@@ -474,25 +490,28 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
 
     /** What a folder is as the API shows it. */
-    const folderDetail = (req: Request, path: string) => {
+    const folderDetail = (req: Request, given: string) => {
         const view = viewOf(req);
+        const path = given === '' ? SECRET_ROOT_FOLDER : given;
+        const shown = path === SECRET_ROOT_FOLDER ? '' : path;
         const record = secrets.folderRecords().find((f) => f.path === path);
         const listed = view.folders().find((f) => f.path === path);
-        if (!record && !listed) return undefined;
+        if (!record && !listed && path !== SECRET_ROOT_FOLDER) return undefined;
         if (record && !listed && !secrets.permitFolder(path, personOf(req), 'read').allowed) return undefined;
         return {
-            path,
+            path: shown,
             ...(record?.description ? { description: record.description } : {}),
             rules: record?.rules ?? [],
             inherit: record?.inherit !== false,
-            count: listed?.count ?? 0,
+            count: path === SECRET_ROOT_FOLDER ? view.overview().total : (listed?.count ?? 0),
+            inherited: secrets.inheritedRules(path),
             ...(record ? { explicit: true, ...(record.createdAt ? { createdAt: record.createdAt } : {}), ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}) } : {}),
         };
     };
 
     /** The routes of the vault as a whole that sit behind `/-/`: folders and the access check. */
-    const collection = async (req: Request, res: Response, rest: string[]): Promise<void> => {
-        const method = req.method;
+    const collection = async (req: Request, res: Response, rest: string[], asMethod?: string): Promise<void> => {
+        const method = asMethod ?? req.method;
         const [verb, ...tail] = rest;
         if (verb === 'access' && tail.length === 1 && tail[0] === 'check' && method === 'GET') {
             if (!need(req, res, SECRETS_READ)) return;
@@ -562,6 +581,17 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     router.all('/*', async (req, res) => {
         const segments = String((req.params as Record<string, string>)[0] ?? '').split('/');
         if (segments[0] === '-') return collection(req, res, segments.slice(1));
+        // The folder routes as the Console writes them: /folders/<path>, the root at /folders/-/root, an action after /-/ (rename)
+        if (segments[0] === 'folders' && segments.length >= 2) {
+            const tail = segments.slice(1);
+            if (tail.length === 2 && tail[0] === '-' && tail[1] === 'root') return collection(req, res, ['folders', SECRET_ROOT_FOLDER]);
+            const d = tail.indexOf('-');
+            if (d >= 0) {
+                if (tail.slice(d + 1).join('/') === 'rename') return collection(req, res, ['folders', ...tail.slice(0, d), 'rename']);
+                return bad(res, 'no such route', 'not_found', 404);
+            }
+            return collection(req, res, ['folders', ...tail]);
+        }
         const dash = segments.indexOf('-');
         let nameParts = dash < 0 ? segments : segments.slice(0, dash);
         let action = dash < 0 ? [] : segments.slice(dash + 1);

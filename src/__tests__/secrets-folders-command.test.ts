@@ -74,8 +74,8 @@ describe('the folder, rules, access and env commands', () => {
         expect(set.status).toBe(200);
         const shown = json(await runCommand(cli, 'secrets rules prod/db --json', tokens.admin));
         expect(shown.rules).toEqual([
-            { subject: { kind: 'user', id: 'ann' }, actions: ['read', 'write'], source: { kind: 'secret', path: 'prod/db' } },
-            { subject: { kind: 'group', id: 'dev' }, actions: ['read'], source: { kind: 'secret', path: 'prod/db' } },
+            { subject: { kind: 'user', id: 'ann' }, actions: ['read', 'write'], origin: { kind: 'secret', path: 'prod/db' } },
+            { subject: { kind: 'group', id: 'dev' }, actions: ['read'], origin: { kind: 'secret', path: 'prod/db' } },
         ]);
         expect(json(await runCommand(cli, 'secrets access prod/db --check user:ann --action write --json', tokens.admin))).toMatchObject({ allowed: true, reason: 'rule' });
         expect(json(await runCommand(cli, 'secrets access prod/db --check user:bob --action read --json', tokens.admin))).toMatchObject({ allowed: false });

@@ -69,7 +69,7 @@ describe('import through the API', () => {
         await call('put', '/prod/api-key', tokens.admin, { value: 'key-1234567890' }).expect(201);
         const res = await call('post', '/import/preview', tokens.writer, { format: 'env', content: ENV, folder: 'prod' });
         expect(res.status).toBe(200);
-        expect(res.body.rows).toEqual([
+        expect(res.body.items).toEqual([
             { name: 'prod/db-host', action: 'update', type: 'text', fields: [] },
             { name: 'prod/db-password', action: 'create', type: 'text', fields: [] },
             { name: 'prod/api-key', action: 'same', type: 'text', fields: [] },
@@ -85,9 +85,9 @@ describe('import through the API', () => {
     it('keepNames, env, a JSON file, a name that is not valid, two keys with one name', async () => {
         const { tokens, call } = await rig();
         const kept = await call('post', '/import/preview', tokens.writer, { format: 'env', content: 'DB_PASSWORD=aaaaaaaaaa1', keepNames: true });
-        expect(kept.body.rows[0]).toMatchObject({ name: 'DB_PASSWORD', action: 'create' });
+        expect(kept.body.items[0]).toMatchObject({ name: 'DB_PASSWORD', action: 'create' });
         const json = await call('post', '/import/preview', tokens.writer, { format: 'json', content: '{"A_B":"x1","a-b":"x2","bad name":"x3","N":5}' });
-        expect(json.body.rows.map((r: { name: string; action: string; reason?: string }) => [r.name, r.action, r.reason])).toEqual([
+        expect(json.body.items.map((r: { name: string; action: string; reason?: string }) => [r.name, r.action, r.reason])).toEqual([
             ['a-b', 'create', undefined],
             ['a-b', 'invalid', 'the same name as another row'],
             ['bad name', 'invalid', 'not a valid secret name'],
@@ -95,10 +95,10 @@ describe('import through the API', () => {
         ]);
         expect((await call('post', '/import/preview', tokens.writer, { format: 'env', content: 'A=1', env: 'Nope' })).status).toBe(400);
         const unknown = await call('post', '/import/preview', tokens.writer, { format: 'env', content: 'A=1', env: 'nope' });
-        expect(unknown.body.rows[0]).toMatchObject({ action: 'invalid', reason: expect.stringMatching(/unknown environment/) });
+        expect(unknown.body.items[0]).toMatchObject({ action: 'invalid', reason: expect.stringMatching(/unknown environment/) });
         const noBase = await call('post', '/import/preview', tokens.writer, { format: 'env', content: 'A=1', env: 'prod' });
-        expect(noBase.body.rows[0]).toMatchObject({ name: 'a', action: 'invalid' });
-        expect(noBase.body.rows[0].reason).toMatch(/no secret a/);
+        expect(noBase.body.items[0]).toMatchObject({ name: 'a', action: 'invalid' });
+        expect(noBase.body.items[0].reason).toMatch(/no secret a/);
         expect((await call('post', '/import/preview', tokens.writer, { format: 'yaml', content: 'A=1' })).status).toBe(400);
         expect((await call('post', '/import/preview', tokens.writer, { format: 'env' })).status).toBe(400);
         expect((await call('post', '/import/preview', tokens.reader, { format: 'env', content: 'A=1' })).status).toBe(403);
@@ -108,8 +108,8 @@ describe('import through the API', () => {
         const { cli, tokens, call } = await rig();
         const body = { format: 'env', content: 'HOST=h.example.com\nPASS=pw-123456789', type: 'keyvalue', name: 'app-config', folder: 'prod' };
         const preview = await call('post', '/import/preview', tokens.writer, body);
-        expect(preview.body.rows).toEqual([{ name: 'prod/app-config', action: 'create', type: 'keyvalue', fields: ['HOST', 'PASS'] }]);
-        expect((await call('post', '/import/preview', tokens.writer, { ...body, name: undefined })).body.rows[0]).toMatchObject({ action: 'invalid' });
+        expect(preview.body.items).toEqual([{ name: 'prod/app-config', action: 'create', type: 'keyvalue', fields: ['HOST', 'PASS'] }]);
+        expect((await call('post', '/import/preview', tokens.writer, { ...body, name: undefined })).body.items[0]).toMatchObject({ action: 'invalid' });
         const done = await call('post', '/import', tokens.writer, { ...body, names: ['prod/app-config'] });
         expect(done.body).toMatchObject({ created: 1, updated: 0, same: 0 });
         expect(cli.builder.secrets!.getSync('prod/app-config', 'PASS')).toBe('pw-123456789');
@@ -162,7 +162,7 @@ describe('import through the API', () => {
         await call('put', '/prod/db', tokens.admin, { value: 'prod-db-value-1' }).expect(201);
         await call('put', '/-/folders/prod', tokens.admin, { rules: [{ subject: { kind: 'user', id: 'admin' }, actions: ['admin'] }] }).expect(200);
         const preview = await call('post', '/import/preview', tokens.writer, { format: 'env', content: 'DB=new-value-12345\nOTHER=x-value-123456', folder: 'prod' });
-        expect(preview.body.rows.map((r: { name: string; action: string }) => [r.name, r.action])).toEqual([['prod/db', 'invalid'], ['prod/other', 'invalid']]);
+        expect(preview.body.items.map((r: { name: string; action: string }) => [r.name, r.action])).toEqual([['prod/db', 'invalid'], ['prod/other', 'invalid']]);
         expect(JSON.stringify(preview.body)).not.toMatch(/exists|already/);
         const res = await call('post', '/import', tokens.writer, { format: 'env', content: 'DB=new-value-12345', folder: 'prod', names: ['prod/db'] });
         expect(res.status).toBe(400);
@@ -182,7 +182,7 @@ describe('import through the API', () => {
         fs.mkdirSync(path.join(dataDir, 'secrets-input'), { recursive: true });
         fs.writeFileSync(path.join(dataDir, 'secrets-input', 'app.env'), 'DB_HOST=db.example.com\nDB_PASSWORD=pw-1234567890\n');
         const preview = JSON.parse((await runCommand(cli, 'secrets import --file app.env --format env --folder prod --json', tokens.writer)).text);
-        expect(preview.rows.map((r: { name: string; action: string }) => [r.name, r.action])).toEqual([['prod/db-host', 'create'], ['prod/db-password', 'create']]);
+        expect(preview.items.map((r: { name: string; action: string }) => [r.name, r.action])).toEqual([['prod/db-host', 'create'], ['prod/db-password', 'create']]);
         expect(cli.builder.secrets!.describeSync('prod/db-host')).toBeUndefined();
         const applied = JSON.parse((await runCommand(cli, 'secrets import --file app.env --format env --folder prod --apply --json', tokens.writer)).text);
         expect(applied).toMatchObject({ created: 2 });
