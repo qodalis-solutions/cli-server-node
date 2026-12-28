@@ -1,4 +1,4 @@
-import type { CliConfigSettingDefinition, CliConfigValue } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliConfigValue, type CliConfigVisibleWhen } from '@qodalis/cli-server-abstractions';
 import type { DockerHostConfig } from './engine';
 import type { DockerSettings } from './service';
 
@@ -114,6 +114,46 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
     },
     { key: 'timeoutSeconds', label: 'Timeout (seconds)', description: 'Timeout of one Engine API call (not of streams, pulls or exec)', type: 'number', default: 15, validation: { min: 1, max: 120 } },
 ];
+
+/** The TLS files and the verification matter only to a `tcp://` or `https://` endpoint (older Consoles show them whenever the endpoint is set). */
+const TLS_ENDPOINT: CliConfigVisibleWhen = { key: 'endpoint', notEmpty: true, startsWith: ['tcp://', 'https://'] };
+
+/** Form of the settings: four groups, the TLS files only for a TCP endpoint, the other hosts as rows, the lists as choices (keys and stored values unchanged). */
+addConfigHints(dockerSettings, {
+    endpoint: { group: 'Engine', placeholder: 'unix:///var/run/docker.sock' },
+    timeoutSeconds: { group: 'Engine', unit: 'seconds' },
+    hosts: {
+        group: 'Engine',
+        items: {
+            keyField: 'name',
+            fields: [
+                { key: 'name', label: 'Name', type: 'string', required: true, validation: { pattern: '^[a-z0-9][a-z0-9-]{0,31}$' }, placeholder: 'staging' },
+                { key: 'endpoint', label: 'Endpoint', type: 'string', required: true, validation: { max: 500 }, placeholder: 'tcp://10.0.0.5:2376' },
+                { key: 'tlsCa', label: 'TLS CA file', type: 'string', validation: { max: 500 }, placeholder: '/etc/docker/certs/ca.pem' },
+                { key: 'tlsCert', label: 'TLS certificate file', type: 'string', validation: { max: 500 }, placeholder: '/etc/docker/certs/cert.pem' },
+                { key: 'tlsKey', label: 'TLS key file', type: 'string', validation: { max: 500 }, placeholder: '/etc/docker/certs/key.pem' },
+                { key: 'tlsVerify', label: 'Verify the certificate', type: 'boolean', default: true },
+            ],
+        },
+    },
+    tlsCa: { group: 'TLS', visibleWhen: TLS_ENDPOINT, placeholder: '/etc/docker/certs/ca.pem' },
+    tlsCert: { group: 'TLS', visibleWhen: TLS_ENDPOINT, placeholder: '/etc/docker/certs/cert.pem' },
+    tlsKey: { group: 'TLS', visibleWhen: TLS_ENDPOINT, placeholder: '/etc/docker/certs/key.pem' },
+    tlsVerify: { group: 'TLS', visibleWhen: TLS_ENDPOINT },
+    composeRoots: { group: 'Compose', placeholder: '/srv/stacks' },
+    composeCommand: { group: 'Compose', placeholder: 'docker compose' },
+    composeHosts: { group: 'Compose', choices: { provider: 'docker.hosts' } },
+    composeEnv: { group: 'Compose', placeholder: 'TZ' },
+    composeTimeoutSeconds: { group: 'Compose', unit: 'seconds' },
+    readOnly: { group: 'Safety' },
+    hide: { group: 'Safety', choices: { provider: 'docker.containers', allowCustom: true }, placeholder: 'postgres*' },
+    protect: { group: 'Safety', choices: { provider: 'docker.containers', allowCustom: true }, placeholder: 'label:protected' },
+    allowUnprotected: { group: 'Safety' },
+    bindMounts: { group: 'Safety', placeholder: '/srv/data' },
+    allowPrivileged: { group: 'Safety' },
+    statsIntervalSeconds: { group: 'Stats', advanced: true, unit: 'seconds' },
+    statsHistoryHours: { group: 'Stats', advanced: true, unit: 'hours' },
+});
 
 const text = (value: CliConfigValue | undefined): string => (typeof value === 'string' ? value.trim() : '');
 const list = (value: CliConfigValue | undefined): string[] => (Array.isArray(value) ? value.map(String).map((s) => s.trim()).filter(Boolean) : []);

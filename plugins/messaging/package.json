@@ -74,11 +74,12 @@
                     "key": "secret",
                     "label": "Secret",
                     "description": "Encrypts stored provider secrets and signs unsubscribe links; keep it the same across restarts",
-                    "type": "string",
-                    "default": "",
+                    "type": "secret",
+                    "default": null,
                     "validation": {
                         "max": 200
-                    }
+                    },
+                    "sensitive": true
                 },
                 {
                     "key": "publicUrl",
@@ -88,7 +89,8 @@
                     "default": "",
                     "validation": {
                         "max": 500
-                    }
+                    },
+                    "placeholder": "https://api.example.com"
                 },
                 {
                     "key": "perRecipientPerHour",
@@ -99,7 +101,8 @@
                     "validation": {
                         "min": 0,
                         "max": 100000
-                    }
+                    },
+                    "unit": "messages"
                 },
                 {
                     "key": "retentionDays",
@@ -110,7 +113,8 @@
                     "validation": {
                         "min": 1,
                         "max": 3650
-                    }
+                    },
+                    "unit": "days"
                 },
                 {
                     "key": "maxAttachmentBytes",
@@ -121,16 +125,21 @@
                     "validation": {
                         "min": 1,
                         "max": 104857600
-                    }
+                    },
+                    "unit": "bytes"
                 },
                 {
                     "key": "devProvider",
                     "label": "Development provider",
                     "description": "console: log every message; capture: keep it in the capture inbox; empty: none (add providers in the Console or code)",
-                    "type": "string",
+                    "type": "enum",
                     "default": "",
                     "validation": {
-                        "max": 20
+                        "options": [
+                            "",
+                            "console",
+                            "capture"
+                        ]
                     }
                 }
             ]

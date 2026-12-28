@@ -6,7 +6,7 @@
  * runs commands, `events.catalog` gives published events their audience. Other plugins add step types as the service
  * `flows.steps:<pluginId>` or through the shared `flows` service (`registerStep`).
  */
-import type { CliNormalizedDeclaration, CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliNormalizedDeclaration, type CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { isAbsolute, resolve } from 'path';
@@ -48,6 +48,21 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'maxParallelRuns', label: 'Parallel runs', description: 'Runs one server instance advances at a time', type: 'number', default: 10, validation: { min: 1, max: 100 } },
 ];
 
+/** Form of the settings: groups, units, the definition mode only with a definition source, the cache namespaces as a choice (keys and stored values unchanged). */
+addConfigHints(settings, {
+    database: { group: 'Storage' },
+    definitionFiles: { group: 'Definitions', placeholder: 'flows/*.flow.yaml' },
+    definitionDirectory: { group: 'Definitions', placeholder: 'flows' },
+    definitionMode: { group: 'Definitions', visibleWhen: { key: 'definitionFiles', anyOf: [{ key: 'definitionFiles', notEmpty: true }, { key: 'definitionDirectory', notEmpty: true }] } },
+    httpAllowedHosts: { group: 'Limits', placeholder: '*.example.com' },
+    cacheNamespaces: { group: 'Limits', choices: { provider: 'cache-namespaces', allowCustom: true }, placeholder: 'billing.rates' },
+    maxRunSeconds: { group: 'Limits', unit: 'seconds' },
+    maxRunDays: { group: 'Limits', unit: 'days' },
+    maxRunSteps: { group: 'Limits', unit: 'steps' },
+    runRetentionDays: { group: 'Limits', unit: 'days' },
+    workerIntervalMs: { group: 'Limits', unit: 'ms' },
+    maxParallelRuns: { group: 'Limits', unit: 'runs' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

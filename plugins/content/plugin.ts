@@ -6,7 +6,7 @@
  * when present, runs the scheduled publishing and the importers; the server's notifications and audit log are used when
  * the server has them. In code, `configure(builder)` adds sources and more to the same plugin.
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import type { ContentAuthorAvatarsHook, ContentCommenterHook, ContentImportHook } from './model';
 import { CliContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
@@ -34,6 +34,12 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'cacheSeconds', label: 'Cache seconds', description: 'Cache-Control max-age of the public API', type: 'number', default: 60, validation: { min: 0, max: 86400 } },
 ];
 
+/** Form of the settings: placeholders and units (keys and stored values unchanged). */
+addConfigHints(settings, {
+    publicBaseUrl: { placeholder: 'https://example.com/blog' },
+    publicApiBaseUrl: { placeholder: 'https://api.example.com' },
+    cacheSeconds: { unit: 'seconds' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

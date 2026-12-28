@@ -86,7 +86,8 @@
                     "validation": {
                         "max": 100
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "qcli.events.default"
                 },
                 {
                     "key": "scheduleDatabase",

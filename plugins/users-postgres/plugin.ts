@@ -5,7 +5,7 @@
  * service, which the users entry takes. Without a connection (or a `pool` in code) it is
  * `needs-configuration` and the users plugin keeps its stores in memory.
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { Pool } from 'pg';
 import { createPostgresUsersStores } from './postgres-users-stores';
 
@@ -43,6 +43,12 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'schema', label: 'Schema', description: 'The schema of the tables; empty: the search path', type: 'string', default: '', requiresRestart: true, validation: { pattern: '^([A-Za-z_][A-Za-z0-9_]*)?$' } },
     { key: 'tablePrefix', label: 'Table prefix', description: 'Prepended to the table names (default Qcli)', type: 'string', default: 'Qcli', requiresRestart: true, validation: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$' } },
 ];
+
+/** Form of the settings: placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    schema: { placeholder: 'public' },
+    tablePrefix: { placeholder: 'Qcli' },
+});
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a secret connection string. */
 export const legacySettings: CliConfigSettingDefinition[] = [

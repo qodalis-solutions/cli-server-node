@@ -135,6 +135,7 @@ export function createConsoleConfigProvider(): CliStoredConfigProvider & { hidde
                             'Console pages (plugin ids) left out of the left menu for every user; they stay reachable from the Plugins page and by their address',
                         type: 'string[]',
                         default: [],
+                        choices: { provider: 'console-pages', allowCustom: true },
                         validation: { max: CONSOLE_HIDDEN_PAGES_MAX, pattern: '^[A-Za-z0-9._-]+$' },
                         validate: (value) => {
                             if (!Array.isArray(value)) return undefined;

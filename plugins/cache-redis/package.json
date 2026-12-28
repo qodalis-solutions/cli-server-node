@@ -69,7 +69,8 @@
                     "validation": {
                         "max": 200
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "qcli:cache:app:"
                 },
                 {
                     "key": "mode",

@@ -74,7 +74,8 @@
                         "legacy": {
                             "emptyMeans": "none"
                         }
-                    }
+                    },
+                    "group": "Storage"
                 },
                 {
                     "key": "maxRows",
@@ -85,7 +86,9 @@
                     "validation": {
                         "min": 1,
                         "max": 1000000
-                    }
+                    },
+                    "unit": "rows",
+                    "group": "Storage"
                 },
                 {
                     "key": "timeoutSeconds",
@@ -96,7 +99,9 @@
                     "validation": {
                         "min": 1,
                         "max": 3600
-                    }
+                    },
+                    "unit": "seconds",
+                    "group": "Storage"
                 },
                 {
                     "key": "runRetentionDays",
@@ -107,7 +112,9 @@
                     "validation": {
                         "min": 1,
                         "max": 3650
-                    }
+                    },
+                    "unit": "days",
+                    "group": "Storage"
                 },
                 {
                     "key": "filesDir",
@@ -118,7 +125,9 @@
                     "validation": {
                         "max": 500
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "/var/data/reports",
+                    "group": "Storage"
                 },
                 {
                     "key": "definitionFiles",
@@ -128,7 +137,9 @@
                     "default": [],
                     "validation": {
                         "max": 100
-                    }
+                    },
+                    "placeholder": "reports/*.json",
+                    "group": "Definitions"
                 },
                 {
                     "key": "definitionDirectory",
@@ -138,7 +149,9 @@
                     "default": "",
                     "validation": {
                         "max": 500
-                    }
+                    },
+                    "placeholder": "reports",
+                    "group": "Definitions"
                 },
                 {
                     "key": "definitionUrls",
@@ -148,7 +161,9 @@
                     "default": [],
                     "validation": {
                         "max": 50
-                    }
+                    },
+                    "placeholder": "https://example.com/reports/sales.json",
+                    "group": "Definitions"
                 },
                 {
                     "key": "definitionUrlToken",
@@ -159,7 +174,12 @@
                     "validation": {
                         "max": 500
                     },
-                    "sensitive": true
+                    "sensitive": true,
+                    "group": "Definitions",
+                    "visibleWhen": {
+                        "key": "definitionUrls",
+                        "notEmpty": true
+                    }
                 },
                 {
                     "key": "definitionMode",
@@ -172,6 +192,24 @@
                             "code",
                             "seed"
                         ]
+                    },
+                    "group": "Definitions",
+                    "visibleWhen": {
+                        "key": "definitionFiles",
+                        "anyOf": [
+                            {
+                                "key": "definitionFiles",
+                                "notEmpty": true
+                            },
+                            {
+                                "key": "definitionDirectory",
+                                "notEmpty": true
+                            },
+                            {
+                                "key": "definitionUrls",
+                                "notEmpty": true
+                            }
+                        ]
                     }
                 },
                 {
@@ -183,7 +221,8 @@
                     "validation": {
                         "max": 200
                     },
-                    "sensitive": true
+                    "sensitive": true,
+                    "group": "Links"
                 }
             ]
         }

@@ -1,4 +1,5 @@
-import type { ICliCache } from '@qodalis/cli-server-abstractions';
+import type { CliChoiceRegistration, ICliCache } from '@qodalis/cli-server-abstractions';
+import { createUsersChoices } from './choices';
 import { invalidatingApiTokenStore, invalidatingGroupStore, invalidatingSessionStore, invalidatingUserStore, type PrincipalInvalidation } from './stores/invalidating-stores';
 import { Router, json, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { CliConsoleModulePage, FlowStepType, ICliConfigProvider, ICliConfigStore, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
@@ -77,6 +78,8 @@ export interface UsersPluginResult {
     setNotifications(notifications: ICliNotifications): void;
     /** The `users` config provider (sessions, lockout, passwords), registered by `mountPlugin`. */
     configProviders: ICliConfigProvider[];
+    /** The choice providers `groups` and `users` (registered by `mountPlugin`). */
+    choices: CliChoiceRegistration[];
     apiTokenStore: ICliApiTokenStore;
     /**
      * API tokens the host creates, lists and revokes for its users (same rules as the
@@ -603,6 +606,7 @@ export class CliUsersBuilder {
             installedPlugins: [auditPlugin.installedPlugin],
             consolePages,
             dashboardPages: consolePages,
+            choices: createUsersChoices(userStore, groupStore),
             configProviders: [
                 createUsersConfigProvider(authService, {
                     protectServer,

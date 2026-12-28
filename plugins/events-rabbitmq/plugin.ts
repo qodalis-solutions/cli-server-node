@@ -7,7 +7,7 @@
  * before the connections service exists keeps the old setting `url`.
  */
 import { Router } from 'express';
-import type { CliConfigSettingDefinition, CliConnectionTester, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliResolvedConnection } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliConnectionTester, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
 import { CliMigrationRunner, DatabaseScheduledEventStore, scheduledEventsMigrations, type CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { RabbitEventTransport, type AmqpDriver } from './rabbit-event-transport';
 
@@ -37,6 +37,11 @@ export const settings: CliConfigSettingDefinition[] = [
     },
     { key: 'prefetch', label: 'Prefetch', description: "Deliveries of a group one copy handles at the same time when the group sets no limit of its own", type: 'number', default: 10, requiresRestart: true, validation: { min: 1, max: 200 } },
 ];
+
+/** Form of the settings: placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    exchange: { placeholder: 'qcli.events.default' },
+});
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the broker is a secret url, the database a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'connection' ? { key: 'url', label: 'Broker URL', description: 'amqp://user:password@host:5672 (amqps:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_RABBITMQ_URL', type: 'secret', required: true, requiresRestart: true } : s.key === 'scheduleDatabase' ? { key: 'scheduleDatabase', label: 'Database for delayed events', description: 'The name of a database of the databases plugin where delayed events (publish with a delay) wait until they are due. Without one, a delayed publish is refused (409 delay_needs_database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));

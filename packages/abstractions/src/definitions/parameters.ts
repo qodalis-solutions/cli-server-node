@@ -4,6 +4,14 @@
  * values against it with defaults applied. Dependency-free.
  */
 
+/** Where a `select` takes its options from instead of a fixed list: a choice provider of the server (`GET /api/v1/qcli/choices/{provider}`). */
+export interface ParameterChoices {
+    provider: string;
+    params?: Record<string, string | number | boolean>;
+    paramsFrom?: Record<string, string>;
+    allowCustom?: boolean;
+}
+
 export const PARAMETER_TYPES = ['string', 'text', 'number', 'boolean', 'select', 'json'] as const;
 export type ParameterType = (typeof PARAMETER_TYPES)[number];
 
@@ -19,6 +27,8 @@ export interface ParameterDefinition {
     default?: unknown;
     /** For `select`: distinct, non-empty texts. */
     options?: string[];
+    /** For `select`, instead of `options`: the options a choice provider offers (any text is accepted as a value). */
+    choices?: ParameterChoices;
 }
 
 /** A problem of a parameter list, in the shape flows and jobs report issues. */
@@ -57,7 +67,7 @@ function fits(parameter: ParameterDefinition, value: unknown): boolean {
         case 'boolean':
             return typeof value === 'boolean';
         case 'select':
-            return typeof value === 'string' && (parameter.options ?? []).includes(value);
+            return typeof value === 'string' && (parameter.choices ? value !== '' : (parameter.options ?? []).includes(value));
         case 'json':
             return typeof value === 'object';
     }
@@ -83,11 +93,16 @@ export function validateParameters(list: unknown, field = 'params', onDefault?: 
         if (raw.description !== undefined && !text(raw.description, 2000)) issues.push(issue('invalid_field', at('description'), 'description must be text of at most 2000 characters'));
         if (!(PARAMETER_TYPES as readonly string[]).includes(String(raw.type))) return void issues.push(issue('invalid_field', at('type'), `type must be one of ${PARAMETER_TYPES.join(', ')}`));
         if (raw.required !== undefined && typeof raw.required !== 'boolean') issues.push(issue('invalid_field', at('required'), 'required must be true or false'));
-        if (raw.type === 'select') {
+        if (raw.type === 'select' && raw.choices !== undefined) {
+            const c = raw.choices;
+            if (!isObject(c) || typeof c.provider !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(c.provider)) issues.push(issue('invalid_field', at('choices'), 'choices needs a provider id'));
+            else if (raw.options !== undefined) issues.push(issue('invalid_field', at('options'), 'a select has options or choices, not both'));
+        } else if (raw.type === 'select') {
             if (!Array.isArray(raw.options) || raw.options.length === 0 || raw.options.some((o) => typeof o !== 'string' || o === '') || new Set(raw.options).size !== raw.options.length) {
                 issues.push(issue('missing_field', at('options'), 'a select needs options: a list of distinct, non-empty texts'));
             }
         } else if (raw.options !== undefined) issues.push(issue('invalid_field', at('options'), 'only a select has options'));
+        if (raw.type !== 'select' && raw.choices !== undefined) issues.push(issue('invalid_field', at('choices'), 'only a select has choices'));
         if (!fits(raw as unknown as ParameterDefinition, raw.default)) issues.push(issue('invalid_field', at('default'), `the default does not match the type ${String(raw.type)}`));
         else if ((raw.type === 'string' || raw.type === 'text') && typeof raw.default === 'string' && onDefault) issues.push(...onDefault(raw.default, at('default')));
     });
@@ -104,6 +119,7 @@ export function canonicalizeParameters(list: ParameterDefinition[]): ParameterDe
         if (p.required) out.required = true;
         if (p.default !== undefined && p.default !== null) out.default = p.default;
         if (p.type === 'select' && Array.isArray(p.options)) out.options = p.options;
+        if (p.type === 'select' && p.choices) out.choices = p.choices;
         return out;
     });
 }
@@ -128,7 +144,7 @@ export function parametersToSchema(list: ParameterDefinition[] | undefined): { t
                 properties[p.name] = { type: 'boolean', ...base };
                 break;
             case 'select':
-                properties[p.name] = { type: 'string', enum: p.options ?? [], ...base };
+                properties[p.name] = p.choices ? { type: 'string', choices: p.choices, ...base } : { type: 'string', enum: p.options ?? [], ...base };
                 break;
             case 'json':
                 properties[p.name] = base;
@@ -158,7 +174,7 @@ export function checkParameterValues(list: ParameterDefinition[] | undefined, va
             if (p.required) throw new ParameterValuesError(p.name, `${p.name} is required`);
             continue;
         }
-        if (!fits(p, value)) throw new ParameterValuesError(p.name, p.type === 'select' ? `${p.name} must be one of ${(p.options ?? []).join(', ')}` : `${p.name} must be of type ${p.type}`);
+        if (!fits(p, value)) throw new ParameterValuesError(p.name, p.type === 'select' && !p.choices ? `${p.name} must be one of ${(p.options ?? []).join(', ')}` : `${p.name} must be of type ${p.type}`);
         out[p.name] = value;
     }
     return out;

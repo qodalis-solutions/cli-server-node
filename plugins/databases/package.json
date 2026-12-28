@@ -82,7 +82,8 @@
                     "validation": {
                         "max": 500
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "migrations"
                 },
                 {
                     "key": "applyOnStartup",

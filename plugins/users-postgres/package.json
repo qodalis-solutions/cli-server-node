@@ -77,7 +77,8 @@
                     "validation": {
                         "pattern": "^([A-Za-z_][A-Za-z0-9_]*)?$"
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "public"
                 },
                 {
                     "key": "tablePrefix",
@@ -88,7 +89,8 @@
                     "validation": {
                         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "placeholder": "Qcli"
                 }
             ],
             "needsConfiguration": true

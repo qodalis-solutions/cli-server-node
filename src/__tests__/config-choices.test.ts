@@ -51,9 +51,9 @@ describe('choice providers', () => {
         expect(seen.at(-1)!.params).toEqual({ kind: 'sql', limit: '3' });
     });
 
-    it('more than 200 are cut to 200, total says how many matched', async () => {
+    it('more than 50 are cut to 50, total says how many matched', async () => {
         const res = (await request(cli.app).get(`${V1}/config/choices/many`).set(bearer(token)).expect(200)).body;
-        expect(res.items).toHaveLength(200);
+        expect(res.items).toHaveLength(50);
         expect(res.total).toBe(450);
         expect((await request(cli.app).get(`${V1}/config/choices/many?q=item-44`).set(bearer(token)).expect(200)).body.total).toBe(11);
     });

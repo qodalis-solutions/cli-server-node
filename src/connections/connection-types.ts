@@ -19,6 +19,26 @@ const userInfo = (user: string, password: string): string => (!user && !password
 /** A value in an ADO.NET style string: wrapped in `{}` (with `}` doubled) when it holds `;` or starts or ends with a space. */
 const adoValue = (value: string): string => (value.includes(';') || value !== value.trim() ? `{${value.replace(/}/g, '}}')}}` : value);
 
+/** A URL split into the user name and password of its `user:password@` and the URL without them (text is cut, nothing else of the URL is touched). */
+export function splitUrlCredentials(url: string): { url: string; username?: string; password?: string } {
+    const match = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/s.exec(url);
+    if (!match) return { url };
+    const at = match[2].lastIndexOf('@');
+    if (at < 0) return { url };
+    const info = match[2].slice(0, at);
+    const decode = (v: string): string => {
+        try {
+            return decodeURIComponent(v);
+        } catch {
+            return v;
+        }
+    };
+    const colon = info.indexOf(':');
+    const username = decode(colon < 0 ? info : info.slice(0, colon));
+    const password = colon < 0 ? '' : decode(info.slice(colon + 1));
+    return { url: `${match[1]}${match[2].slice(at + 1)}${match[3]}`, ...(username ? { username } : {}), ...(password ? { password } : {}) };
+}
+
 const hostPort = (s: Record<string, CliConfigValue>): string => `${urlHost(text(s.host))}:${text(s.port)}`;
 
 /** The built-in types: the form of each and how its connection string is composed for Node's drivers. */
@@ -128,6 +148,17 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
             field('apiKey', 'API key', 'secret'),
         ],
         compose: (s) => text(s.node) || undefined,
+        // `https://user:password@host` in the node: the credentials go to the fields (the password is kept in the vault), the node keeps no secret
+        normalize: (patch) => {
+            const node = patch.node;
+            if (typeof node !== 'string') return patch;
+            const split = splitUrlCredentials(node);
+            if (split.url === node) return patch;
+            const out: Record<string, CliConfigValue | { secretRef: string }> = { ...patch, node: split.url };
+            if (split.username !== undefined && (patch.username === undefined || patch.username === '' || patch.username === null)) out.username = split.username;
+            if (split.password !== undefined && (patch.password === undefined || patch.password === '' || patch.password === null)) out.password = split.password;
+            return out;
+        },
     },
     {
         id: 'rabbitmq',

@@ -1,5 +1,5 @@
 import { Router, RequestHandler, static as expressStatic } from 'express';
-import { redactUrl, type ICliCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
+import { redactUrl, type CliChoiceRegistration, type ICliCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -72,6 +72,8 @@ export interface CliAdminBuildDeps {
 }
 
 export interface CliAdminPluginResult {
+    /** Choice providers the plugin brings (`console-pages`), registered when it is mounted. */
+    choices?: CliChoiceRegistration[];
     /** Services the plugin shares with the others: `logs.remote` takes a warning or error forwarded from another copy (contract 29.1). */
     shared?: Array<{ name: string; value: unknown }>;
     /** Default mount prefix for the API router. */
@@ -662,6 +664,13 @@ export class CliAdminBuilder {
                 { path: '/api/v1/qcli/server/marketplace', read: 'admin:access', write: PLUGINS_INSTALL_PERMISSION },
             ],
             configProviders,
+            // The pages of the Console's menu, for the setting that hides some of them
+            choices: [
+                {
+                    id: 'console-pages',
+                    provider: () => ((builder.consoleExtensions ?? builder.dashboardExtensions ?? []) as ReadonlyArray<{ id: string; title?: string; group?: string }>).map((e) => ({ value: e.id, label: e.title ?? e.id, ...(e.group ? { group: e.group } : {}) })),
+                },
+            ],
             module: {
                 name: ADMIN_MODULE_NAME,
                 version: adminInstalledPlugin.version ?? '1.0.0',

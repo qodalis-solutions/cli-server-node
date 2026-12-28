@@ -74,7 +74,8 @@
                         "legacy": {
                             "emptyMeans": "main"
                         }
-                    }
+                    },
+                    "group": "Storage"
                 },
                 {
                     "key": "timeZone",
@@ -85,7 +86,13 @@
                     "validation": {
                         "max": 64
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "choices": {
+                        "provider": "time-zones",
+                        "allowCustom": true
+                    },
+                    "placeholder": "Europe/Chisinau",
+                    "group": "General"
                 },
                 {
                     "key": "allowProjectCreation",
@@ -98,7 +105,8 @@
                             "everyone",
                             "admins"
                         ]
-                    }
+                    },
+                    "group": "General"
                 },
                 {
                     "key": "deletedTaskDays",
@@ -109,7 +117,9 @@
                     "validation": {
                         "min": 1,
                         "max": 3650
-                    }
+                    },
+                    "unit": "days",
+                    "group": "General"
                 },
                 {
                     "key": "defaultStatuses",
@@ -147,7 +157,44 @@
                             "category": "done",
                             "color": "#ef4444"
                         }
-                    ]
+                    ],
+                    "group": "Projects",
+                    "items": {
+                        "fields": [
+                            {
+                                "key": "name",
+                                "label": "Name",
+                                "type": "string",
+                                "required": true,
+                                "validation": {
+                                    "max": 60
+                                },
+                                "placeholder": "In review"
+                            },
+                            {
+                                "key": "category",
+                                "label": "Category",
+                                "type": "enum",
+                                "required": true,
+                                "validation": {
+                                    "options": [
+                                        "todo",
+                                        "active",
+                                        "done"
+                                    ]
+                                }
+                            },
+                            {
+                                "key": "color",
+                                "label": "Color",
+                                "type": "string",
+                                "validation": {
+                                    "max": 20
+                                },
+                                "placeholder": "#3b82f6"
+                            }
+                        ]
+                    }
                 },
                 {
                     "key": "flowTasksPerRun",
@@ -158,7 +205,9 @@
                     "validation": {
                         "min": 0,
                         "max": 100000
-                    }
+                    },
+                    "unit": "tasks",
+                    "group": "Flows"
                 },
                 {
                     "key": "flowTasksPerHour",
@@ -169,49 +218,57 @@
                     "validation": {
                         "min": 0,
                         "max": 1000000
-                    }
+                    },
+                    "unit": "tasks",
+                    "group": "Flows"
                 },
                 {
                     "key": "notifyAssigned",
                     "label": "Notify: assigned to you",
                     "description": "Tell a person when a task is assigned to them",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 },
                 {
                     "key": "notifyMentioned",
                     "label": "Notify: mentioned",
                     "description": "Tell a person when a task or comment mentions them",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 },
                 {
                     "key": "notifyComments",
                     "label": "Notify: comments",
                     "description": "Tell the assignees and watchers of a task about a new comment",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 },
                 {
                     "key": "notifyStatus",
                     "label": "Notify: status changed",
                     "description": "Tell the watchers of a task when its status changes",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 },
                 {
                     "key": "notifyDue",
                     "label": "Notify: due tomorrow",
                     "description": "Put the tasks due tomorrow in the daily digest of their assignees (needs the jobs plugin)",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 },
                 {
                     "key": "notifyOverdue",
                     "label": "Notify: overdue",
                     "description": "Put the tasks that became overdue (the last 7 days) in the daily digest of their assignees (needs the jobs plugin)",
                     "type": "boolean",
-                    "default": true
+                    "default": true,
+                    "group": "Notifications"
                 }
             ]
         }

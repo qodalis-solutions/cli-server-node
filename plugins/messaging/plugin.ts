@@ -5,7 +5,7 @@
  * data in that database of the databases plugin (`QcliMessage*` tables); without one, in memory. Other plugins use it as
  * `context.services.get('messaging')` (an `ICliMessaging`); provider packages register their provider types on it.
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CliMessagingBuilder, type MessagingJobScheduler } from './builder';
 
@@ -23,14 +23,21 @@ export const settings: CliConfigSettingDefinition[] = [
         connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
-    { key: 'secret', label: 'Secret', description: 'Encrypts stored provider secrets and signs unsubscribe links; keep it the same across restarts', type: 'string', default: '', validation: { max: 200 } },
+    { key: 'secret', label: 'Secret', description: 'Encrypts stored provider secrets and signs unsubscribe links; keep it the same across restarts', type: 'secret', default: '', validation: { max: 200 } },
     { key: 'publicUrl', label: 'Public URL', description: 'https://api.example.com: the unsubscribe links of marketing email start with it', type: 'string', default: '', validation: { max: 500 } },
     { key: 'perRecipientPerHour', label: 'Messages per recipient per hour', description: 'Per channel and address; transactional high-priority messages are exempt; 0 turns the limit off', type: 'number', default: 20, validation: { min: 0, max: 100000 } },
     { key: 'retentionDays', label: 'Retention (days)', description: 'Delivered, sent and failed messages older than this are deleted daily', type: 'number', default: 90, validation: { min: 1, max: 3650 } },
     { key: 'maxAttachmentBytes', label: 'Largest attachments (bytes)', description: 'The most decoded bytes of attachments one message takes (10485760 = 10 MB); a send over it is refused with attachments_too_large', type: 'number', default: 10485760, validation: { min: 1, max: 104857600 } },
-    { key: 'devProvider', label: 'Development provider', description: 'console: log every message; capture: keep it in the capture inbox; empty: none (add providers in the Console or code)', type: 'string', default: '', validation: { max: 20 } },
+    { key: 'devProvider', label: 'Development provider', description: 'console: log every message; capture: keep it in the capture inbox; empty: none (add providers in the Console or code)', type: 'enum', default: '', validation: { options: ['', 'console', 'capture'] } },
 ];
 
+/** Form of the settings: the secret is a secret (kept server-side, never returned), the development provider a choice, units and placeholders (keys unchanged). */
+addConfigHints(settings, {
+    publicUrl: { placeholder: 'https://api.example.com' },
+    perRecipientPerHour: { unit: 'messages' },
+    retentionDays: { unit: 'days' },
+    maxAttachmentBytes: { unit: 'bytes' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the messages; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

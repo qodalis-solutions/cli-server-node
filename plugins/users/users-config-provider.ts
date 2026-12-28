@@ -125,6 +125,8 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
                             'Signed-in accounts without this permission can only sign out, change their password and manage their own tokens; empty: every account can use the server',
                         type: 'string',
                         default: initial.serverAccessPermission,
+                        choices: { provider: 'permissions', allowCustom: true },
+                        placeholder: 'app:access',
                         // No lock-out: the caller sets only a permission they hold themselves (an empty value always)
                         validate: (value, context) =>
                             typeof value === 'string' && value.trim() && context && !context.hasPermission(value.trim())

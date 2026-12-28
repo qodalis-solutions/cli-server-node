@@ -26,7 +26,7 @@ import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
 import { DATA_EXPLORER_FACADE_SERVICE, ConfigStoreDataExplorerSourceStore, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, DataExplorerSourceManager, JsonFileDataExplorerSourceStore, createDataExplorerController, createSourcesAdminRouter, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import type { DataExplorerManagerPolicy } from '@qodalis/cli-server-plugin-data-explorer';
-import { DATA_EXPLORER_SOURCES_SERVICE, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SOURCES_SERVICE, type CliChoiceRegistration, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
 import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
 import { CopiesService } from './events/copies';
@@ -170,6 +170,8 @@ export interface MountablePlugin {
      * mounted (a list, or a function returning one). The names are `<plugin>.<name>`.
      */
     flowSteps?: { plugin: string; steps: FlowStepType[] | (() => FlowStepType[]) };
+    /** Choice providers the plugin brings (lists a setting, a flow step input or a filter picks from), registered when mounted; they replace a provider of the same id. */
+    choices?: CliChoiceRegistration[];
     /** Plugin services the plugin offers other plugins (`flows`), shared when mounted unless a service of that name exists. */
     shared?: Array<{ name: string; value: unknown }>;
     /** Receives the server's plugin services (`commands.executor`, `flows`, ...) when mounted: the plugin looks them up when it needs them. */
@@ -1602,6 +1604,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setServices?.(builder.pluginServices);
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
+        for (const choice of plugin.choices ?? []) builder.choices.add(choice.id, choice.provider, { ...(choice.permission ? { permission: choice.permission } : {}), replace: true });
         if (plugin.copyRuns) mountedRuns.push(plugin.copyRuns);
         if (plugin.ready && typeof (plugin.ready as Promise<unknown>).then === 'function') {
             const state = { done: false, failed: false };

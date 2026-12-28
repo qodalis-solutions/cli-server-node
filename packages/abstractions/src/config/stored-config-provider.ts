@@ -20,7 +20,7 @@ import {
 } from './config-types';
 import { CLI_CONFIG_STORE_STORAGE, InMemoryConfigStore, type CliConfigStoredSection, type ICliConfigStore } from './config-store';
 import { isSecretReference, secretReferenceName } from '../secrets';
-import type { CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config-choices';
+import { cliConfigConditionHolds, type CliConfigChoicesDeclaration, type CliConfigConnectionDeclaration, type CliConfigItems, type CliConfigVisibleWhen } from './config-choices';
 import { cloneCliConfigValue, inferCliConfigEntryType, isCliConfigSecretRef } from './config-validation';
 import { CliSectionQueue } from './section-queue';
 
@@ -424,11 +424,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     private isVisible(section: CliConfigSectionDefinition, setting: CliConfigSettingDefinition): boolean {
         const when = setting.visibleWhen;
         if (!when) return true;
-        const value = this.value(section.id, when.key) ?? null;
-        if (when.equals !== undefined && JSON.stringify(value) !== JSON.stringify(when.equals)) return false;
-        if (when.in !== undefined && !when.in.some((v) => JSON.stringify(v) === JSON.stringify(value))) return false;
-        if (when.notEmpty === true && (value === null || value === '' || (Array.isArray(value) && value.length === 0))) return false;
-        return true;
+        return cliConfigConditionHolds(when, (key) => this.value(section.id, key));
     }
 
     async getSections(_context?: CliConfigContext): Promise<CliConfigSection[]> {

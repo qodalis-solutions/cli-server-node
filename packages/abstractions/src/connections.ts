@@ -24,6 +24,11 @@ export interface CliConnectionTypeDescriptor {
     /** The connection string the server's own drivers take, from the settings with defaults and secrets resolved; undefined: none can be composed. */
     compose?(settings: Record<string, CliConfigValue>, context?: { dataDir?: string }): string | undefined;
     defaultPort?: number;
+    /**
+     * Rewrites the fields a person or an old setting submits before they are checked and stored (a patch: only the keys sent). A URL field that holds
+     * `user:password@` gets them moved to the type's own fields, so a credential is never kept in a plain field.
+     */
+    normalize?(patch: Record<string, CliConfigValue | { secretRef: string }>): Record<string, CliConfigValue | { secretRef: string }>;
 }
 
 export type CliConnectionOrigin = 'stored' | 'code' | 'plugin';

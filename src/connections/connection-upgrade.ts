@@ -326,6 +326,8 @@ function reuse(
     literal: string | undefined,
 ): string | undefined {
     const field = valueField(descriptor);
+    // A URL that holds credentials is stored without them: compare what would be stored
+    settings = descriptor.normalize ? descriptor.normalize(settings) : settings;
     const wanted = settings[field];
     if (wanted === undefined) return undefined;
     const wantedValue = typeof wanted === 'object' && wanted !== null && 'secretRef' in wanted ? literal : wanted;

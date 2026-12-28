@@ -5,7 +5,7 @@
  * project); the jobs plugin runs the daily removal of deleted tasks. Other plugins add entries to My work through the shared service
  * `tasks` (`tasks.myWork.register`).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './model';
 import { CliTasksBuilder, type TasksJobScheduler } from './builder';
@@ -61,6 +61,41 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'flowTasksPerHour', label: 'Tasks a flow creates per hour', description: 'The most tasks the steps of one flow create in an hour, over all its runs; the next one fails with limit_reached. 0: no limit', type: 'number', default: DEFAULT_FLOW_TASKS_PER_HOUR, validation: { min: 0, max: 1000000 } },
     ...NOTIFY_KINDS.map((kind): CliConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
 ];
+
+const STATUS_ROW_FIELDS: CliConfigSettingDefinition[] = [
+    { key: 'name', label: 'Name', type: 'string', required: true, validation: { max: 60 }, placeholder: 'In review' },
+    { key: 'category', label: 'Category', type: 'enum', required: true, validation: { options: [...CATEGORIES] } },
+    { key: 'color', label: 'Color', type: 'string', validation: { max: 20 }, placeholder: '#3b82f6' },
+];
+
+/** Form of the settings: the statuses as rows, the time zone as a choice (checked), the notify switches in a group, units on the numbers (keys and stored values unchanged). */
+addConfigHints(settings, {
+    database: { group: 'Storage' },
+    timeZone: {
+        group: 'General',
+        placeholder: 'Europe/Chisinau',
+        choices: { provider: 'time-zones', allowCustom: true },
+        // A zone the server's list does not name but the runtime knows (an old alias) is accepted
+        validate: (value) => (typeof value === 'string' && value.trim() && !isTimeZone(value.trim()) ? `${value.trim()} is not an IANA time zone` : undefined),
+    },
+    allowProjectCreation: { group: 'General' },
+    deletedTaskDays: { group: 'General', unit: 'days' },
+    defaultStatuses: {
+        group: 'Projects',
+        items: { fields: STATUS_ROW_FIELDS },
+        validate: (value) => {
+            if (!Array.isArray(value)) return undefined;
+            const rows = value as Array<{ category?: unknown }>;
+            if (rows.length > LIMITS.statusesPerProject) return `at most ${LIMITS.statusesPerProject} statuses`;
+            if (rows.length && !rows.some((r) => r?.category === 'todo')) return 'needs at least one todo status';
+            if (rows.length && !rows.some((r) => r?.category === 'done')) return 'needs at least one done status';
+            return undefined;
+        },
+    },
+    flowTasksPerRun: { group: 'Flows', unit: 'tasks' },
+    flowTasksPerHour: { group: 'Flows', unit: 'tasks' },
+    ...Object.fromEntries(NOTIFY_KINDS.map((kind) => [NOTIFY_SETTING_KEYS[kind], { group: 'Notifications' }])),
+});
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));

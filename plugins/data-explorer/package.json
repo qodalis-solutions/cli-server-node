@@ -73,7 +73,8 @@
                         "min": 0,
                         "max": 1000000
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "unit": "rows"
                 },
                 {
                     "key": "rateLimitQueries",
@@ -84,7 +85,8 @@
                     "validation": {
                         "min": 0
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "unit": "queries"
                 },
                 {
                     "key": "rateLimitWindowSeconds",
@@ -95,7 +97,8 @@
                         "min": 1,
                         "max": 86400
                     },
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "unit": "seconds"
                 },
                 {
                     "key": "confirmationSecret",
@@ -136,6 +139,13 @@
                         "legacy": {
                             "emptyMeans": "none"
                         }
+                    },
+                    "visibleWhen": {
+                        "key": "savedQueries",
+                        "in": [
+                            "auto",
+                            "database"
+                        ]
                     }
                 }
             ]

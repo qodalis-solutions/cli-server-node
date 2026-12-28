@@ -97,6 +97,7 @@ export function createMcpConfigProvider(options: CliMcpOptions | undefined, path
                         type: 'string[]',
                         default: initial.tools,
                         editor: 'tags',
+                        choices: { provider: 'mcp-tools', allowCustom: true },
                         mutable: enabled,
                         validation: { pattern: '^[a-z0-9_*-]{1,64}$' },
                         apply: (value) => {
@@ -110,6 +111,7 @@ export function createMcpConfigProvider(options: CliMcpOptions | undefined, path
                         type: 'string[]',
                         default: initial.exclude,
                         editor: 'tags',
+                        choices: { provider: 'mcp-tools', allowCustom: true },
                         mutable: enabled,
                         validation: { pattern: '^[a-z0-9_*-]{1,64}$' },
                         apply: (value) => {
