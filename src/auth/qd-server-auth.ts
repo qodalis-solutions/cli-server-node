@@ -157,6 +157,8 @@ export type QdServerSessionEvent =
 
 /** `auth.hasPermission` for a permission; every permission check of the server goes through it. */
 export function authHasPermission(auth: Pick<IQdServerAuth, 'hasPermission'>, ctx: QdServerAuthContext, permission: string): boolean {
+    // A missing permission name never grants (and never reaches a matcher that would throw on it)
+    if (typeof permission !== 'string' || permission === '') return false;
     return auth.hasPermission(ctx, permission);
 }
 

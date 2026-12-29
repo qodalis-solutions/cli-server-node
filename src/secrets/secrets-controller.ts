@@ -177,11 +177,12 @@ export function createSecretsRouter(options: QdSecretsApiOptions): Router {
     const router = Router();
     const { secrets } = options;
     const reveals = new ActorRateLimit(options.revealRateLimit?.max ?? 30, options.revealRateLimit?.windowMs ?? 60_000);
+    // Not `exports`: the CommonJS build reads the module's own `exports` (SECRETS_READ is `exports.SECRETS_READ`); see commonjs-output.test.ts
     /** At most 3 exports an hour per person (spec 1b.7) and 20 tries an hour at opening a file (a passphrase cannot be guessed here). */
-    const exports = new ActorRateLimit(options.exportRateLimit?.max ?? 3, options.exportRateLimit?.windowMs ?? 3_600_000);
+    const exportLimit = new ActorRateLimit(options.exportRateLimit?.max ?? 3, options.exportRateLimit?.windowMs ?? 3_600_000);
     const openings = new ActorRateLimit(options.exportRateLimit ? options.exportRateLimit.max * 7 : 20, options.exportRateLimit?.windowMs ?? 3_600_000);
     // The commands go through the same limits
-    options.transferLimits = { exports, openings };
+    options.transferLimits = { exports: exportLimit, openings };
     options.revealLimit = reveals;
     const mountTests = new ActorRateLimit(options.mountTestRateLimit?.max ?? 10, options.mountTestRateLimit?.windowMs ?? 60_000);
     options.mountTests = mountTests;
@@ -438,7 +439,7 @@ export function createSecretsRouter(options: QdSecretsApiOptions): Router {
         if (body.paths !== undefined && (!Array.isArray(body.paths) || body.paths.some((p) => typeof p !== 'string' || !isValidSecretName(p.replace(/^\/+|\/+$/g, ''))))) fields.paths = 'must be a list of secret names or folders';
         if (body.history !== undefined && typeof body.history !== 'boolean') fields.history = 'must be true or false';
         if (Object.keys(fields).length) return bad(res, 'the export needs a passphrase of at least 12 characters', 'invalid', 400, { fields });
-        if (!take(exports, req, res, 'exports')) return;
+        if (!take(exportLimit, req, res, 'exports')) return;
         try {
             const paths = body.paths as string[] | undefined;
             const { items, skipped } = viewOf(req).exportItems({ ...(paths?.length ? { paths } : {}), history: body.history === true });
