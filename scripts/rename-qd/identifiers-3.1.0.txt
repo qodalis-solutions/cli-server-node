@@ -564,6 +564,7 @@ packages/abstractions/src/index.ts	REDACTED_URL
 packages/abstractions/src/index.ts	RELATIONS_DEFAULT_LIMIT
 packages/abstractions/src/index.ts	RELATIONS_MAX_FIELDS
 packages/abstractions/src/index.ts	RELATIONS_MAX_LIMIT
+packages/abstractions/src/index.ts	REMOVED_PERMISSION_NAMES
 packages/abstractions/src/index.ts	RUN_HTTP_METHODS
 packages/abstractions/src/index.ts	RUN_KIND_TYPES
 packages/abstractions/src/index.ts	ResolvedDefinition
@@ -793,6 +794,7 @@ packages/abstractions/src/index.ts	registerCodeOptionsSource
 packages/abstractions/src/index.ts	registerPluginHealth
 packages/abstractions/src/index.ts	registerSecretRedaction
 packages/abstractions/src/index.ts	releaseScheduledEvent
+packages/abstractions/src/index.ts	renameRemovedPermissions
 packages/abstractions/src/index.ts	renderCommandTemplate
 packages/abstractions/src/index.ts	renderConfig
 packages/abstractions/src/index.ts	renderOutputText
@@ -1358,8 +1360,10 @@ plugins/databases/index.ts	QdSqlConnection
 plugins/databases/index.ts	QdSqlConnectionListing
 plugins/databases/index.ts	QdSqlDialect
 plugins/databases/index.ts	QdSqlSession
+plugins/databases/index.ts	QdStoredNamesResult
 plugins/databases/index.ts	QdTableUpgradeOptions
 plugins/databases/index.ts	QdTableUpgradeResult
+plugins/databases/index.ts	REMOVED_PERMISSION_NAMES
 plugins/databases/index.ts	SCHEDULED_MIGRATION_SOURCE
 plugins/databases/index.ts	SQL_DIALECTS
 plugins/databases/index.ts	SQL_DIALECT_TITLES
@@ -1386,6 +1390,7 @@ plugins/databases/index.ts	quoteIdent
 plugins/databases/index.ts	quoteTable
 plugins/databases/index.ts	renameColumn
 plugins/databases/index.ts	renameTable
+plugins/databases/index.ts	rewriteStoredNamesFrom300
 plugins/databases/index.ts	scheduledEventsMigrations
 plugins/databases/index.ts	sqlFolderSource
 plugins/databases/index.ts	sqliteConnection

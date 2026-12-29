@@ -8,6 +8,7 @@ import {
     type QdConfigValue,
 } from './config-types';
 import { cloneQdConfigValue } from './config-validation';
+import { renameRemovedPermissions } from './legacy-provider';
 
 /** A section's stored values (the settings changed from their defaults) and its version (0 when nothing is stored). */
 export interface QdConfigStoredSection {
@@ -256,7 +257,8 @@ export class JsonFileConfigStore implements IQdConfigStore {
     private load(): StoredData {
         if (this.data) return this.data;
         const { root } = this.readFile();
-        this.data = parseStoredData(this.sectionPath.length ? this.sectionOf(root) : root);
+        // Values stored by 3.0.0 may name a permission that was removed (`dashboard:install`): read under its new name
+        this.data = renameRemovedPermissions(parseStoredData(this.sectionPath.length ? this.sectionOf(root) : root));
         return this.data;
     }
 

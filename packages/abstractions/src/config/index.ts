@@ -95,4 +95,4 @@ export {
     QD_CONFIG_CHOICE_PROVIDER_ID,
     QD_CONNECTION_NAME_PATTERN,
 } from './config-choices';
-export { readUpgraded } from './legacy-provider';
+export { readUpgraded, renameRemovedPermissions, REMOVED_PERMISSION_NAMES } from './legacy-provider';

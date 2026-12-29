@@ -25,3 +25,14 @@ export async function readUpgraded(store: IQdConfigStore, provider: string, sect
         return store.read(provider, section);
     }
 }
+
+/** Permission names removed in 3.1.0, by the ones that replace them (the same list in the Python and .NET servers). */
+export const REMOVED_PERMISSION_NAMES: Readonly<Record<string, string>> = { 'dashboard:install': 'console:install', 'dashboard:*': 'console:*' };
+
+/** A stored JSON value with every string that is a removed permission name replaced by its new name (a copy; anything else stays). */
+export function renameRemovedPermissions<T>(value: T): T {
+    if (typeof value === 'string') return (REMOVED_PERMISSION_NAMES[value] ?? value) as T;
+    if (Array.isArray(value)) return value.map((v) => renameRemovedPermissions(v)) as T;
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, renameRemovedPermissions(v)])) as T;
+    return value;
+}

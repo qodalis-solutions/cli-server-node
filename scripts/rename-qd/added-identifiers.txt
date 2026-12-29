@@ -5,3 +5,8 @@ plugins/databases/index.ts	OLD_TABLE_PREFIX
 plugins/databases/index.ts	QdTableUpgradeOptions
 plugins/databases/index.ts	QdTableUpgradeResult
 plugins/databases/index.ts	upgradeTablesFrom300
+packages/abstractions/src/index.ts	REMOVED_PERMISSION_NAMES
+packages/abstractions/src/index.ts	renameRemovedPermissions
+plugins/databases/index.ts	QdStoredNamesResult
+plugins/databases/index.ts	REMOVED_PERMISSION_NAMES
+plugins/databases/index.ts	rewriteStoredNamesFrom300
