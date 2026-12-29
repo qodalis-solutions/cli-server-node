@@ -303,7 +303,16 @@ export class QdMigrationRunner {
                 }
                 try {
                     // A 3.0.0 database: its tables get the new prefix before anything reads or creates one
-                    const upgraded = await upgradeTablesFrom300(db, this.options);
+                    // (checked again only when a source was added since: the sources' tables are what it touches)
+                    const upgraded =
+                        this.upgradedSources === this.sources.length
+                            ? { renamed: [], historyRewritten: 0 }
+                            : await upgradeTablesFrom300(db, {
+                                  ...this.options,
+                                  names: [this.tables.migrations, this.tables.runs, ...this.sources.flatMap((x) => x.tables ?? [])],
+                                  clearedOnRename: this.sources.flatMap((x) => x.clearedOnRename ?? []),
+                              });
+                    this.upgradedSources = this.sources.length;
                     await ensureHistoryTables(db, this.tables, this.options.schema);
                     // ... and the names it stored inside them (event sources, package names, removed permission names), before a store reads them
                     if (!this.storedNamesChecked) {
@@ -326,6 +335,7 @@ export class QdMigrationRunner {
     }
 
     private storedNamesChecked = false;
+    private upgradedSources = -1;
 
     /** The checksum hashes the SQL text, which names the tables: after the rename the applied rows get the checksum of the same migration as loaded now. */
     private async refreshChecksums(db: QdSqlSession, loaded: Loaded[]): Promise<void> {

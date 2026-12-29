@@ -64,7 +64,7 @@ export function jobsMigrations(options: JobsTableOptions = {}): QdMigrationSourc
                 }
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {

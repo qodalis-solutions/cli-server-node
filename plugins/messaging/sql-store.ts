@@ -144,7 +144,7 @@ export function messagingMigrations(options: MessagingTableOptions = {}): QdMigr
                 }
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {

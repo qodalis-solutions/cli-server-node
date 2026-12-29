@@ -25,6 +25,16 @@ export interface QdMigrationSource {
     readonly name: string;
     /** The migrations, in any order (the runner sorts them by id). */
     load(): Promise<QdMigration[]>;
+    /**
+     * The tables the source creates (their names with the store's prefix). The 3.1.0 upgrade renames the 3.0.0 `Qcli<Base>` of
+     * these tables only: a table of the host, or one a plugin pinned to an old name, is never touched.
+     */
+    readonly tables?: readonly string[];
+    /**
+     * Tables whose rows all come from 3.0.0 and must not survive it (sessions, API tokens of the old `qcli_pat_` form):
+     * emptied in the step that renames them, never on a later start.
+     */
+    readonly clearedOnRename?: readonly string[];
 }
 
 /** Ids compared as numbers where they are numbers (`2` before `10`), else as text. */
@@ -83,6 +93,11 @@ export function sqlFolderSource(directory: string, name = 'app'): QdMigrationSou
 }
 
 /** Migrations given in code (how plugins ship their schema). */
-export function codeSource(name: string, migrations: readonly QdMigration[]): QdMigrationSource {
-    return { name, load: async () => migrations.map((m) => ({ ...m, id: String(m.id) })) };
+export function codeSource(name: string, migrations: readonly QdMigration[], owns: { tables?: Iterable<string>; clearedOnRename?: Iterable<string> } = {}): QdMigrationSource {
+    return {
+        name,
+        load: async () => migrations.map((m) => ({ ...m, id: String(m.id) })),
+        ...(owns.tables ? { tables: [...owns.tables] } : {}),
+        ...(owns.clearedOnRename ? { clearedOnRename: [...owns.clearedOnRename] } : {}),
+    };
 }

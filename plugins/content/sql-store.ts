@@ -168,7 +168,7 @@ export function contentMigrations(options: ContentTableOptions = {}): QdMigratio
                 }
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {

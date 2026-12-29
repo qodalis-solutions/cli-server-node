@@ -57,7 +57,7 @@ export function configStoreMigrations(table: string, schema?: string): QdMigrati
                 );
             },
         },
-    ]);
+    ], { tables: [table] });
 }
 
 /**

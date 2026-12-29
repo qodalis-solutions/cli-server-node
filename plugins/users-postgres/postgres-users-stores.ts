@@ -241,7 +241,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ${ix(t, 'UserId', 'Provider')} ON ${this.ident
 `);
                 },
             },
-        ]);
+        ], { tables: [...Object.values(n), this.identitiesName], clearedOnRename: [n.Sessions, n.ApiTokens] });
     }
 }
 

@@ -51,7 +51,7 @@ export function scheduledEventsMigrations(options: ScheduledTableOptions = {}): 
                 await db.exec(`DROP TABLE IF EXISTS ${quoteTable(db.dialect, table, options.schema)}`);
             },
         },
-    ]);
+    ], { tables: [table] });
 }
 
 type Row = Record<string, unknown>;
