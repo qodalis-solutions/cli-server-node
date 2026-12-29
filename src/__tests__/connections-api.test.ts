@@ -67,7 +67,7 @@ describe('the connections API', () => {
         expect(Array.isArray(res.body)).toBe(true);
         const postgres = res.body.find((t: { id: string }) => t.id === 'postgres');
         expect(postgres).toMatchObject({ id: 'postgres', title: 'PostgreSQL', kind: 'sql', dialect: 'postgres', testable: false });
-        expect(postgres.fields[0]).toEqual({ key: 'host', label: 'Host', description: '', type: 'string', default: null, validation: { required: true }, placeholder: 'db.example.com' });
+        expect(postgres.fields[0]).toEqual({ key: 'host', label: 'Host', description: '', type: 'string', default: null, validation: { required: true }, placeholder: 'db.example.com', endpoint: true });
         expect(postgres.fields.find((f: { key: string }) => f.key === 'password').type).toBe('secret');
         expect(res.body.find((t: { id: string }) => t.id === 'redis').testable).toBe(true);
         expect(res.body.find((t: { id: string }) => t.id === 'mongodb').dialect).toBeUndefined();
