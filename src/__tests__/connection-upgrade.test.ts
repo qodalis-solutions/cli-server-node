@@ -14,6 +14,7 @@ import { CliConnections } from '../connections/cli-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { upgradePluginSettings, type CliLegacySourceRecord, type CliLegacySources } from '../connections/connection-upgrade';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { serverExistedBefore } from '../server-plugins/cli-server-plugins';
 import vectors from './fixtures/2026-12-28-connections-and-secrets-vectors.json';
 
 let dir: string;
@@ -130,6 +131,24 @@ describe('vectors: upgrade', () => {
             const externals = r.connections.list().items.filter((x) => x.origin === 'code');
             expect(externals.map((x) => x.name).sort()).toEqual(want.externals.map((x) => x.name).sort());
             for (const w of want.externals) expect(r.connections.resolve(w.name)?.connectionString).toBe(w.connectionString);
+        });
+    }
+});
+
+describe('vectors: the server-level era decision', () => {
+    for (const [n, c] of (vectors.upgrade as unknown as { eraCases: { cases: Array<{ serverFiles: string[] | null; markerRecorded: boolean; expectedExisted: boolean }> } }).eraCases.cases.entries()) {
+        it(`case ${n}: ${JSON.stringify(c.serverFiles)} marker ${c.markerRecorded} -> existed ${c.expectedExisted}`, async () => {
+            const root = path.join(dir, 'era');
+            if (c.serverFiles) {
+                fs.mkdirSync(root, { recursive: true });
+                for (const name of c.serverFiles) fs.writeFileSync(path.join(root, name), name.endsWith('.json') ? '{}' : '');
+            }
+            const store = path.join(dir, 'era-connections.json');
+            fs.writeFileSync(store, JSON.stringify({ format: 1, items: [], defaults: {}, upgraded: c.markerRecorded ? ['format:2', 'era:2026-12-29T00:00:00.000Z'] : [] }));
+            const connections = new CliConnections({ store: new JsonFileConnectionStore(store), secrets: undefined as never, logger: logs().logger, dataDir: root });
+            await connections.start();
+            expect(connections.decideEra(serverExistedBefore(root))).toBe(c.expectedExisted);
+            connections.stop();
         });
     }
 });
