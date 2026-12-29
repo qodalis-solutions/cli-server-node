@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import Database from 'better-sqlite3';
-import { QdMigrationRunner, codeSource, sqliteConnection, upgradeTablesFrom300, type QdSqlSession } from '@qodalis/server-plugin-databases';
+import { QdMigrationRunner, codeSource, rewriteStoredNamesFrom300, sqliteConnection, upgradeTablesFrom300, type QdSqlSession } from '@qodalis/server-plugin-databases';
 
 const FIXTURE = readFileSync(join(__dirname, '..', 'fixtures', 'upgrade', '3.0.0', 'qcli-database.sql'), 'utf8');
 const open = () => {
@@ -18,7 +18,7 @@ describe('upgradeTablesFrom300', () => {
     it('renames every Qcli table with its indexes and rewrites the history, keeping the rows; the second call does nothing', async () => {
         const db = open();
         const first = await session(db, (s) => upgradeTablesFrom300(s));
-        expect(first.renamed.map((r) => r.to).sort()).toEqual(['QdGroups', 'QdMigrationRuns', 'QdMigrations', 'QdUsers']);
+        expect(first.renamed.map((r) => r.to)).toEqual(expect.arrayContaining(['QdGroups', 'QdMigrationRuns', 'QdMigrations', 'QdUsers']));
         expect(tables(db).filter((t) => t.startsWith('Qcli'))).toEqual([]);
         expect(count(db, 'QdUsers')).toBe(2);
         expect(count(db, 'QdGroups')).toBe(1);
@@ -74,5 +74,32 @@ describe('the runner on a 3.0.0 database', () => {
         expect(count(db, 'QdUsers')).toBe(2);
         const states = await runner.status();
         expect(states.find((s) => s.source === 'qd-users')).toMatchObject({ id: '1', status: 'applied' });
+    });
+});
+
+describe('the names a 3.0.0 server stored inside the tables', () => {
+    const one = (db: Database.Database, sql: string) => db.prepare(sql).get() as Record<string, string>;
+
+    it('event sources, package names and removed permission names are rewritten once, other text stays, and the tables carry their rows', async () => {
+        const db = open();
+        const runner = new QdMigrationRunner('main', { connection: sqliteConnection(db) });
+        runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => undefined }]));
+        await runner.up({ wait: true });
+        expect(one(db, 'SELECT "Source" AS v FROM "QdScheduledEvents"').v).toBe('qd/orders');
+        expect(one(db, 'SELECT "DataJson" AS v FROM "QdEventOutbox"').v).toBe('{"a":"qd/flows"}');
+        expect(one(db, 'SELECT "OptionsJson" AS v FROM "QdEventOutbox"').v).toBe('{"source":"qd/jobs"}');
+        const flow = one(db, 'SELECT * FROM "QdFlows"');
+        expect(flow.TriggerEvent).toBe('qd/orders:created');
+        expect(flow.TriggerFilter).toBe('{"from":"qd/orders"}');
+        expect(flow.DraftJson).toBe('{"steps":[{"type":"x","by":"qd/jobs"}],"runners":{"permission":"console:install"}}');
+        expect(flow.RunnersJson).toBe('{"permission":"console:install","also":"console:*"}');
+        expect(flow.OriginSource).toBe('@qodalis/server-plugin-jobs');
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowVersions"').v).toBe('{"trigger":"qd/orders:created","runners":["console:*"]}');
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowActions"').v).toBe('{"run":{"command":"x"},"permission":"console:install","source":"qd/flows"}');
+        // a config value keeps its words, only the removed permission name changes
+        expect(one(db, 'SELECT "Data" AS v FROM "QdConfig"').v).toBe('{"installPermission":"console:install","other":"keep qcli/ words"}');
+        // a second runner (the next start) changes nothing
+        const again = await session(db, (s) => rewriteStoredNamesFrom300(s));
+        expect(again.rewritten).toEqual({});
     });
 });

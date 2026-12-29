@@ -1,6 +1,7 @@
 import Redis from 'ioredis';
 import {
     QdConfigConflictError,
+    renameRemovedPermissions,
     QdConfigStoreUnavailableError,
     applyQdConfigChanges,
     cloneQdConfigValue,
@@ -158,7 +159,7 @@ export class QdRedisConfigStore implements IQdConfigStore {
 
     async read(provider: string, section: string): Promise<QdConfigStoredSection> {
         const current = parseHash(await this.call(() => this.client.hgetall(this.keyOf(provider, section))));
-        if (current.version !== 0 || this.keyPrefix !== DEFAULT_REDIS_CONFIG_KEY_PREFIX) return current;
+        if (current.version !== 0 || this.keyPrefix !== DEFAULT_REDIS_CONFIG_KEY_PREFIX) return { ...current, values: renameRemovedPermissions(current.values) };
         return this.copyFromOldKey(provider, section, current);
     }
 
@@ -168,10 +169,12 @@ export class QdRedisConfigStore implements IQdConfigStore {
      */
     private async copyFromOldKey(provider: string, section: string, current: QdConfigStoredSection): Promise<QdConfigStoredSection> {
         const old = parseHash(await this.call(() => this.client.hgetall(`${OLD_KEY_PREFIX}${provider}:${section}`)));
+        old.values = renameRemovedPermissions(old.values);
         if (old.version === 0 && Object.keys(old.values).length === 0) return current;
         const key = this.keyOf(provider, section);
         await this.call(() => this.client.eval(REDIS_CONFIG_WRITE_SCRIPT, 1, key, 0, JSON.stringify(old.values), new Date().toISOString(), this.ttlSeconds));
-        return parseHash(await this.call(() => this.client.hgetall(key)));
+        const copied = parseHash(await this.call(() => this.client.hgetall(key)));
+        return { ...copied, values: renameRemovedPermissions(copied.values) };
     }
 
     async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {

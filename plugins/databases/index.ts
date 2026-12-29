@@ -23,6 +23,7 @@ export {
     sqliteConnection,
     qdDatabaseName,
 } from './connection';
+export { rewriteStoredNamesFrom300, REMOVED_PERMISSION_NAMES, type QdStoredNamesResult } from './upgrade-stored-names';
 export { upgradeTablesFrom300, OLD_TABLE_PREFIX, type QdTableUpgradeOptions, type QdTableUpgradeResult } from './upgrade-tables';
 export { quoteIdent, quoteTable, tableExists, columnExists, renameTable, renameColumn, adoptLegacyTable } from './dialects';
 export { DatabaseScheduledEventStore, createScheduledEventsTable, scheduledEventsMigrations, SCHEDULED_MIGRATION_SOURCE, type ScheduledTableOptions } from './scheduled-events';

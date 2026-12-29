@@ -3,6 +3,7 @@ import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractio
 import type { QdSqlConnection, QdSqlSession } from './connection';
 import { TRANSACTION, acquireLock, ensureHistoryTables, quoteIdent, quoteTable, releaseLock, tableExists, type HistoryTables } from './dialects';
 import { upgradeTablesFrom300 } from './upgrade-tables';
+import { rewriteStoredNamesFrom300 } from './upgrade-stored-names';
 import { checksumOf, compareIds, stepSql, type QdMigration, type QdMigrationSource } from './sources';
 
 /** Where a migration stands in a database. */
@@ -304,6 +305,11 @@ export class QdMigrationRunner {
                     // A 3.0.0 database: its tables get the new prefix before anything reads or creates one
                     const upgraded = await upgradeTablesFrom300(db, this.options);
                     await ensureHistoryTables(db, this.tables, this.options.schema);
+                    // ... and the names it stored inside them (event sources, package names, removed permission names), before a store reads them
+                    if (!this.storedNamesChecked) {
+                        await rewriteStoredNamesFrom300(db, this.options);
+                        this.storedNamesChecked = true;
+                    }
                     if (upgraded.renamed.length > 0 || upgraded.historyRewritten > 0) await this.refreshChecksums(db, loaded);
                     return await fn(db, loaded);
                 } finally {
@@ -318,6 +324,8 @@ export class QdMigrationRunner {
             this.running = null;
         }
     }
+
+    private storedNamesChecked = false;
 
     /** The checksum hashes the SQL text, which names the tables: after the rename the applied rows get the checksum of the same migration as loaded now. */
     private async refreshChecksums(db: QdSqlSession, loaded: Loaded[]): Promise<void> {

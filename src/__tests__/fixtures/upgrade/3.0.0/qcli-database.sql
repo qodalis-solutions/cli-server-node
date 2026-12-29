@@ -13,3 +13,16 @@ INSERT INTO "QcliUsers" VALUES ('u1', 'mo');
 INSERT INTO "QcliUsers" VALUES ('u2', 'ana');
 INSERT INTO "QcliGroups" VALUES ('g1', 'admin');
 INSERT INTO "AcmeOrders" VALUES ('o1');
+-- Plugin tables with names stored by 3.0.0: event sources, package names, a removed permission name.
+CREATE TABLE "QcliScheduledEvents" ("Id" TEXT NOT NULL PRIMARY KEY, "Source" TEXT NOT NULL, "DataJson" TEXT NOT NULL);
+CREATE TABLE "QcliEventOutbox" ("Id" TEXT NOT NULL PRIMARY KEY, "OptionsJson" TEXT NULL, "DataJson" TEXT NOT NULL);
+CREATE TABLE "QcliFlows" ("Id" TEXT NOT NULL PRIMARY KEY, "TriggerEvent" TEXT NULL, "TriggerFilter" TEXT NULL, "DraftJson" TEXT NULL, "RunnersJson" TEXT NULL, "OriginSource" TEXT NULL);
+CREATE TABLE "QcliFlowVersions" ("Id" TEXT NOT NULL PRIMARY KEY, "DefinitionJson" TEXT NOT NULL);
+CREATE TABLE "QcliFlowActions" ("Id" TEXT NOT NULL PRIMARY KEY, "DefinitionJson" TEXT NOT NULL);
+CREATE TABLE "QcliConfig" ("Provider" TEXT NOT NULL, "Section" TEXT NOT NULL, "Version" INTEGER NOT NULL, "Data" TEXT NOT NULL, "UpdatedAt" TEXT NOT NULL, PRIMARY KEY ("Provider", "Section"));
+INSERT INTO "QcliScheduledEvents" VALUES ('s1', 'qcli/orders', '{"x":1}');
+INSERT INTO "QcliEventOutbox" VALUES ('o1', '{"source":"qcli/jobs"}', '{"a":"qcli/flows"}');
+INSERT INTO "QcliFlows" VALUES ('f1', 'qcli/orders:created', '{"from":"qcli/orders"}', '{"steps":[{"type":"x","by":"qcli/jobs"}],"runners":{"permission":"dashboard:install"}}', '{"permission":"dashboard:install","also":"dashboard:*"}', '@qodalis/cli-server-plugin-jobs');
+INSERT INTO "QcliFlowVersions" VALUES ('v1', '{"trigger":"qcli/orders:created","runners":["dashboard:*"]}');
+INSERT INTO "QcliFlowActions" VALUES ('a1', '{"run":{"command":"x"},"permission":"dashboard:install","source":"qcli/flows"}');
+INSERT INTO "QcliConfig" VALUES ('admin', 'console', 1, '{"installPermission":"dashboard:install","other":"keep qcli/ words"}', '2026-12-01T10:00:00.000Z');

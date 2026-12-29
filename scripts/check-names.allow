@@ -52,3 +52,4 @@ docs/output-v2-commands.md :: cli-server-dashboard
 src/__tests__/fixtures/3.0.0/**
 
 src/__tests__/config-redis.test.ts :: qcli:config
+plugins/databases/upgrade-stored-names.ts
