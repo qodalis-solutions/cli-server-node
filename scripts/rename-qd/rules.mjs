@@ -10,7 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const KEEP_WORDS = ['Command', 'Processor', 'Output', 'Prompt'];
 export const KEEP_WORDS_CONST = ['COMMAND', 'PROCESSOR', 'OUTPUT', 'PROMPT'];
 /** ... and these exact names (the module, the response builder and structured response of a command). */
-export const KEEP_EXACT = new Set(['CliModule', 'ICliModule', 'CliResponseBuilder', 'ICliResponseBuilder', 'CliStructuredResponse', 'cliModule']);
+export const KEEP_EXACT = new Set(['CliModule', 'ICliModule', 'CliResponseBuilder', 'ICliResponseBuilder', 'CliStructuredResponse', 'CliServerResponse', 'cliModule']);
 
 /** True when an identifier keeps its `Cli` (the command model). */
 export function isKept(token) {

@@ -1,18 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InMemoryConfigStore, cloudEventToEvent, readUpgraded } from '@qodalis/server-abstractions';
-import { decodeEvent } from '@qodalis/server-plugin-events-rabbitmq';
-
-const doc = (source: string) => ({ specversion: '1.0', id: 'e1', type: 'demo:ping', source, time: '2026-12-01T00:00:00.000Z', data: { a: 1 } });
-
-describe('event sources stored by 3.0.0', () => {
-    it('a message with source "qcli/x" is read as the event of source "x"; "qd/x" as before; an empty or foreign source is refused', () => {
-        expect(cloudEventToEvent(doc('qcli/x'))).toMatchObject({ ok: true, event: { source: 'x', type: 'demo:ping' } });
-        expect(cloudEventToEvent(doc('qd/x'))).toMatchObject({ ok: true, event: { source: 'x' } });
-        expect(cloudEventToEvent(doc('qcli/')).ok).toBe(false);
-        expect(cloudEventToEvent(doc('other/x')).ok).toBe(false);
-        expect(decodeEvent(Buffer.from(JSON.stringify(doc('qcli/x'))))?.source).toBe('x');
-    });
-});
+import { InMemoryConfigStore, readUpgraded } from '@qodalis/server-abstractions';
 
 describe('provider ids stored by 3.0.0', () => {
     it('a section under qcli.secrets is read under qd.secrets and copied once; the old values stay', async () => {

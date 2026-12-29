@@ -12,6 +12,7 @@
     "CliResponseBuilder",
     "ICliResponseBuilder",
     "CliStructuredResponse",
+    "CliServerResponse",
     "cliModule"
   ],
   "overrides": {

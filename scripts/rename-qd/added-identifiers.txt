@@ -1,2 +1,7 @@
 # Exported names added on purpose
 packages/abstractions/src/index.ts	consoleModulePackageName
+packages/abstractions/src/index.ts	readUpgraded
+plugins/databases/index.ts	OLD_TABLE_PREFIX
+plugins/databases/index.ts	QdTableUpgradeOptions
+plugins/databases/index.ts	QdTableUpgradeResult
+plugins/databases/index.ts	upgradeTablesFrom300

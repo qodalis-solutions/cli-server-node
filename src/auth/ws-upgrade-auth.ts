@@ -17,8 +17,6 @@ const logger = createLogger('WsUpgradeAuth');
 
 /** Prefix of the users plugin's API tokens, the only bearers {@link hostTokenRefusal} looks at. */
 const API_TOKEN_PREFIX = 'qd_pat_';
-/** Tokens issued by 3.0.0 (see isApiToken in the users plugin). */
-const OLD_API_TOKEN_PREFIX = 'qcli_pat_';
 
 /**
  * Sockets authenticate with tickets, never with a bearer. When an upgrade carries an
@@ -32,7 +30,7 @@ const OLD_API_TOKEN_PREFIX = 'qcli_pat_';
  */
 export async function hostTokenRefusal(auth: IQdServerAuth, request: Pick<IncomingMessage, 'headers'>): Promise<string | undefined> {
     const header = request.headers.authorization;
-    if (!auth.isHostTokenBearer || typeof header !== 'string' || !(header.startsWith(`Bearer ${API_TOKEN_PREFIX}`) || header.startsWith(`Bearer ${OLD_API_TOKEN_PREFIX}`))) return undefined;
+    if (!auth.isHostTokenBearer || typeof header !== 'string' || !header.startsWith(`Bearer ${API_TOKEN_PREFIX}`)) return undefined;
     try {
         return (await auth.isHostTokenBearer(header.slice('Bearer '.length).trim())) ? HOST_TOKENS_CANNOT_USE_QD_ROUTES : undefined;
     } catch (err) {

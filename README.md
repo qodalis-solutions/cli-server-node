@@ -269,7 +269,7 @@ createQdServer({ configure: (builder) => builder.addModule(new WeatherModule()) 
 Commands that can return many rows page them: declare `QdPaging.parameters()` (`--skip`, default 0, and `--take`, default 50, at most 500), read the request with `QdPaging.from(command)` and write the rows with `writePagedTable`. The web CLI shows which rows these are under the table with the command for the next ones.
 
 ```typescript
-import { CliCommandProcessor, QdPaging, CliProcessCommand, CliResponseBuilder, QdServerResponse } from '@qodalis/server-node';
+import { CliCommandProcessor, QdPaging, CliProcessCommand, CliResponseBuilder, CliServerResponse } from '@qodalis/server-node';
 
 class OrdersProcessor extends CliCommandProcessor {
     command = 'orders';
@@ -280,7 +280,7 @@ class OrdersProcessor extends CliCommandProcessor {
         return '';
     }
 
-    async handleStructuredAsync(command: CliProcessCommand): Promise<QdServerResponse> {
+    async handleStructuredAsync(command: CliProcessCommand): Promise<CliServerResponse> {
         const page = QdPaging.from(command);
         const { rows, total } = await db.orders.find({ skip: page.skip, take: page.take });
         const builder = new CliResponseBuilder();

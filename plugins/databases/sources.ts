@@ -47,8 +47,8 @@ export function checksumOf(migration: QdMigration, dialect: QdSqlDialect): strin
     return sql === null ? null : createHash('sha256').update(sql.replace(/\r\n/g, '\n')).digest('hex');
 }
 
-/** `-- qd:no-transaction`; `-- qcli:no-transaction` (3.0.0) still counts, so applied files keep their checksum and behaviour. Allowed by scripts/check-names.allow. */
-const NO_TRANSACTION = /^\s*--\s*(?:qd|qcli):no-transaction\b/i;
+/** `-- qd:no-transaction` (the directive of 3.0.0 is no longer read). */
+const NO_TRANSACTION = /^\s*--\s*qd:no-transaction\b/i;
 const FILE = /^([0-9A-Za-z]+)_(.+?)\.(up|down)\.sql$/;
 
 /**
