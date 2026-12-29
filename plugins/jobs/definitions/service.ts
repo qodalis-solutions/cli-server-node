@@ -47,6 +47,18 @@ import { RuntimeJob, notifyFailure, type RuntimeJobDeps } from './runtime-job';
 import type { ICliJobDefinitionStore, JobDefinitionRecord, JobDefinitionVersionRecord } from './store';
 import { readJobYaml, writeJobYaml } from './yaml';
 
+/** A value as text with its keys in order (two values with the same content give the same text). */
+function stableText(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(stableText).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.keys(value as object)
+            .sort()
+            .map((k) => `${JSON.stringify(k)}:${stableText((value as Record<string, unknown>)[k])}`)
+            .join(',')}}`;
+    }
+    return JSON.stringify(value) ?? 'null';
+}
+
 /** Who is calling: a signed-in user with their permissions, or the system (files, code). */
 export interface JobsCaller {
     userId?: string;
@@ -207,14 +219,18 @@ export class JobDefinitionsService {
         return names;
     }
 
-    /** A person who saves a job may only add a read of a secret they may use themselves (the rules of the vault); existing reads stay. One message for every refusal. */
+    /**
+     * A person who saves a job may only keep a read of a secret they may not use themselves (the rules of the vault) where it was: every input of the run
+     * (all of `run`, which holds the templates) unchanged. A new, edited, moved or copied read is judged like a new one, by the rules whether or not the
+     * secret exists. One message for every refusal.
+     */
     private checkSecretUse(caller: JobsCaller, definition: JobDefinition, before?: JobDefinition): void {
         const may = this.options.secretUse;
         if (!may || caller === SYSTEM_JOBS_CALLER) return;
-        const known = before ? this.secretsRead(before) : new Set<string>();
-        for (const name of this.secretsRead(definition)) {
-            if (!known.has(name) && !may(caller, name)) throw JobDefinitionError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${name}`);
-        }
+        const refused = [...this.secretsRead(definition)].filter((name) => !may(caller, name));
+        if (refused.length === 0) return;
+        if (before && stableText(before.run) === stableText(definition.run)) return;
+        throw JobDefinitionError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
     }
 
     // ------------------------------------------------------------------ scheduler registration

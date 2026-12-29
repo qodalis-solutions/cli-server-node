@@ -467,24 +467,28 @@ export class FlowsService {
         return canonicalize(raw as unknown as FlowDefinition, this.registry);
     }
 
-    /** The secrets a definition reads, by the settings of its steps. */
-    private secretsRead(definition: FlowDefinition): Set<string> {
-        const names = new Set<string>();
-        for (const node of definition.nodes ?? []) {
-            if (!this.registry.isAvailable(node.type)) continue;
-            const config = isObject(node.config) ? node.config : {};
-            for (const name of secretNamesOf(this.registry.get(node.type)?.configSchema, config)) names.add(name);
-        }
-        return names;
+    /** The names of the secrets one step reads, by its settings. */
+    private secretsOf(node: FlowDefinition['nodes'][number]): string[] {
+        if (!this.registry.isAvailable(node.type)) return [];
+        return secretNamesOf(this.registry.get(node.type)?.configSchema, isObject(node.config) ? node.config : {});
     }
 
-    /** A person who saves a definition may only add a read of a secret they may use themselves (their own view, rules for people included); one message for every refusal. */
+    /**
+     * A person who saves a definition may only keep a read of a secret they may not use themselves (their own view, rules for people included) where it was:
+     * the same step (id and type) with every input of it unchanged (type, settings, policy; the name, place and lane of the step are not inputs). A read in a new
+     * step, a step edited in any way, a moved or copied one is judged like a new read. Judged by the rules whether or not the secret exists; one message for every refusal.
+     */
     private checkSecretUse(caller: FlowsCaller, definition: FlowDefinition, before?: FlowDefinition): void {
         const may = this.options.secretUse;
         if (!may || caller === SYSTEM_CALLER) return;
-        const known = before ? this.secretsRead(before) : new Set<string>();
-        for (const name of this.secretsRead(definition)) {
-            if (!known.has(name) && !may(caller, name)) throw FlowsError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${name}`);
+        const inputs = (node: FlowDefinition['nodes'][number]): string => stable({ type: node.type, config: node.config, policy: node.policy });
+        const prior = new Map((before?.nodes ?? []).map((n) => [n.id, n]));
+        for (const node of definition.nodes ?? []) {
+            const refused = this.secretsOf(node).filter((name) => !may(caller, name));
+            if (refused.length === 0) continue;
+            const old = prior.get(node.id);
+            if (old && old.type === node.type && inputs(old) === inputs(node)) continue;
+            throw FlowsError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
         }
     }
 
@@ -644,6 +648,8 @@ export class FlowsService {
         this.require(caller, FlowsPermissions.edit);
         const name = FlowsService.checkName(body.name);
         const source = await this.load(idOrName);
+        // A copy is a new flow: every read in it is judged like a new one
+        this.checkSecretUse(caller, source.draft);
         const title = FlowsService.checkText(body.title, 'title', 200) ?? source.title;
         const now = this.now();
         const flow: FlowRecord = {
@@ -745,6 +751,7 @@ export class FlowsService {
         const found = Number.isInteger(version) ? await this.store.getVersion(flow.id, version) : undefined;
         if (!found) throw FlowsError.notFound('version');
         const draft = clone(found.definition);
+        this.checkSecretUse(caller, draft, flow.draft);
         const next: FlowRecord = {
             ...flow,
             draft,

@@ -27,7 +27,7 @@ import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
 import { DATA_EXPLORER_FACADE_SERVICE, ConfigStoreDataExplorerSourceStore, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, DataExplorerSourceManager, JsonFileDataExplorerSourceStore, createDataExplorerController, createSourcesAdminRouter, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import type { DataExplorerManagerPolicy } from '@qodalis/cli-server-plugin-data-explorer';
-import { DATA_EXPLORER_SOURCES_SERVICE, type CliChoiceRegistration, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
+import { isValidSecretName, DATA_EXPLORER_SOURCES_SERVICE, type CliChoiceRegistration, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
 import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
 import { CopiesService } from './events/copies';
@@ -1850,8 +1850,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (!builder.pluginServices.has('flows.secretUse')) {
                 builder.pluginServices.set('flows.secretUse', (caller: { userId?: string; userName?: string; groups?: string[]; tokenId?: string; can(permission: string): boolean }, name: string): boolean => {
                     const base = name.split('#')[0];
-                    // A name that is not in the vault (or names an environment record, which never resolves) is judged like a missing one
-                    if (base.includes('@') || !secrets.describeSync(base)) return true;
+                    // Judged by the rules whether or not the secret exists (the folders above a missing name speak for it), so no answer tells a missing name from a hidden one.
+                    // Only what is no vault path (an environment record never resolves; a host's own source) is decided by the reference alone
+                    if (base.includes('@') || !isValidSecretName(base)) return true;
                     return secrets.permit(base, { kind: 'person', ...(caller.userId ? { userId: caller.userId } : {}), ...(caller.userName ? { userName: caller.userName } : {}), ...(caller.groups ? { groups: caller.groups } : {}), ...(caller.tokenId ? { tokenId: caller.tokenId } : {}), admin: caller.can('secrets:admin') }, 'use').allowed;
                 });
             }
