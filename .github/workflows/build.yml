@@ -96,6 +96,7 @@ jobs:
           cd ../identity-github && npx tsc
           cd ../config-redis && npx tsc
           cd ../cache-redis && npx tsc
+          cd ../secrets-hashicorp && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
           cd ../data-explorer && npx tsc

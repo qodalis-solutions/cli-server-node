@@ -161,6 +161,14 @@ export interface CliSecretInfo {
     fallback?: true;
     /** The environment this record is the value of (an environment record only; `name` is the secret's name). */
     environment?: string;
+    /** The id of the mount this secret comes from (an external backend, spec 1b.8); its value lives in memory only. */
+    mount?: string;
+    /** A mounted secret the server may not change in the backend (read-only mount or backend). */
+    mountReadOnly?: true;
+    /** A mounted secret whose last refresh failed: the value shown is the last one read. */
+    stale?: true;
+    /** A mounted secret the backend no longer has (its local metadata is kept until removed). */
+    missing?: true;
 }
 
 /** What an expired secret does. */

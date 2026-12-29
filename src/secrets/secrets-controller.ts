@@ -5,6 +5,7 @@ import {
     CLI_SECRET_STATUSES,
     CLI_SECRET_TYPES,
     CliSecretError,
+    CliSecretMountError,
     SecretFieldsError,
     SecretNotFoundError,
     SecretUnreadableError,
@@ -23,6 +24,8 @@ import {
     type CliSecretType,
 } from '@qodalis/cli-server-abstractions';
 import { ActorRateLimit } from '../connections/rate-limit';
+import { fieldData } from '../connections/connections-controller';
+import type { SecretMounts } from './secret-mounts';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
 import { SECRET_ROOT_FOLDER, type CliPlainTextSetting, type CliSecretUse, type CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
@@ -62,6 +65,12 @@ export interface CliSecretsApiOptions {
     callerPerson?: () => SecretPerson;
     /** The audit entries about a secret (its name in the details), newest first; without it the activity has no audit part. */
     auditEntries?: (name: string) => Promise<AuditEntry[]>;
+    /** The external backends' mounts (spec 1b.8); without it the mount routes answer 404 and the overview lists none. */
+    mounts?: SecretMounts;
+    /** The limit of the mount test routes per caller (default 10 per minute), like the connection tests. */
+    mountTestRateLimit?: { max: number; windowMs: number };
+    /** Set by the router: the limit of mount tests, shared with the commands. */
+    mountTests?: ActorRateLimit;
 }
 
 export const SECRETS_READ = 'secrets:read';
@@ -104,6 +113,8 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const openings = new ActorRateLimit(options.exportRateLimit ? options.exportRateLimit.max * 7 : 20, options.exportRateLimit?.windowMs ?? 3_600_000);
     // The commands go through the same limits
     options.transferLimits = { exports, openings };
+    const mountTests = new ActorRateLimit(options.mountTestRateLimit?.max ?? 10, options.mountTestRateLimit?.windowMs ?? 60_000);
+    options.mountTests = mountTests;
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
     /** Who the rules judge: the signed-in person (or the token's owner) and whether they hold `secrets:admin`. */
     const personOf = (req: Request): SecretPerson => {
@@ -145,8 +156,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const fail = (res: Response, err: unknown): void => {
         if (err instanceof SecretUnreadableError) return bad(res, err.message, 'unreadable', 409);
         if (err instanceof SecretFieldsError) return bad(res, err.message, 'invalid', 400, { fields: err.fields });
+        if (err instanceof CliSecretMountError) {
+            const status = err.code === 'invalid' ? 400 : err.code === 'not_found' ? 404 : err.code === 'unavailable' ? 503 : 409;
+            return bad(res, err.message, err.code, status, err.fields ? { fields: err.fields } : {});
+        }
         if (err instanceof CliSecretError) {
-            const status = err.code === 'invalid' ? 400 : err.code === 'scope' || err.code === 'forbidden' ? 403 : err.code === 'too_large' ? 413 : err.code === 'not_found' ? 404 : 409;
+            const status = err.code === 'invalid' ? 400 : err.code === 'scope' || err.code === 'forbidden' ? 403 : err.code === 'too_large' ? 413 : err.code === 'not_found' ? 404 : err.code === 'backend' ? 502 : 409;
             return bad(res, err.message, err.code, status);
         }
         // Anything else is ours: answered, never left hanging
@@ -264,7 +279,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     router.get('/overview', async (req, res) => {
         if (!need(req, res, SECRETS_READ)) return;
         const plain = await options.plainTextSettings();
-        res.json({ ...viewOf(req).overview(), environment: secrets.environment ?? null, environments: secrets.knownEnvironments(), plainTextSettings: plain.length, mounts: [] });
+        res.json({ ...viewOf(req).overview(), environment: secrets.environment ?? null, environments: secrets.knownEnvironments(), plainTextSettings: plain.length, mounts: options.mounts?.summaries() ?? [] });
     });
 
     router.post('/generate', async (req, res) => {
@@ -593,6 +608,120 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             } catch (err) {
                 return fail(res, err);
             }
+        }
+        if (verb === 'backends' && tail.length === 0 && method === 'GET') {
+            if (!need(req, res, SECRETS_READ)) return;
+            if (!options.mounts) return void res.json([]);
+            return void res.json(options.mounts.backends().map((b) => ({ id: b.id, title: b.title, ...(b.description ? { description: b.description } : {}), capabilities: b.capabilities, fields: b.settings.map(fieldData) })));
+        }
+        if (verb === 'mounts') return mountRoutes(req, res, tail, method);
+        bad(res, 'no such route', 'not_found', 404);
+    };
+
+    /** The routes of the mounts behind `/-/mounts`: reads need secrets:read, everything else secrets:admin. No answer holds a value. */
+    const mountRoutes = async (req: Request, res: Response, tail: string[], method: string): Promise<void> => {
+        const mounts = options.mounts;
+        if (!mounts) return bad(res, 'no such route', 'not_found', 404);
+        const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+        const label = (id: string): string => `${id} (${mounts.get(id)?.path ?? '?'})`;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        try {
+            if (tail.length === 0 && method === 'GET') {
+                if (!need(req, res, SECRETS_READ)) return;
+                let paging;
+                try {
+                    paging = pagingOf(req.query);
+                } catch (err) {
+                    if (sendPagingError(err, res)) return;
+                    throw err;
+                }
+                return void res.json(mounts.list({ page: paging.page, size: paging.size, ...(text(req.query.q) ? { q: text(req.query.q) } : {}) }));
+            }
+            if (tail.length === 0 && method === 'POST') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
+                const info = await mounts.create({
+                    ...(typeof body.id === 'string' ? { id: body.id } : {}),
+                    path: body.path as string,
+                    backend: body.backend as string,
+                    ...(typeof body.description === 'string' ? { description: body.description } : {}),
+                    settings: (body.settings ?? {}) as never,
+                    ...(body.refreshSeconds !== undefined ? { refreshSeconds: body.refreshSeconds as number } : {}),
+                    ...(body.maxStaleSeconds !== undefined ? { maxStaleSeconds: body.maxStaleSeconds as number } : {}),
+                    ...(body.readOnly !== undefined ? { readOnly: body.readOnly as boolean } : {}),
+                });
+                audit(req, 'secrets.mount.create', label(info.id));
+                return void res.status(201).json(info);
+            }
+            if (tail.length === 1 && tail[0] === 'test' && method === 'POST') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                if (typeof body.backend !== 'string') return bad(res, 'backend is required', 'invalid', 400, { fields: { backend: 'is required' } });
+                if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
+                if (body.id !== undefined && typeof body.id !== 'string') return bad(res, 'id is text', 'invalid', 400, { fields: { id: 'must be text' } });
+                const actor = actorOf(req);
+                const slotId = mountTests.reserve(actor);
+                if (slotId === undefined) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429, { retryAfterSeconds: Math.max(1, Math.ceil(mountTests.retryAfterMs(actor) / 1000)) });
+                try {
+                    const result = await mounts.test({ backend: body.backend, settings: (body.settings ?? {}) as never, ...(typeof body.id === 'string' ? { id: body.id } : {}) });
+                    audit(req, 'secrets.mount.test', typeof body.id === 'string' ? body.id : `(unsaved ${body.backend})`);
+                    return void res.json(result);
+                } catch (err) {
+                    // Settings that fail validation ran nothing: the slot is given back
+                    if (err instanceof CliSecretMountError && err.code === 'invalid') mountTests.release(actor, slotId);
+                    throw err;
+                }
+            }
+            const id = tail[0];
+            if (!id || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id)) return bad(res, 'not a valid mount id', 'invalid', 400, { fields: { id: 'not a valid mount id' } });
+            if (tail.length === 1 && method === 'GET') {
+                if (!need(req, res, SECRETS_READ)) return;
+                const info = mounts.get(id);
+                return info ? void res.json(info) : bad(res, `there is no mount ${id}`, 'not_found', 404);
+            }
+            if (tail.length === 1 && method === 'PUT') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                const current = mounts.get(id);
+                if (!current) return bad(res, `there is no mount ${id}`, 'not_found', 404);
+                if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
+                if (body.expectedVersion !== undefined && !Number.isInteger(body.expectedVersion)) return bad(res, 'expectedVersion is a number', 'invalid', 400, { fields: { expectedVersion: 'must be a number' } });
+                const info = await mounts.update(
+                    id,
+                    {
+                        ...(typeof body.description === 'string' ? { description: body.description } : {}),
+                        ...(body.settings !== undefined ? { settings: body.settings as never } : {}),
+                        ...(body.refreshSeconds !== undefined ? { refreshSeconds: body.refreshSeconds as number } : {}),
+                        ...(body.maxStaleSeconds !== undefined ? { maxStaleSeconds: body.maxStaleSeconds as number } : {}),
+                        ...(body.readOnly !== undefined ? { readOnly: body.readOnly as boolean } : {}),
+                    },
+                    typeof body.expectedVersion === 'number' ? body.expectedVersion : current.version,
+                );
+                audit(req, 'secrets.mount.update', label(id));
+                return void res.json(info);
+            }
+            if (tail.length === 1 && method === 'DELETE') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                const was = label(id);
+                if (!(await mounts.delete(id))) return bad(res, `there is no mount ${id}`, 'not_found', 404);
+                audit(req, 'secrets.mount.delete', was);
+                return void res.json({ deleted: true });
+            }
+            if (tail.length === 2 && tail[1] === 'test' && method === 'POST') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                if (!mounts.get(id)) return bad(res, `there is no mount ${id}`, 'not_found', 404);
+                if (!take(mountTests, req, res, 'tests')) return;
+                const result = await mounts.test(id);
+                audit(req, 'secrets.mount.test', id);
+                return void res.json(result);
+            }
+            if (tail.length === 2 && tail[1] === 'refresh' && method === 'POST') {
+                if (!need(req, res, SECRETS_ADMIN)) return;
+                if (!mounts.get(id)) return bad(res, `there is no mount ${id}`, 'not_found', 404);
+                const info = await mounts.refresh(id);
+                audit(req, 'secrets.mount.refresh', id);
+                return void res.json(info);
+            }
+        } catch (err) {
+            return fail(res, err);
         }
         bad(res, 'no such route', 'not_found', 404);
     };

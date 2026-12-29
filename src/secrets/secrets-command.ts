@@ -8,6 +8,7 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliSecretError,
+    CliSecretMountError,
     CliPromptUnavailableError,
     SecretFieldsError,
     col,
@@ -52,7 +53,7 @@ const audit = (options: CliSecretsApiOptions, event: string, details: string): v
 };
 /** The error of the vault as one line. */
 const vaultError = (out: ICliOutput, err: unknown): number => {
-    if (err instanceof CliSecretError || err instanceof CliPromptUnavailableError) return fail(out, err.message);
+    if (err instanceof CliSecretError || err instanceof CliPromptUnavailableError || err instanceof CliSecretMountError) return fail(out, err.message);
     throw err;
 };
 const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string): string | undefined => {
@@ -1084,6 +1085,230 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
     }
 }
 
+// Mounts of external backends (spec 1b.8)
+
+const mountsOf = (options: CliSecretsApiOptions, out: ICliOutput) => {
+    if (options.mounts) return options.mounts;
+    fail(out, 'this server has no mounts');
+    return undefined;
+};
+
+class SecretsMountsProcessor extends SecretsProcessor {
+    command = 'mounts';
+    description = 'Lists the mounts: folders of the vault that hold the secrets of an external backend, with their state';
+    requiredPermissions = [SECRETS_READ];
+    parameters = [jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const result = mounts.list({});
+        if (flag(command, 'json')) {
+            out.text(JSON.stringify(result));
+            return 0;
+        }
+        out.table(
+            result.items.map((m) => [printable(m.id), printable(m.path), printable(m.backend), m.state, m.count, m.readOnly || !m.writable ? 'read-only' : 'read-write', printable(m.lastRefreshAt ?? ''), printable(m.lastError ?? '')]),
+            [col.code('Mount'), col.code('Path'), col.text('Backend'), col.text('State'), col.number('Secrets'), col.text('Access'), col.text('Last read'), col.text('Last error')],
+        );
+        return 0;
+    }
+}
+
+class SecretsMountBackendsProcessor extends SecretsProcessor {
+    command = 'mount-backends';
+    description = 'Lists the kinds of external vault this server can mount, with what each takes';
+    requiredPermissions = [SECRETS_READ];
+    parameters = [jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const items = mounts.backends().map((b) => ({ id: b.id, title: b.title, capabilities: b.capabilities, fields: b.settings.map((f) => ({ key: f.key, type: f.type, required: f.validation?.required === true })) }));
+        if (flag(command, 'json')) {
+            out.text(JSON.stringify(items));
+            return 0;
+        }
+        if (!items.length) out.info('No backend is installed: add a plugin such as secrets-hashicorp, secrets-aws or secrets-azure.');
+        else out.table(items.map((b) => [printable(b.id), printable(b.title), b.capabilities.write ? 'yes' : 'no', b.capabilities.versions ? 'yes' : 'no', printable(b.fields.map((f) => `${f.key}${f.required ? '*' : ''}`).join(', '))]), [col.code('Backend'), col.text('Title'), col.text('Write'), col.text('Versions'), col.text('Settings')]);
+        return 0;
+    }
+}
+
+const mountParams = [
+    new CliCommandParameterDescriptor('backend', 'The kind of vault (see mount-backends)', true, 'string'),
+    new CliCommandParameterDescriptor('id', 'The name of the mount (default: the path with - for /)', false, 'string'),
+    new CliCommandParameterDescriptor('setting', 'A setting of the backend as key=value (several with commas): addresses, regions, names; never a credential', false, 'string'),
+    new CliCommandParameterDescriptor('secret', 'A credential of the backend: its key (asked without echo), key=@file (a file of the secrets-input folder) or key=secret://name (a shared secret)', false, 'string'),
+    new CliCommandParameterDescriptor('refresh-seconds', 'How often the secrets are read again (30 to 86400, default 300)', false, 'string'),
+    new CliCommandParameterDescriptor('max-stale-seconds', 'How long the last values are served when the backend cannot be reached (default 86400)', false, 'string'),
+    new CliCommandParameterDescriptor('read-only', 'Never write to the backend', false, 'boolean'),
+    new CliCommandParameterDescriptor('description', 'What the mount is for', false, 'string'),
+    jsonParam,
+];
+
+/** The settings of a mount from `--setting` and `--secret` (a credential is asked for without echo or read from a file, never taken from an argument). */
+async function mountSettings(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<Record<string, unknown> | undefined> {
+    const list = (name: string): string[] => {
+        const raw = command.args?.[name];
+        return (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []).flatMap((v) => String(v).split(',')).map((v) => v.trim()).filter(Boolean);
+    };
+    const settings: Record<string, unknown> = {};
+    for (const entry of list('setting')) {
+        const at = entry.indexOf('=');
+        if (at <= 0) {
+            fail(out, `--setting is key=value (got ${printable(entry)})`);
+            return undefined;
+        }
+        const value = entry.slice(at + 1);
+        settings[entry.slice(0, at)] = value === 'true' ? true : value === 'false' ? false : /^-?\d+$/.test(value) ? Number(value) : value;
+    }
+    for (const entry of list('secret')) {
+        const at = entry.indexOf('=');
+        const key = at < 0 ? entry : entry.slice(0, at);
+        const source = at < 0 ? undefined : entry.slice(at + 1);
+        if (source?.startsWith('@')) settings[key] = readInputFile(options, source.slice(1)).toString('utf8').replace(/\r?\n$/, '');
+        else if (source?.startsWith('secret://')) settings[key] = { secretRef: source.slice('secret://'.length) };
+        else if (source === undefined) {
+            if (!out.interactive) {
+                fail(out, `this terminal cannot ask for ${printable(key)}: pass --secret ${printable(key)}=@<file> (a file of the secrets-input folder)`);
+                return undefined;
+            }
+            const value = await out.password(`${printable(key)}`);
+            if (!value) {
+                fail(out, `no value given for ${printable(key)}`);
+                return undefined;
+            }
+            settings[key] = value;
+        } else {
+            fail(out, '--secret is a key (asked without echo), key=@file or key=secret://name: a credential is never taken from an argument');
+            return undefined;
+        }
+    }
+    return settings;
+}
+
+const numberArg = (command: CliProcessCommand, name: string): number | undefined => {
+    const raw = command.args?.[name];
+    if (raw === undefined || raw === false) return undefined;
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+    return Number.isInteger(n) ? n : -1;
+};
+
+class SecretsMountAddProcessor extends SecretsProcessor {
+    command = 'mount-add';
+    description = 'Mounts an external vault at a folder of the vault: its secrets appear there (read at start and on its interval, kept in memory only)';
+    requiredPermissions = [SECRETS_ADMIN];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('path', 'The folder to mount at (vault/prod)', true, 'string'), ...mountParams];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const mountPath = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
+        const backend = text(command, 'backend');
+        if (!mountPath || !backend) return fail(out, 'usage: secrets mount-add <path> --backend <id> [--setting key=value] [--secret key] [--read-only]');
+        try {
+            const settings = await mountSettings(command, out, options);
+            if (!settings) return 1;
+            const refresh = numberArg(command, 'refresh-seconds');
+            const stale = numberArg(command, 'max-stale-seconds');
+            const info = await mounts.create({
+                path: mountPath,
+                backend,
+                settings: settings as never,
+                ...(text(command, 'id') ? { id: text(command, 'id') } : {}),
+                ...(text(command, 'description') ? { description: text(command, 'description') } : {}),
+                ...(refresh !== undefined ? { refreshSeconds: refresh } : {}),
+                ...(stale !== undefined ? { maxStaleSeconds: stale } : {}),
+                ...(flag(command, 'read-only') ? { readOnly: true } : {}),
+            });
+            audit(options, 'secrets.mount.create', `${info.id} (${info.path})`);
+            if (flag(command, 'json')) out.text(JSON.stringify(info));
+            else out.success(`Mounted ${printable(info.backend)} at ${printable(info.path)} as ${printable(info.id)}: ${info.state}, ${info.count} secret(s)${info.lastError ? ` (${printable(info.lastError)})` : ''}.`);
+            return 0;
+        } catch (err) {
+            if (err instanceof CliSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsMountTestProcessor extends SecretsProcessor {
+    command = 'mount-test';
+    description = 'Tries a saved mount (its id), or a backend with settings before saving it (--backend); a message never holds a credential';
+    requiredPermissions = [SECRETS_ADMIN];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('mount', 'The id of a saved mount', false, 'string'), ...mountParams.map((p) => (p.name === 'backend' ? new CliCommandParameterDescriptor('backend', 'Without a saved mount: the kind of vault to try', false, 'string') : p))];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const id = text(command, 'mount') ?? getPositionals(command)[0];
+        const backend = text(command, 'backend');
+        if (!id && !backend) return fail(out, 'usage: secrets mount-test <id>  or  secrets mount-test --backend <id> [--setting key=value] [--secret key]');
+        const limit = options.mountTests;
+        const actor = getCliCaller()?.userName ?? 'anonymous';
+        if (limit && limit.reserve(actor) === undefined) return fail(out, 'too many tests: try again in a minute');
+        try {
+            const settings = id ? undefined : await mountSettings(command, out, options);
+            if (!id && !settings) return 1;
+            const result = await mounts.test(id ?? { backend: backend!, settings: settings as never });
+            audit(options, 'secrets.mount.test', id ?? `(unsaved ${backend})`);
+            if (flag(command, 'json')) out.text(JSON.stringify(result));
+            else if (result.ok) out.success(`OK${result.serverVersion ? `, ${printable(result.serverVersion)}` : ''}${result.secrets !== undefined ? `, ${result.secrets} secret(s)` : ''} (${result.latencyMs} ms).`);
+            else out.error(`Failed: ${printable(result.message ?? 'no answer')}`);
+            return result.ok ? 0 : 1;
+        } catch (err) {
+            if (err instanceof CliSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsMountRefreshProcessor extends SecretsProcessor {
+    command = 'mount-refresh';
+    description = 'Reads a mount\'s backend now instead of at the next interval';
+    requiredPermissions = [SECRETS_ADMIN];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('mount', 'The id of the mount', true, 'string'), jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const id = text(command, 'mount') ?? getPositionals(command)[0];
+        if (!id) return fail(out, 'usage: secrets mount-refresh <id>');
+        try {
+            const info = await mounts.refresh(id);
+            audit(options, 'secrets.mount.refresh', id);
+            if (flag(command, 'json')) out.text(JSON.stringify(info));
+            else if (info.state === 'ok') out.success(`Read ${info.count} secret(s) from ${printable(info.backend)}.`);
+            else out.error(`${printable(info.id)} is ${info.state}: ${printable(info.lastError ?? 'the backend did not answer')}`);
+            return info.state === 'ok' ? 0 : 1;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsMountRmProcessor extends SecretsProcessor {
+    command = 'mount-rm';
+    description = 'Removes a mount: its secrets leave the vault (the backend is not touched); its credentials are deleted';
+    requiredPermissions = [SECRETS_ADMIN];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('mount', 'The id of the mount', true, 'string')];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const mounts = mountsOf(options, out);
+        if (!mounts) return 1;
+        const id = text(command, 'mount') ?? getPositionals(command)[0];
+        if (!id) return fail(out, 'usage: secrets mount-rm <id>');
+        const was = mounts.get(id);
+        try {
+            if (!(await mounts.delete(id))) return fail(out, `there is no mount ${printable(id)}`);
+        } catch (err) {
+            return vaultError(out, err);
+        }
+        audit(options, 'secrets.mount.delete', `${id} (${was?.path ?? '?'})`);
+        out.success(`Removed the mount ${printable(id)}.`);
+        return 0;
+    }
+}
+
 export class CliSecretsCommandProcessor extends CliCommandProcessor {
     command = 'secrets';
     description = 'Encrypted secrets that settings and connections refer to (the secrets vault)';
@@ -1115,6 +1340,12 @@ export class CliSecretsCommandProcessor extends CliCommandProcessor {
             new SecretsRulesSetProcessor(options),
             new SecretsAccessProcessor(options),
             new SecretsEnvsProcessor(options),
+            new SecretsMountsProcessor(options),
+            new SecretsMountBackendsProcessor(options),
+            new SecretsMountAddProcessor(options),
+            new SecretsMountTestProcessor(options),
+            new SecretsMountRefreshProcessor(options),
+            new SecretsMountRmProcessor(options),
             new SecretsImportProcessor(options),
             new SecretsExportProcessor(options),
             new SecretsRestoreFileProcessor(options),

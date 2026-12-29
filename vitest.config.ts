@@ -64,6 +64,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/events-rabbitmq/index.ts',
             ),
+            '@qodalis/cli-server-plugin-secrets-hashicorp': path.resolve(
+                __dirname,
+                'plugins/secrets-hashicorp/index.ts',
+            ),
             '@qodalis/cli-server-plugin-cache-redis': path.resolve(
                 __dirname,
                 'plugins/cache-redis/index.ts',

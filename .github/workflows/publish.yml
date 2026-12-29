@@ -68,6 +68,7 @@ jobs:
           cd ../identity-github && npx tsc
           cd ../config-redis && npx tsc
           cd ../cache-redis && npx tsc
+          cd ../secrets-hashicorp && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
           cd ../data-explorer && npx tsc
@@ -176,6 +177,7 @@ jobs:
           publish_pkg plugins/identity-github
           publish_pkg plugins/config-redis
           publish_pkg plugins/cache-redis
+          publish_pkg plugins/secrets-hashicorp
           publish_pkg plugins/admin
           publish_pkg plugins/public-api
           publish_pkg plugins/docs

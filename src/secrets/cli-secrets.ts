@@ -22,6 +22,10 @@ import {
     secretKey,
     splitSecretKey,
     type CliPluginLogger,
+    type CliSecretBackendItem,
+    type CliSecretBackendVersion,
+    type CliSecretCertificateInfo,
+    type CliSecretMountMeta,
     type CliSecretAction,
     type CliSecretFolderRecord,
     type CliSecretRule,
@@ -50,9 +54,10 @@ import { DEFAULT_SECRET_ENVIRONMENTS, parseKnownEnvironments } from './secret-en
 
 export { SecretNoKeyError, SecretScopeError };
 
-/** Where a secret is used: a setting (`provider/section/key`) or a connection. */
+/** Where a secret is used: a setting (`provider/section/key`), a connection or a mount. */
 export interface CliSecretUse {
-    kind: 'setting' | 'connection';
+    kind: 'setting' | 'connection' | 'mount';
+    mount?: string;
     provider?: string;
     section?: string;
     key?: string;
@@ -68,7 +73,7 @@ export interface CliPlainTextSetting {
 
 /** Values shorter than this are not passed to `redact` (they would mask ordinary text). */
 const REDACT_MIN_LENGTH = 8;
-const RESERVED_PREFIXES = ['config:', 'connection:'];
+const RESERVED_PREFIXES = ['config:', 'connection:', 'mount:'];
 const DEFAULT_KEEP_VERSIONS = 10;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 const NAME_MESSAGE = 'a secret name is a path of 1 to 8 segments of letters, digits and _ . - (at most 64 characters each, 200 in all), or a first-round name with letters, digits and _ . : -';
@@ -98,7 +103,7 @@ export interface CliSecretsOptions {
     keys: CliSecretKeys;
     logger: CliPluginLogger;
     /** Tells the other copies (the `secrets:changed` event); called after every write of this service (`kind`: what changed, `value` when it is left out). */
-    publish?: (name: string, change: Change, kind?: 'value' | 'metadata' | 'rules' | 'folder') => void;
+    publish?: (name: string, change: Change, kind?: 'value' | 'metadata' | 'rules' | 'folder' | 'mount') => void;
     /** How often a shared store is read again for the writes of other copies (default 30000). */
     refreshMs?: number;
     /** Gets every value of 8+ characters, so the server can mask it in logs and output. */
@@ -156,13 +161,13 @@ export interface CliSecretFolderRename {
     from: string;
     to: string;
     /** References rewritten in settings and connections (`updated` is the sum). */
-    references: { updated: number; settings?: number; connections?: number };
+    references: { updated: number; settings?: number; connections?: number; mounts?: number };
     /** What still mentions an old name and was not rewritten: flow definitions (reported, not rewritten). */
     unrewritten: Array<{ kind: string; name: string; id?: string }>;
 }
 
 /** A rewriter of the references to renamed secrets (settings, connections): gives how many it changed and how to undo it. */
-export type SecretRenameRewriter = (renames: ReadonlyMap<string, string>) => Promise<{ updated: number; kind?: 'settings' | 'connections'; undo?: () => Promise<void> }>;
+export type SecretRenameRewriter = (renames: ReadonlyMap<string, string>) => Promise<{ updated: number; kind?: 'settings' | 'connections' | 'mounts'; undo?: () => Promise<void> }>;
 /** A scan for what still refers to the old names (flows). */
 export type SecretReferenceScanner = (names: string[]) => Promise<Array<{ kind: string; name: string; id?: string }>>;
 
@@ -190,7 +195,44 @@ export interface CliSecretsStatus {
  * readable value kept decrypted in memory so settings can read it synchronously. A record that cannot be opened (wrong
  * or lost key, failed authentication) is listed as unreadable with the `kid` it needs and left as it is.
  */
+/** A secret of a mount handed to the vault by {@link SecretMounts}: what the backend holds (in memory only) and what the server keeps beside it. */
+export interface SecretMountedEntry {
+    name: string;
+    type: CliSecretType;
+    /** What is sealed for the type (the text, or the canonical JSON of the fields); undefined for a secret the backend no longer has. */
+    sealed?: string;
+    fieldNames: string[];
+    certificate?: CliSecretCertificateInfo;
+    file?: { fileName: string; contentType: string; size: number };
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    rotatedAt: string;
+    backendExpiresAt?: string;
+    backendDescription?: string;
+    /** The dates and description kept here (they win over the backend's). */
+    meta: CliSecretMountMeta;
+    missing?: true;
+}
+
+/** What the vault asks of its mounts (see {@link SecretMounts}). */
+export interface SecretMountHost {
+    mountAt(name: string): string | undefined;
+    overlapping(path: string): string[];
+    paths(): Array<{ id: string; path: string }>;
+    status(id: string): { serving: boolean; stale: boolean; writable: boolean; readOnly: boolean; versions: boolean } | undefined;
+    putSecret(id: string, name: string, content: { type: CliSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void>;
+    removeSecret(id: string, name: string): Promise<boolean>;
+    setMeta(name: string, meta: CliSecretMountMeta | null): Promise<void>;
+    metaOf(name: string): CliSecretMountMeta | undefined;
+    versionsOf(id: string, name: string): Promise<CliSecretBackendVersion[]>;
+    versionContent(id: string, name: string, version: number): Promise<CliSecretBackendItem | undefined>;
+}
+
 export class CliSecrets implements ICliSecrets {
+    private mountHost?: SecretMountHost;
+    /** What each mount handed over: its records and their sealed texts, put back after the store is read again. */
+    private readonly mounted = new Map<string, Array<{ record: CliSecretRecord; sealed?: string }>>();
     private records = new Map<string, CliSecretRecord>();
     private values = new Map<string, string>();
     private readonly listeners = new Set<(name: string, change: Change, owner: string | null, managed: boolean) => void>();
@@ -284,6 +326,12 @@ export class CliSecrets implements ICliSecrets {
         const before = this.records;
         this.records = records;
         this.values = values;
+        for (const held of this.mounted.values()) {
+            for (const { record, sealed } of held) {
+                records.set(record.name, record);
+                if (sealed !== undefined) values.set(record.name, sealed);
+            }
+        }
         this.folderRecs = folders;
         this.reindex();
         this.fieldCache.clear();
@@ -367,7 +415,8 @@ export class CliSecrets implements ICliSecrets {
             ...(shared ? { owner: shared.owner, ...(shared.description ? { description: shared.description } : {}) } : {}),
             type: record.type ?? 'text',
             fields: record.fields ?? [],
-            readable: this.values.has(keyOf(record)),
+            readable: this.served(keyOf(record)),
+            ...(record.mount ? this.mountFlags(record.mount) : {}),
             ...(record.environment ? {} : { environments: [...(this.envIndex.get(record.name) ?? [])] }),
             ...(expiresAt ? { expiresAt } : {}),
             onExpiry: onExpiry ?? 'warn',
@@ -375,6 +424,18 @@ export class CliSecrets implements ICliSecrets {
             ...(rotationDueAt ? { rotationDueAt } : {}),
             ...(lastUsedAt ? { lastUsedAt } : {}),
         };
+    }
+
+    /** Whether the value of a record can be read: it is held, and a mounted one is still within its age. */
+    private served(key: string): boolean {
+        if (!this.values.has(key)) return false;
+        const mount = this.records.get(key)?.mount;
+        return !mount || this.mountHost?.status(mount)?.serving === true;
+    }
+
+    private mountFlags(mount: string): { stale?: true; mountReadOnly?: true } {
+        const status = this.mountHost?.status(mount);
+        return { ...(status?.stale ? { stale: true as const } : {}), ...(status && !status.writable ? { mountReadOnly: true as const } : {}) };
     }
 
     /** True when the secret expired and is set to `block`: it is then unresolved. */
@@ -404,7 +465,7 @@ export class CliSecrets implements ICliSecrets {
     getSync(name: string, field?: string, exact = false): string | undefined {
         const key = exact ? name : this.resolveKey(name);
         const sealed = this.values.get(key);
-        if (sealed === undefined || this.blocked(key)) return undefined;
+        if (sealed === undefined || this.blocked(key) || !this.served(key)) return undefined;
         const type = this.records.get(key)?.type ?? 'text';
         return type === 'text' ? (field === undefined ? sealed : undefined) : readSecretField(type, sealed, field);
     }
@@ -434,6 +495,195 @@ export class CliSecrets implements ICliSecrets {
     describeSync(name: string): CliSecretInfo | undefined {
         const record = this.records.get(name);
         return record ? this.info(record) : undefined;
+    }
+
+    // Mounts (spec 1b.8)
+
+    /** The mounts service attaches itself; without one nothing here is used. */
+    attachMounts(host: SecretMountHost): void {
+        this.mountHost = host;
+    }
+
+    private mountedRecord(mount: string, e: SecretMountedEntry): CliSecretRecord {
+        const expiresAt = e.meta.expiresAt ?? e.backendExpiresAt;
+        const description = e.meta.description ?? e.backendDescription;
+        return {
+            name: e.name,
+            owner: null,
+            managed: false,
+            version: e.version,
+            createdAt: e.createdAt,
+            updatedAt: e.updatedAt,
+            rotatedAt: e.meta.rotatedAt ?? e.rotatedAt,
+            kid: '',
+            wrappedKey: '',
+            value: '',
+            format: 2,
+            type: e.type,
+            fields: e.fieldNames,
+            mount,
+            ...(description ? { description } : {}),
+            ...(e.certificate ? { certificate: e.certificate } : {}),
+            ...(e.file ? { file: e.file } : {}),
+            ...(expiresAt ? { expiresAt } : {}),
+            ...(e.meta.rotateEveryDays ? { rotateEveryDays: e.meta.rotateEveryDays } : {}),
+            ...(e.meta.onExpiry ? { onExpiry: e.meta.onExpiry } : {}),
+            ...(e.missing ? { missing: true as const } : {}),
+        };
+    }
+
+    /**
+     * Replaces what a mount holds with `entries` (the backend's secrets, in memory only; nothing here reaches the store). A secret that is new,
+     * changed or gone fires the change listeners, as a write would.
+     */
+    setMounted(mount: string, entries: SecretMountedEntry[]): void {
+        const old = this.mounted.get(mount) ?? [];
+        for (const { record } of old) {
+            this.records.delete(record.name);
+            this.values.delete(record.name);
+            this.fieldCache.delete(record.name);
+        }
+        const held: Array<{ record: CliSecretRecord; sealed?: string }> = [];
+        for (const e of entries) {
+            const other = this.records.get(e.name);
+            if (other && !other.mount) continue;
+            const record = this.mountedRecord(mount, e);
+            this.records.set(e.name, record);
+            if (e.sealed !== undefined) {
+                this.values.set(e.name, e.sealed);
+                this.redactSealed(e.type, e.sealed);
+            }
+            held.push({ record, ...(e.sealed !== undefined ? { sealed: e.sealed } : {}) });
+        }
+        this.mounted.set(mount, held);
+        this.reindex();
+        const before = new Map(old.map((o) => [o.record.name, o]));
+        const now = new Map(held.map((o) => [o.record.name, o]));
+        const same = (a: { record: CliSecretRecord; sealed?: string }, b: { record: CliSecretRecord; sealed?: string }): boolean =>
+            a.sealed === b.sealed && a.record.version === b.record.version && a.record.updatedAt === b.record.updatedAt && a.record.expiresAt === b.record.expiresAt && a.record.description === b.record.description && a.record.onExpiry === b.record.onExpiry && a.record.rotateEveryDays === b.record.rotateEveryDays && a.record.missing === b.record.missing;
+        for (const [name, h] of now) if (!before.has(name) || !same(before.get(name)!, h)) this.emit(name, 'set', null, false);
+        for (const name of before.keys()) if (!now.has(name)) this.emit(name, 'deleted', null, false);
+    }
+
+    /** Takes a mount's secrets out of the vault (the mount was removed). */
+    clearMounted(mount: string): void {
+        this.setMounted(mount, []);
+        this.mounted.delete(mount);
+    }
+
+    private mountedGate(name: string, mount: string, what: string): never {
+        throw new CliSecretError('mounted', `${name} is in the mount ${mount}: ${what}`);
+    }
+
+    private async putMounted(mount: string, key: string, input: CliSecretPut, dry: true): Promise<CliSecretPutPreview>;
+    private async putMounted(mount: string, key: string, input: CliSecretPut): Promise<CliSecretInfo>;
+    private async putMounted(mount: string, key: string, input: CliSecretPut, dry?: boolean): Promise<CliSecretInfo | CliSecretPutPreview> {
+        const host = this.mountHost!;
+        const { name, environment } = splitSecretKey(key);
+        if (environment !== undefined) this.mountedGate(name, mount, 'a mounted secret has no environment values');
+        if (input.value !== undefined && typeof input.value !== 'string') throw new SecretValueError('a secret value is a string');
+        if (input.fields !== undefined && (typeof input.fields !== 'object' || input.fields === null || Array.isArray(input.fields))) throw new SecretFieldsError({ fields: 'must be an object' });
+        if (input.type !== undefined && !CLI_SECRET_TYPES.includes(input.type)) throw new SecretFieldsError({ type: `must be one of ${CLI_SECRET_TYPES.join(', ')}` });
+        const existing = this.records.get(name);
+        const live = existing && !existing.missing ? existing : undefined;
+        const existingType: CliSecretType | undefined = live ? (live.type ?? 'text') : undefined;
+        const type: CliSecretType = input.type ?? existingType ?? 'text';
+        const writesContent = input.value !== undefined || input.fields !== undefined;
+        if (live && existingType !== type) throw new SecretTypeChangeError(name, existingType!, type);
+        if (live && input.value !== undefined && type !== 'text') throw new SecretTypeChangeError(name, type, 'text');
+        if (input.expectedVersion !== undefined && input.expectedVersion !== (live?.version ?? 0)) throw new SecretVersionConflictError(name, input.expectedVersion, live?.version ?? 0);
+        if (!live && !writesContent) throw new SecretValueError('value is required to create a secret');
+        if (!live && input.type !== undefined && input.type !== 'text' && input.fields === undefined) throw new SecretFieldsError({ fields: 'fields are required to create a secret of this type' });
+        if (type === 'text' && input.fields !== undefined) throw new SecretFieldsError({ fields: 'a text secret takes a value, not fields' });
+        if (type !== 'text' && input.value !== undefined) throw new SecretFieldsError({ value: `a ${type} secret takes fields, not a value` });
+        let content: SecretContent | undefined;
+        if (writesContent) {
+            let current: Record<string, unknown> | undefined;
+            if (type !== 'text' && live) {
+                const sealed = this.values.get(name);
+                if (sealed === undefined) throw new SecretUnreadableError('unknown_key', '');
+                current = this.fieldsOf(name, type, sealed);
+            }
+            content = buildSecretContent(type, type === 'text' ? { value: input.value } : (input.fields as Record<string, unknown>), current);
+        }
+        const changed = !!content && (!live || this.values.get(name) !== content.sealed);
+        const local = host.metaOf(name) ?? {};
+        const dates = this.datesOf(input, { expiresAt: local.expiresAt, rotateEveryDays: local.rotateEveryDays, onExpiry: local.onExpiry } as CliSecretRecord);
+        const description = input.description !== undefined ? input.description || undefined : local.description;
+        const meta: CliSecretMountMeta = { ...(description ? { description } : {}), ...(dates.expiresAt ? { expiresAt: dates.expiresAt } : {}), ...(dates.rotateEveryDays ? { rotateEveryDays: dates.rotateEveryDays } : {}), ...(dates.onExpiry ? { onExpiry: dates.onExpiry } : {}), ...(local.rotatedAt ? { rotatedAt: local.rotatedAt } : {}) };
+        const metaChanged = JSON.stringify(meta) !== JSON.stringify(local);
+        if (dry) {
+            if (changed && !host.status(mount)?.writable) this.mountedGate(name, mount, host.status(mount) ? 'it is read-only here: change it in the backend' : 'the mount is gone');
+            return { action: !live ? 'create' : changed || metaChanged ? 'update' : 'same', type, fields: content?.fieldNames ?? live?.fields ?? [] };
+        }
+        let change: CliSecretChange = 'none';
+        if (changed) {
+            await host.putSecret(mount, name, { type, ...(type === 'text' ? { value: content!.sealed } : { fields: content!.fields }) });
+            change = !live ? 'created' : 'value';
+        }
+        if (metaChanged) {
+            await host.setMeta(name, meta);
+            if (change === 'none') change = 'metadata';
+            else if (change === 'value') change = 'both';
+            this.options.publish?.(name, 'set', 'mount');
+        }
+        const record = this.records.get(name);
+        if (!record) throw new CliSecretError('backend', `${name} was not found in the backend after it was written`);
+        return this.noted(this.info(record), change);
+    }
+
+    private mountedGateRecord(record: CliSecretRecord, what: string): { mount: string; status: NonNullable<ReturnType<SecretMountHost['status']>> } {
+        const status = this.mountHost?.status(record.mount!);
+        if (!status) this.mountedGate(record.name, record.mount!, 'the mount is gone');
+        if (!status!.versions) this.mountedGate(record.name, record.mount!, `its backend keeps no versions, so there is nothing to ${what}`);
+        return { mount: record.mount!, status: status! };
+    }
+
+    private async mountedVersions(record: CliSecretRecord, paging: { page?: number; size?: number }): Promise<{ items: CliSecretVersionInfo[]; total: number }> {
+        const { mount } = this.mountedGateRecord(record, 'list');
+        const found = await this.mountHost!.versionsOf(mount, record.name);
+        const all: CliSecretVersionInfo[] = found
+            .sort((a, b) => b.version - a.version)
+            .map((v) => ({
+                version: v.version,
+                createdAt: v.createdAt ?? record.updatedAt,
+                ...(v.createdBy ? { createdBy: v.createdBy } : {}),
+                current: v.current ?? v.version === record.version,
+                fields: [],
+                changedFields: [],
+                readable: false,
+            }));
+        const size = paging.size ?? all.length;
+        const page = paging.page ?? 1;
+        return paging.page === undefined && paging.size === undefined ? { items: all, total: all.length } : pageOf(all, { page, size, skip: (page - 1) * size });
+    }
+
+    private async mountedVersionItem(record: CliSecretRecord, version: number): Promise<{ type: CliSecretType; content: SecretContent }> {
+        const { mount } = this.mountedGateRecord(record, 'reveal or restore');
+        const item = await this.mountHost!.versionContent(mount, record.name, version);
+        if (!item) throw new SecretNotFoundError(`${record.name} has no version ${version}`);
+        const type: CliSecretType = item.type ?? record.type ?? 'text';
+        return { type, content: buildSecretContent(type, type === 'text' ? { value: item.value ?? '' } : (item.fields ?? {})) };
+    }
+
+    private async revealMountedVersion(record: CliSecretRecord, version: number, field?: string): Promise<string> {
+        const { type, content } = await this.mountedVersionItem(record, version);
+        const value = type === 'text' ? (field === undefined ? content.sealed : undefined) : readSecretField(type, content.sealed, field);
+        if (value === undefined) throw new SecretNotFoundError(`${record.name} has no field ${field}`);
+        return value;
+    }
+
+    private async restoreMounted(record: CliSecretRecord, version: number, options: CliSecretSetOptions): Promise<CliSecretInfo> {
+        const { type, content } = await this.mountedVersionItem(record, version);
+        const now = this.values.get(record.name);
+        if (now === content.sealed) return this.info(record);
+        if (type === 'text') return this.putMounted(record.mount!, record.name, { ...options, value: content.sealed });
+        // Fields the old version lacks are removed
+        const old = content.fields;
+        const current = now === undefined ? {} : (this.fieldsOf(record.name, type, now) ?? {});
+        const patch: Record<string, unknown> = { ...old };
+        if (type !== 'json') for (const k of Object.keys(current)) if (!(k in old)) patch[k] = null;
+        return this.putMounted(record.mount!, record.name, { ...options, fields: patch });
     }
 
     // Access rules (spec 1b.4)
@@ -593,7 +843,7 @@ export class CliSecrets implements ICliSecrets {
             total++;
             byType[record.type ?? 'text']++;
             byStatus[this.statusOf(record)]++;
-            if (!this.values.has(record.name)) unreadable++;
+            if (!this.served(record.name)) unreadable++;
             if (this.lastUsed(record.name) === undefined) neverUsed++;
         }
         const status = this.status(visible);
@@ -656,7 +906,7 @@ export class CliSecrets implements ICliSecrets {
             .filter((r) => filter.owner === undefined || r.owner === filter.owner)
             .filter((r) => filter.managed === undefined || r.managed === filter.managed)
             .filter((r) => filter.type === undefined || (r.type ?? 'text') === filter.type)
-            .filter((r) => filter.readable === undefined || this.values.has(keyOf(r)) === filter.readable)
+            .filter((r) => filter.readable === undefined || this.served(keyOf(r)) === filter.readable)
             .filter((r) => filter.folder === undefined || this.inFolder(r, filter.folder, filter.direct === true))
             .filter((r) => this.passes(r, filter))
             .sort((a, b) => {
@@ -680,7 +930,7 @@ export class CliSecrets implements ICliSecrets {
      * empty one, with its description. Managed secrets are not counted. `visible` leaves out what a caller may not read, and a folder it
      * would then show empty.
      */
-    folders(visible: (record: CliSecretRecord) => boolean = () => true, folderVisible: (path: string) => boolean = () => true): Array<{ path: string; count: number; description?: string; explicit?: true }> {
+    folders(visible: (record: CliSecretRecord) => boolean = () => true, folderVisible: (path: string) => boolean = () => true): Array<{ path: string; count: number; description?: string; explicit?: true; mount?: string }> {
         const counts = new Map<string, number>();
         const touch = (path: string, by: number): void => void counts.set(path, (counts.get(path) ?? 0) + by);
         for (const record of this.records.values()) {
@@ -688,8 +938,18 @@ export class CliSecrets implements ICliSecrets {
             const parts = secretFolderOf(record.name).split('/').filter(Boolean);
             for (let i = 1; i <= parts.length; i++) touch(parts.slice(0, i).join('/'), 1);
         }
-        const out = new Map<string, { path: string; count: number; description?: string; explicit?: true }>();
+        const out = new Map<string, { path: string; count: number; description?: string; explicit?: true; mount?: string }>();
         for (const [path, count] of counts) out.set(path, { path, count });
+        // A mount's folder is there even when the backend holds nothing
+        for (const m of this.mountHost?.paths() ?? []) {
+            if ((counts.get(m.path) ?? 0) === 0 && !folderVisible(m.path)) continue;
+            const parts = m.path.split('/');
+            for (let i = 1; i < parts.length; i++) {
+                const above = parts.slice(0, i).join('/');
+                if (!out.has(above)) out.set(above, { path: above, count: 0 });
+            }
+            out.set(m.path, { path: m.path, count: counts.get(m.path) ?? 0, mount: m.id });
+        }
         for (const folder of this.folderRecs.values()) {
             if (folder.path === SECRET_ROOT_FOLDER) continue;
             if ((counts.get(folder.path) ?? 0) === 0 && !folderVisible(folder.path)) continue;
@@ -698,7 +958,7 @@ export class CliSecrets implements ICliSecrets {
                 const above = parts.slice(0, i).join('/');
                 if (!out.has(above)) out.set(above, { path: above, count: 0 });
             }
-            out.set(folder.path, { path: folder.path, count: counts.get(folder.path) ?? 0, ...(folder.description ? { description: folder.description } : {}), explicit: true });
+            out.set(folder.path, { path: folder.path, count: counts.get(folder.path) ?? 0, ...(folder.description ? { description: folder.description } : {}), explicit: true, ...(out.get(folder.path)?.mount ? { mount: out.get(folder.path)!.mount } : {}) });
         }
         return [...out.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     }
@@ -741,6 +1001,11 @@ export class CliSecrets implements ICliSecrets {
      */
     async putMany(items: ReadonlyArray<{ key: string; input: CliSecretPut }>): Promise<CliSecretInfo[]> {
         return this.write(async () => {
+            // An import never writes to a mount: the backend cannot be put back as it was when a later row fails
+            for (const { key } of items) {
+                const id = this.mountHost?.mountAt(splitSecretKey(key).name);
+                if (id) throw new CliSecretError('mounted', `${splitSecretKey(key).name} is in the mount ${id}: import into a folder of the vault, or change it in the backend`);
+            }
             const done: Array<{ key: string; before?: CliSecretRecord; beforeValue?: string }> = [];
             const out: CliSecretInfo[] = [];
             try {
@@ -786,7 +1051,7 @@ export class CliSecrets implements ICliSecrets {
         const wanted = (name: string): boolean => paths.length === 0 || paths.some((p) => name === p || name.startsWith(`${p}/`));
         const items: CliSecretExportItem[] = [];
         let skipped = 0;
-        const records = [...this.records.values()].filter((r) => !r.managed && wanted(r.name) && (options.visible?.(r) ?? true));
+        const records = [...this.records.values()].filter((r) => !r.managed && !r.mount && wanted(r.name) && (options.visible?.(r) ?? true));
         records.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : (a.environment ?? '') < (b.environment ?? '') ? -1 : 1));
         for (const record of records) {
             const sealed = this.values.get(keyOf(record));
@@ -854,6 +1119,8 @@ export class CliSecrets implements ICliSecrets {
     private async putNow(key: string, input: CliSecretPut, dry?: boolean): Promise<CliSecretInfo | CliSecretPutPreview> {
         const { name, environment } = splitSecretKey(key);
         if (!isValidSecretName(name)) throw new SecretValueError(NAME_MESSAGE);
+        const mountId = this.mountHost?.mountAt(name);
+        if (mountId) return dry ? this.putMounted(mountId, key, input, true) : this.putMounted(mountId, key, input);
         let baseRecord: CliSecretRecord | undefined;
         if (environment !== undefined) {
             if (!isValidSecretEnvironment(environment)) throw new SecretFieldsError({ env: 'an environment is lower case letters, digits and - (1 to 32 characters)' });
@@ -1057,6 +1324,14 @@ export class CliSecrets implements ICliSecrets {
 
     private async deleteNow(key: string): Promise<boolean> {
         const { name, environment } = splitSecretKey(key);
+        const mountId = this.mountHost?.mountAt(name);
+        if (mountId) {
+            if (environment !== undefined) return false;
+            if (!this.records.has(name)) return false;
+            const done = await this.mountHost!.removeSecret(mountId, name);
+            if (done) this.options.usage?.forget(name);
+            return done;
+        }
         const existing = this.records.get(key);
         // The base takes its environment values with it
         if (environment === undefined) {
@@ -1126,6 +1401,7 @@ export class CliSecrets implements ICliSecrets {
     async versions(name: string, paging: { page?: number; size?: number } = {}): Promise<{ items: CliSecretVersionInfo[]; total: number }> {
         const record = this.records.get(name);
         if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+        if (record.mount) return this.mountedVersions(record, paging);
         const type = record.type ?? 'text';
         const chain: Array<{ entry: CliSecretHistoryEntry; sealed: string | undefined; current: boolean }> = [
             { entry: this.historyEntryOf(record), sealed: this.values.get(name), current: true },
@@ -1153,6 +1429,8 @@ export class CliSecrets implements ICliSecrets {
     }
 
     async revealVersion(name: string, version: number, field?: string): Promise<string> {
+        const mounted = this.records.get(name);
+        if (mounted?.mount) return this.revealMountedVersion(mounted, version, field);
         const { record, sealed } = this.openVersion(name, version);
         const type = record.type ?? 'text';
         const value = type === 'text' ? (field === undefined ? sealed : undefined) : readSecretField(type, sealed, field);
@@ -1161,6 +1439,8 @@ export class CliSecrets implements ICliSecrets {
     }
 
     async restore(name: string, version: number, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
+        const mounted = this.records.get(name);
+        if (mounted?.mount) return this.write(() => this.restoreMounted(mounted, version, options));
         return this.write(async () => {
             const { record, sealed } = this.openVersion(name, version);
             const type = record.type ?? 'text';
@@ -1176,6 +1456,7 @@ export class CliSecrets implements ICliSecrets {
         return this.write(async () => {
             const record = this.records.get(name);
             if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+            if (record.mount) throw new CliSecretError('mounted', `${name} is in the mount ${record.mount}: versions are deleted in the backend`);
             if (version === record.version) throw new SecretValueError('the current version cannot be deleted');
             const history = (record.history ?? []).filter((h) => h.version !== version);
             if (history.length === (record.history ?? []).length) throw new SecretNotFoundError(`${name} has no version ${version}`);
@@ -1199,6 +1480,10 @@ export class CliSecrets implements ICliSecrets {
         let needsRekey = 0;
         for (const record of this.records.values()) {
             if (!visible(record)) continue;
+            if (record.mount) {
+                if (!this.served(keyOf(record))) unreadable++;
+                continue;
+            }
             if (!this.values.has(keyOf(record))) unreadable++;
             else if (kid !== undefined && (record.kid !== kid || (record.history ?? []).some((h) => h.kid !== kid && this.keys.keys.has(h.kid)))) needsRekey++;
         }
@@ -1221,6 +1506,7 @@ export class CliSecrets implements ICliSecrets {
             let rewrapped = 0;
             let unreadable = 0;
             for (const record of [...this.records.values()]) {
+                if (record.mount) continue;
                 if (!this.values.has(keyOf(record))) {
                     unreadable++;
                     continue;
@@ -1317,6 +1603,7 @@ export class CliSecrets implements ICliSecrets {
             const existing = this.records.get(name);
             if (!existing || existing.environment) throw new SecretNotFoundError(`no secret ${name}`);
             if (existing.managed) throw new SecretValueError(`${name} is managed by the server and takes no rules`, 'managed');
+            if (existing.mount) throw new CliSecretError('mounted', `${name} is in the mount ${existing.mount}: put the rule on its folder (a folder rule covers everything in the mount)`);
             const checked = checkSecretRules(rules);
             if ('problem' in checked) throw new SecretFieldsError({ rules: checked.problem });
             if (inherit !== undefined && typeof inherit !== 'boolean') throw new SecretFieldsError({ inherit: 'must be true or false' });
@@ -1359,6 +1646,8 @@ export class CliSecrets implements ICliSecrets {
                 if (problem) throw new SecretValueError(problem);
             }
             if (to === from || to.startsWith(`${from}/`)) throw new SecretValueError('the new path cannot be the folder itself or inside it');
+            const crossing = [...(this.mountHost?.overlapping(from) ?? []), ...(this.mountHost?.overlapping(to) ?? [])];
+            if (crossing.length) throw new CliSecretError('mounted', `the folder ${from} or ${to} holds or is inside the mount ${crossing[0]}: a mount's folder cannot be renamed or moved`);
             const inside = (name: string): boolean => name.startsWith(`${from}/`);
             const moving = [...this.records.values()].filter((r) => !r.managed && inside(r.name));
             const movingFolders = [...this.folderRecs.values()].filter((f) => f.path === from || inside(f.path));

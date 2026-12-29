@@ -13,3 +13,5 @@ export { generateSecret, type SecretGenerateOptions } from './secret-generate';
 export * from './secret-environments';
 export * from './secret-access';
 export { CliSecretsView } from './secrets-view';
+export { SecretMounts, mapMountedNames, mountedName, mountPathProblem, mountSecretName, type CliSecretMountInput } from './secret-mounts';
+export { ConfigStoreSecretMountStore, JsonFileSecretMountStore, MemorySecretMountStore } from './secret-mount-stores';

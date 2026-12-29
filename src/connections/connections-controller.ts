@@ -38,7 +38,7 @@ export function connectionAuditEntry(event: string, actor: string, details: stri
 }
 
 /** A field as the API shows it: plain data, no functions. */
-function fieldData(f: CliConfigSettingDefinition): Record<string, unknown> {
+export function fieldData(f: CliConfigSettingDefinition): Record<string, unknown> {
     return {
         key: f.key,
         label: f.label ?? f.key,
