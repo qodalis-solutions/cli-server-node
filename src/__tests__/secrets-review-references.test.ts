@@ -255,10 +255,11 @@ describe('a flow that newly reads a secret needs the right to use it (finding 9)
         const loaded = (await request(cli.app).get(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor))).body;
         const keep = await request(cli.app).put(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor)).send({ title: 'x', definition: def('prod/db'), expectedRevision: loaded.draftRevision });
         expect(keep.status).toBe(200);
-        const added = await request(cli.app).put(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor)).send({ definition: def('prod/other-hidden-1'), expectedRevision: keep.body.draftRevision });
-        expect(added.status).toBe(200);
+        // a name that is not in the vault yet is judged by the folders above it, like the secret it may become (re-review finding 3)
+        const planted = await request(cli.app).put(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor)).send({ definition: def('prod/other-hidden-1'), expectedRevision: keep.body.draftRevision });
+        expect(planted.status).toBe(400);
         await put('prod/other-hidden-2', 'x-value-12345');
-        const bad = await request(cli.app).put(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor)).send({ definition: def('prod/other-hidden-2'), expectedRevision: added.body.draftRevision });
+        const bad = await request(cli.app).put(`${V1}/flows/${mine.body.id}`).set(bearer(tokens.editor)).send({ definition: def('prod/other-hidden-2'), expectedRevision: keep.body.draftRevision });
         expect(bad.status).toBe(400);
     });
 });
