@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
-import { CLI_PLUGIN_LOAD_ORDER, resolvePluginDependencies, type CliPluginEntry, type CliPluginGraphNode } from '@qodalis/cli-server-abstractions';
+import { CLI_PLUGIN_LOAD_ORDER, resolvePluginDependencies, satisfiesPluginVersionRange, type CliPluginEntry, type CliPluginGraphNode } from '@qodalis/cli-server-abstractions';
 
 const PLUGINS = resolve(__dirname, '..', '..', 'plugins');
 
@@ -74,6 +74,26 @@ describe('official plugins: dependencies', () => {
             for (const n of set) expect(resolution.effectiveOrder[n.id], n.id).toBe(n.order);
         }
     });
+
+    it('at the repository version every declared range (entry and package.json) accepts every official plugin, and none is refused as incompatible', async () => {
+        const nodes = await officialSet();
+        const root = JSON.parse(readFileSync(resolve(PLUGINS, '..', 'package.json'), 'utf8')) as { version: string };
+        for (const n of nodes) expect(n.version, n.id).toBe(root.version);
+        const text = (r: unknown) => (typeof r === 'string' ? r : ((r as { range?: string }).range ?? '*')).replace(/^before:/, '');
+        const ranges: Array<[string, string]> = [];
+        for (const n of nodes) for (const group of [n.requires, n.optional]) for (const [dep, r] of Object.entries(group ?? {})) ranges.push([`${n.id} -> ${dep}`, text(r)]);
+        for (const name of readdirSync(PLUGINS)) {
+            const file = join(PLUGINS, name, 'package.json');
+            if (!existsSync(file)) continue;
+            const q = (JSON.parse(readFileSync(file, 'utf8')) as { qodalis?: { requires?: Record<string, unknown>; optional?: Record<string, unknown> } }).qodalis ?? {};
+            for (const group of [q.requires, q.optional]) for (const [dep, r] of Object.entries(group ?? {})) ranges.push([`${name} (package.json) -> ${dep}`, text(r)]);
+        }
+        expect(ranges.length).toBeGreaterThan(20);
+        for (const [label, range] of ranges) expect(satisfiesPluginVersionRange(root.version, range), `${label}: ${range}`).toBe(true);
+        const resolution = resolvePluginDependencies(nodes);
+        expect(Object.values(resolution.blocked).flat().filter((d) => d.status === 'incompatible')).toEqual([]);
+        expect(resolution.blocked).toEqual({});
+    }, 30_000);
 
     it('users-postgres without the users plugin needs it; with users as a host package it loads', async () => {
         const nodes = (await officialSet()).filter((n) => n.id !== 'users');
