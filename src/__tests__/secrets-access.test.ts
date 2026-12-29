@@ -281,7 +281,7 @@ describe('the HTTP routes with rules', () => {
         expect(access.body.rules).toEqual(
             expect.arrayContaining([
                 { subject: { kind: 'user', id: 'other' }, actions: ['read'], origin: { kind: 'secret', path: 'prod/api' } },
-                { subject: { kind: 'group', id: 'readers' }, actions: ['read'], origin: { kind: 'folder', path: 'prod' } },
+                { subject: { kind: 'group', id: 'readers', label: 'readers' }, actions: ['read'], origin: { kind: 'folder', path: 'prod' } },
             ]),
         );
         expect((await call('put', '/prod/api/-/rules', tokens.admin, { rules: [{ subject: { kind: 'robot', id: 'x' }, actions: ['read'] }] })).status).toBe(400);

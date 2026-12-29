@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import {
     CLI_SECRET_ON_EXPIRY,
+    CLI_SECRET_RESERVED_FIRST_SEGMENTS,
     CLI_SECRET_RESERVED_NAMES,
     CLI_SECRET_SEGMENT_PATTERN,
     CLI_SECRET_TYPES,
@@ -1201,6 +1202,7 @@ export class CliSecrets implements ICliSecrets {
             throw new SecretValueError(`names starting with ${RESERVED_PREFIXES.join(' or ')} are reserved for managed secrets`);
         }
         if (!existing && environment === undefined && CLI_SECRET_RESERVED_NAMES.includes(name)) throw new SecretValueError(`${name} is the name of a route of the API: choose another name`);
+        if (!existing && environment === undefined && CLI_SECRET_RESERVED_FIRST_SEGMENTS.includes(name.split('/')[0])) throw new SecretValueError(`${name.split('/')[0]} is the name of a route of the API: a secret's name cannot start with it, choose another name`);
         if (input.value !== undefined && typeof input.value !== 'string') throw new SecretValueError('a secret value is a string');
         if (input.fields !== undefined && (typeof input.fields !== 'object' || input.fields === null || Array.isArray(input.fields))) throw new SecretFieldsError({ fields: 'must be an object' });
         if (input.type !== undefined && !CLI_SECRET_TYPES.includes(input.type)) throw new SecretFieldsError({ type: `must be one of ${CLI_SECRET_TYPES.join(', ')}` });
@@ -1715,6 +1717,7 @@ export class CliSecrets implements ICliSecrets {
                 if (problem) throw new SecretValueError(problem);
             }
             if (to === from || to.startsWith(`${from}/`)) throw new SecretValueError('the new path cannot be the folder itself or inside it');
+            if (CLI_SECRET_RESERVED_FIRST_SEGMENTS.includes(to.split('/')[0])) throw new SecretValueError(`${to.split('/')[0]} is the name of a route of the API: a folder cannot be moved to a path that starts with it`);
             const crossing = [...(this.mountHost?.overlapping(from) ?? []), ...(this.mountHost?.overlapping(to) ?? [])];
             if (crossing.length) throw new CliSecretError('mounted', `the folder ${from} or ${to} holds or is inside the mount ${crossing[0]}: a mount's folder cannot be renamed or moved`);
             const inside = (name: string): boolean => name.startsWith(`${from}/`);

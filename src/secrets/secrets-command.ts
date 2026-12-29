@@ -32,7 +32,7 @@ import {
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateKind, type SecretGenerateOptions } from './secret-generate';
 import { getCliCaller } from '../auth/cli-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
-import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, secretOfAudit, type CliSecretsApiOptions } from './secrets-controller';
+import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, auditTransferItems, secretAuditActivity, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
 import type { SecretPerson } from './secret-access';
 import { SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
 import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type TransferPlan, type TransferRow } from './secrets-transfer';
@@ -613,13 +613,7 @@ class SecretsActivityProcessor extends SecretsProcessor {
         if (!(await view(options).describe(name))) return fail(out, `no secret ${printable(name)}`);
         const items: Array<Record<string, unknown>> = [];
         if (kind !== 'audit') for (const u of options.secrets.usageOf(splitSecretKey(name).name)) items.push({ kind: 'usage', at: u.lastUsedAt, consumer: u.consumer, firstUsedAt: u.firstUsedAt, lastUsedAt: u.lastUsedAt, count: u.count });
-        if (kind !== 'usage' && options.auditEntries) {
-            for (const e of await options.auditEntries(name)) {
-                const details = String(e.details ?? '');
-                if (secretOfAudit(e) !== name) continue;
-                items.push({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details });
-            }
-        }
+        if (kind !== 'usage') items.push(...(await secretAuditActivity(options, name, personOf(options))));
         items.sort((a, b) => (a.at! < b.at! ? 1 : a.at! > b.at! ? -1 : 0));
         const size = intArg(command, 'size', 20, 100);
         const page = intArg(command, 'page', 1, 1_000_000);
@@ -939,7 +933,7 @@ class SecretsEnvsProcessor extends SecretsProcessor {
 
 const rowsTable = (out: ICliOutput, rows: readonly TransferRow[]): void => {
     out.table(
-        rows.map((r) => [printable(r.name), r.environment ?? '', r.action, r.type, fieldsText(r.fields), printable(r.reason ?? '')]),
+        rows.map((r) => [printable(r.originalName ? `${r.name} (was ${r.originalName})` : r.name), r.environment ?? '', r.action, r.type, fieldsText(r.fields), printable(r.reason ?? '')]),
         [col.code('Name'), col.text('Env'), col.text('Action'), col.text('Type'), col.text('Fields'), col.text('Reason')],
     );
     const c = countRows(rows);
@@ -1014,6 +1008,7 @@ class SecretsImportProcessor extends SecretsProcessor {
             }
             const result = await applyTransfer(view(options), plan, namesArg(command));
             audit(options, 'secrets.import', `${result.created} created, ${result.updated} updated, ${result.same} unchanged`);
+            void auditTransferItems(async (e, d) => void audit(options, e, d), 'secrets.import.item', result.items.filter((i) => i.action === 'create' || i.action === 'update').map((i) => ({ ...i, what: i.action === 'create' ? 'created' : 'updated' })));
             if (flag(command, 'json')) out.text(JSON.stringify(result));
             else out.success(`Imported: ${result.created} created, ${result.updated} changed, ${result.same} unchanged.`);
             return 0;
@@ -1049,6 +1044,9 @@ class SecretsExportProcessor extends SecretsProcessor {
             const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: new Date().toISOString(), items }), passphrase);
             const details = `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${flag(command, 'history') ? ', with history' : ''}`;
             if (!(await auditNow(options, 'secrets.export', details))) return fail(out, 'the export could not be audited, so the file is not written');
+            let itemsAudited = true;
+            await auditTransferItems(async (e, d) => void (itemsAudited = (await auditNow(options, e, d)) && itemsAudited), 'secrets.export.item', items.map((i) => ({ name: String(i.name), ...(i.environment ? { environment: i.environment } : {}), what: 'exported' })));
+            if (!itemsAudited) return fail(out, 'the export could not be audited, so the file is not written');
             fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
             const day = new Date().toISOString().slice(0, 10);
             let name = `secrets-${day}.qcli`;
@@ -1102,6 +1100,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
             }
             const result = await applyTransfer(view(options), plan, namesArg(command));
             audit(options, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
+            void auditTransferItems(async (e, d) => void audit(options, e, d), 'secrets.restore.file.item', result.items.filter((i) => i.action === 'create' || i.action === 'update').map((i) => ({ ...i, what: i.action === 'create' ? 'created' : 'overwritten' })));
             if (flag(command, 'json')) out.text(JSON.stringify({ ...result, historyRestored: false }));
             else out.success(`Restored: ${result.created} created, ${result.updated} overwritten, ${result.same} unchanged. The older versions in the file are not restored.`);
             return 0;

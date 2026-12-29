@@ -70,9 +70,9 @@ describe('import through the API', () => {
         const res = await call('post', '/import/preview', tokens.writer, { format: 'env', content: ENV, folder: 'prod' });
         expect(res.status).toBe(200);
         expect(res.body.items).toEqual([
-            { name: 'prod/db-host', action: 'update', type: 'text', fields: [] },
-            { name: 'prod/db-password', action: 'create', type: 'text', fields: [] },
-            { name: 'prod/api-key', action: 'same', type: 'text', fields: [] },
+            { name: 'prod/db-host', originalName: 'DB_HOST', action: 'update', type: 'text', fields: [] },
+            { name: 'prod/db-password', originalName: 'DB_PASSWORD', action: 'create', type: 'text', fields: [] },
+            { name: 'prod/api-key', originalName: 'API_KEY', action: 'same', type: 'text', fields: [] },
             { name: '(line 4)', action: 'invalid', reason: 'not KEY=value', type: 'text', fields: [] },
         ]);
         expect(res.body.counts).toEqual({ create: 1, update: 1, same: 1, invalid: 1 });
@@ -123,9 +123,9 @@ describe('import through the API', () => {
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ created: 1, updated: 1, same: 1 });
         expect(res.body.items).toEqual([
-            { name: 'prod/db-host', action: 'update' },
-            { name: 'prod/db-password', action: 'create' },
-            { name: 'prod/api-key', action: 'same' },
+            { name: 'prod/db-host', originalName: 'DB_HOST', action: 'update' },
+            { name: 'prod/db-password', originalName: 'DB_PASSWORD', action: 'create' },
+            { name: 'prod/api-key', originalName: 'API_KEY', action: 'same' },
         ]);
         const s = cli.builder.secrets!;
         expect(s.getSync('prod/db-host')).toBe('db.example.com');

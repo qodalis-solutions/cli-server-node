@@ -142,7 +142,8 @@ describe('the activity reads the users plugin audit', () => {
         await request(cli.app).get(`${V1}/secrets/prod/db/-/activity?kind=audit`).set(bearer(tokens.writer)).expect(200);
         expect(queries.length).toBeGreaterThan(0);
         for (const q of queries) {
-            expect(q.q).toBe('prod/db');
+            // the secret, and the folders above it (their rule changes are part of its activity)
+            expect(['prod/db', 'prod']).toContain(q.q);
             expect(typeof q.limit).toBe('number');
             expect(q.limit as number).toBeLessThanOrEqual(500);
         }

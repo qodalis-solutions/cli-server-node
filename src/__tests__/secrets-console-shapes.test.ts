@@ -139,7 +139,7 @@ describe('the shapes the Console reads', () => {
         expect(put.body.access.rules[0].subject).toEqual({ kind: 'user', id: admin.id, label: 'admin' });
         expect(put.body.access.rules[2].subject).toEqual({ kind: 'user', id: 'ghost' });
         const access = await call('get', '/db/-/access', tokens.admin);
-        expect(access.body.rules.map((r: { subject: object }) => r.subject)).toEqual([{ kind: 'user', id: admin.id, label: 'admin' }, { kind: 'group', id: 'admins' }, { kind: 'user', id: 'ghost' }]);
+        expect(access.body.rules.map((r: { subject: object }) => r.subject)).toEqual([{ kind: 'user', id: admin.id, label: 'admin' }, { kind: 'group', id: 'admins', label: 'admins' }, { kind: 'user', id: 'ghost' }]);
         await call('put', '/folders/prod', tokens.admin, { rules: [rules[0]] });
         expect((await call('get', '/folders/prod', tokens.admin)).body.rules[0].subject.label).toBe('admin');
         const check = await call('get', `/-/access/check?name=db&subject=user:${admin.id}&action=read`, tokens.admin);

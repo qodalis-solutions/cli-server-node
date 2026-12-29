@@ -81,7 +81,9 @@ const ofCommand = (res: { exitCode?: number; text: string }): Seen => {
     }
     return { kind: /no (secret|folder)/.test(res.text) ? 'not_found' : /you may not|needs secrets/.test(res.text) ? 'forbidden' : 'other', text: res.text };
 };
-const scrub = (value: unknown, name: string): string => JSON.stringify(value ?? null).split(name).join('<NAME>');
+// The routes name the subjects of rules (a read-only `label`), the commands print ids: the same rules otherwise
+const unlabelled = (value: unknown): string => JSON.stringify(value ?? null).replace(/,"label":"[^"]*"/g, '');
+const scrub = (value: unknown, name: string): string => unlabelled(value).split(name).join('<NAME>');
 
 describe('every secrets command answers like its route, for a hidden and a missing name alike', () => {
     const names = { hidden: 'prod/db', missingHidden: 'prod/nope', missingOpen: 'open/nope', visible: 'open/shared' };
@@ -201,7 +203,7 @@ describe('the commands without a name answer like their routes', () => {
             const route = await sec('get', `/-/folders/${folder}`, tokens.cw);
             const command = ofCommand(await runCommand(cli, `secrets folder ${folder} --json`, tokens.cw));
             expect(command.kind, folder).toBe(ofRoute(route).kind);
-            if (route.status === 200) expect((command.body as any).rules, folder).toEqual(route.body.rules);
+            if (route.status === 200) expect(unlabelled((command.body as any).rules), folder).toEqual(unlabelled(route.body.rules));
         }
     });
 });

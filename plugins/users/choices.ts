@@ -32,7 +32,7 @@ export function createUsersChoices(userStore: ICliUserStore, groupStore: ICliGro
             provider: async () =>
                 (await groupStore.getGroups())
                     .sort((a, b) => a.name.localeCompare(b.name))
-                    .map((g) => ({ value: g.name, ...(g.description ? { description: g.description } : {}), ...(g.builtIn ? { badge: 'built-in' } : {}) })),
+                    .map((g) => ({ value: g.name, label: g.name, ...(g.description ? { description: g.description } : {}), ...(g.builtIn ? { badge: 'built-in' } : {}) })),
         },
         {
             id: 'users',
