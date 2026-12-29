@@ -10,7 +10,7 @@ The version line follows Qodalis CLI 3 and the Qodalis Console: the servers, the
 ### Changes that need action
 
 - **Plugin ranges**: a range on the server's own packages that reads `^1.0.0-beta.N` does not accept `3.0.0`. The packages of this repository now say `^1.0.0-beta.N || ^3.0.0` (the minimum compatible version stays, `3.0.0` is accepted). A plugin of your own that lists `@qodalis/cli-server-abstractions` (or another server package) as a dependency or peer dependency with a `^1.0.0-beta.N` range, or a plugin store entry with such a `serverRange`, is not compatible with a `3.0.0` server until its range accepts `3.x` (`^1.0.0-beta.N || ^3.0.0`, or `^3.0.0`); the plugin store compares by semver (`satisfiesServerRange`), prereleases before their release.
-- The admin plugin still embeds the Console `1.0.0-beta.49` until the Console `3.0.0` is published and its pin is raised.
+- The admin plugin embeds the Console `3.0.0`.
 
 ### What is new
 
@@ -20,6 +20,7 @@ The version line follows Qodalis CLI 3 and the Qodalis Console: the servers, the
 - **Data explorer sources**: providers register a source type and a tester, sources are stored, a live registry and an admin API manage them, and the `data sources` commands list, add, test and remove them. Unknown keys are refused and a partial update keeps what it does not name.
 - **Choice providers**: a setting, a flow step input, a parameter or a page filter can offer a list of choices from a provider (connections, secrets, plugins, tokens); a value is checked against the whole list.
 - **Other plugins pick a connection**: users-postgres, the Redis and RabbitMQ plugins and every consumer of SQL use the connection setting, and the databases plugin runs migrations on any SQL connection.
+- **Request bodies**: a JSON body is read up to 1 MB (2 MB for a secrets import, 3 MB for a restore); a key given twice in a body of the secrets, connections and data source routes is refused with 400 `invalid`.
 
 ## 1.0.0-beta.59
 
