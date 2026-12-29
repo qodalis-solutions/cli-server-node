@@ -3,11 +3,11 @@
  * for settings), not failed with the timeout's error. Whatever name the library gives it (`Error`, `TimeoutError`, `AbortError`, a code `ETIMEDOUT`).
  */
 import { describe, expect, it } from 'vitest';
-import { CliConfigStoreUnavailableError, isCliConfigError } from '@qodalis/cli-server-abstractions';
-import { HybridCacheStore, RedisCacheStore } from '@qodalis/cli-server-plugin-cache-redis';
-import { CliRedisConfigStore } from '@qodalis/cli-server-plugin-config-redis';
-import { MemoryCacheStore } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import { QdConfigStoreUnavailableError, isQdConfigError } from '@qodalis/server-abstractions';
+import { HybridCacheStore, RedisCacheStore } from '@qodalis/server-plugin-cache-redis';
+import { QdRedisConfigStore } from '@qodalis/server-plugin-config-redis';
+import { MemoryCacheStore } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 
 const timeouts: Array<[string, () => Error]> = [
     ['ioredis: Command timed out', () => new Error('Command timed out')],
@@ -29,7 +29,7 @@ describe('a client timeout is a failed store, not a cancellation (contract 40)',
             for (const hybrid of [false, true]) {
                 const back = new RedisCacheStore({ client: failing(error) });
                 const states: string[] = [];
-                const cache = new CliCache({ store: hybrid ? new HybridCacheStore(back, new MemoryCacheStore()) : back, health: { ok: () => states.push('ok'), failing: () => states.push('failing') } });
+                const cache = new QdCache({ store: hybrid ? new HybridCacheStore(back, new MemoryCacheStore()) : back, health: { ok: () => states.push('ok'), failing: () => states.push('failing') } });
                 expect(await cache.get('a')).toBeUndefined();
                 await cache.set('a', 1);
                 expect(await cache.delete('a')).toBe(false);
@@ -40,10 +40,10 @@ describe('a client timeout is a failed store, not a cancellation (contract 40)',
         });
 
         it(`${name}: a setting that cannot be saved is a store_unavailable error (503), not the timeout's own`, async () => {
-            const store = new CliRedisConfigStore({ client: failing(error) });
+            const store = new QdRedisConfigStore({ client: failing(error) });
             const err = await store.write('p', 's', { a: 1 }).catch((e) => e);
-            expect(err).toBeInstanceOf(CliConfigStoreUnavailableError);
-            expect(isCliConfigError(err) && err.status).toBe(503);
+            expect(err).toBeInstanceOf(QdConfigStoreUnavailableError);
+            expect(isQdConfigError(err) && err.status).toBe(503);
         });
     }
 });

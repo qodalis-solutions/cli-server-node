@@ -1,7 +1,7 @@
 export { DEFAULT_WEATHER_LOCATION } from './defaults';
 export { WeatherModule } from './weather-module';
-export { CliWeatherBuilder } from './cli-weather-builder';
-export type { CliWeatherPluginResult } from './cli-weather-builder';
+export { QdWeatherBuilder } from './qd-weather-builder';
+export type { QdWeatherPluginResult } from './qd-weather-builder';
 export { WEATHER_CONSOLE_MODULE, weatherConsolePage } from './console-page';
 export { createWeatherController, MAX_WEATHER_LOCATION_LENGTH } from './weather-controller';
 export type { WeatherCurrent, WeatherForecast, WeatherForecastDay, WeatherFetch, WeatherAnswer, WeatherCacheOptions } from './weather-data';

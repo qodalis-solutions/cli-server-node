@@ -4,7 +4,7 @@
  * values against it with defaults applied. Dependency-free.
  */
 
-/** Where a `select` takes its options from instead of a fixed list: a choice provider of the server (`GET /api/v1/qcli/choices/{provider}`). */
+/** Where a `select` takes its options from instead of a fixed list: a choice provider of the server (`GET /api/v1/qd/choices/{provider}`). */
 export interface ParameterChoices {
     provider: string;
     params?: Record<string, string | number | boolean>;

@@ -1,5 +1,5 @@
-import type { FlowJsonSchema, FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliPluginCommandExecutor, GuardedFetchFn, ICliCache, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { FlowJsonSchema, FlowStepType } from '@qodalis/server-abstractions';
+import type { CliPluginCommandExecutor, GuardedFetchFn, IQdCache, IQdEventBus, IQdNotifications } from '@qodalis/server-abstractions';
 import { createCacheInvalidateStep } from './cache-invalidate';
 import { withStepCache } from './step-cache';
 import { createCommandStep } from './command';
@@ -138,15 +138,15 @@ const stepCacheSchema = (): Schema => ({
 export interface BuiltInStepDeps {
     executor?: CliPluginCommandExecutor;
     http?: { fetch?: GuardedFetchFn; allowedHosts: () => string[] };
-    eventBus?: ICliEventBus;
+    eventBus?: IQdEventBus;
     catalog?: PublishEventStepDeps['catalog'];
-    notifications?: () => ICliNotifications | undefined;
+    notifications?: () => IQdNotifications | undefined;
     /** The view of the cache namespace `flows.steps` that keeps step results (the `cache` option of `action.http` and `action.command`); undefined: the option is ignored. */
-    stepCache?: () => ICliCache | undefined;
+    stepCache?: () => IQdCache | undefined;
     /** The key the step results' entry keys are keyed with (contract 39); without it the `cache` option is ignored. */
     stepCacheKey?: () => Promise<Buffer | undefined>;
     /** The server's cache service for the `cache.invalidate` step; the type is unavailable without it. */
-    cacheService?: () => ICliCache | undefined;
+    cacheService?: () => IQdCache | undefined;
     /** The plugin option `cacheNamespaces`. */
     cacheNamespaces?: () => string[];
 }
@@ -206,7 +206,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         type: 'trigger.webhook',
         title: 'Webhook',
         icon: '🪝',
-        description: 'Starts when `POST /api/qcli/flows/hooks/<token>` is called (the token is the credential; `GET /flows/{id}/webhook` shows it to who may edit). The JSON body is trigger.data, the headers trigger.headers',
+        description: 'Starts when `POST /api/qd/flows/hooks/<token>` is called (the token is the credential; `GET /flows/{id}/webhook` shows it to who may edit). The JSON body is trigger.data, the headers trigger.headers',
         configSchema: objectSchema({
             secret: str('Secret', { description: 'Optional: calls must carry X-Signature: sha256=<hmac of the body>. Write {{ secrets.NAME }} to use a secret of the server' }),
         }),

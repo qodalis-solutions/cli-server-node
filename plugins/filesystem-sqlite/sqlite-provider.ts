@@ -10,25 +10,25 @@ import {
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
-} from '@qodalis/cli-server-plugin-filesystem';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemSqliteInstalledPlugin } from './package-info';
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     adoptLegacyTable,
     codeSource,
     sqliteConnection,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+} from '@qodalis/server-plugin-databases';
 
 /** Configuration for the SQLite-backed file storage provider. */
-export interface SqliteProviderOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'legacyTableNames'> {
+export interface SqliteProviderOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'legacyTableNames'> {
     /** Path to the SQLite database file, or ':memory:' for in-memory operation. */
     dbPath: string;
-    /** The table's name (default `QcliFiles`; the prefix and per-table override follow the plugin table names). */
+    /** The table's name (default `QdFiles`; the prefix and per-table override follow the plugin table names). */
     tables?: { Files?: string };
 }
 
@@ -55,9 +55,9 @@ const LEGACY_COLUMNS = {
 
 type Columns = { CreatedAt: string; ModifiedAt: string; ParentPath: string };
 
-/** The schema of the files table as migrations (source `qcli-filesystem`); `table` is unquoted. */
-export function filesystemSqliteMigrations(table: string, legacy = false): CliMigrationSource {
-    return codeSource('qcli-filesystem', [
+/** The schema of the files table as migrations (source `qd-filesystem`); `table` is unquoted. */
+export function filesystemSqliteMigrations(table: string, legacy = false): QdMigrationSource {
+    return codeSource('qd-filesystem', [
         {
             id: '1',
             name: 'files table',
@@ -98,7 +98,7 @@ export function filesystemSqliteMigrations(table: string, legacy = false): CliMi
  */
 export class SqliteFileStorageProvider implements IFileStorageProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = filesystemSqliteInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = filesystemSqliteInstalledPlugin;
 
     readonly name = 'sqlite';
 
@@ -109,9 +109,9 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
     /** Resolves once the schema is migrated and the root exists; every operation waits for it. */
     readonly ready: Promise<void>;
     /** The database, for the databases plugin (`addDatabase('files', { connection })`). */
-    readonly connection: CliSqlConnection;
-    /** The files table's migrations (`qcli-filesystem`), to show them in the databases plugin. */
-    readonly migrationSource: CliMigrationSource;
+    readonly connection: QdSqlConnection;
+    /** The files table's migrations (`qd-filesystem`), to show them in the databases plugin. */
+    readonly migrationSource: QdMigrationSource;
 
     constructor(options: SqliteProviderOptions) {
         const dbPath = options.dbPath;
@@ -126,7 +126,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         this.db = new Database(dbPath);
         this.db.pragma('journal_mode = WAL');
         const legacy = options.legacyTableNames === true;
-        const name = qcliTableName('Files', { tablePrefix: options.tablePrefix, tables: options.tables, legacyTableNames: legacy }, 'files');
+        const name = qdTableName('Files', { tablePrefix: options.tablePrefix, tables: options.tables, legacyTableNames: legacy }, 'files');
         this.table = `"${name}"`;
         this.c = legacy
             ? { CreatedAt: 'created_at', ModifiedAt: 'modified_at', ParentPath: 'parent_path' }
@@ -134,7 +134,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         this.connection = sqliteConnection(this.db);
         this.migrationSource = filesystemSqliteMigrations(name, legacy);
         // The schema is versioned: the first start after an upgrade renames `files` and its columns, keeping the data
-        const runner = new CliMigrationRunner('files', { connection: this.connection, tablePrefix: options.tablePrefix }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('files', { connection: this.connection, tablePrefix: options.tablePrefix }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`filesystem-sqlite schema: ${run.error}`);
             this.ensureRoot();

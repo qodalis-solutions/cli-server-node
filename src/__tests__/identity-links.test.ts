@@ -80,9 +80,9 @@ describe('identity: link mode', () => {
         const userId = await addUser(h, 'mona');
         const token = await loginAs(h, 'mona');
         const { intent: i } = (await intent(token)).body;
-        const { res, location } = await h.signIn(octocat, { query: `?mode=link&intent=${i}&returnTo=${encodeURIComponent('/qcli/admin/account?tab=signin')}` });
+        const { res, location } = await h.signIn(octocat, { query: `?mode=link&intent=${i}&returnTo=${encodeURIComponent('/qd/admin/account?tab=signin')}` });
         expect(res.status).toBe(302);
-        expect(location.pathname + '?tab=' + location.searchParams.get('tab')).toBe('/qcli/admin/account?tab=signin');
+        expect(location.pathname + '?tab=' + location.searchParams.get('tab')).toBe('/qd/admin/account?tab=signin');
         expect(location.searchParams.get('identity')).toBe('confirm');
         expect(location.searchParams.get('provider')).toBe('github');
         expect(location.searchParams.get('code')).toMatch(/^v1\.[A-Za-z0-9_-]+$/);
@@ -279,9 +279,9 @@ describe('identity: unlink', () => {
 describe('identity: the sign-in guard answers carry a code', () => {
     it('401 and 403 of the identity routes (the router mounted without the server gate, which answers first on a protected server)', async () => {
         const { createTestServer } = await import('./users-test-helpers');
-        const { CliIdentityBuilder } = await import('../../plugins/identity/index');
+        const { QdIdentityBuilder } = await import('../../plugins/identity/index');
         const server = await createTestServer();
-        const identity = new CliIdentityBuilder().addProvider(stubProvider('acme')).build(server.plugin);
+        const identity = new QdIdentityBuilder().addProvider(stubProvider('acme')).build(server.plugin);
         server.app.use(identity.prefix, identity.router);
         for (const [method, path] of [['get', '/links'], ['post', '/link-intents'], ['delete', '/links/acme'], ['get', '/users/x/links'], ['delete', '/users/x/links/acme']] as const) {
             const res = await request(server.app)[method](`${IDENTITY}${path}`);

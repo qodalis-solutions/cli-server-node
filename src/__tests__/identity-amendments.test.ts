@@ -7,11 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
-import { CliUsersBuilder } from '../../plugins/users/index';
-import { CliIdentityBuilder, InMemoryIdentityStore, validateReturnTo, pickUserName, withQuery, normalizeOrigins, type IdentityLink } from '../../plugins/identity/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
+import { QdIdentityBuilder, InMemoryIdentityStore, validateReturnTo, pickUserName, withQuery, normalizeOrigins, type IdentityLink } from '../../plugins/identity/index';
 import { BASE, IDENTITY, addUser, auth, loginAs, startHarness, stubProvider, type FakeProfile, type Harness } from './identity-test-helpers';
 import { runInteractive } from './command-test-helpers';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 
 const octocat: FakeProfile = { id: 583231, login: 'octocat', emails: [{ email: 'octo@example.com', primary: true, verified: true }] };
 let h: Harness | undefined;
@@ -47,7 +47,7 @@ describe('identity: the shared vectors (A10)', () => {
 describe('identity: returnTo under /api (A5)', () => {
     it('/start refuses it, also after the callback re-checks', async () => {
         h = await startHarness();
-        for (const bad of ['/api', '/API/x', '/api/v1/qcli/sessions', '/x/../api/y']) {
+        for (const bad of ['/api', '/API/x', '/api/v1/qd/sessions', '/x/../api/y']) {
             const res = await h.begin(`?returnTo=${encodeURIComponent(bad)}`);
             expect(res.res.status, bad).toBe(400);
             expect(res.res.body.code).toBe('invalid_return');
@@ -175,12 +175,12 @@ describe('identity: the sign-up rollback (A8)', () => {
 describe('identity: the missing secret and the operator rule (A9)', () => {
     it('without a secret one warning says so; with one, none', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const users = new CliUsersBuilder().build();
-        const noSecret = new CliIdentityBuilder().addProvider(stubProvider('acme')).build(users);
+        const users = new QdUsersBuilder().build();
+        const noSecret = new QdIdentityBuilder().addProvider(stubProvider('acme')).build(users);
         const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[identity]'));
         expect(lines).toEqual(['[identity] no secret is set: sign-in attempts only survive within this process; set the identity secret when the server runs as several processes']);
         warn.mockClear();
-        const withSecret = new CliIdentityBuilder().setSecret('s').build(users);
+        const withSecret = new QdIdentityBuilder().setSecret('s').build(users);
         expect(warn.mock.calls.filter((c) => String(c[0]).startsWith('[identity]'))).toEqual([]);
         for (const p of [noSecret, withSecret]) p.dispose();
         users.dispose();
@@ -192,11 +192,11 @@ describe('identity: the missing secret and the operator rule (A9)', () => {
         const protectedRun = await runInteractive(h.cli, 'identity links --user mona', () => ({ cancelled: true }));
         expect(protectedRun.plain).toMatch(/sign in first/);
 
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const users = new CliUsersBuilder().setProtectServer(false).setDefaultAdminPassword('rootpass1').build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const users = new QdUsersBuilder().setProtectServer(false).setDefaultAdminPassword('rootpass1').build();
         await users.ready;
         cli.mountPlugin(users);
-        const identity = new CliIdentityBuilder().setSecret('s').addProvider(stubProvider('acme')).build(users);
+        const identity = new QdIdentityBuilder().setSecret('s').addProvider(stubProvider('acme')).build(users);
         cli.mountPlugin(identity);
         const mona = await users.userStore.createUser({ name: 'mona', email: 'm@example.com', groups: ['users'] });
         await identity.store.add({ id: 'l', userId: mona.id, provider: 'acme', subject: '1', login: 'mona-acme', createdAt: 1, lastUsedAt: 1 });

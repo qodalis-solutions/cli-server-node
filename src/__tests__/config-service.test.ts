@@ -4,32 +4,32 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-    CliConfigConflictError,
-    CliConfigError,
-    CliConfigValidationError,
-    CliStoredConfigProvider,
+    QdConfigConflictError,
+    QdConfigError,
+    QdConfigValidationError,
+    QdStoredConfigProvider,
     InMemoryConfigStore,
-    cliConfigContext,
+    qdConfigContext,
     createCustomConfigProvider,
     type AuditEntry,
-    type CliConfigContext,
-    type CliConfigSection,
-    type ICliConfigProvider,
-    type ICliConfigWriter,
-} from '@qodalis/cli-server-abstractions';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService, toCliConfigEntryView, toCliConfigSectionView } from '../config/cli-config-service';
-import { CliEventBus } from '../services/cli-event-bus';
+    type QdConfigContext,
+    type QdConfigSection,
+    type IQdConfigProvider,
+    type IQdConfigWriter,
+} from '@qodalis/server-abstractions';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService, toQdConfigEntryView, toQdConfigSectionView } from '../config/qd-config-service';
+import { QdEventBus } from '../services/qd-event-bus';
 
-const all = cliConfigContext(undefined, 'api');
-const as = (...permissions: string[]): CliConfigContext => cliConfigContext({ userId: 'u1', userName: 'ann', permissions }, 'api');
+const all = qdConfigContext(undefined, 'api');
+const as = (...permissions: string[]): QdConfigContext => qdConfigContext({ userId: 'u1', userName: 'ann', permissions }, 'api');
 
-function readOnly(id: string, order?: number, requiredPermission?: string): ICliConfigProvider {
+function readOnly(id: string, order?: number, requiredPermission?: string): IQdConfigProvider {
     return { id, title: id.toUpperCase(), order, requiredPermission, getSections: () => [{ id: 'main', entries: [{ key: 'k', type: 'string', value: id }] }] };
 }
 
 function app() {
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'app',
         title: 'App',
         sections: [
@@ -48,21 +48,21 @@ function app() {
     });
 }
 
-function setup(providers: ICliConfigProvider[] = [app()]) {
-    const registry = new CliConfigRegistry();
+function setup(providers: IQdConfigProvider[] = [app()]) {
+    const registry = new QdConfigRegistry();
     for (const p of providers) registry.add(p);
     registry.start();
     const audits: AuditEntry[] = [];
-    const bus = new CliEventBus();
+    const bus = new QdEventBus();
     const events: any[] = [];
     bus.subscribe('config:*', (e) => void events.push(e));
-    const service = new CliConfigService(registry, { audit: () => async (e) => void audits.push(e), eventBus: () => bus });
+    const service = new QdConfigService(registry, { audit: () => async (e) => void audits.push(e), eventBus: () => bus });
     return { registry, service, audits, events };
 }
 
-describe('CliConfigRegistry', () => {
+describe('QdConfigRegistry', () => {
     it('validates ids and titles, refuses duplicates', () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         expect(() => r.add(readOnly('Bad Id'))).toThrow('invalid config provider: Bad Id');
         expect(() => r.add({ id: 'x', title: '', getSections: () => [] })).toThrow('needs a title');
         expect(() => r.add({ id: 'x', title: 'X' } as any)).toThrow('invalid config provider: x');
@@ -74,7 +74,7 @@ describe('CliConfigRegistry', () => {
     });
 
     it('sorts by order (default 100), then id', () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         r.add(readOnly('zeta'));
         r.add(readOnly('alpha'));
         r.add(readOnly('first', 0));
@@ -83,7 +83,7 @@ describe('CliConfigRegistry', () => {
     });
 
     it('the default store: in memory by default, set before start, attached to stored providers (also those added later)', async () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         expect(r.defaultStore.source).toBe('runtime');
         const store = new InMemoryConfigStore();
         await store.write('app', 'main', { limit: 9 });
@@ -103,7 +103,7 @@ describe('CliConfigRegistry', () => {
     });
 
     it('ready() rejects when a provider fails to load', async () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         r.setStore({ source: 'database', read: () => Promise.reject(new Error('down')), write: () => Promise.reject(new Error('down')) });
         r.add(app());
         r.start();
@@ -113,7 +113,7 @@ describe('CliConfigRegistry', () => {
 
 describe('views', () => {
     it('entry: defaults filled, sensitive masked, isSet', () => {
-        expect(toCliConfigEntryView({ key: 'k', type: 'string', value: 'v' }, true)).toEqual({
+        expect(toQdConfigEntryView({ key: 'k', type: 'string', value: 'v' }, true)).toEqual({
             key: 'k',
             label: 'k',
             description: '',
@@ -126,35 +126,35 @@ describe('views', () => {
             requiresRestart: false,
             sensitive: false,
         });
-        expect(toCliConfigEntryView({ key: 'p', type: 'secret', value: 'hunter2', default: 'x', mutable: true }, true)).toMatchObject({
+        expect(toQdConfigEntryView({ key: 'p', type: 'secret', value: 'hunter2', default: 'x', mutable: true }, true)).toMatchObject({
             value: null,
             default: null,
             sensitive: true,
             isSet: true,
             mutable: true,
         });
-        expect(toCliConfigEntryView({ key: 'p', type: 'url', value: 'https://u:p@h', sensitive: true }, true)).toMatchObject({ value: null, isSet: true });
-        expect(toCliConfigEntryView({ key: 'p', type: 'secret', isSet: false }, true).isSet).toBe(false);
-        expect(toCliConfigEntryView({ key: 'p', type: 'secret', value: '' }, true).isSet).toBe(false);
+        expect(toQdConfigEntryView({ key: 'p', type: 'url', value: 'https://u:p@h', sensitive: true }, true)).toMatchObject({ value: null, isSet: true });
+        expect(toQdConfigEntryView({ key: 'p', type: 'secret', isSet: false }, true).isSet).toBe(false);
+        expect(toQdConfigEntryView({ key: 'p', type: 'secret', value: '' }, true).isSet).toBe(false);
         // Not a writer: nothing is mutable
-        expect(toCliConfigEntryView({ key: 'k', type: 'string', mutable: true }, false).mutable).toBe(false);
-        expect(toCliConfigEntryView({ key: 'k', type: 'string', editor: 'tags', validation: { options: ['a'] } }, true)).toMatchObject({
+        expect(toQdConfigEntryView({ key: 'k', type: 'string', mutable: true }, false).mutable).toBe(false);
+        expect(toQdConfigEntryView({ key: 'k', type: 'string', editor: 'tags', validation: { options: ['a'] } }, true)).toMatchObject({
             editor: 'tags',
             validation: { options: ['a'] },
         });
     });
 
     it('section: mutable, version only when mutable, allowCustomKeys only for writers', () => {
-        const section: CliConfigSection = { id: 's', entries: [{ key: 'k', type: 'string', mutable: true }], version: '3' };
-        expect(toCliConfigSectionView(section, true)).toMatchObject({ id: 's', title: 's', description: '', mutable: true, version: '3', allowCustomKeys: false });
-        expect(toCliConfigSectionView(section, false)).toMatchObject({ mutable: false, version: null });
-        expect(toCliConfigSectionView({ id: 's', entries: [], allowCustomKeys: true, version: '0' }, true)).toMatchObject({ mutable: true, allowCustomKeys: true });
-        expect(toCliConfigSectionView({ id: 's', entries: [], allowCustomKeys: true }, false)).toMatchObject({ mutable: false, allowCustomKeys: false });
-        expect(toCliConfigSectionView({ id: 's', entries: [{ key: 'k', type: 'string', mutable: true }] }, true).version).toBeNull();
+        const section: QdConfigSection = { id: 's', entries: [{ key: 'k', type: 'string', mutable: true }], version: '3' };
+        expect(toQdConfigSectionView(section, true)).toMatchObject({ id: 's', title: 's', description: '', mutable: true, version: '3', allowCustomKeys: false });
+        expect(toQdConfigSectionView(section, false)).toMatchObject({ mutable: false, version: null });
+        expect(toQdConfigSectionView({ id: 's', entries: [], allowCustomKeys: true, version: '0' }, true)).toMatchObject({ mutable: true, allowCustomKeys: true });
+        expect(toQdConfigSectionView({ id: 's', entries: [], allowCustomKeys: true }, false)).toMatchObject({ mutable: false, allowCustomKeys: false });
+        expect(toQdConfigSectionView({ id: 's', entries: [{ key: 'k', type: 'string', mutable: true }] }, true).version).toBeNull();
     });
 });
 
-describe('CliConfigService: reading', () => {
+describe('QdConfigService: reading', () => {
     it('list needs config:read', async () => {
         const { service } = setup();
         await expect(service.list(as())).rejects.toMatchObject({ status: 403, message: 'forbidden: missing permission config:read' });
@@ -180,7 +180,7 @@ describe('CliConfigService: reading', () => {
     });
 
     it('a failing provider is left out of the list, the others stay', async () => {
-        const failing: ICliConfigProvider = { id: 'broken', title: 'Broken', getSections: () => Promise.reject(new Error('boom')) };
+        const failing: IQdConfigProvider = { id: 'broken', title: 'Broken', getSections: () => Promise.reject(new Error('boom')) };
         const { service } = setup([failing, readOnly('ok')]);
         expect((await service.list(all)).map((p) => p.id)).toEqual(['ok']);
         await expect(service.get('broken', all)).rejects.toThrow('boom');
@@ -204,13 +204,13 @@ describe('CliConfigService: reading', () => {
     });
 
     it('a provider leaking a secret value is masked anyway', async () => {
-        const leaky: ICliConfigProvider = { id: 'leaky', title: 'Leaky', getSections: () => [{ id: 's', entries: [{ key: 'token', type: 'secret', value: 'oops' }] }] };
+        const leaky: IQdConfigProvider = { id: 'leaky', title: 'Leaky', getSections: () => [{ id: 's', entries: [{ key: 'token', type: 'secret', value: 'oops' }] }] };
         const { service } = setup([leaky]);
         expect(JSON.stringify(await service.get('leaky', all))).not.toContain('oops');
     });
 });
 
-describe('CliConfigService: update', () => {
+describe('QdConfigService: update', () => {
     const write = as('config:read', 'config:write');
 
     it('needs config:write', async () => {
@@ -222,7 +222,7 @@ describe('CliConfigService: update', () => {
     });
 
     it('404 for an unknown provider or section; 403 for a guarded provider', async () => {
-        const guarded = new CliStoredConfigProvider({ id: 'g', title: 'G', requiredPermission: 'ops:root', sections: [{ id: 's', settings: [{ key: 'k', type: 'string' }] }] });
+        const guarded = new QdStoredConfigProvider({ id: 'g', title: 'G', requiredPermission: 'ops:root', sections: [{ id: 's', settings: [{ key: 'k', type: 'string' }] }] });
         const { service } = setup([app(), guarded]);
         await expect(service.update('nope', 'main', { changes: { a: 1 } }, write)).rejects.toMatchObject({ status: 404 });
         await expect(service.update('app', 'nope', { changes: { a: 1 } }, write)).rejects.toMatchObject({ status: 404, message: 'unknown config section: app.nope' });
@@ -249,7 +249,7 @@ describe('CliConfigService: update', () => {
         const err = await service
             .update('app', 'main', { changes: { nope: 1, fixed: 'y', limit: 'ten', name: '', mode: 'c', apiKey: 5 } }, write)
             .catch((e) => e);
-        expect(err).toBeInstanceOf(CliConfigError);
+        expect(err).toBeInstanceOf(QdConfigError);
         expect(err.status).toBe(400);
         expect(err.message).toBe('validation failed');
         expect(err.errors).toEqual({
@@ -268,7 +268,7 @@ describe('CliConfigService: update', () => {
     });
 
     it("the writer's own validate errors are returned too", async () => {
-        const writer: ICliConfigProvider & ICliConfigWriter = {
+        const writer: IQdConfigProvider & IQdConfigWriter = {
             id: 'w',
             title: 'W',
             getSections: () => [{ id: 's', version: '1', entries: [{ key: 'a', type: 'number', mutable: true }, { key: 'b', type: 'number', mutable: true }] }],
@@ -293,15 +293,15 @@ describe('CliConfigService: update', () => {
     });
 
     it("409 when the writer reports a conflict (a change in between); 400 for the writer's late errors", async () => {
-        const writer: ICliConfigProvider & ICliConfigWriter = {
+        const writer: IQdConfigProvider & IQdConfigWriter = {
             id: 'w',
             title: 'W',
             getSections: () => [{ id: 's', version: '1', entries: [{ key: 'a', type: 'number', mutable: true }] }],
             validate: () => ({}),
             update: vi
                 .fn()
-                .mockRejectedValueOnce(new CliConfigConflictError('7'))
-                .mockRejectedValueOnce(new CliConfigValidationError({ a: 'taken' }))
+                .mockRejectedValueOnce(new QdConfigConflictError('7'))
+                .mockRejectedValueOnce(new QdConfigValidationError({ a: 'taken' }))
                 .mockRejectedValueOnce(new Error('disk full')),
         };
         const { service } = setup([writer]);
@@ -345,7 +345,7 @@ describe('CliConfigService: update', () => {
     });
 });
 
-describe('CliConfigService: audit and event', () => {
+describe('QdConfigService: audit and event', () => {
     const write = as('config:read', 'config:write');
 
     it('audits config.update with old and new values, the caller and the target', async () => {
@@ -400,11 +400,11 @@ describe('CliConfigService: audit and event', () => {
     });
 
     it('a failing audit sink does not fail the change; no sink, no audit', async () => {
-        const registry = new CliConfigRegistry();
+        const registry = new QdConfigRegistry();
         registry.add(app());
-        const service = new CliConfigService(registry, { audit: () => async () => Promise.reject(new Error('audit down')) });
+        const service = new QdConfigService(registry, { audit: () => async () => Promise.reject(new Error('audit down')) });
         await expect(service.update('app', 'main', { changes: { limit: 2 } }, all)).resolves.toMatchObject({ version: '1' });
-        const bare = new CliConfigService(registry);
+        const bare = new QdConfigService(registry);
         await expect(bare.update('app', 'main', { changes: { limit: 3 } }, all)).resolves.toMatchObject({ version: '2' });
     });
 

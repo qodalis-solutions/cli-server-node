@@ -1,11 +1,11 @@
-# @qodalis/cli-server-plugin-data-explorer-sql
+# @qodalis/server-plugin-data-explorer-sql
 
-SQLite data explorer provider for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Connects to a SQLite database file and gives the data explorer's workbench everything it asks of a source: queries, several statements at once, the table tree, describe, browse, count, explain and export. PostgreSQL and MySQL have their own plugins.
+SQLite data explorer provider for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Connects to a SQLite database file and gives the data explorer's workbench everything it asks of a source: queries, several statements at once, the table tree, describe, browse, count, explain and export. PostgreSQL and MySQL have their own plugins.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-data-explorer-sql
+npm install @qodalis/server-plugin-data-explorer-sql
 ```
 
 ## Quick Start
@@ -15,9 +15,9 @@ import {
     DataExplorerBuilder,
     createDataExplorerController,
     DataExplorerExecutor,
-} from '@qodalis/cli-server-plugin-data-explorer';
-import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-plugin-data-explorer';
+import { SqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-sql';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 
 const deBuilder = new DataExplorerBuilder()
     .addProvider(
@@ -34,7 +34,7 @@ const deBuilder = new DataExplorerBuilder()
     );
 
 const executor = new DataExplorerExecutor(deBuilder.registry);
-app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.registry, executor));
+app.use('/api/v1/qd/data-explorer', createDataExplorerController(deBuilder.registry, executor));
 ```
 
 ## Source type and connections
@@ -42,7 +42,7 @@ app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.reg
 As a server plugin it registers the source type `sqlite` and a connection tester for `sqlite` connections, and has no settings of its own. A source is made in the
 Console (Data explorer, Sources) or with `data sources add <name> --connection <connection>` and names a **connection** (Connections page, `connections add`), which
 holds the address and the credential; the source holds neither (read-only unless `--read-write`, `--max-rows`, `--timeout`). `data sources types|list|set|rm` manage them
-and `POST /api/qcli/data-explorer/admin/sources` is the same API (permission `data:admin`).
+and `POST /api/qd/data-explorer/admin/sources` is the same API (permission `data:admin`).
 
 The one source the older settings of this plugin described (SQLite) is converted once, at the first start, into a connection and a stored source of the same name. Options given in
 code (`builder.addPlugin(entry, { ... })`) still work: they become a connection of origin `code` and a read-only source of origin `code`, with a deprecation warning; declare a
@@ -52,7 +52,7 @@ connection with `builder.addConnection(...)` instead. A server without the conne
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `type` | `'sqlite'` | Required | The engine. `'postgres'` and `'mysql'` are still accepted so an old settings file loads, but the plugin entry skips such a source with a warning that names the right plugin (`@qodalis/cli-server-plugin-data-explorer-postgres`, `@qodalis/cli-server-plugin-data-explorer-mysql`) and the server starts without it |
+| `type` | `'sqlite'` | Required | The engine. `'postgres'` and `'mysql'` are still accepted so an old settings file loads, but the plugin entry skips such a source with a warning that names the right plugin (`@qodalis/server-plugin-data-explorer-postgres`, `@qodalis/server-plugin-data-explorer-mysql`) and the server starts without it |
 | `filename` | `string` | `':memory:'` | SQLite database file path |
 | `connectionString` | `string` | -- | Ignored (kept so an old settings file loads) |
 

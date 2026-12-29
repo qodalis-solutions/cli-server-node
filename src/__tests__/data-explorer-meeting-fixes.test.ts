@@ -8,15 +8,15 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliServiceHealth } from '../health/service-health';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdServiceHealth } from '../health/service-health';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { parseRawCommand } from '../services/cli-plugin-command-executor';
 import { V1, protect, runCommand } from './command-test-helpers';
 
-const MCP = '/api/qcli/mcp';
+const MCP = '/api/qd/mcp';
 const DATA_TOOLS = [
     'data_sources', 'data_schema', 'data_query', 'data_objects', 'data_describe', 'data_browse', 'data_count', 'data_explain',
     'data_relations', 'data_access', 'data_cancel', 'data_export',
@@ -25,17 +25,17 @@ const DATA_TOOLS = [
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
 let dir: string;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let closeUsers: () => void;
 let tokens: Record<string, string>;
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-fixes-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-fixes-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec(`CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('a'), ('b'), ('c');`);
     db.close();
-    cli = createCliServer({
+    cli = createQdServer({
         mcp: true,
         configure: (b) => {
             b.addPlugin(dataExplorerEntry, { savedQueries: 'memory' });
@@ -71,7 +71,7 @@ describe('M1: the data command is not offered as MCP command tools', () => {
 
 describe('M3: the schema cache namespace is private', () => {
     it('lists the keys and never shows a value', async () => {
-        await request(cli.app).get('/api/qcli/data-explorer/schema?source=lite').set(bearer(tokens.admin)).expect(200);
+        await request(cli.app).get('/api/qd/data-explorer/schema?source=lite').set(bearer(tokens.admin)).expect(200);
         const keys = (await request(cli.app).get(`${V1}/cache/keys?namespace=data-explorer`).set(bearer(tokens.admin)).expect(200)).body;
         expect(keys.total).toBeGreaterThan(0);
         expect(keys.items[0]).toMatchObject({ private: true });
@@ -85,7 +85,7 @@ describe('M3: the schema cache namespace is private', () => {
 describe('M4: the health list scrubs connection secrets', () => {
     const SECRETS = /hunter2|s3cr3t|abc123token|Pa55w0rd/;
     it('masks Password=, pwd=, user:pass@host and bearer tokens in a failure and a description', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.register('db', 'DB', 'Server=db;User Id=sa;Password=Pa55w0rd;Database=x');
         health.reportFailure('db', new Error('login failed for Server=db;User Id=sa;Password=hunter2;Encrypt=true and pwd=s3cr3t; password: hunter2'));
         const entry = health.get('db')!;
@@ -97,7 +97,7 @@ describe('M4: the health list scrubs connection secrets', () => {
         expect(health.get('db')!.lastError).toContain('api.test');
     });
     it('an entry created by a report alone is scrubbed too', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.register('x', 'X', 'uses token=abc123token');
         expect(health.get('x')!.description).not.toMatch(SECRETS);
     });

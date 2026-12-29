@@ -1,15 +1,15 @@
 import { randomUUID } from 'crypto';
-import { cliEventPatternMatches, MAX_MEMORY_SCHEDULED, type CliScheduledAddResult, type CliScheduledClaim, type CliScheduledEvent, type CliScheduledLimits, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
+import { qdEventPatternMatches, MAX_MEMORY_SCHEDULED, type QdScheduledAddResult, type QdScheduledClaim, type QdScheduledEvent, type QdScheduledLimits, type IQdScheduledEventStore } from '@qodalis/server-abstractions';
 
 /** Delayed events in memory (contract 28.1): lost with the process, at most 10,000; for the memory transport only. */
-export class MemoryScheduledEventStore implements ICliScheduledEventStore {
+export class MemoryScheduledEventStore implements IQdScheduledEventStore {
     readonly durable = false;
     readonly limit = MAX_MEMORY_SCHEDULED;
-    private readonly rows = new Map<string, { event: CliScheduledEvent; bytes: number; token?: string; leaseUntil?: number }>();
+    private readonly rows = new Map<string, { event: QdScheduledEvent; bytes: number; token?: string; leaseUntil?: number }>();
     private bytes = 0;
 
     /** One synchronous step (no await between the checks and the insert), so concurrent callers cannot pass a cap together. */
-    async add(event: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult> {
+    async add(event: QdScheduledEvent, limits: QdScheduledLimits): Promise<QdScheduledAddResult> {
         if (this.rows.has(event.id)) return 'exists';
         const size = JSON.stringify(event.data ?? {}).length;
         if (this.rows.size >= limits.maxRows || (limits.maxBytes !== undefined && this.bytes + size > limits.maxBytes)) return 'full';
@@ -34,7 +34,7 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
         return this.rows.size;
     }
 
-    async get(id: string): Promise<CliScheduledEvent | undefined> {
+    async get(id: string): Promise<QdScheduledEvent | undefined> {
         return this.rows.get(id)?.event;
     }
 
@@ -44,10 +44,10 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
         return out;
     }
 
-    async list(options: { pattern?: string; skip: number; take: number }): Promise<{ items: CliScheduledEvent[]; total: number }> {
+    async list(options: { pattern?: string; skip: number; take: number }): Promise<{ items: QdScheduledEvent[]; total: number }> {
         const all = [...this.rows.values()]
             .map((r) => r.event)
-            .filter((e) => !options.pattern || cliEventPatternMatches(e.type, options.pattern))
+            .filter((e) => !options.pattern || qdEventPatternMatches(e.type, options.pattern))
             .sort((a, b) => (a.notBefore < b.notBefore ? -1 : a.notBefore > b.notBefore ? 1 : a.id < b.id ? -1 : 1));
         return { items: all.slice(options.skip, options.skip + options.take), total: all.length };
     }
@@ -59,7 +59,7 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
         return true;
     }
 
-    async claimDue(now: Date, limit: number, claimMs: number): Promise<CliScheduledClaim[]> {
+    async claimDue(now: Date, limit: number, claimMs: number): Promise<QdScheduledClaim[]> {
         const due = [...this.rows.values()]
             .filter((r) => Date.parse(r.event.notBefore) <= now.getTime() && !(r.token && (r.leaseUntil ?? 0) > now.getTime()))
             .sort((a, b) => (a.event.notBefore < b.event.notBefore ? -1 : 1))
@@ -71,11 +71,11 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
         });
     }
 
-    async complete(claim: CliScheduledClaim): Promise<void> {
+    async complete(claim: QdScheduledClaim): Promise<void> {
         if (this.rows.get(claim.event.id)?.token === claim.token) this.drop(claim.event.id);
     }
 
-    async unclaim(claim: CliScheduledClaim): Promise<void> {
+    async unclaim(claim: QdScheduledClaim): Promise<void> {
         const row = this.rows.get(claim.event.id);
         if (row?.token === claim.token) {
             row.token = undefined;

@@ -1,7 +1,7 @@
 /** Data explorer sources managed at run time: a source type (what a provider plugin brings), a source record (what a person or the upgrade step stores) and where the records are kept. */
-import type { CliConfigSettingDefinition } from './config/stored-config-provider';
-import type { CliPluginContext } from './plugin-entry';
-import type { CliConnectionTester, CliResolvedConnection } from './connections';
+import type { QdConfigSettingDefinition } from './config/stored-config-provider';
+import type { QdPluginContext } from './plugin-entry';
+import type { QdConnectionTester, QdResolvedConnection } from './connections';
 import { connectionTarget, describeConnectionError, preflightConnection } from './connection-errors';
 import type { IDataExplorerProvider } from './data-explorer-provider';
 import type {
@@ -34,9 +34,9 @@ export interface DataExplorerSourceType {
     terms?: DataExplorerTerms;
     templates?: DataExplorerTemplate[];
     /** The type's own settings for the source form (the same definitions plugin settings use). */
-    settings?: CliConfigSettingDefinition[];
+    settings?: QdConfigSettingDefinition[];
     /** Builds the provider for a source on its connection (it opens nothing until it is used). */
-    create(connection: CliResolvedConnection, source: DataExplorerSourceRecord): IDataExplorerProvider;
+    create(connection: QdResolvedConnection, source: DataExplorerSourceRecord): IDataExplorerProvider;
     /** The provider's cheapest check that the source answers (it may tell the server's version); without it the provider's schema is read. Throws when it fails. */
     check?(provider: IDataExplorerProvider): Promise<void | { serverVersion?: string }>;
 }
@@ -130,7 +130,7 @@ export async function probeDataExplorerObjects(provider: IDataExplorerProvider, 
 }
 
 /** What tries a connection of a source type's connection types: opens the type's provider on it, runs its check and closes it. */
-export function dataExplorerConnectionTester(type: DataExplorerSourceType): CliConnectionTester {
+export function dataExplorerConnectionTester(type: DataExplorerSourceType): QdConnectionTester {
     return async (connection) => {
         const now = new Date().toISOString();
         const probe: DataExplorerSourceRecord = { name: 'test', type: type.type, connection: connection.name, readOnly: true, timeoutMs: 10_000, maxRows: 1, origin: 'stored', version: 1, createdAt: now, updatedAt: now };
@@ -158,7 +158,7 @@ export function dataExplorerConnectionTester(type: DataExplorerSourceType): CliC
  * the upgrade step made the connection string a connection of origin `code`, and this registers the source on it under its old name, as the plugin did
  * before (listed read-only, with a deprecation warning from the step). Does nothing without such options. Returns the source's name.
  */
-export function registerCodeOptionsSource(context: CliPluginContext, type: DataExplorerSourceType, defaults: { name: string; description: string }): string | undefined {
+export function registerCodeOptionsSource(context: QdPluginContext, type: DataExplorerSourceType, defaults: { name: string; description: string }): string | undefined {
     const connections = context.connections;
     if (!connections) return undefined;
     // The description the upgrade step gives the code connection it makes from these options

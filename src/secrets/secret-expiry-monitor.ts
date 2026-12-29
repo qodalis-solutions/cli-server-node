@@ -1,5 +1,5 @@
-import type { CliNotificationInput, CliSecretStatus, ICliNotifications } from '@qodalis/cli-server-abstractions';
-import type { CliSecrets } from './cli-secrets';
+import type { QdNotificationInput, QdSecretStatus, IQdNotifications } from '@qodalis/server-abstractions';
+import type { QdSecrets } from './qd-secrets';
 
 /** The notification key of a secret's state: `secret.expiry:<name>`. */
 export const SECRET_EXPIRY_NOTIFICATION_PREFIX = 'secret.expiry:';
@@ -10,13 +10,13 @@ const HOUR_MS = 3_600_000;
 
 export interface SecretExpiringEvent {
     name: string;
-    status: CliSecretStatus;
+    status: QdSecretStatus;
     at: string;
 }
 
 export interface SecretExpiryMonitorOptions {
-    secrets: CliSecrets;
-    notifications: ICliNotifications;
+    secrets: QdSecrets;
+    notifications: IQdNotifications;
     /** Publishes `secrets:expiring` `{ name, status, at }`. */
     publish: (event: SecretExpiringEvent) => void;
     /** The entry of the server health list: failing with a line, or ok. */
@@ -25,7 +25,7 @@ export interface SecretExpiryMonitorOptions {
     intervalMs?: number;
 }
 
-const TEXT: Record<Exclude<CliSecretStatus, 'ok'>, { severity: 'error' | 'warning'; title: string; message: (name: string) => string }> = {
+const TEXT: Record<Exclude<QdSecretStatus, 'ok'>, { severity: 'error' | 'warning'; title: string; message: (name: string) => string }> = {
     expired: { severity: 'error', title: 'A secret has expired', message: (n) => `The secret ${n} has expired. Replace its value or move its date.` },
     overdue: { severity: 'warning', title: 'A secret is overdue for rotation', message: (n) => `The secret ${n} should have been rotated by now. Rotate it: the password of the service itself is not changed by rotating the secret.` },
     due_soon: { severity: 'warning', title: 'A secret expires or is due for rotation soon', message: (n) => `The secret ${n} expires or is due for rotation within the warning period.` },
@@ -65,7 +65,7 @@ export class SecretExpiryMonitor {
             const known = notifications.get(key)?.data?.status;
             if (known === info.status) continue;
             const text = TEXT[info.status];
-            const input: CliNotificationInput = {
+            const input: QdNotificationInput = {
                 key,
                 kind: 'secret',
                 severity: text.severity,

@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-flows",
-    "version": "3.0.0",
-    "description": "Flows for the Qodalis CLI server: automations of triggers, commands, HTTP calls, events and notifications, built in the Console, written as YAML or kept in files, run durably with retries and history",
+    "name": "@qodalis/server-plugin-flows",
+    "version": "3.1.0",
+    "description": "Flows for the Qodalis server: automations of triggers, commands, HTTP calls, events and notifications, built in the Console, written as YAML or kept in files, run durably with retries and history",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -22,19 +22,19 @@
         "flows",
         "automation",
         "workflow",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/flows"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0",
         "express": "^4.21.0",
         "yaml": "2.9.1"
     },

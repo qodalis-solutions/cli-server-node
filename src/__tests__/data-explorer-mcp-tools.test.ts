@@ -2,7 +2,7 @@
  * The `data_*` MCP tools: one test per tool for the happy path, the input schema, an error code, the permission check
  * and (for the tools that can change data) the confirmation flow, plus a test that compares the listed tools with the
  * shared definition `mcp-data-tools.json` (the Python and .NET servers are held to the same file). The server is the
- * real `createCliServer` with the users plugin, so the permissions are the ones of an API token's scopes.
+ * real `createQdServer` with the users plugin, so the permissions are the ones of an API token's scopes.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'fs';
@@ -18,9 +18,9 @@ import {
     DataExplorerProviderOptions,
     DataExplorerResult,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, InMemoryAuditStore, UsersPluginResult } from '../../plugins/users/index';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, InMemoryAuditStore, UsersPluginResult } from '../../plugins/users/index';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { MemorySavedQueryStore } from '../../plugins/data-explorer/saved-queries/memory-store';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
@@ -28,8 +28,8 @@ import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-
 import { DataExplorerMcpToolProvider } from '../mcp/providers/data-explorer-provider';
 
 const L = DataExplorerLanguage;
-const V1 = '/api/v1/qcli';
-const MCP = '/api/qcli/mcp';
+const V1 = '/api/v1/qd';
+const MCP = '/api/qd/mcp';
 const ROOT_PASS = 'rootpass1';
 const FILE = 'mcp-data-tools.json';
 const COPY = path.join(__dirname, 'fixtures', FILE);
@@ -141,7 +141,7 @@ function recordingProvider(): IDataExplorerProvider {
 
 let dir: string;
 let sqlite: IDataExplorerProvider;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let users: UsersPluginResult;
 let app: express.Express;
 let root: string;
@@ -157,14 +157,14 @@ async function login(name: string, password: string): Promise<string> {
 }
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-mcp-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-mcp-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('a'), ('b'), ('c');");
     db.close();
     sqlite = new SqlDataExplorerProvider({ type: 'sqlite', filename: file });
 
-    cli = createCliServer({
+    cli = createQdServer({
         mcp: true,
         configure: (b) => {
             b.addDataExplorerProvider(fakeProvider(), opts({ name: 'full', exportPermissions: ['data:export'] }));
@@ -177,7 +177,7 @@ beforeAll(async () => {
             b.pluginServices.set('data-explorer.saved-queries', new MemorySavedQueryStore());
         },
     });
-    users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).setAuditStore(audit).build(() => {});
+    users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).setAuditStore(audit).build(() => {});
     await users.ready;
     cli.mountPlugin(users);
     app = cli.app;

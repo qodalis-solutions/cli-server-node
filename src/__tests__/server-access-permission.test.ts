@@ -8,20 +8,20 @@ import http from 'http';
 import request from 'supertest';
 import { AddressInfo } from 'net';
 import { WebSocket } from 'ws';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin/index';
-import { CliIdentityBuilder } from '../../plugins/identity/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin/index';
+import { QdIdentityBuilder } from '../../plugins/identity/index';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const REFUSED = { error: 'forbidden: this account cannot use this server', code: 'server_access' };
 const PERMISSION = 'store:access';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
-    admin: CliAdminPluginResult;
+    admin: QdAdminPluginResult;
     server: http.Server;
     port: number;
     root: string;
@@ -32,28 +32,28 @@ interface Harness {
 let current: Harness | undefined;
 
 interface StartOptions {
-    users?: (b: CliUsersBuilder) => void;
-    admin?: (b: CliAdminBuilder) => void;
+    users?: (b: QdUsersBuilder) => void;
+    admin?: (b: QdAdminBuilder) => void;
     plugin?: Record<string, unknown>;
     /** The host signs users in: no root, no sessions. */
     external?: boolean;
 }
 
 async function start(option: string | null = PERMISSION, withIdentity = false, opts: StartOptions = {}): Promise<Harness> {
-    const cli = createCliServer({ mcp: true, enableShell: true, shell: { sessionCheckIntervalMs: 50 }, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
-    const builder = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4);
+    const cli = createQdServer({ mcp: true, enableShell: true, shell: { sessionCheckIntervalMs: 50 }, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+    const builder = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4);
     if (option !== null) builder.setServerAccessPermission(option);
     opts.users?.(builder);
     const users = builder.build(cli.eventBus);
     await users.ready;
-    const adminBuilder = new CliAdminBuilder().setCredentials('a', 'b').setJwtSecret('s').setAuthProvider(users.serverAuth);
+    const adminBuilder = new QdAdminBuilder().setCredentials('a', 'b').setJwtSecret('s').setAuthProvider(users.serverAuth);
     opts.admin?.(adminBuilder);
     const admin = adminBuilder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
     admin.logBuffer.restoreConsole();
     cli.mountPlugin(admin);
     cli.mountPlugin(users);
     if (opts.plugin) cli.mountPlugin(opts.plugin as never);
-    if (withIdentity) cli.mountPlugin(new CliIdentityBuilder().setSecret('x'.repeat(40)).useEventBus(cli.eventBus).build(users));
+    if (withIdentity) cli.mountPlugin(new QdIdentityBuilder().setSecret('x'.repeat(40)).useEventBus(cli.eventBus).build(users));
     const server = http.createServer(cli.app);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     cli.eventSocketManager.attach(server);
@@ -90,7 +90,7 @@ afterEach(async () => {
 
 const mcpCall = (h: Harness, token: string) =>
     request(h.cli.app)
-        .post('/api/qcli/mcp')
+        .post('/api/qd/mcp')
         .set(auth(token))
         .set('Content-Type', 'application/json')
         .set('Accept', 'application/json, text/event-stream')
@@ -249,9 +249,9 @@ describe('serverAccessPermission set', () => {
     });
 
     it('a plugin declares its self-service routes under its own mount only', () => {
-        const cli = createCliServer();
-        const plugin = { prefix: '/api/v1/qcli/thing', router: (undefined as never), selfServiceRoutes: ['GET /api/v1/qcli/other/x'] };
-        expect(() => cli.mountPlugin(plugin as never)).toThrow('invalid self-service route: GET /api/v1/qcli/other/x');
+        const cli = createQdServer();
+        const plugin = { prefix: '/api/v1/qd/thing', router: (undefined as never), selfServiceRoutes: ['GET /api/v1/qd/other/x'] };
+        expect(() => cli.mountPlugin(plugin as never)).toThrow('invalid self-service route: GET /api/v1/qd/other/x');
     });
 
     it('the identity plugin registers its signed-in routes as self-service, not the admin ones', async () => {
@@ -292,8 +292,8 @@ describe('serverAccessPermission set', () => {
             }
             h.users.authService.serverAccessPermission = PERMISSION;
             for (const path of ['events', 'logs']) {
-                expect(await upgrade(h, `/ws/v1/qcli/${path}`, tickets.get(`${path}:nobody`)!), path).toEqual({ status: 403 });
-                expect((await upgrade(h, `/ws/v1/qcli/${path}`, tickets.get(`${path}:member`)!)).status, path).toBe(101);
+                expect(await upgrade(h, `/ws/v1/qd/${path}`, tickets.get(`${path}:nobody`)!), path).toEqual({ status: 403 });
+                expect((await upgrade(h, `/ws/v1/qd/${path}`, tickets.get(`${path}:member`)!)).status, path).toBe(101);
             }
         });
 
@@ -301,14 +301,14 @@ describe('serverAccessPermission set', () => {
             const h = await start(null);
             const t = await ticket(h, h.tokens.nobody);
             h.users.authService.serverAccessPermission = PERMISSION;
-            expect(await upgrade(h, '/ws/v1/qcli/shell', t)).toEqual({ code: 4403, reason: REFUSED.error });
+            expect(await upgrade(h, '/ws/v1/qd/shell', t)).toEqual({ code: 4403, reason: REFUSED.error });
         });
 
         it('an open shell is closed when the account loses access at run time', async () => {
             const h = await start(null);
             const t = await ticket(h, h.tokens.nobody);
             const closed = await new Promise<{ code: number; reason: string } | 'open'>((resolve) => {
-                const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qcli/shell?ticket=${t}`);
+                const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qd/shell?ticket=${t}`);
                 ws.on('open', () => setTimeout(() => (h.users.authService.serverAccessPermission = PERMISSION), 100));
                 ws.on('close', (code, reason) => resolve({ code, reason: reason.toString() }));
                 ws.on('error', () => undefined);
@@ -373,9 +373,9 @@ describe('serverAccessPermission set', () => {
 
         it('R4: on a public prefix an account without access is anonymous', async () => {
             const { Router } = await import('express');
-            const handler = (req: { qcliServerAuth?: { userName: string } }, res: { json(b: unknown): void }) => res.json({ user: req.qcliServerAuth?.userName ?? null });
+            const handler = (req: { qdServerAuth?: { userName: string } }, res: { json(b: unknown): void }) => res.json({ user: req.qdServerAuth?.userName ?? null });
             const h = await start(PERMISSION, false, {
-                plugin: { prefix: '/api/v1/qcli/pubx', router: Router(), assetRoutes: [{ prefix: '/api/pubx-assets', handler }], publicRoutes: ['GET /api/pubx-assets/*'] },
+                plugin: { prefix: '/api/v1/qd/pubx', router: Router(), assetRoutes: [{ prefix: '/api/pubx-assets', handler }], publicRoutes: ['GET /api/pubx-assets/*'] },
             });
             const read = (t?: string) => (t ? request(h.cli.app).get('/api/pubx-assets/a').set(auth(t)) : request(h.cli.app).get('/api/pubx-assets/a'));
             expect((await read(h.tokens.member)).body).toEqual({ user: 'member' });
@@ -389,7 +389,7 @@ describe('serverAccessPermission set', () => {
             for (const path of ['events', 'logs']) {
                 const ticket = path === 'events' ? t : (await request(h.cli.app).post(`${BASE}/sessions/ws-ticket`).set(auth(h.tokens.nobody))).body.ticket;
                 const closed = await new Promise<{ code: number; reason: string } | 'open'>((resolve) => {
-                    const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qcli/${path}?ticket=${ticket}`);
+                    const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qd/${path}?ticket=${ticket}`);
                     ws.on('open', () => setTimeout(() => (h.users.authService.serverAccessPermission = PERMISSION), 100));
                     ws.on('close', (code, reason) => resolve({ code, reason: reason.toString() }));
                     ws.on('error', () => undefined);
@@ -439,15 +439,15 @@ describe('serverAccessPermission set', () => {
 
         it('R10: the Console is not embeddable by other sites; allowFraming adds origins', async () => {
             const h = await start();
-            const res = await request(h.cli.app).get('/qcli/admin/theme.json');
+            const res = await request(h.cli.app).get('/qd/admin/theme.json');
             expect(res.headers['content-security-policy']).toBe("frame-ancestors 'self'");
             expect(res.headers['x-frame-options']).toBe('SAMEORIGIN');
-            expect(() => new CliAdminBuilder().setAllowFraming(["https://x.com; script-src *"])).toThrow('invalid framing origin');
+            expect(() => new QdAdminBuilder().setAllowFraming(["https://x.com; script-src *"])).toThrow('invalid framing origin');
         });
 
         it('R10: allowFraming', async () => {
             const h = await start(PERMISSION, false, { admin: (b) => b.setAllowFraming(['https://portal.example.com/']) });
-            const res = await request(h.cli.app).get('/qcli/admin/theme.json');
+            const res = await request(h.cli.app).get('/qd/admin/theme.json');
             expect(res.headers['content-security-policy']).toBe("frame-ancestors 'self' https://portal.example.com");
             expect(res.headers['x-frame-options']).toBeUndefined();
         });

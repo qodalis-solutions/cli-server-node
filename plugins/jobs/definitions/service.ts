@@ -6,26 +6,26 @@ import {
     PagingError,
     ParameterValuesError,
     checkParameterValues,
-    CLI_SECRET_REFERENCE_REFUSAL,
-    hasCliPermission,
+    QD_SECRET_REFERENCE_REFUSAL,
+    hasQdPermission,
     parseTemplate,
     secretNameRead,
-    cliEventPatternMatches,
+    qdEventPatternMatches,
     eventGroupDeclaration,
     eventTriggers,
     triggerRequirement,
     checkEventTrigger,
     pagingOf,
-    type CliNormalizedDeclaration,
-    type CliEvent,
+    type QdNormalizedDeclaration,
+    type QdEvent,
     type AuditEntry,
-    type CliPluginLogger,
-    type ICliEventBus,
+    type QdPluginLogger,
+    type IQdEventBus,
     type PageRequest,
-    type CliEventSubscriberDraft,
-} from '@qodalis/cli-server-abstractions';
-import { CliJobExecutionContext } from '../cli-job-execution-context';
-import { JobError, type CliJobScheduler, type JobDto } from '../cli-job-scheduler';
+    type QdEventSubscriberDraft,
+} from '@qodalis/server-abstractions';
+import { QdJobExecutionContext } from '../qd-job-execution-context';
+import { JobError, type QdJobScheduler, type JobDto } from '../qd-job-scheduler';
 import { parseInterval } from '../interval-parser';
 import { JobDefinitionError } from './errors';
 import {
@@ -44,7 +44,7 @@ import {
 } from './model';
 import { jobKinds, jobYamlSchema, type JobKindInfo } from './schema';
 import { RuntimeJob, notifyFailure, type RuntimeJobDeps } from './runtime-job';
-import type { ICliJobDefinitionStore, JobDefinitionRecord, JobDefinitionVersionRecord } from './store';
+import type { IQdJobDefinitionStore, JobDefinitionRecord, JobDefinitionVersionRecord } from './store';
 import { readJobYaml, writeJobYaml } from './yaml';
 
 /** A value as text with its keys in order (two values with the same content give the same text). */
@@ -89,14 +89,14 @@ export interface JobDefinitionView {
 }
 
 export interface JobDefinitionsOptions {
-    scheduler: CliJobScheduler;
-    store: ICliJobDefinitionStore;
+    scheduler: QdJobScheduler;
+    store: IQdJobDefinitionStore;
     deps: Omit<RuntimeJobDeps, 'attemptOf'>;
-    eventBus(): ICliEventBus | undefined;
+    eventBus(): IQdEventBus | undefined;
     /** The event catalog: a type that never triggers (or is for one user only) starts no `on_event` job. */
-    events?(): { find(type: string): CliNormalizedDeclaration | undefined } | undefined;
+    events?(): { find(type: string): QdNormalizedDeclaration | undefined } | undefined;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     clock?: () => Date;
     /** Whether the caller may use the named secret (the rules of the vault, in their own view): a job that newly reads one they may not use is refused. */
     secretUse?(caller: JobsCaller, name: string): boolean;
@@ -118,7 +118,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 export class JobDefinitionsService {
     private readonly runtimes = new Map<string, Registered>();
     private unsubscribe?: () => void;
-    private subscribedTo?: ICliEventBus;
+    private subscribedTo?: IQdEventBus;
     private disposed = false;
 
     constructor(private readonly options: JobDefinitionsOptions) {
@@ -230,7 +230,7 @@ export class JobDefinitionsService {
         const refused = [...this.secretsRead(definition)].filter((name) => !may(caller, name));
         if (refused.length === 0) return;
         if (before && stableText(before.run) === stableText(definition.run)) return;
-        throw JobDefinitionError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
+        throw JobDefinitionError.invalidField('definition', `${QD_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
     }
 
     // ------------------------------------------------------------------ scheduler registration
@@ -301,12 +301,12 @@ export class JobDefinitionsService {
     }
 
     /** Subscribes the `on_event` jobs to the server's event bus (once per bus). */
-    setEventBus(bus: ICliEventBus | undefined): void {
+    setEventBus(bus: IQdEventBus | undefined): void {
         if (!bus || this.subscribedTo === bus) return;
         this.stopListening();
         this.subscribedTo = bus;
         try {
-            this.unsubscribe = bus.subscribe('*', (event) => this.onEvent(event), { group: 'jobs.events', source: '@qodalis/cli-server-plugin-jobs', maxAttempts: 5, ...eventGroupDeclaration('jobs.events') });
+            this.unsubscribe = bus.subscribe('*', (event) => this.onEvent(event), { group: 'jobs.events', source: '@qodalis/server-plugin-jobs', maxAttempts: 5, ...eventGroupDeclaration('jobs.events') });
         } catch (err) {
             // A second jobs plugin on one bus: the first one acts for the group
             this.options.logger?.warn(`jobs: on_event jobs are not subscribed: ${err instanceof Error ? err.message : String(err)}`);
@@ -317,8 +317,8 @@ export class JobDefinitionsService {
     count?: (jobId: string, outcome: 'started' | 'failed') => void;
 
     /** What the group `jobs.events` does, for `GET /events/subscribers`: one entry per enabled job with an event trigger (read on every request). */
-    eventSubscribers(): CliEventSubscriberDraft[] {
-        const out: CliEventSubscriberDraft[] = [];
+    eventSubscribers(): QdEventSubscriberDraft[] {
+        const out: QdEventSubscriberDraft[] = [];
         for (const [name, registered] of this.runtimes) {
             const def = registered.job.definition;
             if (!def.onEvent || def.enabled === false) continue;
@@ -348,7 +348,7 @@ export class JobDefinitionsService {
      * scheduler fails, so the event is delivered again. A job that cannot start for what it is (already running, gone, bad input) is not a failure.
      * After a crash between a job's start and the acknowledgement the job may start twice.
      */
-    private async onEvent(event: CliEvent): Promise<void> {
+    private async onEvent(event: QdEvent): Promise<void> {
         let failure: unknown;
         const data = event.data;
         if (event.type === 'job:timed_out' && typeof data.jobId === 'string' && data.jobId.startsWith('def:')) {
@@ -362,11 +362,11 @@ export class JobDefinitionsService {
             const id = jobIdOf(name);
             // contract 3A.1: `triggers: false` types and user-only types start nothing
             if (!triggerable) break;
-            if (!def.onEvent || def.enabled === false || !cliEventPatternMatches(event.type, def.onEvent)) continue;
+            if (!def.onEvent || def.enabled === false || !qdEventPatternMatches(event.type, def.onEvent)) continue;
             // a job does not start itself through its own events
             if (data.jobId === id) continue;
             // a permission-scoped type (an internal one: events:admin) starts only a job that holds the permission
-            const refused = checkEventTrigger(declared, (p) => hasCliPermission(def.permissions ?? [], p));
+            const refused = checkEventTrigger(declared, (p) => hasQdPermission(def.permissions ?? [], p));
             if (refused) {
                 this.skipped++;
                 if (!this.warnedSkips.has(`${name}:${event.type}`)) {
@@ -588,7 +588,7 @@ export class JobDefinitionsService {
         const definition = view.definition;
         const job = new RuntimeJob(clone(definition), view.definitionVersion, { ...this.options.deps, notifications: () => undefined }, view.id);
         const params = this.checkParams(definition, body.params);
-        const context = new CliJobExecutionContext(params);
+        const context = new QdJobExecutionContext(params);
         if (Object.keys(params).length) context.properties.params = params;
         const controller = new AbortController();
         const limit = parseInterval(definition.timeout ?? DEFAULT_TIMEOUT) ?? 300_000;

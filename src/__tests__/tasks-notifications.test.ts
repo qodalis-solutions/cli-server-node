@@ -3,8 +3,8 @@
  * project when it is sent, each kind switched off by its setting. The daily reminders have their own file (`tasks-reminders.test.ts`).
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CliNotification } from '@qodalis/cli-server-abstractions';
-import { CliTasksBuilder, DEFAULT_TASKS_SETTINGS, type TasksSettings } from '../../plugins/tasks/index';
+import type { QdNotification } from '@qodalis/server-abstractions';
+import { QdTasksBuilder, DEFAULT_TASKS_SETTINGS, type TasksSettings } from '../../plugins/tasks/index';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
 
 afterEach(disposeWorlds);
@@ -12,7 +12,7 @@ afterEach(disposeWorlds);
 const PEOPLE = { ann: ['tasks:use'], bob: ['tasks:use'], cy: ['tasks:use'], dee: ['tasks:use'], eve: ['tasks:use'] };
 
 /** What a person sees in the bell: kinds and titles, oldest first. */
-function inbox(w: TasksWorld, who: string, all = true): CliNotification[] {
+function inbox(w: TasksWorld, who: string, all = true): QdNotification[] {
     // The server's own notices (security, updates) are not ours
     const items = w.cli.notifications.list({ userId: w.ids[who], can: () => all }).items.filter((n) => n.kind.startsWith('tasks.'));
     return [...items].reverse();
@@ -30,7 +30,7 @@ const members = (...list: Array<[string, string]>) => ({ members: list.map(([sub
 const TEAM = members(['ann', 'admin'], ['bob', 'member'], ['cy', 'member'], ['dee', 'member'], ['eve', 'member']);
 
 describe.each(['memory', 'sql'] as const)('notifications (%s)', (store) => {
-    async function start(configure?: (b: CliTasksBuilder) => void) {
+    async function start(configure?: (b: QdTasksBuilder) => void) {
         const w = tick(await startWorld({ store, users: PEOPLE, configure }));
         await makeProject(w, 'ann');
         await w.api('put', '/projects/RB/members', 'ann', TEAM).expect(200);

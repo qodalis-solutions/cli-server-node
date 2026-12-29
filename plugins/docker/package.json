@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-docker",
-    "version": "3.0.0",
-    "description": "Docker for the Qodalis CLI server: containers, images, compose stacks, volumes and networks through the Docker Engine API, from the Console, the terminal, MCP and a REST API, with an interactive exec socket",
+    "name": "@qodalis/server-plugin-docker",
+    "version": "3.1.0",
+    "description": "Docker for the Qodalis server: containers, images, compose stacks, volumes and networks through the Docker Engine API, from the Console, the terminal, MCP and a REST API, with an interactive exec socket",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -22,18 +22,18 @@
         "docker",
         "containers",
         "compose",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/docker"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "devDependencies": {
         "@types/express": "^4.17.21",
@@ -47,8 +47,8 @@
         "title": "Docker",
         "icon": "🐳",
         "platforms": {
-            "python": "qodalis-cli-server-plugin-docker",
-            "dotnet": "Qodalis.Cli.Plugin.Docker"
+            "python": "qodalis-server-plugin-docker",
+            "dotnet": "Qodalis.Server.Plugin.Docker"
         },
         "config": {
             "entries": [

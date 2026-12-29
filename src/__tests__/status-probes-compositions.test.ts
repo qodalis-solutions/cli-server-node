@@ -5,18 +5,18 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 import { V1, ROOT_PASS } from './command-test-helpers';
 
 const ADMIN_USER = 'dashadmin';
 const ADMIN_PASS = 'dashpass';
 
 interface Host {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users?: UsersPluginResult;
-    admin?: CliAdminPluginResult;
+    admin?: QdAdminPluginResult;
 }
 
 const hosts: Host[] = [];
@@ -32,12 +32,12 @@ afterEach(async () => {
 });
 
 async function start(withUsers: boolean, withAdmin: boolean): Promise<Host> {
-    const cli = createCliServer();
-    const users = withUsers ? new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build() : undefined;
+    const cli = createQdServer();
+    const users = withUsers ? new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build() : undefined;
     await users?.ready;
-    let admin: CliAdminPluginResult | undefined;
+    let admin: QdAdminPluginResult | undefined;
     if (withAdmin) {
-        const builder = new CliAdminBuilder().setCredentials(ADMIN_USER, ADMIN_PASS).setJwtSecret('test-secret');
+        const builder = new QdAdminBuilder().setCredentials(ADMIN_USER, ADMIN_PASS).setJwtSecret('test-secret');
         if (users) builder.setAuthProvider(users.serverAuth);
         admin = builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
         admin.logBuffer.restoreConsole();

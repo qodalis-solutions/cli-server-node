@@ -1,12 +1,12 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { createReportsChoices } from './choices';
 import { randomBytes } from 'crypto';
 import { join } from 'path';
 import type { Router } from 'express';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { FlowStepType } from '@qodalis/server-abstractions';
 import { createReportsFlowSteps } from './flow-steps';
-import type { AuditEntry, CliAttentionItemInput, CliConsoleModulePage, CliInstalledPlugin, ICliDataExplorerService, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import type { AuditEntry, QdAttentionItemInput, QdConsoleModulePage, QdInstalledPlugin, IQdDataExplorerService, IQdEventBus, ICliModule } from '@qodalis/server-abstractions';
+import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CliReportsCommandProcessor } from './commands';
 import { SOURCE_ATTENTION_KIND } from './definition-manager';
 import { definitionDirectory, definitionFiles, definitionPackage, definitionsFromConfig as configSource, definitionUrl, type DefinitionSourceOptions, type DirectorySourceOptions, type FilesSourceOptions, type PackageSourceOptions, type UrlSourceOptions } from './definition-sources';
@@ -15,33 +15,33 @@ import { reportsConsolePage } from './console-page';
 import { REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES, REPORTS_PREFIX, createReportsController, createReportsFilesRouter } from './controller';
 import { ReportsMcpToolProvider } from './mcp';
 import { MemoryReportsStore } from './memory-store';
-import type { ICliReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDataSourceMeta } from './model';
+import type { IQdReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDataSourceMeta } from './model';
 import { reportsInstalledPlugin } from './package-info';
-import type { ICliReportDelivery } from './records';
+import type { IQdReportDelivery } from './records';
 import { DEFAULT_SETTINGS, ReportsService, type ReportsJobScheduler, type ReportsMessaging, type ReportsSettings, type SettingsSources } from './service';
 import { SqlReportsStore, type ReportsTableOptions } from './sql-store';
 import type { ReportsStore } from './store';
 import { REPORTS_EVENTS } from './events';
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { QdEventDeclaration } from '@qodalis/server-abstractions';
 
 export { REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES };
 
-/** Plugins that load before reports share `reports.definitions:<id>` (a function taking `ICliReports`); reports calls it once it exists. */
+/** Plugins that load before reports share `reports.definitions:<id>` (a function taking `IQdReports`); reports calls it once it exists. */
 export const REPORTS_DEFINITIONS_PREFIX = 'reports.definitions:';
-/** A plugin shares a definition source as `reports.definitionSources:<sourceId>` (an `IReportDefinitionSource`, or a function taking `ICliReports` and returning one). */
+/** A plugin shares a definition source as `reports.definitionSources:<sourceId>` (an `IReportDefinitionSource`, or a function taking `IQdReports` and returning one). */
 export const REPORTS_DEFINITION_SOURCES_PREFIX = 'reports.definitionSources:';
-/** Plugins that load before reports share a data provider as `reports.providers:<providerId>` (an `IReportDataProvider`, or a function taking `ICliReports` and returning one). */
+/** Plugins that load before reports share a data provider as `reports.providers:<providerId>` (an `IReportDataProvider`, or a function taking `IQdReports` and returning one). */
 export const REPORTS_PROVIDERS_PREFIX = 'reports.providers:';
 
-export interface CliReportsPluginResult {
+export interface QdReportsPluginResult {
     /** The choice providers of the plugin, registered by `mountPlugin`. */
-    choices: CliChoiceRegistration[];
-    /** The admin API (`/api/v1/qcli/reports`). */
+    choices: QdChoiceRegistration[];
+    /** The admin API (`/api/v1/qd/reports`). */
     prefix: typeof REPORTS_PREFIX;
     router: Router;
     /** Any signed-in caller with `reports:read` reaches the API; the service checks `reports:run`, `write`, `schedule` and `admin` per action. */
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The signed file links (`/api/qcli/reports/files/{token}`), served without sign-in. */
+    /** The signed file links (`/api/qd/reports/files/{token}`), served without sign-in. */
     assetRoutes: Array<{ prefix: string; handler: Router }>;
     publicRoutes: string[];
     /** Shared with the flows plugin as the service `flows.steps:reports`. */
@@ -49,20 +49,20 @@ export interface CliReportsPluginResult {
     /** The `reports` terminal command. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
-    events: CliEventDeclaration[];
-    consolePages: CliConsoleModulePage[];
+    installedPlugin: QdInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qd/events/catalog`) when mounted. */
+    events: QdEventDeclaration[];
+    consolePages: QdConsoleModulePage[];
     mcpProviders: ReportsMcpToolProvider[];
     /** The "needs attention" contributor of definition sources that failed to load (kind `reports.source`). */
-    attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
+    attentionProviders: Array<{ name: string; getAsync(): QdAttentionItemInput[] }>;
     service: ReportsService;
     store: ReportsStore;
     /** Resolves once the store is ready and the background work has started; rejects when the schema fails. */
     ready: Promise<void>;
     /** Fields of `GET /capabilities`. */
     capabilities(): Record<string, unknown>;
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** The server's permission catalog, offered by `reports create` for `requiredPermission`. */
     setPermissionCatalog(catalog: { all(): TerminalPermission[] }): void;
     dispose(): void;
@@ -75,7 +75,7 @@ export interface CliReportsPluginResult {
  * @example
  * ```ts
  * mountPlugin(
- *     new CliReportsBuilder()
+ *     new QdReportsBuilder()
  *         .useDatabase(databases, 'main')
  *         .useJobs(jobsPlugin.scheduler)
  *         .addDataSource('app.stats', async (params, ctx) => rows)
@@ -84,13 +84,13 @@ export interface CliReportsPluginResult {
  * );
  * ```
  */
-export class CliReportsBuilder {
+export class QdReportsBuilder {
     private store?: ReportsStore;
-    private readonly reports: Array<Parameters<ICliReports['add']>[0]> = [];
+    private readonly reports: Array<Parameters<IQdReports['add']>[0]> = [];
     private readonly dataSources = new Map<string, { handler: ReportDataSourceHandler; info?: ReportDataSourceMeta }>();
     private readonly dataProviders: IReportDataProvider[] = [];
     private readonly exporters: IReportExporter[] = [];
-    private delivery?: ICliReportDelivery;
+    private delivery?: IQdReportDelivery;
     private settingsFn: () => ReportsSettings = () => DEFAULT_SETTINGS;
     private filesDirPath?: string;
     private secret?: string;
@@ -98,7 +98,7 @@ export class CliReportsBuilder {
     private scheduler?: ReportsJobScheduler;
     private workPollMs?: number;
     private waitPollMs?: number;
-    private deFn: () => ICliDataExplorerService | undefined = () => undefined;
+    private deFn: () => IQdDataExplorerService | undefined = () => undefined;
     private fileReader: () => ((path: string) => Promise<string>) | undefined = () => undefined;
     private messagingFn: () => ReportsMessaging | undefined = () => undefined;
     private servicesFn?: () => Record<string, unknown> | undefined;
@@ -107,8 +107,8 @@ export class CliReportsBuilder {
     private clock?: () => Date;
     private consoleDir?: string | false;
     private backgroundWork = true;
-    private bus?: ICliEventBus;
-    private startups: Array<(reports: ICliReports) => void> = [];
+    private bus?: IQdEventBus;
+    private startups: Array<(reports: IQdReports) => void> = [];
     private readonly definitionSources: IReportDefinitionSource[] = [];
     private settingsSources?: () => SettingsSources;
     private stateDirPath?: string;
@@ -119,9 +119,9 @@ export class CliReportsBuilder {
         return this;
     }
 
-    /** Keeps definitions, runs, schedules and favorites in the tables of a database of the databases plugin (`QcliReport*`, migration source `qcli-reports`). */
-    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: ReportsTableOptions = {}): this {
-        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+    /** Keeps definitions, runs, schedules and favorites in the tables of a database of the databases plugin (`QdReport*`, migration source `qd-reports`). */
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: ReportsTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
@@ -135,7 +135,7 @@ export class CliReportsBuilder {
         return this;
     }
 
-    useConnection(connection: CliSqlConnection, options: ReportsTableOptions = {}): this {
+    useConnection(connection: QdSqlConnection, options: ReportsTableOptions = {}): this {
         this.store = new SqlReportsStore({ connection, ...options });
         return this;
     }
@@ -146,7 +146,7 @@ export class CliReportsBuilder {
     }
 
     /** A code report (saved nowhere; shown with origin `code`). */
-    addReport(definition: Parameters<ICliReports['add']>[0]): this {
+    addReport(definition: Parameters<IQdReports['add']>[0]): this {
         this.reports.push(definition);
         return this;
     }
@@ -218,7 +218,7 @@ export class CliReportsBuilder {
     }
 
     /** The host's own delivery for schedules with `delivery: { kind: 'hook' }`. */
-    useDelivery(delivery: ICliReportDelivery | undefined): this {
+    useDelivery(delivery: IQdReportDelivery | undefined): this {
         this.delivery = delivery;
         return this;
     }
@@ -254,7 +254,7 @@ export class CliReportsBuilder {
     }
 
     /** The data explorer service (`context.services.get('data-explorer')`), read when a dataset runs. */
-    useDataExplorer(service: ICliDataExplorerService | (() => ICliDataExplorerService | undefined) | undefined): this {
+    useDataExplorer(service: IQdDataExplorerService | (() => IQdDataExplorerService | undefined) | undefined): this {
         this.deFn = typeof service === 'function' ? service : () => service;
         return this;
     }
@@ -293,7 +293,7 @@ export class CliReportsBuilder {
     }
 
     /** Runs a function with the service right after it is built (plugins that ship reports). */
-    onStart(fn: (reports: ICliReports) => void): this {
+    onStart(fn: (reports: IQdReports) => void): this {
         this.startups.push(fn);
         return this;
     }
@@ -321,11 +321,11 @@ export class CliReportsBuilder {
         return this;
     }
 
-    build(): CliReportsPluginResult {
+    build(): QdReportsPluginResult {
         const store = this.store ?? new MemoryReportsStore();
         const service = new ReportsService({
             store,
-            filesDir: this.filesDirPath ?? join(process.cwd(), 'qcli-data', 'reports', 'files'),
+            filesDir: this.filesDirPath ?? join(process.cwd(), 'qd-data', 'reports', 'files'),
             linkSecret: this.secret ?? randomBytes(32).toString('hex'),
             linkSecretConfigured: this.secret !== undefined,
             settings: this.settingsFn,

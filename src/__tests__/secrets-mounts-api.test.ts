@@ -4,8 +4,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliSecretBackendItem, ICliSecretBackend } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { QdSecretBackendItem, IQdSecretBackend } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand, subPermissions } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -16,7 +16,7 @@ afterEach(() => {
 const TOKEN = 'tok-api-secret-0001';
 const VALUE = 'db-password-in-the-backend-77';
 
-function fakeBackend(items: Map<string, CliSecretBackendItem>, state: { fail?: string; writes: string[] }): ICliSecretBackend {
+function fakeBackend(items: Map<string, QdSecretBackendItem>, state: { fail?: string; writes: string[] }): IQdSecretBackend {
     return {
         id: 'fake',
         title: 'Fake vault',
@@ -49,13 +49,13 @@ function fakeBackend(items: Map<string, CliSecretBackendItem>, state: { fail?: s
 }
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-mounts-api-'));
-    const items = new Map<string, CliSecretBackendItem>([
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-mounts-api-'));
+    const items = new Map<string, QdSecretBackendItem>([
         ['db/password', { name: 'db/password', type: 'text', value: VALUE }],
         ['app/config', { name: 'app/config', type: 'keyvalue', fields: { host: 'db.internal' } }],
     ]);
     const state: { fail?: string; writes: string[] } = { writes: [] };
-    const cli = createCliServer({ dataDir, secrets: { mountTestRateLimit: { max: 3, windowMs: 60_000 } } });
+    const cli = createQdServer({ dataDir, secrets: { mountTestRateLimit: { max: 3, windowMs: 60_000 } } });
     cli.builder.addSecretBackend(fakeBackend(items, state));
     cli.builder.addSecretMount('fromcode', { path: 'codevault', backend: 'fake', settings: { address: 'a', token: TOKEN } });
     const audit: Array<Record<string, any>> = [];
@@ -129,9 +129,9 @@ describe('the mount routes', () => {
     });
 
     it('an anonymous caller of a server without sign-in is refused the mount routes that change anything', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-mounts-anon-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-mounts-anon-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir });
+        const cli = createQdServer({ dataDir });
         cli.builder.addSecretBackend(fakeBackend(new Map(), { writes: [] }));
         await cli.serverPlugins.ready();
         closers.push(() => cli.builder.secrets?.stop());

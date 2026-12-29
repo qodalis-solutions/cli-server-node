@@ -1,23 +1,23 @@
 import { Router, Request, Response } from 'express';
-import { CLI_NOTIFICATIONS_MANAGE_PERMISSION, CLI_NOTIFICATION_SEVERITIES, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
-import type { CliNotificationService, CliNotificationViewer } from './cli-notification-service';
+import { QD_NOTIFICATIONS_MANAGE_PERMISSION, QD_NOTIFICATION_SEVERITIES, pageOf, readPaging, sendPagingError } from '@qodalis/server-abstractions';
+import type { QdNotificationService, QdNotificationViewer } from './qd-notification-service';
 
 const MAX_LIMIT = 500;
 
 /**
- * `/api/v1/qcli/notifications` (any signed-in user on a protected server; each sees the notifications whose
+ * `/api/v1/qd/notifications` (any signed-in user on a protected server; each sees the notifications whose
  * permission they hold):
  * - `GET /?unread=true&severity=&limit=` → `{ items, unreadCount }`, newest first;
  * - `POST /{id}/read` → the notification; `POST /read-all` → `{ marked, unreadCount }`;
  * - `DELETE /{id}` dismisses it for the caller; `DELETE /{id}?scope=all` clears it for everyone (`notifications:manage`).
  */
-export function createNotificationsController(service: CliNotificationService, viewerOf: (req: Request) => CliNotificationViewer): Router {
+export function createNotificationsController(service: QdNotificationService, viewerOf: (req: Request) => QdNotificationViewer): Router {
     const router = Router();
 
     router.get('/', (req: Request, res: Response) => {
         const unread = req.query.unread === 'true' || req.query.unread === '1';
         const severity = typeof req.query.severity === 'string' && req.query.severity ? req.query.severity : undefined;
-        if (severity && !CLI_NOTIFICATION_SEVERITIES.includes(severity as never)) {
+        if (severity && !QD_NOTIFICATION_SEVERITIES.includes(severity as never)) {
             res.status(400).json({ error: `invalid severity: ${severity} (info, warning, error)` });
             return;
         }
@@ -65,8 +65,8 @@ export function createNotificationsController(service: CliNotificationService, v
     router.delete('/:id', (req: Request, res: Response) => {
         const viewer = viewerOf(req);
         const all = req.query.scope === 'all';
-        if (all && !viewer.can(CLI_NOTIFICATIONS_MANAGE_PERMISSION)) {
-            res.status(403).json({ error: `forbidden: missing permission ${CLI_NOTIFICATIONS_MANAGE_PERMISSION}` });
+        if (all && !viewer.can(QD_NOTIFICATIONS_MANAGE_PERMISSION)) {
+            res.status(403).json({ error: `forbidden: missing permission ${QD_NOTIFICATIONS_MANAGE_PERMISSION}` });
             return;
         }
         const done = all ? service.clear(viewer, req.params.id) : service.dismiss(viewer, req.params.id);

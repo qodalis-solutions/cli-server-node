@@ -11,7 +11,7 @@ import { startFlowsRig, type FlowsRig } from '../../scripts/flows-harness';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { INSERT_BATCH_SIZE, MAX_PENDING_STARTS } from '../../plugins/flows/triggers';
 
-const V1 = '/api/v1/qcli/flows';
+const V1 = '/api/v1/qd/flows';
 const open: FlowsRig[] = [];
 afterEach(async () => {
     for (const r of open.splice(0)) await r.close();
@@ -82,7 +82,7 @@ describe('flows performance (contract section 9a)', () => {
         // A quiet machine needs 32. The count includes this test's own polls of the run (two reads each) and one read of the
         // event waits per batch, and a loaded machine adds one of either: the bound leaves room for that, far below one per step
         expect(pureStatements.length).toBeLessThanOrEqual(36);
-        expect(pureStatements.filter((s) => /INSERT INTO "QcliFlowRunSteps"/.test(s))).toHaveLength(1);
+        expect(pureStatements.filter((s) => /INSERT INTO "QdFlowRunSteps"/.test(s))).toHaveLength(1);
         // A step with side effects: a checkpoint before it (its running row) and one when it finishes, the last two merge with the end
         expect(begins(slowStatements)).toBeGreaterThanOrEqual(10);
         expect(begins(slowStatements)).toBeLessThanOrEqual(2 * 10 + 3);
@@ -115,15 +115,15 @@ describe('flows performance (contract section 9a)', () => {
         await r.flows.triggers.flush();
         expect(r.flows.triggers.dropped).toBe(0);
         // (without the test's own polling of the run count)
-        const statements = [...r.statements].filter((s) => !/^SELECT COUNT\(\*\) AS "N" FROM "QcliFlowRuns"/.test(s) && !/ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT/.test(s));
+        const statements = [...r.statements].filter((s) => !/^SELECT COUNT\(\*\) AS "N" FROM "QdFlowRuns"/.test(s) && !/ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT/.test(s));
         expect((await r.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 } } as never)).total).toBe(500);
         // Reads: the dedup keys of a batch, and the grouped counters of the flows it touched; never a flow, version or run row
         // (the waits group reads its own table once per call of its batch handler: not the trigger path)
-        const reads = statements.filter((s) => kind(s) === 'SELECT' && !/QcliFlowEventWaits/.test(s));
-        for (const sql of reads) expect(sql).toMatch(/^SELECT ("DedupKey" FROM "QcliFlowRuns"|"FlowId", "Status", COUNT)/);
+        const reads = statements.filter((s) => kind(s) === 'SELECT' && !/QdFlowEventWaits/.test(s));
+        for (const sql of reads) expect(sql).toMatch(/^SELECT ("DedupKey" FROM "QdFlowRuns"|"FlowId", "Status", COUNT)/);
         // The runs are written inside the deliveries (contract 21.4): each delivered batch costs one dedup read, one insert and one counter read,
         // and the memory transport hands the events over in batches, not one by one
-        const inserts = statements.filter((s) => /^INSERT INTO "QcliFlowRuns"/.test(s)).length;
+        const inserts = statements.filter((s) => /^INSERT INTO "QdFlowRuns"/.test(s)).length;
         const dedupReads = reads.filter((s) => /^SELECT "DedupKey"/.test(s)).length;
         const counterReads = reads.length - dedupReads;
         const batches = dedupReads;
@@ -133,7 +133,7 @@ describe('flows performance (contract section 9a)', () => {
         expect(inserts).toBeGreaterThanOrEqual(batches);
         expect(inserts).toBeLessThanOrEqual(batches * 2);
         expect(counterReads).toBe(batches);
-        expect(statements.join('\n')).not.toMatch(/QcliFlowVersions/);
+        expect(statements.join('\n')).not.toMatch(/QdFlowVersions/);
         // one transaction per delivered batch
         expect(statements.filter((s) => kind(s) === 'BEGIN').length).toBeLessThanOrEqual(batches + 2);
     });

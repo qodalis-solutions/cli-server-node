@@ -1,4 +1,4 @@
-import { cacheNamespaceOf, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreStats, type ICliCacheStore } from './cli-cache';
+import { cacheNamespaceOf, type QdCacheKeyInfo, type QdCacheStored, type QdCacheStoreStats, type IQdCacheStore } from './qd-cache';
 
 export interface MemoryCacheStoreOptions {
     maxEntries?: number;
@@ -9,7 +9,7 @@ export interface MemoryCacheStoreOptions {
 }
 
 interface Item {
-    stored: CliCacheStored;
+    stored: QdCacheStored;
     bytes: number;
 }
 
@@ -17,7 +17,7 @@ interface Item {
  * The default store (contract 11.1): least recently used first out, bounded by entries and by bytes of values; expired entries are removed
  * on read and by a sweep; a tag index.
  */
-export class MemoryCacheStore implements ICliCacheStore {
+export class MemoryCacheStore implements IQdCacheStore {
     readonly name = 'memory';
     readonly shared = false;
     readonly lists = true;
@@ -82,7 +82,7 @@ export class MemoryCacheStore implements ICliCacheStore {
         return true;
     }
 
-    async get(key: string): Promise<CliCacheStored | undefined> {
+    async get(key: string): Promise<QdCacheStored | undefined> {
         const item = this.items.get(key);
         if (!item) return undefined;
         if (this.now() >= item.stored.staleUntil) {
@@ -95,7 +95,7 @@ export class MemoryCacheStore implements ICliCacheStore {
         return item.stored;
     }
 
-    async set(key: string, entry: CliCacheStored): Promise<void> {
+    async set(key: string, entry: QdCacheStored): Promise<void> {
         this.remove(key);
         const bytes = Buffer.byteLength(entry.value);
         if (bytes > this.limits.maxBytes) return;
@@ -146,7 +146,7 @@ export class MemoryCacheStore implements ICliCacheStore {
         return n;
     }
 
-    async keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }> {
+    async keys(prefix: string, q: string, page: number, size: number): Promise<{ items: QdCacheKeyInfo[]; total: number }> {
         const now = this.now();
         const needle = q.toLowerCase();
         const matching = [...this.items.entries()]
@@ -159,7 +159,7 @@ export class MemoryCacheStore implements ICliCacheStore {
         };
     }
 
-    async stats(): Promise<CliCacheStoreStats> {
+    async stats(): Promise<QdCacheStoreStats> {
         const byNamespace = new Map<string, { entries: number; bytes: number }>();
         for (const [key, item] of this.items) {
             const ns = cacheNamespaceOf(key);

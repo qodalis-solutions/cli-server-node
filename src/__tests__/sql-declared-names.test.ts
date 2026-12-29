@@ -7,9 +7,9 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { bindNamedParameters, declaredNames, ignoredParameterMessages, MissingParameterError, SqlParameterStyle } from '@qodalis/cli-server-abstractions';
-import { DataExplorerExecutor, DataExplorerRegistry } from '@qodalis/cli-server-plugin-data-explorer';
-import { DataExplorerExecutionContext, DataExplorerLanguage, DataExplorerProviderOptions, DataExplorerResultSet } from '@qodalis/cli-server-abstractions';
+import { bindNamedParameters, declaredNames, ignoredParameterMessages, MissingParameterError, SqlParameterStyle } from '@qodalis/server-abstractions';
+import { DataExplorerExecutor, DataExplorerRegistry } from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerExecutionContext, DataExplorerLanguage, DataExplorerProviderOptions, DataExplorerResultSet } from '@qodalis/server-abstractions';
 
 /** The Python driver styles `format` (`%s`) and `pyformat` (`%(name)s`) read the SQL as `question` and `named` do; Node has no such drivers. */
 const READS_AS: Record<string, SqlParameterStyle> = { format: 'question', pyformat: 'named' };

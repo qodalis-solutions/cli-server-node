@@ -1,17 +1,17 @@
 import {
     ProviderError,
     ProviderSettingsError,
-    type ICliMessageProvider,
+    type IQdMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
     type ProviderSendResult,
     type ProviderType,
-} from '@qodalis/cli-server-plugin-messaging';
+} from '@qodalis/server-plugin-messaging';
 
 const PARSE_MODES = ['Markdown', 'MarkdownV2', 'HTML'];
 
 /** Sends chat messages through a Telegram bot (`sendMessage`; the recipients are chat ids). */
-export class TelegramProvider implements ICliMessageProvider {
+export class TelegramProvider implements IQdMessageProvider {
     readonly type = 'telegram';
     readonly channels = ['chat'] as const;
     readonly attachments = true;

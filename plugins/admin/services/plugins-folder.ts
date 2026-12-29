@@ -2,10 +2,10 @@ import { accessSync, constants, statSync } from 'fs';
 import { dirname, resolve, sep } from 'path';
 
 /** The environment variable that moves the server's data directory when `dataDir` is not given. */
-export const QCLI_DATA_DIR_ENV = 'QCLI_DATA_DIR';
+export const QD_DATA_DIR_ENV = 'QD_DATA_DIR';
 
 /** What to do about an unwritable folder below the server's data directory. */
-export const DATA_DIR_HINT = `Set dataDir (or ${QCLI_DATA_DIR_ENV}) to a writable folder`;
+export const DATA_DIR_HINT = `Set dataDir (or ${QD_DATA_DIR_ENV}) to a writable folder`;
 
 const REASONS: Record<string, string> = {
     EACCES: 'permission denied',
@@ -76,5 +76,5 @@ export function unwritableFoldersWarning(folders: ReadonlyArray<{ dir: string; h
     if (bad.length === 0) return undefined;
     const hints = [...new Set(bad.map((f) => f.hint))].join('; ');
     const list = bad.map((f) => `${resolve(f.dir)}: ${fileSystemReason(f.code!)}`).join('; ');
-    return `[qcli-admin] WARNING: the plugin store cannot write the plugins folder${bad.length > 1 ? 's' : ''} ${list}. Installing, updating and removing plugins will fail. ${hints}.`;
+    return `[qd-admin] WARNING: the plugin store cannot write the plugins folder${bad.length > 1 ? 's' : ''} ${list}. Installing, updating and removing plugins will fail. ${hints}.`;
 }

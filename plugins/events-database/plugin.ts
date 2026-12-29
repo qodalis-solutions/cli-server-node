@@ -5,17 +5,17 @@
  * database) it is `needs-configuration` and the server stays on the memory transport.
  */
 import { Router } from 'express';
-import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport } from './database-event-transport';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'events-database', package: '@qodalis/cli-server-plugin-events-database', title: 'Events on a database', icon: '🗃️', optional: { databases: '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'events-database', package: '@qodalis/server-plugin-events-database', title: 'Events on a database', icon: '🗃️', optional: { databases: '*' } };
 
-/** After the databases plugin whose database it uses (`CLI_PLUGIN_LOAD_ORDER.CORE` is 30 there). */
+/** After the databases plugin whose database it uses (`QD_PLUGIN_LOAD_ORDER.CORE` is 30 there). */
 export const order = 40;
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -35,14 +35,14 @@ addConfigHints(settings, {
     retentionHours: { unit: 'hours' },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the events, groups and deliveries', type: 'string', default: 'main', required: true, requiresRestart: true, validation: { required: true, max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the events, groups and deliveries', type: 'string', default: 'main', required: true, requiresRestart: true, validation: { required: true, max: 64 } } : s));
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Events on a database', description: "The database the server's events travel over", settings: context.connections ? settings : legacySettings });
     // The connection the setting names (empty: the default SQL one, else the old default name main); a server without connections reads the old name
     const named = String(provider.value('settings', 'database') ?? '').trim();
     const database = context.connections ? (named === 'none' ? '' : (context.connections.forSetting('database')?.name ?? (named || 'main'))) : named;
-    const databases = context.services.get<CliDatabases>('databases');
+    const databases = context.services.get<QdDatabases>('databases');
     const runner = databases && database ? databases.database(database) : undefined;
     if (!runner) {
         context.logger.warn(databases ? `events-database: the databases plugin has no database named ${database || '(none)'}: the events stay in memory` : 'events-database: the databases plugin is not loaded: the events stay in memory');
@@ -79,5 +79,5 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             unregister = cache.registerLocal({ name: 'events-database.groups', title: 'Event groups read from the database', stats: () => transport.groupRowStats() });
         },
         dispose: () => unregister?.(),
-    } as unknown as CliPluginEntryResult;
+    } as unknown as QdPluginEntryResult;
 }

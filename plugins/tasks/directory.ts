@@ -1,4 +1,4 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 
 /** An account as the tasks plugin needs it: who they are and what they may do (the union of their groups' permissions). */
 export interface DirectoryUser {
@@ -44,4 +44,4 @@ export function usersDirectory(services: { get<T = unknown>(name: string): T | u
 }
 
 /** Whether an account holds a permission (its groups' permissions, `*` wildcards). */
-export const userHolds = (user: Pick<DirectoryUser, 'permissions'>, permission: string): boolean => hasCliPermission(user.permissions, permission);
+export const userHolds = (user: Pick<DirectoryUser, 'permissions'>, permission: string): boolean => hasQdPermission(user.permissions, permission);

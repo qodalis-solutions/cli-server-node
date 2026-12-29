@@ -1,20 +1,20 @@
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
-import { CliMigrationRunner, codeSource, columnExists, quoteIdent, quoteTable, tableExists, type CliMigrationSource, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
+import { QdMigrationRunner, codeSource, columnExists, quoteIdent, quoteTable, tableExists, type QdMigrationSource, type QdSqlConnection, type QdSqlDialect, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import type { ReportDefinition } from './model';
 import { upgradeDefinition } from './upgrade';
 import type { ReportSchedule, ReportWorker, StoredRun } from './records';
 import type { ReportsStore } from './store';
 
-/** The migration source of the reports tables (`qcli-reports`). */
-export const REPORTS_MIGRATION_SOURCE = 'qcli-reports';
+/** The migration source of the reports tables (`qd-reports`). */
+export const REPORTS_MIGRATION_SOURCE = 'qd-reports';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Reports...`. */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Reports...`. */
 export const REPORTS_TABLES = ['Reports', 'ReportRuns', 'ReportSchedules', 'ReportFavorites', 'ReportWorkers', 'ReportSettings'] as const;
 type TableBase = (typeof REPORTS_TABLES)[number];
 
-export interface ReportsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface ReportsTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
@@ -22,11 +22,11 @@ const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; t
 };
 
 function tableNames(options: ReportsTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(REPORTS_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(REPORTS_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
 
-/** The reports tables as migrations (source `qcli-reports`). */
-export function reportsMigrations(options: ReportsTableOptions = {}): CliMigrationSource {
+/** The reports tables as migrations (source `qd-reports`). */
+export function reportsMigrations(options: ReportsTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(REPORTS_MIGRATION_SOURCE, [
@@ -102,7 +102,7 @@ export function reportsMigrations(options: ReportsTableOptions = {}): CliMigrati
     ]);
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -125,7 +125,7 @@ const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 const CHUNK = 400;
 
 export interface SqlReportsStoreOptions extends ReportsTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the reports tables: the databases plugin's. */
     history?: ReportsTableOptions;
 }
@@ -134,8 +134,8 @@ export interface SqlReportsStoreOptions extends ReportsTableOptions {
 export class SqlReportsStore implements ReportsStore {
     readonly kind = 'database' as const;
     readonly ready: Promise<void>;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
 
@@ -145,19 +145,19 @@ export class SqlReportsStore implements ReportsStore {
         this.names = tableNames(options);
         this.migrationSource = reportsMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('reports', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('reports', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`reports schema: ${run.error}`);
         });
         this.ready.catch(() => undefined);
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         await this.ready;
         return this.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);
@@ -172,7 +172,7 @@ export class SqlReportsStore implements ReportsStore {
         });
     }
 
-    private static page(dialect: CliSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
+    private static page(dialect: QdSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, take] };
         return { sql: ' LIMIT ? OFFSET ?', params: [take, skip] };
     }

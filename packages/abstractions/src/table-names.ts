@@ -1,21 +1,21 @@
 /**
- * Names of the tables CLI plugins create (cli-server-dotnet#99, cli-server-node#77): a common prefix (`Qcli`) and
+ * Names of the tables CLI plugins create (server-dotnet#99, server-node#77): a common prefix (`Qd`) and
  * PascalCase, so they stand apart from an application's own tables in a shared database. The same names and
  * options in the Node, .NET and Python servers.
  */
 
 /** The prefix every plugin table gets unless told otherwise. */
-export const DEFAULT_TABLE_PREFIX = 'Qcli';
+export const DEFAULT_TABLE_PREFIX = 'Qd';
 
 /** How a plugin store names its tables. */
-export interface CliTableNameOptions {
-    /** Prefix of every table (default `Qcli`; `''` gives the plain PascalCase names). */
+export interface QdTableNameOptions {
+    /** Prefix of every table (default `Qd`; `''` gives the plain PascalCase names). */
     tablePrefix?: string;
     /** Per-table names, by the table's base name (`{ Files: 'MyFiles' }`); win over the prefix. */
     tables?: Record<string, string>;
     /** Schema of the tables, where the database has schemas (PostgreSQL, SQL Server). */
     schema?: string;
-    /** Keep the names of the previous releases (`files`, `qcli_users`, …) instead of migrating them. */
+    /** Keep the names of the previous releases (`files`, `qd_users`, …) instead of migrating them. */
     legacyTableNames?: boolean;
 }
 
@@ -31,7 +31,7 @@ export function isSqlIdentifier(name: unknown): name is string {
  * else the prefix + base, else (with `legacyTableNames`) `legacy`. Throws `invalid table name: <name>` for a name
  * that is not an identifier, so a configured name can never inject SQL.
  */
-export function qcliTableName(base: string, options: CliTableNameOptions = {}, legacy?: string): string {
+export function qdTableName(base: string, options: QdTableNameOptions = {}, legacy?: string): string {
     const override = options.tables?.[base];
     const prefix = options.tablePrefix ?? DEFAULT_TABLE_PREFIX;
     const name = override ?? (options.legacyTableNames && legacy ? legacy : `${prefix}${base}`);

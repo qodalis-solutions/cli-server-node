@@ -1,5 +1,5 @@
 import { demoEventBus } from '../demo-events';
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliCommandProcessor, ICliOutput, col, span } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliCommandProcessor, ICliOutput, col, span } from '@qodalis/server-node';
 
 /**
  * `demo output [--prompt]`: one of every output v2 block with fixed data, the same in the Node, Python and .NET

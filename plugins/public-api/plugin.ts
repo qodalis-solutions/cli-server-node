@@ -7,8 +7,8 @@
  * (`builder.pluginServices.get('public-api').guard('rates:read')`).
  */
 import { isAbsolute, join } from 'path';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import { CliPublicApiBuilder, DEFAULT_PUBLIC_API_BASE_PATH, DEFAULT_PUBLIC_API_TITLE, DEFAULT_USAGE_RETENTION_DAYS, type PublicApiUsers } from './cli-public-api-builder';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import { QdPublicApiBuilder, DEFAULT_PUBLIC_API_BASE_PATH, DEFAULT_PUBLIC_API_TITLE, DEFAULT_USAGE_RETENTION_DAYS, type PublicApiUsers } from './qd-public-api-builder';
 import type { PublicApiQuotaResolver } from './quota';
 import type { IPublicApiUsageStore } from './usage-store';
 
@@ -16,10 +16,10 @@ import type { IPublicApiUsageStore } from './usage-store';
  * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). The users
  * plugin is optional (code may pass `users` instead; without either it needs configuration): loaded first when present.
  */
-export const plugin: CliPluginEntryInfo = { id: 'public-api', package: '@qodalis/cli-server-plugin-public-api', title: 'Public API', icon: '🌐', optional: { users: '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'public-api', package: '@qodalis/server-plugin-public-api', title: 'Public API', icon: '🌐', optional: { users: '*' } };
 
 /** Its settings (code options of the same keys are their defaults; `quota`, `usageStore` and `openApi` as an object from code only). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     { key: 'basePath', label: 'Path', description: 'Where the OpenAPI document and Swagger UI are served', type: 'string', default: DEFAULT_PUBLIC_API_BASE_PATH, requiresRestart: true, validation: { required: true, pattern: '^(/[A-Za-z0-9._~-]+)+$' } },
     { key: 'title', label: 'Title', type: 'string', default: DEFAULT_PUBLIC_API_TITLE, requiresRestart: true, validation: { required: true, max: 100 } },
     { key: 'openApiFile', label: 'OpenAPI document', description: "A JSON file (relative paths from the plugin's data directory); empty: an empty document", type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },
@@ -29,13 +29,13 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'usageRetentionDays', label: 'Usage kept (days)', type: 'number', default: DEFAULT_USAGE_RETENTION_DAYS, requiresRestart: true, validation: { min: 1, max: 3650 } },
 ];
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Public API', description: "The host's public API: tokens, quotas, its document", settings });
     const users = (context.options.users as PublicApiUsers | undefined) ?? context.services.get<PublicApiUsers>('users');
     if (!users) return context.needsConfiguration('the users plugin (install users, or add it before public-api)');
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const num = (key: string) => Number(provider.value('settings', key) ?? 0) || 0;
-    const builder = new CliPublicApiBuilder()
+    const builder = new QdPublicApiBuilder()
         .setUsers(users)
         .setBasePath(text('basePath') || DEFAULT_PUBLIC_API_BASE_PATH)
         .setTitle(text('title') || DEFAULT_PUBLIC_API_TITLE)

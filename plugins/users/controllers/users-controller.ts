@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging } from '@qodalis/server-abstractions';
 import { AuthService, toUserJson } from '../services/auth-service';
 import { DirectoryService, bodyOf, callerOf, optionalBoolean } from '../services/directory-service';
 import { can, getAuth, requirePermission, serverAccessRefused, PASSWORD_CHANGE_REQUIRED } from '../middleware/auth-middleware';
@@ -128,7 +128,7 @@ export function createUsersController(
             throw forbidden('forbidden: API tokens cannot change passwords');
         }
         // An account without the server access permission changes its own password only, whatever it may do otherwise
-        if (req.qcliNoServerAccess) {
+        if (req.qdNoServerAccess) {
             const own = await directory.getUserOr404(req.params.idOrName).catch(() => undefined);
             if (!own || own.id !== auth.user.id) throw serverAccessRefused();
         }

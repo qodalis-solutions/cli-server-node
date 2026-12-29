@@ -1,6 +1,6 @@
-# @qodalis/cli-server-plugin-flows
+# @qodalis/server-plugin-flows
 
-Flows for the Qodalis CLI server: automations of one trigger (manual, event, schedule) and steps that run commands,
+Flows for the Qodalis server: automations of one trigger (manual, event, schedule) and steps that run commands,
 call HTTP APIs, publish events, notify, wait and branch. A flow is a draft you edit and published versions that run;
 runs are durable (retries, waits, history survive a restart). Built in the Console's Flows page, through the API, or in
 code.
@@ -8,12 +8,12 @@ code.
 ## Install
 
 ```ts
-import { createCliServer } from '@qodalis/cli-server-node';
-import { CliFlowsBuilder } from '@qodalis/cli-server-plugin-flows';
+import { createQdServer } from '@qodalis/server-node';
+import { QdFlowsBuilder } from '@qodalis/server-plugin-flows';
 
-const { app, builder, mountPlugin } = createCliServer({ /* ... */ });
+const { app, builder, mountPlugin } = createQdServer({ /* ... */ });
 mountPlugin(
-    new CliFlowsBuilder()
+    new QdFlowsBuilder()
         .useMemory() // or .useDatabase(databasesPlugin, 'main')
         .setExecutor(() => builder.pluginServices.get('commands.executor'))
         .setNotifications(() => builder.notifications)
@@ -28,7 +28,7 @@ store). Add the jobs plugin before it to run schedule triggers and the daily pru
 
 | Key | Default | What it does |
 |---|---|---|
-| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory, lost on a restart (tables `QcliFlow*`, migration source `qcli-flows`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
+| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory, lost on a restart (tables `QdFlow*`, migration source `qd-flows`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
 | `definitionFiles`, `definitionDirectory`, `definitionMode` | empty, empty, `code` | Flows from `*.flow.yaml` files and folders (see "Flows from files and code") |
 | `httpAllowedHosts` | empty | Hosts the HTTP step may call (`*.example.com` allowed); empty: any public host |
 | `cacheNamespaces` | empty | Cache namespaces besides `flows.steps` that a `cache.invalidate` step may name (see "More blocks"); empty: only `flows.steps` |
@@ -55,7 +55,7 @@ enable, disable), `flows:run` (run, cancel, retry), `flows:tasks` (see and work 
 ## A first flow with curl
 
 ```bash
-BASE=http://localhost:8047/api/v1/qcli/flows
+BASE=http://localhost:8047/api/v1/qd/flows
 curl -s $BASE/steps | head -c 300                     # the step catalog (ETag; 304 on If-None-Match)
 curl -s -X POST $BASE -H 'content-type: application/json' -d '{
   "name": "hello", "title": "Say hello",
@@ -77,7 +77,7 @@ definition). Lists are `{ items, total }`.
 
 ## Overview: `GET /stats`
 
-`GET /api/v1/qcli/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, also when `range` is `null` in the MCP tool, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs (the same on every copy and after a restart, no sampler). On a server the answer of each range is kept in the server's cache for 10 seconds (`flows:stats:<range>`, tag `flows:stats`, shown on `GET /cache/stats` under `flows`), so every viewer and copy shares one computation and `to` and the buckets are those of the kept one; without a cache (the plugin used on its own) it is computed on every call:
+`GET /api/v1/qd/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, also when `range` is `null` in the MCP tool, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs (the same on every copy and after a restart, no sampler). On a server the answer of each range is kept in the server's cache for 10 seconds (`flows:stats:<range>`, tag `flows:stats`, shown on `GET /cache/stats` under `flows`), so every viewer and copy shares one computation and `to` and the buckets are those of the kept one; without a cache (the plugin used on its own) it is computed on every call:
 
 | Field | Meaning |
 |---|---|
@@ -213,10 +213,10 @@ it is kept with the layout and has no effect on a run.
 | `control.assert` (`check`) | `condition` (expression), `message`: continues by `out` when true, else fails with `check_failed` (the `error` port or `on_error` decides). |
 | `control.subflow` (`run_flow`) | `flow` (name), `input` (object of templates), `wait` (default true): starts another flow; with `wait` the step ends with that run's output or fails with `subflow_failed` (its error in the message); cancelling this run cancels it. The child run keeps the correlation id with `hops + 1` (at most 7 levels, then `too_deep`). The flow must grant `flows:run`. A child that ends before its parent has parked is retried for about 45 seconds. |
 | `control.loop` (`loop`) | `items` (an expression giving a list, at most 1,000), `as` (default `item`): leaves by `each` once per item with `vars.<as>` and `vars.<as>_index`; the body leads back to the loop (`next: <loop id>`), which is the one cycle allowed without a wait; after the last item it leaves by `done` with `{ count }`. YAML wiring: `each:` and `done:`. Every pass counts toward the 1,000 step limit of a run, so a body of three steps allows about 250 items. |
-| `control.waitForEvent` (`wait_for_event`) | `event` (a type or `ns:*`), `match` (a map from an event path such as `data.jobId` to a value: templates are rendered when the wait starts and the value is compared by equality when an event arrives, no expression; a number equals its text; usable with or without `filter`), `filter` (an expression over `event` and `data`, written without braces), `timeout` (at most 30 days): parks the run; the first matching event resumes it by `out` with `{ event }`, else it leaves by `timeout`. A wait is a row of the table `QcliFlowEventWaits` (migration 9 of `qcli-flows`), written when the step parks and deleted when it is delivered or its run ends; the group `flows.waits` collects the events it is given for up to 50 ms (at most 200), reads the waits of their types in one query, evaluates `match` and `filter`, and signals each matching run, so any copy of the server can deliver and nothing is rebuilt at start. A wait can be satisfied by an event published shortly before it began (queue latency). YAML: `timeout` is the setting, the port is `on_timeout:`. |
+| `control.waitForEvent` (`wait_for_event`) | `event` (a type or `ns:*`), `match` (a map from an event path such as `data.jobId` to a value: templates are rendered when the wait starts and the value is compared by equality when an event arrives, no expression; a number equals its text; usable with or without `filter`), `filter` (an expression over `event` and `data`, written without braces), `timeout` (at most 30 days): parks the run; the first matching event resumes it by `out` with `{ event }`, else it leaves by `timeout`. A wait is a row of the table `QdFlowEventWaits` (migration 9 of `qd-flows`), written when the step parks and deleted when it is delivered or its run ends; the group `flows.waits` collects the events it is given for up to 50 ms (at most 200), reads the waits of their types in one query, evaluates `match` and `filter`, and signals each matching run, so any copy of the server can deliver and nothing is rebuilt at start. A wait can be satisfied by an event published shortly before it began (queue latency). YAML: `timeout` is the setting, the port is `on_timeout:`. |
 | `action.http` / `action.command` option `cache` | `cache: { key, ttlSeconds }` (YAML `cache:` with `key:` and `ttl_seconds:`), `ttlSeconds` 1 to 86,400, `key` a template evaluated per run (`{{ trigger.input.code }}`; text around a single placeholder keeps the key text). `action.http` only with method GET (written as `GET` or left out; any other method is `invalid_field` on `cache`). A successful result is kept in the private cache namespace `flows.steps` (the Cache page and `cache get` show its entries' key, size, expiry and tags, never the value) under `<flowId>:<version>:<nodeId>:<HMAC-SHA-256 hex of (the key, a NUL byte, the sha256 hex of the request's canonical JSON)>` (keyed with a random key the server keeps, see below) with the tag `flow:<flowId>`; `version` is the flow version the run executes (0 for a draft) and the request is what the step is about to do after templates and secrets are resolved (`action.http`: method, URL, header names lower-cased, header values, body; `action.command`: the command), so another URL, a rotated secret, an edited draft or another version never reads a result stored for another request. The next run with the same key and request skips the call and the step's output is the stored one plus `cached: true` (a debug run's trace says "from cache"). Never stored: a failed step, an output that is absent or `null`, a result whose JSON is over 256 KB, anything from a debug run (a debug run reads a hit but stores nothing). Publishing a new version, disabling and deleting the flow delete the tag, so the entries go on every copy (see the README's cache section). Nothing is cached when the server has no cache service. Results are stored as the step produced them (a masked value would break the steps that use it), so with a Redis store they are at rest there. The namespace is private, and the entry names are keyed: the plugin keeps one random 32-byte key as the entry `key` of the private namespace `flows.steps-key` (made on first use under the cache's lock, so copies on a shared store use one key; read once per process and never shown by the Cache page, `cache get`, the API, events or logs), so nobody who can only read the cache's key names can tell what a request was. Clearing everything, or losing that entry, is harmless: a new key is made and the earlier results are never hit again, they expire by their TTL. |
 | `cache.invalidate` (`invalidate_cache`) | `namespace` (written out, never a template), `tags` and/or `keys` (at most 50 each; at least one entry): deletes them in that namespace (tags and keys as the namespace's plugin wrote them, without the namespace) and answers `{ namespace, deleted }`. Allowed namespaces: `flows.steps` and those of the plugin setting `cacheNamespaces` (default none); another is `invalid_field` on `namespace` when the flow is saved and `namespace_not_allowed` if a setting change makes it so later. The flow must grant `flows:cache` (and whoever publishes it must hold it); the permission is in the catalog under "Flows". No cache steps to read or write exist, and a cache event cannot start a flow. |
-| `trigger.webhook` (`webhook`) | `secret` (optional, may be `{{ secrets.NAME }}`): starts the flow when `POST /api/qcli/flows/hooks/<token>` is called (public: the 64-hex-character token is the only credential; it lives outside `/api/v1/qcli` because the server opens no public prefix there). The body (at most 256 KB) is read as JSON whatever the content type (empty: `{}`; not JSON: 400 `invalid_json`) and is `trigger.data` (and `trigger.input`), the headers `trigger.headers` (lower case, without `authorization` and `cookie`). With a secret the call needs `X-Signature: sha256=<hmac-sha256 of the raw request bytes>`, whatever the content type (401 otherwise, checked before the JSON). Answers 202 `{ runId }`, 404 for an unknown token or a flow that is disabled or unpublished, 429 over 60 calls a minute per token or when the flow's limits refuse a run. `GET /flows/{id}/webhook` (`flows:edit`) returns `{ token, path, url, signed }`, `POST /flows/{id}/webhook/rotate` makes a new token. Tokens are stored in `QcliFlowHooks` (migration 5). |
+| `trigger.webhook` (`webhook`) | `secret` (optional, may be `{{ secrets.NAME }}`): starts the flow when `POST /api/qd/flows/hooks/<token>` is called (public: the 64-hex-character token is the only credential; it lives outside `/api/v1/qd` because the server opens no public prefix there). The body (at most 256 KB) is read as JSON whatever the content type (empty: `{}`; not JSON: 400 `invalid_json`) and is `trigger.data` (and `trigger.input`), the headers `trigger.headers` (lower case, without `authorization` and `cookie`). With a secret the call needs `X-Signature: sha256=<hmac-sha256 of the raw request bytes>`, whatever the content type (401 otherwise, checked before the JSON). Answers 202 `{ runId }`, 404 for an unknown token or a flow that is disabled or unpublished, 429 over 60 calls a minute per token or when the flow's limits refuse a run. `GET /flows/{id}/webhook` (`flows:edit`) returns `{ token, path, url, signed }`, `POST /flows/{id}/webhook/rotate` makes a new token. Tokens are stored in `QdFlowHooks` (migration 5). |
 
 ### Steps from plugins
 
@@ -238,11 +238,11 @@ ship steps from code: any plugin defines them with the abstractions and shares t
 dependency on this package (`messaging.send` and `jobs.trigger` are made this way); the host's (`addStep` on the builder); and
 [custom actions](#custom-actions) (`custom.<name>`), which a person defines in the Console without code.
 
-A step type is a record with a config schema and an `execute`. The contract is in `@qodalis/cli-server-abstractions`
+A step type is a record with a config schema and an `execute`. The contract is in `@qodalis/server-abstractions`
 (`FlowStepType`, `FlowStepContext`, `FlowStepResult`, `FlowStepError`), so a plugin does not depend on this package.
 
 ```ts
-import { FlowStepError, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type FlowStepType } from '@qodalis/server-abstractions';
 
 export const shout: FlowStepType = {
     type: 'acme.shout',                        // <pluginId>.<name>, name: ^[a-z][a-zA-Z0-9_]{0,39}$
@@ -263,7 +263,7 @@ export const shout: FlowStepType = {
 };
 ```
 
-- **A host** adds it in code: `new CliFlowsBuilder().addStep(shout)` (any prefix except `trigger.`, `control.` and `action.`).
+- **A host** adds it in code: `new QdFlowsBuilder().addStep(shout)` (any prefix except `trigger.`, `control.` and `action.`).
 - **A plugin** shares them as the plugin service `flows.steps:<pluginId>` (a list, or a function returning one): in code
   `mountPlugin({ ..., flowSteps: { plugin: 'acme', steps: [shout] } })` (the server shares it), or
   `context.services.set('flows.steps:acme', [shout])` in a plugin entry. Flows collects them when it mounts and again on
@@ -287,7 +287,7 @@ A plugin's step may park the run on events and a plugin may add a **trigger type
 
 - `FlowStepContext.events.wait(specs, { until, data })` registers one wait per event type for the visit (replacing earlier ones) and
   `events.clear()` drops them; a spec is `{ event, match?, filter? }` as in `control.waitForEvent`. The step then returns
-  `{ wait: { signal: true, until } }`. The waits are rows of `QcliFlowEventWaits`, so they survive a restart and any copy delivers. When an event
+  `{ wait: { signal: true, until } }`. The waits are rows of `QdFlowEventWaits`, so they survive a restart and any copy delivers. When an event
   reaches a row (after `match` and `filter`) the **step type's** `resolveWait(event, { runId, nodeId, visit, flow, permissions, data })` judges it: a
   `{ port, output }` result resumes the run by that port, `undefined` keeps waiting; the other rows of the visit are dropped when one resumes it.
   A step type that does this sets `parksOnEvents: true` (the run page says "waiting for an event", the run's end drops its waits, and a cycle
@@ -353,16 +353,16 @@ output: result.body.id         # optional; default: the whole result
 - Not versioned with the flow: a run uses the action as it is when the step runs. Deleting one a flow uses answers 409 `in_use`
   with the flow names (drafts and published versions); `force=true` deletes it, publishing then answers `unknown_type` and a run
   fails the step with `step_unavailable`.
-- API `/api/v1/qcli/flows/actions`: `GET /` (`q`, paged), `GET /{idOrName}`, `POST /` (201), `PUT /{id}` (`expectedRevision`, 409
+- API `/api/v1/qd/flows/actions`: `GET /` (`q`, paged), `GET /{idOrName}`, `POST /` (201), `PUT /{id}` (`expectedRevision`, 409
   `conflict` with the current `revision`), `DELETE /{id}?force=true`, `POST /{id}/test` (`{ input }` → `{ status, output?, error?,
   durationMs }`), `POST /validate`. Terminal `flows actions list|show|create|update|delete|test` (each `--json`; definitions are
   YAML or JSON text, `continue_on_error` and `expect_status` are accepted). MCP `flows_actions_list`, `flows_action_get`,
   `flows_action_save`, `flows_action_delete`, `flows_action_test`. Events `flow:action-created|updated|deleted`; audit
   `flows.action.create|update|delete|test`.
 - In a flow's YAML: `type: custom.create_ticket` with its settings under `with`. In a runtime job the kind is `custom.<name>`.
-- Stored in the table `QcliFlowActions` (migration 2 of `qcli-flows`) or in memory; a change moves the step catalog's `ETag`;
+- Stored in the table `QdFlowActions` (migration 2 of `qd-flows`) or in memory; a change moves the step catalog's `ETag`;
   other instances read the actions again at once on the internal event `flows:actions-changed` (a system subscription, "Reloads the custom actions") and look at one cheap stamp every 30 seconds as the safety net (`setActionRefresh(ms)`).
-- **In code**: `new CliFlowsBuilder().addAction({ name: 'greet', inputs: [...], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } })`.
+- **In code**: `new QdFlowsBuilder().addAction({ name: 'greet', inputs: [...], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } })`.
   It has origin `code`: listed, usable, read-only (409 `code_action` on update and delete) and its name cannot be taken by a stored one.
 
 ## Rules of the code review (2026-12-25)
@@ -424,7 +424,7 @@ editable copy). Files are `*.flow.yaml`, `*.flow.yml` or `*.flow.json` (the same
 several flows, separated by `---`), other files are ignored.
 
 ```ts
-new CliFlowsBuilder()
+new QdFlowsBuilder()
     .addFlow(yamlTextOrObject)                              // source "code"
     .addFlowFiles(['flows/*.flow.yaml'], { baseDir, mode })  // paths or globs (*, **)
     .addFlowDirectory('flows', { recursive: true })

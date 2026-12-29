@@ -1,12 +1,12 @@
-import { CliModule, ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
+import { CliModule, ICliCommandProcessor } from '@qodalis/server-abstractions';
 import { AwsCommandProcessor } from './aws-command-processor';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-abstractions';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-abstractions';
 import { awsInstalledPlugin } from './package-info';
 import { AWS_PERMISSION_ENTRIES } from './permissions';
 
 export class AwsModule extends CliModule {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = awsInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = awsInstalledPlugin;
 
     name = 'aws';
     version = '1.0.0';

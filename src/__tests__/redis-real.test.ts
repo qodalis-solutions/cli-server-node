@@ -1,8 +1,8 @@
 /**
- * What only a real Redis shows (QCLI_TEST_REDIS, e.g. `redis://localhost:16381/15`): the Lua scripts of the cache and config stores really run, time
+ * What only a real Redis shows (QD_TEST_REDIS, e.g. `redis://localhost:16381/15`): the Lua scripts of the cache and config stores really run, time
  * really ends entries, SCAN pages a large keyspace, values of any content and size round-trip, an eviction by `maxmemory` is harmless, copies sharing
  * the store see each other and do not announce, and a Redis that restarts or hangs fails cleanly. The restart and hang tests also need the container
- * that runs the Redis (`QCLI_TEST_REDIS_CONTAINER`, for `docker exec ... shutdown`, `docker restart` and `maxmemory`): they stop the Redis and change its
+ * that runs the Redis (`QD_TEST_REDIS_CONTAINER`, for `docker exec ... shutdown`, `docker restart` and `maxmemory`): they stop the Redis and change its
  * memory limit for a moment, so with the container set run this file alone (`vitest run src/__tests__/redis-real.test.ts`), on a Redis nobody else uses.
  */
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,16 +12,16 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { monitorEventLoopDelay } from 'perf_hooks';
-import { CliConfigConflictError, type CliCacheStored } from '@qodalis/cli-server-abstractions';
-import { CliRedisConfigStore, REDIS_CONFIG_VERSIONS_SCRIPT } from '@qodalis/cli-server-plugin-config-redis';
-import { HybridCacheStore, RedisCacheStore, cacheRedisPluginEntry } from '@qodalis/cli-server-plugin-cache-redis';
-import { MemoryCacheStore } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer } from '../create-cli-server';
+import { QdConfigConflictError, type QdCacheStored } from '@qodalis/server-abstractions';
+import { QdRedisConfigStore, REDIS_CONFIG_VERSIONS_SCRIPT } from '@qodalis/server-plugin-config-redis';
+import { HybridCacheStore, RedisCacheStore, cacheRedisPluginEntry } from '@qodalis/server-plugin-cache-redis';
+import { MemoryCacheStore } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer } from '../create-qd-server';
 
-const URL = process.env.QCLI_TEST_REDIS;
-const CONTAINER = process.env.QCLI_TEST_REDIS_CONTAINER;
+const URL = process.env.QD_TEST_REDIS;
+const CONTAINER = process.env.QD_TEST_REDIS_CONTAINER;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean | Promise<boolean>, ms = 15_000) => {
     const end = Date.now() + ms;
@@ -34,7 +34,7 @@ const docker = (...args: string[]) => new Promise<string>((resolve, reject) => e
 const prefixes: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 const fresh = () => {
-    const p = `qcli:test:real:${Math.random().toString(36).slice(2, 10)}:`;
+    const p = `qd:test:real:${Math.random().toString(36).slice(2, 10)}:`;
     prefixes.push(p);
     return p;
 };
@@ -53,7 +53,7 @@ afterEach(async () => {
         redis.disconnect();
     }
 });
-const entry = (value: unknown, over: Partial<CliCacheStored> = {}, ttlMs = 60_000): CliCacheStored => {
+const entry = (value: unknown, over: Partial<QdCacheStored> = {}, ttlMs = 60_000): QdCacheStored => {
     const now = Date.now();
     return { value: JSON.stringify(value), writtenAt: now, expiresAt: now + ttlMs, staleUntil: now + ttlMs, tags: [], ...over };
 };
@@ -63,7 +63,7 @@ const cacheStore = (prefix = fresh()) => {
     return store;
 };
 const configStore = (prefix = fresh(), ttlSeconds?: number) => {
-    const store = new CliRedisConfigStore({ url: URL, keyPrefix: prefix, ...(ttlSeconds ? { ttlSeconds } : {}) });
+    const store = new QdRedisConfigStore({ url: URL, keyPrefix: prefix, ...(ttlSeconds ? { ttlSeconds } : {}) });
     cleanups.push(() => store.close());
     return store;
 };
@@ -89,7 +89,7 @@ describe.skipIf(!URL)('the Lua scripts run on a real Redis', () => {
     it('the config write script is a compare-and-set: a stale version is refused by Redis, a section with a TTL expires', async () => {
         const store = configStore(fresh(), 1);
         await store.write('p', 's', { a: 1 });
-        await expect(store.write('p', 's', { a: 2 }, 0)).rejects.toBeInstanceOf(CliConfigConflictError);
+        await expect(store.write('p', 's', { a: 2 }, 0)).rejects.toBeInstanceOf(QdConfigConflictError);
         expect((await store.read('p', 's')).values).toEqual({ a: 1 });
         const redis = raw();
         expect(await redis.ttl(store.keyOf('p', 's'))).toBeGreaterThan(0);
@@ -207,7 +207,7 @@ describe.skipIf(!URL)('size and content on a real Redis', () => {
 
     it('unicode, control characters, lone surrogates and a 5 MB value come back as they went in, through the cache and the config store', async () => {
         const store = cacheStore();
-        const cache = new CliCache({ store, maxEntryBytes: 16 * 1024 * 1024 });
+        const cache = new QdCache({ store, maxEntryBytes: 16 * 1024 * 1024 });
         cleanups.push(() => cache.stop());
         const odd = { text: 'héllo wörld 日本語 🙂 \u0000 \u0001   \ud800 end', bytes: Array.from({ length: 256 }, (_, i) => String.fromCharCode(i)).join(''), nested: { a: [1, null, 'x'] } };
         await cache.set('v:odd', odd);
@@ -229,12 +229,12 @@ describe.skipIf(!URL)('size and content on a real Redis', () => {
     }, 60_000);
 });
 
-// Sets `maxmemory` and the eviction policy of the whole Redis for a moment (restored after): only with QCLI_TEST_REDIS_CONTAINER, a Redis of its own
+// Sets `maxmemory` and the eviction policy of the whole Redis for a moment (restored after): only with QD_TEST_REDIS_CONTAINER, a Redis of its own
 describe.skipIf(!URL || !CONTAINER)('maxmemory eviction (allkeys-lru) is harmless', () => {
     it('the tag set and the step cache key entry gone from Redis: a delete by tag finds nothing more, a new key is made and no old result is hit', async () => {
         const redis = raw();
         const store = cacheStore();
-        const cache = new CliCache({ store });
+        const cache = new QdCache({ store });
         cleanups.push(() => cache.stop());
         await cache.set('flows.steps-key:key', { k: 'old-key' });
         await cache.set('app:1', { v: 1 }, { tags: ['grp'] });
@@ -263,7 +263,7 @@ describe.skipIf(!URL || !CONTAINER)('maxmemory eviction (allkeys-lru) is harmles
         await redis.config('SET', 'maxmemory-policy', 'allkeys-lru');
         await redis.config('SET', 'maxmemory', String(used + 4 * 1024 * 1024));
         const evictedBefore = Number(/evicted_keys:(\d+)/.exec(await redis.info('stats'))![1]);
-        const cache = new CliCache({ store });
+        const cache = new QdCache({ store });
         cleanups.push(() => cache.stop());
         const blob = 'x'.repeat(10_000);
         for (let i = 0; i < 1500; i++) await cache.set(`e:${i}`, { i, blob }, { tags: [`t${i % 10}`] });
@@ -284,9 +284,9 @@ describe.skipIf(!URL || !CONTAINER)('maxmemory eviction (allkeys-lru) is harmles
 
 describe.skipIf(!URL)('two servers sharing one Redis', () => {
     async function server(prefix: string, backend: 'redis' | 'hybrid') {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-real-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-real-'));
         cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir: dir, cache: { backend } });
+        const cli = createQdServer({ dataDir: dir, cache: { backend } });
         cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: prefix });
         await cli.serverPlugins.ready();
         await cli.startEvents();
@@ -319,9 +319,9 @@ describe.skipIf(!URL)('two servers sharing one Redis', () => {
 
     it('hybrid mode over one Redis and the memory event transport: the copy that deletes drops its own memory and the Redis entry, the other reads Redis afterwards', async () => {
         const prefix = fresh();
-        const buses = [new CliEventBus({ instanceId: 'a' }), new CliEventBus({ instanceId: 'b' })];
+        const buses = [new QdEventBus({ instanceId: 'a' }), new QdEventBus({ instanceId: 'b' })];
         const fronts = [new MemoryCacheStore({ maxEntries: 100 }), new MemoryCacheStore({ maxEntries: 100 })];
-        const caches = buses.map((_, i) => new CliCache({ store: new HybridCacheStore(new RedisCacheStore({ url: URL, keyPrefix: prefix }), fronts[i]) }));
+        const caches = buses.map((_, i) => new QdCache({ store: new HybridCacheStore(new RedisCacheStore({ url: URL, keyPrefix: prefix }), fronts[i]) }));
         // The two copies' buses are joined by hand: what one publishes the other receives, as an event transport shared by both would do
         for (let i = 0; i < 2; i++) {
             const peer = buses[1 - i];
@@ -358,7 +358,7 @@ describe.skipIf(!URL || !CONTAINER)('a Redis that restarts', () => {
         cleanups.push(() => void process.off('unhandledRejection', onRejection));
         const states: string[] = [];
         const store = cacheStore();
-        const cache = new CliCache({ store, health: { ok: () => void states.push('ok'), failing: () => void states.push('failing') } });
+        const cache = new QdCache({ store, health: { ok: () => void states.push('ok'), failing: () => void states.push('failing') } });
         cleanups.push(() => cache.stop());
         const config = configStore();
         await cache.set('app:k', { v: 1 });
@@ -401,7 +401,7 @@ describe.skipIf(!URL)('no pool to run out of (contract 40: callers wait for the 
         const store = cacheStore();
         const config = configStore();
         const states: string[] = [];
-        const cache = new CliCache({ store, health: { ok: () => states.push('ok'), failing: () => states.push('failing') } });
+        const cache = new QdCache({ store, health: { ok: () => states.push('ok'), failing: () => states.push('failing') } });
         for (const n of [500, 5000]) {
             const started = Date.now();
             const results = await Promise.allSettled([

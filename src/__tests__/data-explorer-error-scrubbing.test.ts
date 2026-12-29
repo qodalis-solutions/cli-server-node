@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { DataExplorerLanguage, DataExplorerOutputFormat, IDataExplorerProvider } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerOutputFormat, IDataExplorerProvider } from '@qodalis/server-abstractions';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 import { createDataExplorerController } from '../../plugins/data-explorer/data-explorer-controller';

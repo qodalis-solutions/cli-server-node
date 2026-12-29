@@ -1,10 +1,10 @@
-import { CliInstalledPlugin, readInstalledPlugin } from '@qodalis/cli-server-abstractions';
+import { QdInstalledPlugin, readInstalledPlugin } from '@qodalis/server-abstractions';
 
 /** This package's id (npm name). */
-export const EVENTS_DATABASE_PLUGIN_ID = '@qodalis/cli-server-plugin-events-database';
+export const EVENTS_DATABASE_PLUGIN_ID = '@qodalis/server-plugin-events-database';
 
 /** This package, as listed among the server's installed plugins. */
-export const eventsDatabaseInstalledPlugin: CliInstalledPlugin & { icon?: string } = {
+export const eventsDatabaseInstalledPlugin: QdInstalledPlugin & { icon?: string } = {
     ...(readInstalledPlugin(__dirname, EVENTS_DATABASE_PLUGIN_ID, 'Events.Database') ?? { id: EVENTS_DATABASE_PLUGIN_ID, name: 'Events.Database' }),
     icon: '🗃️',
 };

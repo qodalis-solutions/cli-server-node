@@ -1,11 +1,11 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 import { MessagingPermissions } from './model';
 
 /** Where the Console loads the messaging page from (outside the API, so its `import()` needs no token). */
-export const MESSAGING_CONSOLE_PREFIX = '/qcli/messaging';
+export const MESSAGING_CONSOLE_PREFIX = '/qd/messaging';
 
 /** The Qodalis Console's Messaging page (`@qodalis/console-module-messaging`): log, templates, providers, suppressions, capture inbox, stats. */
-export const MESSAGING_CONSOLE_MODULE: CliConsoleModuleInfo = {
+export const MESSAGING_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'messaging',
     title: 'Messaging',
     titles: {
@@ -30,6 +30,6 @@ export const MESSAGING_CONSOLE_MODULE: CliConsoleModuleInfo = {
  * The page from its build: `dir`, else the copy next to the plugin (`npm run copy-console`), else the installed
  * `@qodalis/console-module-messaging`. `false` or no build leaves it out.
  */
-export function messagingConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function messagingConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-messaging', require), MESSAGING_CONSOLE_MODULE, MESSAGING_CONSOLE_PREFIX);
 }

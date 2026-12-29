@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import express, { Request } from 'express';
 import request from 'supertest';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { User, AuthAdapter } from '../../plugins/users/models';
 import { BASE, ROOT_PASS, TestServer, auth, createTestServer, createUser, createGroup, login } from './users-test-helpers';
 
@@ -9,10 +9,10 @@ import { BASE, ROOT_PASS, TestServer, auth, createTestServer, createUser, create
 // Builder / registration
 // ---------------------------------------------------------------------------
 
-describe('CliUsersBuilder', () => {
+describe('QdUsersBuilder', () => {
     it('builds synchronously and seeds through ready', async () => {
-        const plugin = new CliUsersBuilder().setDefaultAdminPassword('pw12').setSessionTimeout(1000).build();
-        expect(plugin.prefix).toBe('/api/v1/qcli');
+        const plugin = new QdUsersBuilder().setDefaultAdminPassword('pw12').setSessionTimeout(1000).build();
+        expect(plugin.prefix).toBe('/api/v1/qd');
         expect(plugin.ready).toBeInstanceOf(Promise);
         await plugin.ready;
         const groups = await plugin.groupStore.getGroups();
@@ -30,7 +30,7 @@ describe('CliUsersBuilder', () => {
     });
 
     it('requests arriving before seeding completes wait for ready', async () => {
-        const plugin = new CliUsersBuilder().setDefaultAdminPassword('early').build();
+        const plugin = new QdUsersBuilder().setDefaultAdminPassword('early').build();
         const app = express();
         app.use(plugin.prefix, plugin.router);
         const res = await request(app).post(`${BASE}/sessions`).send({ username: 'root', password: 'early' });
@@ -42,7 +42,7 @@ describe('CliUsersBuilder', () => {
         const { InMemoryUserStore } = await import('../../plugins/users/index');
         const store = new InMemoryUserStore();
         await store.createUser({ name: 'preexisting', email: 'pre@x.com', groups: ['admin'] });
-        const plugin = new CliUsersBuilder().setUserStore(store).build();
+        const plugin = new QdUsersBuilder().setUserStore(store).build();
         await plugin.ready;
         expect(plugin.userStore).toBe(store);
         expect(await store.getUser('root')).toBeUndefined(); // store not empty → no root seed
@@ -830,7 +830,7 @@ describe('External Auth Adapter', () => {
     };
 
     beforeAll(async () => {
-        plugin = new CliUsersBuilder().setAuthAdapter(testAdapter).setAllowedOrigins([ORIGIN]).build();
+        plugin = new QdUsersBuilder().setAuthAdapter(testAdapter).setAllowedOrigins([ORIGIN]).build();
         await plugin.ready;
         app = express();
         app.use(express.json());

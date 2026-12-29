@@ -6,12 +6,12 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliPromptUnavailableError,
-    CliSessionUnavailableError,
+    QdSessionUnavailableError,
     getPositionals,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { allFlags, CRON_PRESETS, flagGroups, hasFlag, listOf, moveBlock, type Flag } from './authoring';
 import { ReportError, type ReportBlock, type ReportDefinition, type ReportRun } from './model';
 import type { ReportSchedule, ReportsCaller } from './records';
@@ -126,7 +126,7 @@ abstract class AuthoringProcessor extends CliCommandProcessor {
                 out.info('Cancelled.');
                 return 1;
             }
-            if (err instanceof CliPromptUnavailableError || err instanceof CliSessionUnavailableError) throw err;
+            if (err instanceof CliPromptUnavailableError || err instanceof QdSessionUnavailableError) throw err;
             return fail(out, err);
         }
     }

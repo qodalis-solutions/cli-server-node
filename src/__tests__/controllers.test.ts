@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import * as http from 'http';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { ICliCommandProcessor, ICliStreamCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import { CliProcessCommand } from '../abstractions/cli-process-command';
@@ -94,7 +94,7 @@ describe('CLI Controllers (integration)', () => {
             },
         } satisfies ICliCommandProcessor & ICliStreamCommandProcessor;
 
-        const server = createCliServer({
+        const server = createQdServer({
             configure: (builder) => {
                 builder.addProcessor(makeProcessor('echo', {
                     handleAsync: async (cmd) => cmd.value ?? 'echo!',
@@ -118,9 +118,9 @@ describe('CLI Controllers (integration)', () => {
         });
     });
 
-    describe('GET /api/qcli/versions (discovery endpoint)', () => {
+    describe('GET /api/qd/versions (discovery endpoint)', () => {
         it('should return supportedVersions, preferredVersion, and serverVersion', async () => {
-            const res = await request(app).get('/api/qcli/versions').expect(200);
+            const res = await request(app).get('/api/qd/versions').expect(200);
 
             expect(res.body).toEqual({
                 supportedVersions: [1],
@@ -130,21 +130,21 @@ describe('CLI Controllers (integration)', () => {
         });
 
         it('should redirect /version to /versions', async () => {
-            await request(app).get('/api/qcli/version').expect(301);
+            await request(app).get('/api/qd/version').expect(301);
         });
     });
 
-    describe('GET /api/v1/qcli/version', () => {
+    describe('GET /api/v1/qd/version', () => {
         it('should return v1 version info', async () => {
-            const res = await request(app).get('/api/v1/qcli/version').expect(200);
+            const res = await request(app).get('/api/v1/qd/version').expect(200);
 
             expect(res.body).toEqual({ version: PACKAGE_VERSION });
         });
     });
 
-    describe('GET /api/v1/qcli/commands', () => {
+    describe('GET /api/v1/qd/commands', () => {
         it('should return all registered commands', async () => {
-            const res = await request(app).get('/api/v1/qcli/commands').expect(200);
+            const res = await request(app).get('/api/v1/qd/commands').expect(200);
 
             // The four registered here, and the server's own `config`, `notifications`, `cache`, `secrets`, `connections` and `events`
             expect(res.body).toHaveLength(10);
@@ -157,10 +157,10 @@ describe('CLI Controllers (integration)', () => {
         });
     });
 
-    describe('POST /api/v1/qcli/execute', () => {
+    describe('POST /api/v1/qd/execute', () => {
         it('should execute a known command and return success', async () => {
             const res = await request(app)
-                .post('/api/v1/qcli/execute')
+                .post('/api/v1/qd/execute')
                 .send({
                     command: 'echo',
                     chainCommands: [],
@@ -177,7 +177,7 @@ describe('CLI Controllers (integration)', () => {
 
         it('should return error for unknown command', async () => {
             const res = await request(app)
-                .post('/api/v1/qcli/execute')
+                .post('/api/v1/qd/execute')
                 .send({
                     command: 'doesnotexist',
                     chainCommands: [],
@@ -195,10 +195,10 @@ describe('CLI Controllers (integration)', () => {
         });
     });
 
-    describe('POST /api/v1/qcli/execute/stream (SSE)', () => {
+    describe('POST /api/v1/qd/execute/stream (SSE)', () => {
         it('known command returns SSE output + done events', async () => {
             const res = await request(app)
-                .post('/api/v1/qcli/execute/stream')
+                .post('/api/v1/qd/execute/stream')
                 .send({
                     command: 'echo',
                     chainCommands: [],
@@ -223,7 +223,7 @@ describe('CLI Controllers (integration)', () => {
 
         it('unknown command returns SSE error event', async () => {
             const res = await request(app)
-                .post('/api/v1/qcli/execute/stream')
+                .post('/api/v1/qd/execute/stream')
                 .send({
                     command: 'nonexistent',
                     chainCommands: [],
@@ -243,7 +243,7 @@ describe('CLI Controllers (integration)', () => {
 
         it('streaming-capable processor emits incremental output', async () => {
             const res = await request(app)
-                .post('/api/v1/qcli/execute/stream')
+                .post('/api/v1/qd/execute/stream')
                 .send({
                     command: 'stream-test',
                     chainCommands: [],
@@ -312,10 +312,10 @@ describe('CLI Controllers (integration)', () => {
          * Creates a small dedicated HTTP server, runs `fn` with it, then shuts it down.
          */
         async function withServer(
-            configure: Parameters<typeof createCliServer>[0]['configure'],
+            configure: Parameters<typeof createQdServer>[0]['configure'],
             fn: (server: http.Server) => Promise<void>,
         ): Promise<void> {
-            const { app } = createCliServer({ configure });
+            const { app } = createQdServer({ configure });
             const srv = http.createServer(app);
             await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
             try {
@@ -354,7 +354,7 @@ describe('CLI Controllers (integration)', () => {
                             {
                                 hostname: '127.0.0.1',
                                 port: addr.port,
-                                path: '/api/v1/qcli/execute',
+                                path: '/api/v1/qd/execute',
                                 method: 'POST',
                                 headers: {
                                     'Content-Type': 'application/json',
@@ -398,7 +398,7 @@ describe('CLI Controllers (integration)', () => {
                     // Destroy the socket 100 ms after sending — well before the 3 s wait.
                     await postAndAbort(
                         srv,
-                        '/api/v1/qcli/execute',
+                        '/api/v1/qd/execute',
                         { command: 'abort-track-exec', chainCommands: [], rawCommand: 'abort-track-exec', args: {} },
                         100,
                     );
@@ -441,7 +441,7 @@ describe('CLI Controllers (integration)', () => {
                     // Destroy the socket 150 ms after sending — after the first SSE chunk, before done.
                     await postAndAbort(
                         srv,
-                        '/api/v1/qcli/execute/stream',
+                        '/api/v1/qd/execute/stream',
                         { command: 'abort-track-stream', chainCommands: [], rawCommand: 'abort-track-stream', args: {} },
                         150,
                     );
@@ -460,7 +460,7 @@ describe('CLI Controllers (integration)', () => {
             // silently ends the response (no "error" SSE event).
             const partialSse = await postAndAbort(
                 httpServer,
-                '/api/v1/qcli/execute/stream',
+                '/api/v1/qd/execute/stream',
                 { command: 'slow', chainCommands: [], rawCommand: 'slow', args: {} },
                 150,
             );
@@ -481,7 +481,7 @@ describe('CLI Controllers (integration)', () => {
             // may not receive the full JSON body; if we do, it must reflect failure.
             const partialBody = await postAndAbort(
                 httpServer,
-                '/api/v1/qcli/execute',
+                '/api/v1/qd/execute',
                 { command: 'slow', chainCommands: [], rawCommand: 'slow', args: {} },
                 150,
             );

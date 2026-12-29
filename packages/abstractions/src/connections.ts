@@ -1,18 +1,18 @@
 /** Connections: named, typed ways to reach an outside system (a database, Redis, a broker), kept once and picked by name. */
-import type { CliConfigValue } from './config/config-types';
-import type { CliConfigSettingDefinition } from './config/stored-config-provider';
+import type { QdConfigValue } from './config/config-types';
+import type { QdConfigSettingDefinition } from './config/stored-config-provider';
 
 /** The core service id of the connections service. */
-export const CLI_CONNECTIONS_SERVICE = 'connections';
+export const QD_CONNECTIONS_SERVICE = 'connections';
 /** The event that tells the other copies of a server a connection changed (`{ name, change, origin }`, never a value). */
-export const CLI_CONNECTIONS_CHANGED_EVENT = 'connections:changed';
+export const QD_CONNECTIONS_CHANGED_EVENT = 'connections:changed';
 /** The managed secret that holds a secret field of a connection: `connection:<name>:<key>`. */
 export function connectionSecretName(connection: string, key: string): string {
     return `connection:${connection}:${key}`;
 }
 
 /** A type: a form (its fields), the kind of system it reaches and a way to build the driver's connection string. */
-export interface CliConnectionTypeDescriptor {
+export interface QdConnectionTypeDescriptor {
     id: string;
     title: string;
     /** `sql`, `redis`, `mongodb`, ... (a new string for a new kind). One default per kind. */
@@ -20,31 +20,31 @@ export interface CliConnectionTypeDescriptor {
     /** For `sql`: the dialect the `databases` plugin opens it with. */
     dialect?: string;
     /** The form; a field of type `secret` is kept in the vault. */
-    fields: CliConfigSettingDefinition[];
+    fields: QdConfigSettingDefinition[];
     /** The connection string the server's own drivers take, from the settings with defaults and secrets resolved; undefined: none can be composed. */
-    compose?(settings: Record<string, CliConfigValue>, context?: { dataDir?: string }): string | undefined;
+    compose?(settings: Record<string, QdConfigValue>, context?: { dataDir?: string }): string | undefined;
     defaultPort?: number;
     /**
      * Rewrites the fields a person or an old setting submits before they are checked and stored (a patch: only the keys sent). A URL field that holds
      * `user:password@` gets them moved to the type's own fields, so a credential is never kept in a plain field.
      */
-    normalize?(patch: Record<string, CliConfigValue | { secretRef: string }>): Record<string, CliConfigValue | { secretRef: string }>;
+    normalize?(patch: Record<string, QdConfigValue | { secretRef: string }>): Record<string, QdConfigValue | { secretRef: string }>;
 }
 
-export type CliConnectionOrigin = 'stored' | 'code' | 'plugin';
+export type QdConnectionOrigin = 'stored' | 'code' | 'plugin';
 
 /** A connection as the API shows it: never a secret value. */
-export interface CliConnectionRecord {
+export interface QdConnectionRecord {
     name: string;
     type: string;
     kind: string;
     description?: string;
     /** The plain fields, with the type's defaults filled in. */
-    settings: Record<string, CliConfigValue>;
+    settings: Record<string, QdConfigValue>;
     /** Every secret field of the type: whether it holds a value and, when it points at a shared secret, which. */
     secrets: Record<string, { isSet: boolean; secretRef?: string }>;
     isDefault: boolean;
-    origin: CliConnectionOrigin;
+    origin: QdConnectionOrigin;
     /** Registered as a live object (no fields, no connection string). */
     opaque?: boolean;
     /** Grows with every change. */
@@ -55,16 +55,16 @@ export interface CliConnectionRecord {
 }
 
 /** What a consumer opens: secrets resolved, the connection string composed. */
-export interface CliResolvedConnection {
+export interface QdResolvedConnection {
     name: string;
     type: string;
     kind: string;
-    settings: Record<string, CliConfigValue>;
+    settings: Record<string, QdConfigValue>;
     connectionString?: string;
     opaque?: boolean;
 }
 
-export interface CliConnectionTestResult {
+export interface QdConnectionTestResult {
     ok: boolean;
     /** `reachable`: only the host answered (no tester for the type). */
     level?: 'reachable';
@@ -74,19 +74,19 @@ export interface CliConnectionTestResult {
 }
 
 /** Tries a connection with the driver; the core adds `latencyMs` when the tester leaves it out. */
-export type CliConnectionTester = (connection: CliResolvedConnection) => Promise<Omit<CliConnectionTestResult, 'latencyMs'> & { latencyMs?: number }>;
+export type QdConnectionTester = (connection: QdResolvedConnection) => Promise<Omit<QdConnectionTestResult, 'latencyMs'> & { latencyMs?: number }>;
 
-export interface CliConnectionInput {
+export interface QdConnectionInput {
     name: string;
     type: string;
     description?: string;
     /** A secret field takes text, `{ secretRef }` (a shared secret) or null (cleared). */
-    settings: Record<string, CliConfigValue | { secretRef: string } | null>;
+    settings: Record<string, QdConfigValue | { secretRef: string } | null>;
     default?: boolean;
 }
 
 /** Where a connection is used. */
-export interface CliConnectionUse {
+export interface QdConnectionUse {
     kind: 'setting' | 'source' | 'plugin';
     provider?: string;
     section?: string;
@@ -98,22 +98,22 @@ export interface CliConnectionUse {
     implicit?: true;
 }
 
-export type CliConnectionChange = 'created' | 'updated' | 'deleted' | 'default';
+export type QdConnectionChange = 'created' | 'updated' | 'deleted' | 'default';
 
-export interface ICliConnections {
-    types(): CliConnectionTypeDescriptor[];
-    list(filter?: { page?: number; size?: number; q?: string; kind?: string; type?: string }): { items: CliConnectionRecord[]; total: number };
-    get(name: string): CliConnectionRecord | undefined;
-    defaultOf(kind: string): CliConnectionRecord | undefined;
+export interface IQdConnections {
+    types(): QdConnectionTypeDescriptor[];
+    list(filter?: { page?: number; size?: number; q?: string; kind?: string; type?: string }): { items: QdConnectionRecord[]; total: number };
+    get(name: string): QdConnectionRecord | undefined;
+    defaultOf(kind: string): QdConnectionRecord | undefined;
     /** Synchronous. `''` or undefined: the default of the kind; `none`: nothing. */
-    resolve(name?: string, options?: { kind?: string; types?: string[] }): CliResolvedConnection | undefined;
-    create(input: CliConnectionInput): Promise<CliConnectionRecord>;
-    update(name: string, input: Pick<CliConnectionInput, 'description' | 'settings'>, expectedVersion: number): Promise<{ record: CliConnectionRecord; restartNeeded: CliConnectionUse[] }>;
+    resolve(name?: string, options?: { kind?: string; types?: string[] }): QdResolvedConnection | undefined;
+    create(input: QdConnectionInput): Promise<QdConnectionRecord>;
+    update(name: string, input: Pick<QdConnectionInput, 'description' | 'settings'>, expectedVersion: number): Promise<{ record: QdConnectionRecord; restartNeeded: QdConnectionUse[] }>;
     delete(name: string, options?: { force?: boolean }): Promise<boolean>;
     setDefault(name: string): Promise<void>;
-    test(target: string | { type: string; settings: CliConnectionInput['settings']; name?: string }): Promise<CliConnectionTestResult>;
-    usedBy(name: string): CliConnectionUse[];
-    addUsageProvider(provider: (name: string) => CliConnectionUse[]): () => void;
+    test(target: string | { type: string; settings: QdConnectionInput['settings']; name?: string }): Promise<QdConnectionTestResult>;
+    usedBy(name: string): QdConnectionUse[];
+    addUsageProvider(provider: (name: string) => QdConnectionUse[]): () => void;
     /** A connection a host or plugin declares in code: kept in memory only, never written to the store. */
     registerExternal(record: {
         name: string;
@@ -121,26 +121,26 @@ export interface ICliConnections {
         kind: string;
         origin: 'code' | 'plugin';
         opaque?: boolean;
-        settings?: Record<string, CliConfigValue | { secretRef: string }>;
+        settings?: Record<string, QdConfigValue | { secretRef: string }>;
         default?: boolean;
         description?: string;
     }): void;
-    onChange(listener: (name: string, change: CliConnectionChange) => void): () => void;
+    onChange(listener: (name: string, change: QdConnectionChange) => void): () => void;
 }
 
 /** What a plugin gets: reads of the connections, and its own `connection` settings resolved. */
-export interface CliPluginConnections extends Pick<ICliConnections, 'resolve' | 'get' | 'defaultOf' | 'onChange' | 'list' | 'registerExternal'> {
+export interface QdPluginConnections extends Pick<IQdConnections, 'resolve' | 'get' | 'defaultOf' | 'onChange' | 'list' | 'registerExternal'> {
     /** The connection the plugin's `connection` setting names (the default of its kind when empty); undefined for none or an unknown setting. */
-    forSetting(key: string, section?: string): CliResolvedConnection | undefined;
+    forSetting(key: string, section?: string): QdResolvedConnection | undefined;
 }
 
 /** A connection as the store keeps it: the plain fields and, per secret field, whether it points at a shared secret (else it is the managed `connection:<name>:<key>`). */
-export interface CliStoredConnection {
+export interface QdStoredConnection {
     name: string;
     type: string;
     kind: string;
     description?: string;
-    settings: Record<string, CliConfigValue>;
+    settings: Record<string, QdConfigValue>;
     secrets: Record<string, { secretRef?: string }>;
     version: number;
     createdAt: string;
@@ -149,8 +149,8 @@ export interface CliStoredConnection {
 }
 
 /** Everything the store holds. */
-export interface CliConnectionDocument {
-    items: CliStoredConnection[];
+export interface QdConnectionDocument {
+    items: QdStoredConnection[];
     /** Kind to the name of its default stored connection. */
     defaults: Record<string, string>;
     /** Ids of the plugins whose settings were converted to connections. */
@@ -158,31 +158,31 @@ export interface CliConnectionDocument {
 }
 
 /** Where the records are kept (section 0 of the design: a JSON file, or the server's shared settings store). */
-export interface ICliConnectionStore {
+export interface IQdConnectionStore {
     /** True when several copies of a server see the same records. */
     readonly shared: boolean;
-    load(): Promise<CliConnectionDocument>;
-    /** `expectedVersion`: the version the stored record must have now (0: it must not exist); else {@link CliConnectionError} `version_conflict`. */
-    putItem(record: CliStoredConnection, expectedVersion?: number): Promise<void>;
+    load(): Promise<QdConnectionDocument>;
+    /** `expectedVersion`: the version the stored record must have now (0: it must not exist); else {@link QdConnectionError} `version_conflict`. */
+    putItem(record: QdStoredConnection, expectedVersion?: number): Promise<void>;
     deleteItem(name: string): Promise<boolean>;
     putDefaults(defaults: Record<string, string>): Promise<void>;
     putUpgraded(upgraded: string[]): Promise<void>;
 }
 
 /** Why a connections call failed (`code` is what the API answers with). */
-export class CliConnectionError extends Error {
+export class QdConnectionError extends Error {
     constructor(
         readonly code: 'invalid' | 'exists' | 'not_found' | 'in_use' | 'read_only_origin' | 'default_in_code' | 'version_conflict',
         message: string,
-        readonly extra: { fields?: Record<string, string>; usedBy?: CliConnectionUse[] } = {},
+        readonly extra: { fields?: Record<string, string>; usedBy?: QdConnectionUse[] } = {},
     ) {
         super(message);
-        this.name = 'CliConnectionError';
+        this.name = 'QdConnectionError';
     }
     get fields(): Record<string, string> | undefined {
         return this.extra.fields;
     }
-    get usedBy(): CliConnectionUse[] | undefined {
+    get usedBy(): QdConnectionUse[] | undefined {
         return this.extra.usedBy;
     }
 }

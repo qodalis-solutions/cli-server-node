@@ -33,4 +33,4 @@ plugins/filesystem-sqlite/package-lock.json
 plugins/portal/site/
 
 # Console plugins installed from the marketplace (admin plugin, default dir) and the rest of the data directory
-qcli-data/
+qd-data/

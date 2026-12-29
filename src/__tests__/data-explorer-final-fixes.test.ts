@@ -14,7 +14,7 @@ import {
     DataExplorerResult,
     IDataExplorerProvider,
     scrubSecrets,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 import { createDataExplorerController } from '../../plugins/data-explorer/data-explorer-controller';
@@ -30,7 +30,7 @@ import { REDIS_WRITE } from '../../plugins/data-explorer/policy/redis-policy';
 import { engineFailure } from '../../plugins/data-explorer-elasticsearch/elasticsearch-support';
 import { DataExplorerService } from '../../plugins/data-explorer/data-explorer-service';
 import { createDataExplorerProvider } from '../../plugins/reports/providers/data-explorer';
-import { ExactNumeric, InvalidParameterError, exactNumericParameters, bindNamedParameters } from '@qodalis/cli-server-abstractions';
+import { ExactNumeric, InvalidParameterError, exactNumericParameters, bindNamedParameters } from '@qodalis/server-abstractions';
 import { redisWords } from '../../plugins/data-explorer/policy/redis-policy';
 import { parseCommandArgs } from '../../plugins/data-explorer-redis/redis-support';
 import { guardCsvText } from '../../plugins/data-explorer/data-explorer-export';
@@ -255,10 +255,10 @@ describe('write confirmation on the REST route', () => {
         const router = createDataExplorerController(h.registry, h.executor, { caller: (req) => (req.headers['x-user'] ? { userId: String(req.headers['x-user']) } : undefined) });
         const server = express();
         server.use(express.json());
-        server.use('/api/qcli/data-explorer', router);
+        server.use('/api/qd/data-explorer', router);
         return { ...h, server };
     }
-    const post = (server: express.Express, body: object, user = 'alice') => request(server).post('/api/qcli/data-explorer/execute').set('x-user', user).send(body);
+    const post = (server: express.Express, body: object, user = 'alice') => request(server).post('/api/qd/data-explorer/execute').set('x-user', user).send(body);
 
     it('answers confirmation_required with the token, then runs with it, once', async () => {
         const { server, writes } = app();
@@ -347,7 +347,7 @@ describe('browse sort on a masked or dropped column (finding 1)', () => {
     });
 
     it('a real SQLite source: the order of masked values is not shown through browse, and a browse masks the value', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-sort-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-sort-'));
         try {
             const file = path.join(dir, 'emp.db');
             const db = new Database(file);
@@ -392,7 +392,7 @@ describe('shared vectors of this review', () => {
 
 describe('a statement cut at the row cap does not skip the next ones, on SQLite (finding 6)', () => {
     it('runs the write after a read that was cut and reports both, in one transaction', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-cut-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-cut-'));
         try {
             const file = path.join(dir, 'cut.db');
             const db = new Database(file);
@@ -636,17 +636,17 @@ describe('exact numeric parameters: the rule, per dialect (coordinator item C)',
         );
         const server = express();
         server.use(express.json());
-        server.use('/api/qcli/data-explorer', createDataExplorerController(registry, new DataExplorerExecutor(registry), {}));
+        server.use('/api/qd/data-explorer', createDataExplorerController(registry, new DataExplorerExecutor(registry), {}));
         const base = { source: 'db', query: 'SELECT @n', parameters: { n: '12345678901234567890' }, parameterTypes: { n: 'decimal' } };
-        expect((await request(server).post('/api/qcli/data-explorer/execute').send(base)).body.success).toBe(true);
-        expect((await request(server).post('/api/qcli/data-explorer/explain').send(base)).status).toBe(200);
-        expect((await request(server).post('/api/qcli/data-explorer/export').send({ ...base, format: 'csv' })).status).toBe(200);
+        expect((await request(server).post('/api/qd/data-explorer/execute').send(base)).body.success).toBe(true);
+        expect((await request(server).post('/api/qd/data-explorer/explain').send(base)).status).toBe(200);
+        expect((await request(server).post('/api/qd/data-explorer/export').send({ ...base, format: 'csv' })).status).toBe(200);
         expect(seen).toHaveLength(3);
         for (const entry of seen) expect(entry.parameters).toEqual({ n: new ExactNumeric('12345678901234567890', false) });
-        const unknown = await request(server).post('/api/qcli/data-explorer/execute').send({ ...base, parameterTypes: { n: 'money' } });
+        const unknown = await request(server).post('/api/qd/data-explorer/execute').send({ ...base, parameterTypes: { n: 'money' } });
         expect(unknown.status).toBe(400);
         expect(unknown.body.error).toContain('parameterTypes.n');
-        expect((await request(server).post('/api/qcli/data-explorer/explain').send({ ...base, parameterTypes: { n: 'integer' }, parameters: { n: 'x' } })).body.errorCode).toBe('invalid_parameter');
+        expect((await request(server).post('/api/qd/data-explorer/explain').send({ ...base, parameterTypes: { n: 'integer' }, parameters: { n: 'x' } })).body.errorCode).toBe('invalid_parameter');
     });
 
     it('a confirmation token covers the parameter types: another type is another statement', async () => {
@@ -660,7 +660,7 @@ describe('exact numeric parameters: the rule, per dialect (coordinator item C)',
 
 describe('exact numeric parameters on a real SQLite file (coordinator item C)', () => {
     it('an integer above 2^53 is bound as a 64-bit integer: found by WHERE and returned exact; a decimal stays text (documented limit)', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-exact-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-exact-'));
         try {
             const file = path.join(dir, 'x.db');
             const db = new Database(file);

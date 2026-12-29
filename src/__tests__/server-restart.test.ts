@@ -10,23 +10,23 @@ import { Server } from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import {
-    CliStoredConfigProvider,
-    cliConfigContext,
-    type CliEvent,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerOptions, CliServerResult } from '../create-cli-server';
-import { CliServerRestart, CliServerRestartRuntime, detectSupervisor, RESTART_NOT_SUPPORTED } from '../restart';
-import { CORE_PERMISSIONS } from '../permissions/cli-permission-catalog';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin/index';
+    QdStoredConfigProvider,
+    qdConfigContext,
+    type QdEvent,
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerOptions, QdServerResult } from '../create-qd-server';
+import { QdServerRestart, QdServerRestartRuntime, detectSupervisor, RESTART_NOT_SUPPORTED } from '../restart';
+import { CORE_PERMISSIONS } from '../permissions/qd-permission-catalog';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin/index';
 import { protect, runCommand } from './command-test-helpers';
 
-const URL_ = '/api/v1/qcli/server/restart';
+const URL_ = '/api/v1/qd/server/restart';
 
 /** A runtime that records what the process would do; no supervisor unless `env` says so. */
 function fakeRuntime(env: NodeJS.ProcessEnv = {}, files: Record<string, string> = {}) {
     const calls: string[] = [];
     const child = { unref: vi.fn(), pid: 4242 };
-    const runtime: Partial<CliServerRestartRuntime> = {
+    const runtime: Partial<QdServerRestartRuntime> = {
         env,
         exists: (p) => p in files,
         readFile: (p) => files[p],
@@ -45,7 +45,7 @@ function fakeRuntime(env: NodeJS.ProcessEnv = {}, files: Record<string, string> 
     return { runtime, calls, child };
 }
 
-const hosts: Array<{ cli: CliServerResult; admin?: CliAdminPluginResult; server?: Server; dispose?: () => void }> = [];
+const hosts: Array<{ cli: QdServerResult; admin?: QdAdminPluginResult; server?: Server; dispose?: () => void }> = [];
 afterEach(async () => {
     for (const h of hosts.splice(0)) {
         h.admin?.dispose();
@@ -56,11 +56,11 @@ afterEach(async () => {
     }
 });
 
-function start(restart: CliServerOptions['restart'], options: { admin?: boolean } = {}) {
-    const cli = createCliServer({ restart });
-    let admin: CliAdminPluginResult | undefined;
+function start(restart: QdServerOptions['restart'], options: { admin?: boolean } = {}) {
+    const cli = createQdServer({ restart });
+    let admin: QdAdminPluginResult | undefined;
     if (options.admin) {
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setCredentials('admin', 'pass')
             .setJwtSecret('secret')
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor, broadcastFn: () => {} });
@@ -72,8 +72,8 @@ function start(restart: CliServerOptions['restart'], options: { admin?: boolean 
     return cli;
 }
 
-function events(cli: CliServerResult, pattern = 'server:*'): CliEvent[] {
-    const seen: CliEvent[] = [];
+function events(cli: QdServerResult, pattern = 'server:*'): QdEvent[] {
+    const seen: QdEvent[] = [];
     cli.eventBus.subscribe(pattern, (e) => {
         seen.push(e);
     });
@@ -109,7 +109,7 @@ describe('pending restart list', () => {
     it("marks a changed requiresRestart setting and clears it when set back to the value at start", async () => {
         const cli = start({ mode: 'exit', runtime: fakeRuntime().runtime });
         cli.builder.addConfigProvider(
-            new CliStoredConfigProvider({
+            new QdStoredConfigProvider({
                 id: 'app',
                 title: 'App',
                 sections: [
@@ -124,7 +124,7 @@ describe('pending restart list', () => {
                 ],
             }),
         );
-        const ctx = cliConfigContext(undefined, 'api');
+        const ctx = qdConfigContext(undefined, 'api');
         await cli.config.update('app', 'main', { changes: { name: 'y' } }, ctx);
         expect(cli.restart.pending()).toEqual([]);
         await cli.config.update('app', 'main', { changes: { port: 81 } }, ctx);
@@ -193,7 +193,7 @@ describe('restart modes', () => {
     });
 
     it('self: starts the same command (arguments, cwd, env, detached, output inherited), then exits 0', async () => {
-        const env = { PORT: '8047', QCLI_DEMO_CONFIG: '/tmp/c.json' };
+        const env = { PORT: '8047', QD_DEMO_CONFIG: '/tmp/c.json' };
         const { runtime, calls, child } = fakeRuntime(env);
         const cli = start({ mode: 'self', runtime, allowAnonymous: true });
         expect(cli.restart.status()).toMatchObject({ supported: true, mode: 'self', supervisor: null });
@@ -232,8 +232,8 @@ describe('restart modes', () => {
     });
 
     it('refuses a handler mode without a handler and an unknown mode', () => {
-        expect(() => createCliServer({ restart: { mode: 'handler' } })).toThrow("restart.mode 'handler' needs restart.handler");
-        expect(() => createCliServer({ restart: { mode: 'nope' as never } })).toThrow('invalid restart.mode: nope');
+        expect(() => createQdServer({ restart: { mode: 'handler' } })).toThrow("restart.mode 'handler' needs restart.handler");
+        expect(() => createQdServer({ restart: { mode: 'nope' as never } })).toThrow('invalid restart.mode: nope');
     });
 
     it('validates the reason and refuses a second restart', async () => {
@@ -262,7 +262,7 @@ describe('restart modes', () => {
 
     it('allowAnonymousAdmin allows it too', async () => {
         const { runtime } = fakeRuntime();
-        const cli = createCliServer({ restart: { mode: 'exit', runtime }, allowAnonymousAdmin: true });
+        const cli = createQdServer({ restart: { mode: 'exit', runtime }, allowAnonymousAdmin: true });
         hosts.push({ cli, dispose: () => {} });
         expect((await request(cli.app).post(URL_)).status).toBe(202);
         await cli.restart.completion;
@@ -329,7 +329,7 @@ describe('graceful shutdown', () => {
         });
         const scheduler = { getAll: () => [], get: () => undefined, getRegistration: () => undefined, triggerAsync: async () => {}, cancelCurrentAsync: async () => {}, stop: vi.fn(() => order.push('scheduler stopped')) };
         const dispose = vi.fn(() => order.push('plugin disposed'));
-        cli.mountPlugin({ prefix: '/api/v1/qcli/fake', router: (await import('express')).Router(), scheduler, dispose });
+        cli.mountPlugin({ prefix: '/api/v1/qd/fake', router: (await import('express')).Router(), scheduler, dispose });
 
         const server = cli.app.listen(0);
         await new Promise((r) => server.once('listening', r));
@@ -337,7 +337,7 @@ describe('graceful shutdown', () => {
         hosts[hosts.length - 1].server = server;
         const port = (server.address() as AddressInfo).port;
 
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/events`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/events`);
         const messages: string[] = [];
         ws.on('message', (m) => messages.push(String(m)));
         await new Promise((r) => ws.once('open', r));
@@ -355,7 +355,7 @@ describe('graceful shutdown', () => {
         // the hooks in registration order (the host's was added before the plugin was mounted)
         expect(order).toEqual(['slow done', 'hook', 'scheduler stopped', 'plugin disposed', 'exit 75']);
         expect(server.listening).toBe(false);
-        await expect(fetch(`http://127.0.0.1:${port}/api/qcli/versions`)).rejects.toThrow();
+        await expect(fetch(`http://127.0.0.1:${port}/api/qd/versions`)).rejects.toThrow();
     });
 
     it('stops waiting for a hung request after the drain timeout', async () => {
@@ -377,7 +377,7 @@ describe('graceful shutdown', () => {
     });
 
     it('the service on its own: shutdown without a server runs the hooks', async () => {
-        const restart = new CliServerRestart().configure({ mode: 'exit', runtime: fakeRuntime().runtime });
+        const restart = new QdServerRestart().configure({ mode: 'exit', runtime: fakeRuntime().runtime });
         const ran: string[] = [];
         restart.onShutdown('a', () => ran.push('a'));
         restart.onShutdown('b', () => {

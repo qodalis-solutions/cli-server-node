@@ -1,7 +1,7 @@
 /**
  * The entry point of the data explorer (`qodalis.entry`, `builder.addPlugin`). The data explorer itself is part of
  * the server (its API, the Console's page and the `data_*` MCP tools are served once a source is added); this entry
- * sets the rules every source added after it follows (`CLI_PLUGIN_LOAD_ORDER.CORE`, before the sources at `SOURCE`):
+ * sets the rules every source added after it follows (`QD_PLUGIN_LOAD_ORDER.CORE`, before the sources at `SOURCE`):
  * read-only for all, a row cap, a rate limit for sources without their own. Shared as the `data-explorer.policy`
  * service, which the server's `addDataExplorerProvider` applies. It also keeps the saved queries (a JSON file in its
  * data directory, a table of a database of the databases plugin, or memory) and shares the store as the
@@ -9,9 +9,9 @@
  * sub-command per operation of the `data_*` MCP tools) over the `data-explorer.facade` service the server shares.
  */
 import { join } from 'path';
-import { DATA_EXPLORER_SOURCES_SERVICE, addConfigHints, scrubSecrets } from '@qodalis/cli-server-abstractions';
-import { DefaultLibraryAuthor } from '@qodalis/cli-server-abstractions';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliModule } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SOURCES_SERVICE, addConfigHints, scrubSecrets } from '@qodalis/server-abstractions';
+import { DefaultLibraryAuthor } from '@qodalis/server-abstractions';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult, ICliModule } from '@qodalis/server-abstractions';
 import { DataCommandProcessor } from './data-command';
 import { DATA_EXPLORER_FACADE_SERVICE } from './data-explorer-facade';
 import type { DataExplorerFacade } from './data-explorer-facade';
@@ -21,9 +21,9 @@ import { MemorySavedQueryStore } from './saved-queries/memory-store';
 import type { DataExplorerSavedQueryStore, SavedQuery, SavedQueryFilter, SavedQueryInput, SavedQueryOwner, SavedQueryUpdate } from './saved-queries/store';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'data-explorer', package: '@qodalis/cli-server-plugin-data-explorer', title: 'Data explorer', icon: '🔍' };
+export const plugin: QdPluginEntryInfo = { id: 'data-explorer', package: '@qodalis/server-plugin-data-explorer', title: 'Data explorer', icon: '🔍' };
 
-/** Before its sources (`CLI_PLUGIN_LOAD_ORDER.CORE`). */
+/** Before its sources (`QD_PLUGIN_LOAD_ORDER.CORE`). */
 export const order = 30;
 
 /** The service the rules are shared as (read by the server when a source is added). */
@@ -33,7 +33,7 @@ export const DATA_EXPLORER_POLICY_SERVICE = 'data-explorer.policy';
 export const DATA_EXPLORER_SAVED_QUERIES_SERVICE = 'data-explorer.saved-queries';
 
 /** Its settings (code options of the same keys are their defaults). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     { key: 'forceReadOnly', label: 'Read-only for all', description: 'Every source may only read, whatever its own setting', type: 'boolean', default: false, requiresRestart: true },
     { key: 'maxRows', label: 'Rows at most', description: 'The most rows any source returns; 0: each source its own', type: 'number', default: 0, requiresRestart: true, validation: { min: 0, max: 1_000_000 } },
     { key: 'rateLimitQueries', label: 'Queries per window', description: 'Per caller and source, for sources without their own limit; 0: none', type: 'number', default: 0, requiresRestart: true, validation: { min: 0 } },
@@ -74,11 +74,11 @@ addConfigHints(settings, {
     database: { visibleWhen: { key: 'savedQueries', in: ['auto', 'database'] } },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
 /**
  * A database store that opens when first used: the databases plugin may load after this one (both are `order` 30), so
- * it is looked up then. It also keeps `@qodalis/cli-server-plugin-databases` out of servers that never use the database store.
+ * it is looked up then. It also keeps `@qodalis/server-plugin-databases` out of servers that never use the database store.
  */
 class DeferredDatabaseStore implements DataExplorerSavedQueryStore {
     readonly kind = 'database' as const;
@@ -118,7 +118,7 @@ class DeferredDatabaseStore implements DataExplorerSavedQueryStore {
 }
 
 /** The database store on the named database of the databases plugin (the table is made by its migrations). */
-function databaseStore(context: CliPluginContext, name: string): DataExplorerSavedQueryStore {
+function databaseStore(context: QdPluginContext, name: string): DataExplorerSavedQueryStore {
     return new DeferredDatabaseStore(async () => {
         try {
             const databases = context.services.get<{ database(name: string): { connection: unknown; options: { tablePrefix?: string; schema?: string; tables?: Record<string, string> }; addSource(source: unknown): unknown } | undefined }>('databases');
@@ -144,7 +144,7 @@ function databaseStore(context: CliPluginContext, name: string): DataExplorerSav
 }
 
 /** The store the settings ask for (`undefined`: saved queries are off). */
-function savedQueryStore(context: CliPluginContext, mode: string, database: string): DataExplorerSavedQueryStore | undefined {
+function savedQueryStore(context: QdPluginContext, mode: string, database: string): DataExplorerSavedQueryStore | undefined {
     if (mode === 'off') return undefined;
     if (mode === 'database' || (mode === 'auto' && database)) {
         if (database) return databaseStore(context, database);
@@ -157,7 +157,7 @@ function savedQueryStore(context: CliPluginContext, mode: string, database: stri
     return new MemorySavedQueryStore();
 }
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Data explorer', description: 'Rules every data explorer source follows', settings: context.connections ? settings : legacySettings });
     const num = (key: string) => Number(provider.value('settings', key) ?? 0) || 0;
     const queries = Math.floor(num('rateLimitQueries'));

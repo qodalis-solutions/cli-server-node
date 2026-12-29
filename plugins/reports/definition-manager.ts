@@ -5,7 +5,7 @@
  */
 import { promises as fs } from 'fs';
 import { dirname, join } from 'path';
-import type { CliAttentionItemInput } from '@qodalis/cli-server-abstractions';
+import type { QdAttentionItemInput } from '@qodalis/server-abstractions';
 import { DefinitionSourceError } from './definition-sources';
 import { ID_PATTERN, ReportError, type IReportDefinitionSource, type ReportDefinition, type ReportDefinitionInput, type ReportDefinitionMode, type ReportDefinitionSourceInfo } from './model';
 import type { ReportsStore } from './store';
@@ -182,7 +182,7 @@ export class DefinitionManager {
     }
 
     /** The attention items of the sources that failed to load (cleared by the next good load). */
-    attention(): CliAttentionItemInput[] {
+    attention(): QdAttentionItemInput[] {
         return [...this.entries.values()]
             .filter((e) => e.error)
             .map((e) => ({ id: `${SOURCE_ATTENTION_KIND}:${e.source.id}`, level: 'error' as const, title: `Report source "${e.title}" failed to load`, detail: e.error!.message, time: e.error!.at, source: SOURCE_ATTENTION_KIND }));

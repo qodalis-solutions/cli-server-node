@@ -4,8 +4,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliReportsBuilder, LINK_SECRET_SETTING } from '../../plugins/reports/index';
+import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdReportsBuilder, LINK_SECRET_SETTING } from '../../plugins/reports/index';
 
 const dirs: string[] = [];
 const dbs: Database.Database[] = [];
@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const tempDir = () => {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-link-secret-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-link-secret-'));
     dirs.push(dir);
     return dir;
 };
@@ -27,15 +27,15 @@ const newDb = () => {
 
 /** One reports process on `db`; the state directory is its own (a container's). */
 async function process(db: Database.Database | undefined, options: { secret?: string; stateDir?: string } = {}) {
-    const builder = new CliReportsBuilder().stateDir(options.stateDir ?? tempDir()).filesDir(join(tempDir(), 'files')).setConsoleDir(false).background(false);
+    const builder = new QdReportsBuilder().stateDir(options.stateDir ?? tempDir()).filesDir(join(tempDir(), 'files')).setConsoleDir(false).background(false);
     if (options.secret) builder.linkSecret(options.secret);
-    if (db) builder.useDatabase(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build(), 'main');
+    if (db) builder.useDatabase(new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build(), 'main');
     const result = builder.build();
     await result.ready;
     return result;
 }
 
-const secretRows = (db: Database.Database) => db.prepare('SELECT Name, Value FROM QcliReportSettings').all() as Array<{ Name: string; Value: string }>;
+const secretRows = (db: Database.Database) => db.prepare('SELECT Name, Value FROM QdReportSettings').all() as Array<{ Name: string; Value: string }>;
 /** Whether `token` carries a valid signature for `service`: an expired link with a valid one is "expired", with another secret it is "not valid". */
 async function verdict(service: { fileByToken(t: string): Promise<unknown> }, token: string): Promise<string> {
     try {
@@ -65,7 +65,7 @@ describe('link secret shared through the database store', () => {
         const { store } = await process(db);
         const values = await Promise.all(['x', 'y', 'z', 'w'].map((v) => store.getOrCreateSetting!('race', v.repeat(64))));
         expect(new Set(values).size).toBe(1);
-        expect(db.prepare("SELECT COUNT(*) AS n FROM QcliReportSettings WHERE Name = 'race'").get()).toEqual({ n: 1 });
+        expect(db.prepare("SELECT COUNT(*) AS n FROM QdReportSettings WHERE Name = 'race'").get()).toEqual({ n: 1 });
     });
 
     it('a configured linkSecret wins over the stored one and writes nothing', async () => {
@@ -86,7 +86,7 @@ describe('link secret shared through the database store', () => {
         writeFileSync(join(stateDir, 'link-secret'), 'a'.repeat(64));
         const first = await process(db, { stateDir });
         expect(secretRows(db)[0].Value).toBe('a'.repeat(64));
-        const old = new CliReportsBuilder().linkSecret('a'.repeat(64)).filesDir(join(tempDir(), 'f')).setConsoleDir(false).build();
+        const old = new QdReportsBuilder().linkSecret('a'.repeat(64)).filesDir(join(tempDir(), 'f')).setConsoleDir(false).build();
         expect(await verdict(first.service, old.service.makeToken('r', 'csv', 1))).toBe('link_expired');
         // another process without the file agrees with the row
         const second = await process(db);

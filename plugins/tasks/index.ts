@@ -25,7 +25,7 @@ export * from './flow-rules';
 export { createTasksFlowSteps, flowCaller } from './flow-steps';
 export { tasksInstalledPlugin, TASKS_PLUGIN_ID } from './package-info';
 export { createTasksController, tasksErrorHandler, callerOf, callerFromAuth, TASKS_PERMISSION_ENTRIES } from './controller';
-export { CliTasksBuilder, CLEANUP_JOB_ID, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, type CliTasksPluginResult, type TasksJobScheduler } from './builder';
+export { QdTasksBuilder, CLEANUP_JOB_ID, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, type QdTasksPluginResult, type TasksJobScheduler } from './builder';
 /** The plugin's entry point (`builder.addPlugin(tasksPluginEntry, options)`). */
 export * as tasksPluginEntry from './plugin';
 export { TasksActions, listQueryOf, normalizeRef, pickStatus, firstOfCategory, toggleTarget, looseName, type ListOptions } from './actions';

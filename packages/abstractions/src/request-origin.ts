@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 
 // One store per process, even when the server and a plugin load different copies of this package
-const STORE_KEY = Symbol.for('qodalis.cli.requestOrigin');
+const STORE_KEY = Symbol.for('qodalis.server.requestOrigin');
 const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<string> | undefined>;
 const storage: AsyncLocalStorage<string> = (holder[STORE_KEY] ??= new AsyncLocalStorage<string>());
 

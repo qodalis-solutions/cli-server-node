@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client } from 'pg';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
 import { startRealServer, startServerWith, RealServer, firstSet, rid, sleep, textOf, confirmingRun } from './dx-real-helpers';
 
@@ -388,7 +388,7 @@ describe.skipIf(!URL_)('data explorer against a real PostgreSQL', () => {
             const body = { source: 'ro', query: 'SELECT id, label FROM it_big ORDER BY id' };
             const csv = await s.download({ ...body, format: 'csv' }).expect(200);
             expect(csv.headers['content-type']).toMatch(/csv/);
-            expect(csv.headers['x-qcli-export-max-rows']).toBe('100000');
+            expect(csv.headers['x-qd-export-max-rows']).toBe('100000');
             const lines = textOf(csv).replace(/^\uFEFF/, '').trim().split('\r\n');
             expect(lines[0]).toBe('id,label');
             expect(lines).toHaveLength(3501);
@@ -421,7 +421,7 @@ describe.skipIf(!URL_)('data explorer against a real PostgreSQL', () => {
             });
             try {
                 const res = await capped.download({ source: 'ro', query: 'SELECT id FROM it_big ORDER BY id', format: 'ndjson' }).expect(200);
-                expect(res.headers['x-qcli-export-max-rows']).toBe('1200');
+                expect(res.headers['x-qd-export-max-rows']).toBe('1200');
                 expect(textOf(res).trim().split('\n')).toHaveLength(1200);
             } finally {
                 capped.dispose();

@@ -2,27 +2,27 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { InMemoryConfigStore } from '@qodalis/cli-server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { InMemoryConfigStore } from '@qodalis/server-abstractions';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 import { describeEventTransport, describeCacheStore } from '../health/start-descriptions';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-health-at-start-vectors.json'), 'utf8'));
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     }
 });
-const start = async (options: Parameters<typeof createCliServer>[0] = {}) => {
-    const cli = createCliServer(options);
+const start = async (options: Parameters<typeof createQdServer>[0] = {}) => {
+    const cli = createQdServer(options);
     open.push(cli);
     await cli.startEvents();
     return cli;
 };
-const entry = (cli: CliServerResult, id: string) => cli.serviceHealth.get(id);
+const entry = (cli: QdServerResult, id: string) => cli.serviceHealth.get(id);
 
 describe('the vectors shared with the Python and .NET servers', () => {
     const core = vectors.core as Array<Record<string, any>>;
@@ -61,7 +61,7 @@ describe('a server with defaults', () => {
     });
 
     it('lists events and cache even before the server started, as unknown', () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         expect(entry(cli, 'events')).toMatchObject({ name: 'Events', state: 'unknown' });
         expect(entry(cli, 'cache')).toMatchObject({ name: 'Cache', state: 'unknown' });
@@ -81,7 +81,7 @@ describe('a settings store', () => {
 describe('a transport that fails', () => {
     it('turns events to failing and back to ok, and shows in the attention list meanwhile', async () => {
         const transport = new MemoryEventTransport();
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         cli.eventBus.useTransport(transport);
         let host: any;
@@ -101,7 +101,7 @@ describe('a transport that fails', () => {
     });
 
     it('a transport that cannot start fails events and the start', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const transport = new MemoryEventTransport();
         transport.start = async () => Promise.reject(new Error('refused'));
@@ -114,7 +114,7 @@ describe('a transport that fails', () => {
 describe('a cache store', () => {
     it('is described by the store in use', async () => {
         const store = Object.assign(new MemoryCacheStore(), { name: 'redis' });
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         cli.builder.setCacheStore(store as never);
         await cli.startEvents();

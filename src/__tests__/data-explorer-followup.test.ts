@@ -17,8 +17,8 @@ import {
     DataExplorerResult,
     DataExplorerResultSet,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 import { writeExport } from '../../plugins/data-explorer/data-explorer-export';
@@ -46,7 +46,7 @@ vi.mock('../../plugins/data-explorer/data-explorer-policy', async (importOrigina
 
 const L = DataExplorerLanguage;
 const ROOT = resolve(__dirname, '..', '..');
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const ALICE: DataExplorerCaller = { userId: 'alice', userName: 'Alice' };
 
 function opts(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
@@ -103,7 +103,7 @@ const only = (calls: Call[], op: string) => calls.filter((c) => c.op === op);
 const noRows = async () => undefined;
 
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -115,7 +115,7 @@ afterEach(() => {
 function tempDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-de-followup-'));
+    const dir = mkdtempSync(join(base, 'qd-de-followup-'));
     dirs.push(dir);
     return dir;
 }
@@ -167,7 +167,7 @@ describe('query length', () => {
 
     it('the routes: /execute stays 200 with success false, /explain and /export answer 413, a query that is no string is 400', async () => {
         const calls: Call[] = [];
-        const cli = createCliServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider(calls), opts({ name: 'db' })) });
+        const cli = createQdServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider(calls), opts({ name: 'db' })) });
         servers.push(cli);
         await cli.serverPlugins.ready();
 
@@ -292,7 +292,7 @@ describe('export only reads', () => {
 
     it('POST /export answers a JSON body, not a file, for both refusals', async () => {
         const calls: Call[] = [];
-        const cli = createCliServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider(calls), opts({ name: 'db', readOnly: false })) });
+        const cli = createQdServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider(calls), opts({ name: 'db', readOnly: false })) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         const write = await request(cli.app).post(`${DE}/export`).send({ source: 'db', query: 'UPDATE t SET a = 1', format: 'csv' });
@@ -424,7 +424,7 @@ describe('export columns per format', () => {
                 await onRows(['_id', 'a', 'b'], [['2', 'y', 'late']]);
             },
         });
-        const cli = createCliServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(streaming, opts({ name: 'db' })) });
+        const cli = createQdServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(streaming, opts({ name: 'db' })) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         const get = (format: string) => request(cli.app).post(`${DE}/export`).send({ source: 'db', query: 'SELECT n', format }).buffer(true).parse((res, cb) => {
@@ -446,7 +446,7 @@ describe('saved queries in the demo', () => {
     it('the demo\'s wiring publishes the store: the source list says savedQueries, and a query is kept in the data directory', async () => {
         const dir = tempDir();
         const calls: Call[] = [];
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -480,7 +480,7 @@ describe('saved queries in the demo', () => {
     });
 
     it('without the entry the server has no store (what the demo said before)', async () => {
-        const cli = createCliServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider([]), opts({ name: 'db' })) });
+        const cli = createQdServer({ dataDir: tempDir(), allowAnonymousAdmin: true, configure: (b) => b.addDataExplorerProvider(provider([]), opts({ name: 'db' })) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect((await request(cli.app).get(`${DE}/sources`)).body[0].capabilities.savedQueries).toBe(false);
@@ -499,7 +499,7 @@ describe('the SQLite source and settings of an older version', () => {
         );
         const warnings: string[] = [];
         vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => void warnings.push(args.map(String).join(' ')));
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -520,7 +520,7 @@ describe('the SQLite source and settings of an older version', () => {
     it('a stored sqlite engine is served', async () => {
         const dir = tempDir();
         writeFileSync(join(dir, 'plugin-settings.json'), JSON.stringify({ 'data-explorer-sql': { settings: { values: { name: 'lite', type: 'sqlite' }, version: 1 } } }));
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => void b.addPlugin(sqlEntry) });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => void b.addPlugin(sqlEntry) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect((await request(cli.app).get(`${DE}/sources`)).body.map((s: { name: string }) => s.name)).toEqual(['lite']);

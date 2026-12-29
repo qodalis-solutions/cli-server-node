@@ -3,8 +3,8 @@
  * attention. The same JSON contract on the .NET, Node and Python servers (camelCase).
  */
 
-/** `GET /api/v1/qcli/status` -> `app`: what the host says about itself (null when not set) and when the process started. */
-export interface CliAppInfo {
+/** `GET /api/v1/qd/status` -> `app`: what the host says about itself (null when not set) and when the process started. */
+export interface QdAppInfo {
     name: string | null;
     version: string | null;
     /** ISO 8601, when the app was built. */
@@ -13,8 +13,8 @@ export interface CliAppInfo {
     startedAt: string;
 }
 
-/** The host's option: `createCliServer({ app: { name, version, builtAt } })`. Environment fallbacks: `QCLI_APP_VERSION`, `QCLI_APP_BUILT_AT`. */
-export interface CliAppOptions {
+/** The host's option: `createQdServer({ app: { name, version, builtAt } })`. Environment fallbacks: `QD_APP_VERSION`, `QD_APP_BUILT_AT`. */
+export interface QdAppOptions {
     name?: string;
     version?: string;
     /** ISO 8601 text or a Date. */
@@ -22,14 +22,14 @@ export interface CliAppOptions {
 }
 
 /** The state of an outside service: `failing` when the last report was a failure, `unknown` before any report. */
-export type CliServiceState = 'ok' | 'failing' | 'unknown';
+export type QdServiceState = 'ok' | 'failing' | 'unknown';
 
-/** One outside service as `GET /api/v1/qcli/status/services` lists it. */
-export interface CliServiceHealthEntry {
+/** One outside service as `GET /api/v1/qd/status/services` lists it. */
+export interface QdServiceHealthEntry {
     id: string;
     name: string;
     description: string | null;
-    state: CliServiceState;
+    state: QdServiceState;
     /** ISO 8601. */
     lastOkAt: string | null;
     /** ISO 8601. */
@@ -48,23 +48,23 @@ export interface CliServiceHealthEntry {
 export const SERVICE_ERROR_MAX_LENGTH = 500;
 
 /** The registry of the outside services the host depends on (mail, Telegram, push, stores, ...): in memory, per process. */
-export interface ICliServiceHealth {
+export interface IQdServiceHealth {
     /** Declares a service; optional, reporting an id that was never registered registers it with name = id. Registering again updates name and description, and an id that was unregistered accepts reports again. */
     register(id: string, name: string, description?: string): void;
     reportOk(id: string): void;
     reportFailure(id: string, error: unknown): void;
     /** The services, failing first, then by name. */
-    list(): CliServiceHealthEntry[];
-    get(id: string): CliServiceHealthEntry | undefined;
+    list(): QdServiceHealthEntry[];
+    get(id: string): QdServiceHealthEntry | undefined;
     /** Forgets an entry (a plugin that stopped); reports for that id that arrive later are ignored until `register`. Absent on servers before contract 37. */
     unregister?(id: string): void;
 }
 
-/** The plugin service that holds the registry (`ICliServiceHealth`): `services.get(HEALTH_SERVICE)`. */
+/** The plugin service that holds the registry (`IQdServiceHealth`): `services.get(HEALTH_SERVICE)`. */
 export const HEALTH_SERVICE = 'health';
 
 /** One entry of the health list as a plugin holds it: `ok` after a successful use, `failing` after a failed one, `unregister` when the plugin stops. */
-export interface CliPluginHealthHandle {
+export interface QdPluginHealthHandle {
     ok(): void;
     failing(error: unknown): void;
     unregister(): void;
@@ -75,8 +75,8 @@ export interface CliPluginHealthHandle {
  * description, `unknown` until the first `ok()` or `failing()`. Without a registry (a server before contract 37, or a test that mounts the
  * plugin alone) the handle does nothing. Ids are stable and short: `<plugin>` or `<plugin>:<what>`.
  */
-export function registerPluginHealth(services: { get<T = unknown>(name: string): T | undefined } | undefined, id: string, name: string, description?: string): CliPluginHealthHandle {
-    const health = services?.get<ICliServiceHealth>(HEALTH_SERVICE);
+export function registerPluginHealth(services: { get<T = unknown>(name: string): T | undefined } | undefined, id: string, name: string, description?: string): QdPluginHealthHandle {
+    const health = services?.get<IQdServiceHealth>(HEALTH_SERVICE);
     health?.register(id, name, description);
     // A handle that was unregistered stays quiet for good, even when the same id was registered again by a newer handle (contract 38)
     let closed = false;
@@ -95,13 +95,13 @@ export function registerPluginHealth(services: { get<T = unknown>(name: string):
 }
 
 /** How serious an item is. */
-export type CliAttentionLevel = 'error' | 'warning';
+export type QdAttentionLevel = 'error' | 'warning';
 
-/** One thing that needs attention (`GET /api/v1/qcli/attention`). */
-export interface CliAttentionItem {
+/** One thing that needs attention (`GET /api/v1/qd/attention`). */
+export interface QdAttentionItem {
     /** Stable between calls. */
     id: string;
-    level: CliAttentionLevel;
+    level: QdAttentionLevel;
     title: string;
     detail?: string;
     count?: number;
@@ -114,25 +114,25 @@ export interface CliAttentionItem {
 }
 
 /** An item as a provider returns it (`source` optional). */
-export type CliAttentionItemInput = Omit<CliAttentionItem, 'source'> & { source?: string };
+export type QdAttentionItemInput = Omit<QdAttentionItem, 'source'> & { source?: string };
 
 /** A contributor of "needs attention" items; plugins register theirs with `attention.register(provider)`. */
-export interface ICliAttentionProvider {
+export interface IQdAttentionProvider {
     /** The contributor's name, the `source` of its items (`jobs`, `services`, ...). */
     readonly name: string;
-    getAsync(signal?: AbortSignal): Promise<ReadonlyArray<CliAttentionItemInput>> | ReadonlyArray<CliAttentionItemInput>;
+    getAsync(signal?: AbortSignal): Promise<ReadonlyArray<QdAttentionItemInput>> | ReadonlyArray<QdAttentionItemInput>;
 }
 
-/** The answer of `GET /api/v1/qcli/attention`. */
-export interface CliAttentionResult {
-    items: CliAttentionItem[];
+/** The answer of `GET /api/v1/qd/attention`. */
+export interface QdAttentionResult {
+    items: QdAttentionItem[];
     /** ISO 8601. */
     generatedAt: string;
 }
 
 /** Collects the items of every registered contributor. */
-export interface ICliAttentionService {
-    register(provider: ICliAttentionProvider): void;
+export interface IQdAttentionService {
+    register(provider: IQdAttentionProvider): void;
     /** The items now (cached for 30 seconds per process; `force` skips the cache). */
-    collectAsync(force?: boolean): Promise<CliAttentionResult>;
+    collectAsync(force?: boolean): Promise<QdAttentionResult>;
 }

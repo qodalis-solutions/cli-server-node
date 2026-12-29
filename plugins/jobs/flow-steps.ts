@@ -1,8 +1,8 @@
-import { FlowStepError, type FlowStepType } from '@qodalis/cli-server-abstractions';
-import { JobError, type CliJobScheduler } from './cli-job-scheduler';
+import { FlowStepError, type FlowStepType } from '@qodalis/server-abstractions';
+import { JobError, type QdJobScheduler } from './qd-job-scheduler';
 
 /** The part of the scheduler the step uses. */
-export type JobsFlowScheduler = Pick<CliJobScheduler, 'get' | 'getAll' | 'getRegistration' | 'triggerAsync' | 'queryExecutions'>;
+export type JobsFlowScheduler = Pick<QdJobScheduler, 'get' | 'getAll' | 'getRegistration' | 'triggerAsync' | 'queryExecutions'>;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 
@@ -22,7 +22,7 @@ export function createJobsFlowSteps(scheduler: JobsFlowScheduler): FlowStepType[
             configSchema: {
                 type: 'object',
                 properties: {
-                    // `format: job`: the Console offers the server's jobs (GET /api/v1/qcli/jobs, ids and names), so jobs added at runtime are listed too
+                    // `format: job`: the Console offers the server's jobs (GET /api/v1/qd/jobs, ids and names), so jobs added at runtime are listed too
                     job: { type: 'string', title: 'Job', description: 'The job to start (its id or name)', format: 'job', choices: { provider: 'jobs' } },
                     params: { type: 'object', title: 'Parameters', description: "The values of the job's parameters (templates are rendered); the defaults fill the rest" },
                     wait: { type: 'boolean', title: 'Wait for the run', description: 'End when the job run has finished; fail when it fails', default: false },

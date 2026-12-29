@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { CliRefreshGate, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { QdRefreshGate, type IQdCache } from '@qodalis/server-abstractions';
 
 /** Seconds the Plugin store's lists and details are kept. */
 export const STORE_LIST_CACHE_SECONDS = 300;
@@ -12,8 +12,8 @@ export const STORE_LIST_CACHE_SECONDS = 300;
  * plugin) every call asks the store.
  */
 export class StoreListCache {
-    cache?: ICliCache;
-    private readonly gate = new CliRefreshGate();
+    cache?: IQdCache;
+    private readonly gate = new QdRefreshGate();
 
     constructor(private readonly kind: 'console' | 'server') {}
 

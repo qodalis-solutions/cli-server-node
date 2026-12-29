@@ -6,7 +6,7 @@ services:
     image: postgres:17
     environment:
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: qcli
+      POSTGRES_DB: qd
     ports:
       - "5432:5432"
   rabbitmq:

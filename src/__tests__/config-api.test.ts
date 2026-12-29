@@ -7,18 +7,18 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliStoredConfigProvider, type CliEvent } from '@qodalis/cli-server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdStoredConfigProvider, type QdEvent } from '@qodalis/server-abstractions';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
 function billing(requiredPermission?: string) {
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: requiredPermission ? 'vault' : 'billing',
         title: requiredPermission ? 'Vault' : 'Billing',
         requiredPermission,
@@ -40,24 +40,24 @@ function billing(requiredPermission?: string) {
 // ------------------------------------------------------------------ open server
 
 describe('config API on an open server (static admin)', () => {
-    let cli: CliServerResult;
-    let admin: CliAdminPluginResult;
+    let cli: QdServerResult;
+    let admin: QdAdminPluginResult;
     let app: express.Express;
     let token: string;
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
 
     beforeAll(async () => {
-        cli = createCliServer({
+        cli = createQdServer({
             allowedOrigins: ['https://app.example'],
             mcp: true,
             configure: (b) => b.addConfigProvider(billing()),
         });
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setCredentials('admin', 'adminpass')
             .setJwtSecret('jwt-secret-for-tests')
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
         admin.logBuffer.restoreConsole();
-        cli.mountPlugin(new CliJobsBuilder().build());
+        cli.mountPlugin(new QdJobsBuilder().build());
         cli.mountPlugin(admin);
         cli.eventBus.subscribe('config:*', (e) => void events.push(e));
         app = cli.app;
@@ -207,9 +207,9 @@ describe('config API on an open server (static admin)', () => {
 // ------------------------------------------------------------------ protected server
 
 describe('config API on a server protected by the users plugin', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
-    let admin: CliAdminPluginResult;
+    let admin: QdAdminPluginResult;
     let app: express.Express;
     const tokens: Record<string, string> = {};
 
@@ -220,15 +220,15 @@ describe('config API on a server protected by the users plugin', () => {
     };
 
     beforeAll(async () => {
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 b.addConfigProvider(billing());
                 b.addConfigProvider(billing('vault:admin'));
             },
         });
-        users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await users.ready;
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setJwtSecret('jwt')
             .setAuthProvider(users.serverAuth)
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });

@@ -1,4 +1,4 @@
-import { CACHE_INVALIDATED_EVENT, cacheInvalidationEvents, cacheInvalidationTargets, type CacheChange, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreHost, type CliCacheStoreStats, type ICliCacheStore, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { CACHE_INVALIDATED_EVENT, cacheInvalidationEvents, cacheInvalidationTargets, type CacheChange, type QdCacheKeyInfo, type QdCacheStored, type QdCacheStoreHost, type QdCacheStoreStats, type IQdCacheStore, type IQdEventBus } from '@qodalis/server-abstractions';
 import type { RedisCacheStore } from './redis-cache-store';
 
 /** Entries the memory in front holds at most. */
@@ -20,7 +20,7 @@ export const HYBRID_RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 /** How long another copy's failed Redis delete is treated as missing here (contract 25). */
 const PENDING_REMOTE_MS = 60_000;
 
-export class HybridCacheStore implements ICliCacheStore {
+export class HybridCacheStore implements IQdCacheStore {
     readonly name = 'hybrid';
     readonly shared = true;
     readonly lists = true;
@@ -28,12 +28,12 @@ export class HybridCacheStore implements ICliCacheStore {
     frontHits = 0;
     frontMisses = 0;
     /** This copy's memory level, for the API (`store=memory`). */
-    get memory(): ICliCacheStore {
+    get memory(): IQdCacheStore {
         return this.front;
     }
     evictionListener?: (key: string) => void;
 
-    private bus?: ICliEventBus;
+    private bus?: IQdEventBus;
     private instanceId = '';
     private off?: () => void;
     /** Raised by every drop of this copy's memory: a read that started before cannot fill the memory after. */
@@ -48,12 +48,12 @@ export class HybridCacheStore implements ICliCacheStore {
 
     constructor(
         private readonly back: RedisCacheStore,
-        private readonly front: ICliCacheStore,
+        private readonly front: IQdCacheStore,
         private readonly now: () => number = Date.now,
         private readonly retryMs: number[] = HYBRID_RETRY_MS,
     ) {}
 
-    async start(host: CliCacheStoreHost): Promise<void> {
+    async start(host: QdCacheStoreHost): Promise<void> {
         this.bus = host.bus;
         this.instanceId = host.instanceId;
         await this.front.start?.(host);
@@ -137,7 +137,7 @@ export class HybridCacheStore implements ICliCacheStore {
         else this.attempts = 0;
     }
 
-    async get(key: string): Promise<CliCacheStored | undefined> {
+    async get(key: string): Promise<QdCacheStored | undefined> {
         if (this.isPending(key)) return undefined;
         const near = await this.front.get(key);
         if (near) this.frontHits++;
@@ -151,7 +151,7 @@ export class HybridCacheStore implements ICliCacheStore {
         return stored;
     }
 
-    async set(key: string, entry: CliCacheStored): Promise<void> {
+    async set(key: string, entry: QdCacheStored): Promise<void> {
         const replaced = await this.back.write(key, entry);
         this.drops++;
         await this.front.delete(key);
@@ -198,11 +198,11 @@ export class HybridCacheStore implements ICliCacheStore {
         return n;
     }
 
-    keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }> {
+    keys(prefix: string, q: string, page: number, size: number): Promise<{ items: QdCacheKeyInfo[]; total: number }> {
         return this.back.keys(prefix, q, page, size);
     }
 
-    stats(): Promise<CliCacheStoreStats> {
+    stats(): Promise<QdCacheStoreStats> {
         return this.back.stats();
     }
 

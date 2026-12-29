@@ -3,14 +3,14 @@ import {
     MessagingError,
     ProviderError,
     ProviderSettingsError,
-    type ICliMessageProvider,
+    type IQdMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
     type ProviderSendResult,
     type ProviderType,
     type ProviderWebhookEvent,
     type ProviderWebhookRequest,
-} from '@qodalis/cli-server-plugin-messaging';
+} from '@qodalis/server-plugin-messaging';
 
 export interface ResendSettings {
     apiKey: string;
@@ -26,7 +26,7 @@ const TOLERANCE_SECONDS = 300;
 /** How long a processed `svix-id` is remembered. */
 const REPLAY_MEMORY_MS = 10 * 60_000;
 
-export class ResendProvider implements ICliMessageProvider {
+export class ResendProvider implements IQdMessageProvider {
     readonly type = 'resend';
     readonly channels = ['email'] as const;
     readonly attachments = true;
@@ -137,7 +137,7 @@ export const resendProviderType: ProviderType = {
     settings: [
         { key: 'apiKey', label: 'API key', type: 'string', required: true, secret: true },
         { key: 'from', label: 'From', type: 'string', required: true, description: 'Ana <ana@example.com>, a verified domain' },
-        { key: 'webhookSecret', label: 'Webhook signing secret', type: 'string', secret: true, description: 'whsec_...; the webhook URL is /api/qcli/messaging/webhooks/<provider id>' },
+        { key: 'webhookSecret', label: 'Webhook signing secret', type: 'string', secret: true, description: 'whsec_...; the webhook URL is /api/qd/messaging/webhooks/<provider id>' },
         { key: 'baseUrl', label: 'API URL', type: 'string', default: 'https://api.resend.com' },
     ],
     create(id, settings, deps) {

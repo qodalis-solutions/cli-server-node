@@ -1,14 +1,14 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import { withCliPermissionAliases, type AuditQueryOptions, type CliEventAudience, type ICliCache, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { type AuditQueryOptions, type QdEventAudience, type IQdCache, type IQdEventBus } from '@qodalis/server-abstractions';
 import { randomBytes, randomUUID } from 'crypto';
 import {
-    ICliUserStore,
-    ICliSessionStore,
-    ICliCredentialStore,
-    ICliAuditStore,
-    ICliGroupStore,
-    ICliApiTokenStore,
+    IQdUserStore,
+    IQdSessionStore,
+    IQdCredentialStore,
+    IQdAuditStore,
+    IQdGroupStore,
+    IQdApiTokenStore,
 } from '../stores/interfaces';
 import { InMemoryApiTokenStore } from '../stores/in-memory-api-token-store';
 import {
@@ -49,12 +49,14 @@ export const HOST_TOKENS_NEED_PERMISSIONS = 'host tokens need permissions';
 /** Followed by the entry. */
 export const NOT_A_HOST_PERMISSION = 'not a host permission: ';
 export const EXPIRY_CONFLICT = 'expiresInDays and neverExpires cannot both be set';
-export const HOST_TOKENS_CANNOT_USE_CLI_ROUTES = 'forbidden: host tokens cannot use CLI routes';
+export const HOST_TOKENS_CANNOT_USE_QD_ROUTES = 'forbidden: host tokens cannot use CLI routes';
 /** `requireHostToken` (and the public-api guard) refusing a session, an adapter sign-in or a `cli` token. */
 export const HOST_TOKEN_REQUIRED = 'forbidden: a host token is required';
 
-/** Prefix of API tokens (`qcli_pat_` + 32 random bytes, base64url without padding). */
-export const API_TOKEN_PREFIX = 'qcli_pat_';
+/** Prefix of API tokens (`qd_pat_` + 32 random bytes, base64url without padding). */
+export const API_TOKEN_PREFIX = 'qd_pat_';
+/** Tokens issued by 3.0.0 (`qcli_pat_…`) are checked by their hash like the new ones, until they expire or are deleted; none is issued with it. */
+const OLD_API_TOKEN_PREFIX = 'qcli_pat_';
 export const MAX_API_TOKENS_PER_USER = 20;
 export const DEFAULT_API_TOKEN_EXPIRY_DAYS = 90;
 export const MAX_API_TOKEN_EXPIRY_DAYS = 365;
@@ -71,12 +73,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** True when the bearer token is an API token (routed to the token store, not the session store). */
 export function isApiToken(token: string): boolean {
-    return token.startsWith(API_TOKEN_PREFIX);
+    return token.startsWith(API_TOKEN_PREFIX) || token.startsWith(OLD_API_TOKEN_PREFIX);
 }
 
 export interface AuthServiceOptions {
     /** Used to compute effective permissions. Without it users have no permissions. */
-    groupStore?: ICliGroupStore;
+    groupStore?: IQdGroupStore;
     sessionTimeoutMs?: number;
     maxLoginAttempts?: number;
     lockoutMs?: number;
@@ -86,9 +88,9 @@ export interface AuthServiceOptions {
     /** Broadcasts `session-kicked` events over the events socket. */
     broadcast?: UsersBroadcastFn;
     /** The server's event bus: `user:*`, `group:*`, `token:*` and `session:*` events are published on it. */
-    eventBus?: ICliEventBus;
+    eventBus?: IQdEventBus;
     /** API token storage (default in-memory). */
-    apiTokenStore?: ICliApiTokenStore;
+    apiTokenStore?: IQdApiTokenStore;
     /** Allow API tokens that never expire (default false). */
     allowNonExpiringTokens?: boolean;
     /** An auth adapter signs users in and they may create API tokens (`apiTokensWithExternalAuth`). */
@@ -212,21 +214,21 @@ export class AuthService {
     readonly allowNonExpiringTokens: boolean;
     /** Users signed in by the host's auth adapter (no session) may create API tokens. */
     readonly apiTokensWithExternalAuth: boolean;
-    readonly apiTokenStore: ICliApiTokenStore;
+    readonly apiTokenStore: IQdApiTokenStore;
     /** The host owns the users: user writes answer 501 (`readOnlyUsers`). */
     readonly usersReadOnly: boolean;
     /** The host owns the groups: group writes answer 501 (`readOnlyGroups`). */
     readonly groupsReadOnly: boolean;
-    private readonly groupStore?: ICliGroupStore;
+    private readonly groupStore?: IQdGroupStore;
     private broadcast?: UsersBroadcastFn;
-    private eventBus?: ICliEventBus;
+    private eventBus?: IQdEventBus;
     private tokenUsageProvider?: TokenUsageProvider;
     private signInPolicy?: SignInPolicy;
     private readonly lockouts = new Map<string, LockoutState>();
     private readonly tickets = new Map<string, TicketEntry>();
     private readonly sessionListeners = new Set<(event: UsersSessionEvent) => void>();
     /** The cache of resolved principals (see {@link setCache}): the process-memory view `local`; `principalCacheSeconds` 0 turns it off. */
-    private principalCache?: ICliCache;
+    private principalCache?: IQdCache;
     private principalOffs: Array<() => void> = [];
     private _principalCacheSeconds = DEFAULT_PRINCIPAL_CACHE_SECONDS;
     /** When a session's activity / a token's use was last written by this copy, so a cache hit writes at most once per interval. */
@@ -244,10 +246,10 @@ export class AuthService {
     private catalog: UsersPermissionCatalog = new LocalPermissionCatalog(USERS_PERMISSION_ENTRIES);
 
     constructor(
-        private readonly userStore: ICliUserStore,
-        private readonly sessionStore: ICliSessionStore,
-        private readonly credentialStore: ICliCredentialStore,
-        private readonly auditStore: ICliAuditStore,
+        private readonly userStore: IQdUserStore,
+        private readonly sessionStore: IQdSessionStore,
+        private readonly credentialStore: IQdCredentialStore,
+        private readonly auditStore: IQdAuditStore,
         options: AuthServiceOptions = {},
     ) {
         this.groupStore = options.groupStore;
@@ -274,7 +276,7 @@ export class AuthService {
      * re-check on) and (b) on every copy by the plugin's own `user:*`, `group:*`, `session:*` and `token:*` events. A group change drops every
      * principal. A value read before an invalidation is not stored after it.
      */
-    setCache(cache: ICliCache | undefined): void {
+    setCache(cache: IQdCache | undefined): void {
         for (const off of this.principalOffs.splice(0)) off();
         const local = cache?.local;
         this.principalCache = local;
@@ -354,7 +356,7 @@ export class AuthService {
         return !!this.broadcast;
     }
 
-    setEventBus(eventBus: ICliEventBus | undefined): void {
+    setEventBus(eventBus: IQdEventBus | undefined): void {
         this.eventBus = eventBus;
     }
 
@@ -376,7 +378,7 @@ export class AuthService {
      * Publishes a server event on the event bus (none without one: the broadcast
      * function only carries `session-kicked`). Never throws.
      */
-    async publishEvent(type: string, data: Record<string, unknown>, audience: CliEventAudience): Promise<void> {
+    async publishEvent(type: string, data: Record<string, unknown>, audience: QdEventAudience): Promise<void> {
         try {
             await this.eventBus?.publish(type, data, audience);
         } catch (err) {
@@ -643,8 +645,7 @@ export class AuthService {
                 lists.push(group.permissions ?? []);
             }
         }
-        // A permission granted under its old name is listed under the new one too (`dashboard:install` -> `console:install`)
-        return withCliPermissionAliases(mergePermissions(...lists));
+        return mergePermissions(...lists);
     }
 
     // -------------------------------------------------------------- sessions
@@ -841,7 +842,7 @@ export class AuthService {
     /** Effective permissions of a token: the user's, narrowed to the scope entries the user still holds. */
     static scopePermissions(userPermissions: string[], scope: string[] | undefined): string[] {
         if (!scope) return userPermissions;
-        return withCliPermissionAliases(scope.filter((p) => hasPermission(userPermissions, p)));
+        return scope.filter((p) => hasPermission(userPermissions, p));
     }
 
     /** True once the token's `expiresAt` passed (null: never expires). */
@@ -1359,7 +1360,7 @@ export function tokenAudience(token: Pick<ApiToken, 'audience'>): ApiTokenAudien
  * request goes on to the host's guard instead.
  */
 export function hostTokenRefused(): HttpError & { hostToken: true } {
-    return Object.assign(forbidden(HOST_TOKENS_CANNOT_USE_CLI_ROUTES), { hostToken: true as const });
+    return Object.assign(forbidden(HOST_TOKENS_CANNOT_USE_QD_ROUTES), { hostToken: true as const });
 }
 
 /** Serializes a user for the API: `disabled` always present, absent optionals omitted. */

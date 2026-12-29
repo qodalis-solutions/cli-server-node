@@ -4,7 +4,7 @@
  * more than a page of parked waits; and a flow identity that only the flows engine can make.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { hasCliPermission, isFlowCaller, markFlowCaller } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission, isFlowCaller, markFlowCaller } from '@qodalis/server-abstractions';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { callerFromAuth } from '../../plugins/tasks/controller';
 import { ORDERS, addFlowMember, disposeBoth, finishedRun, newProject, newTask, publishFlow, startBoth, until, type Both } from './tasks-flows-helpers';
@@ -16,7 +16,7 @@ const USERS: Record<string, string[]> = {
     bob: ['flows:read'],
     eve: ['tasks:use', 'flows:read', 'flows:edit', 'flows:publish', 'flows:run'],
 };
-const person = (w: Both, name: string) => ({ userId: w.ids[name], userName: name, can: (p: string) => hasCliPermission(USERS[name], p), permissions: USERS[name] });
+const person = (w: Both, name: string) => ({ userId: w.ids[name], userName: name, can: (p: string) => hasQdPermission(USERS[name], p), permissions: USERS[name] });
 const noop = [{ id: 'noop', type: 'control.set', config: { values: {} } }];
 
 describe.each(ORDERS)('S1: only the create step is deduplicated (%s)', (order) => {

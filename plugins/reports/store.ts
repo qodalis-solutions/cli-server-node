@@ -1,7 +1,7 @@
 import type { ReportDefinition } from './model';
 import type { ReportSchedule, ReportWorker, StoredRun } from './records';
 
-/** The reports plugin's storage: in memory (default) or a database's tables (`QcliReports*`, contract section 9). */
+/** The reports plugin's storage: in memory (default) or a database's tables (`QdReports*`, contract section 9). */
 export interface ReportsStore {
     readonly kind: 'memory' | 'database';
     /** Resolves once the store is usable (the tables exist). */

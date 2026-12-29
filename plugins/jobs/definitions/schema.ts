@@ -1,4 +1,4 @@
-import { camelToSnake } from '@qodalis/cli-server-abstractions';
+import { camelToSnake } from '@qodalis/server-abstractions';
 import { isActionKind } from './model';
 
 export interface JobKindInfo {

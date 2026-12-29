@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { eventsRabbitmqPluginEntry } from '@qodalis/cli-server-plugin-events-rabbitmq';
-import { createCliServer } from '../create-cli-server';
+import { eventsRabbitmqPluginEntry } from '@qodalis/server-plugin-events-rabbitmq';
+import { createQdServer } from '../create-qd-server';
 
-const URL = process.env.QCLI_TEST_RABBITMQ;
+const URL = process.env.QD_TEST_RABBITMQ;
 const SECRET = 'a-secret-that-is-at-least-32-characters-long';
 const dirs: string[] = [];
 const closers: Array<() => Promise<void>> = [];
@@ -15,16 +15,16 @@ afterEach(async () => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 const dataDir = () => {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-events-rmq-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-events-rmq-'));
     dirs.push(dir);
     return dir;
 };
 
 describe('events-rabbitmq as a server plugin', () => {
     it('without the plugin the rabbitmq option fails the start; without a url, or with a short secret, the entry is needs-configuration and the server stays on memory', async () => {
-        await expect(createCliServer({ dataDir: dataDir(), events: { transport: 'rabbitmq' } }).startEvents()).rejects.toThrow(/events-rabbitmq/);
+        await expect(createQdServer({ dataDir: dataDir(), events: { transport: 'rabbitmq' } }).startEvents()).rejects.toThrow(/events-rabbitmq/);
         for (const options of [{ secret: SECRET }, { url: 'amqp://guest:guest@127.0.0.1:1', secret: 'short' }]) {
-            const cli = createCliServer({ dataDir: dataDir() });
+            const cli = createQdServer({ dataDir: dataDir() });
             cli.builder.addPlugin(eventsRabbitmqPluginEntry, options);
             const states = await cli.serverPlugins.ready();
             expect(states.find((s) => s.name === 'events-rabbitmq')?.status).toBe('needs-configuration');
@@ -35,7 +35,7 @@ describe('events-rabbitmq as a server plugin', () => {
 
     it.skipIf(!URL)('with the url and a secret the bus runs over RabbitMQ and a group acts', async () => {
         const exchange = `t${Math.random().toString(36).slice(2, 10)}`;
-        const cli = createCliServer({ dataDir: dataDir(), events: { transport: 'rabbitmq' }, instanceId: 'copy-1' });
+        const cli = createQdServer({ dataDir: dataDir(), events: { transport: 'rabbitmq' }, instanceId: 'copy-1' });
         cli.builder.addPlugin(eventsRabbitmqPluginEntry, { url: URL, secret: SECRET, exchange });
         await cli.serverPlugins.ready();
         await cli.startEvents();

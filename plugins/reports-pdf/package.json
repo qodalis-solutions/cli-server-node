@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-reports-pdf",
-    "version": "3.0.0",
-    "description": "PDF and PNG export for the Qodalis CLI server reports plugin: the HTML export printed by headless Chromium (playwright-core), and a chart block as a PNG",
+    "name": "@qodalis/server-plugin-reports-pdf",
+    "version": "3.1.0",
+    "description": "PDF and PNG export for the Qodalis server reports plugin: the HTML export printed by headless Chromium (playwright-core), and a chart block as a PNG",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -20,22 +20,22 @@
         "png",
         "playwright",
         "chromium",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/reports-pdf"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "playwright-core": "1.66.1"
     },
     "peerDependencies": {
-        "@qodalis/cli-server-plugin-reports": "^1.0.0-beta.50 || ^3.0.0"
+        "@qodalis/server-plugin-reports": "^3.1.0"
     },
     "devDependencies": {
         "typescript": "^5.6.0"

@@ -4,8 +4,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CLI_SECRET_RESERVED_FIRST_SEGMENTS } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import { QD_SECRET_RESERVED_FIRST_SEGMENTS } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '2026-12-28-connections-and-secrets-vectors.json'), 'utf8'));
@@ -17,9 +17,9 @@ afterEach(() => {
 const WORDS = ['folders', 'environments', 'overview', 'import', 'export', 'restore', 'generate', '-'];
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-reserved-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-reserved-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir } as never);
+    const cli = createQdServer({ dataDir } as never);
     const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'commands:execute'] });
     closers.push(() => plugin.dispose());
     await cli.serverPlugins.ready();
@@ -33,7 +33,7 @@ async function rig() {
 
 describe('reserved first segments', () => {
     it('are the ones of the fixture', () => {
-        expect([...CLI_SECRET_RESERVED_FIRST_SEGMENTS]).toEqual(fixture.reservedFirstSegments.words);
+        expect([...QD_SECRET_RESERVED_FIRST_SEGMENTS]).toEqual(fixture.reservedFirstSegments.words);
         expect(fixture.reservedFirstSegments.words).toEqual(WORDS);
         expect(typeof fixture.reservedFirstSegments._comment).toBe('string');
     });

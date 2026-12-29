@@ -1,24 +1,24 @@
-# @qodalis/cli-server-plugin-content
+# @qodalis/server-plugin-content
 
-Content for the Qodalis CLI server: articles and news links, categories, tags and custom taxonomies, feed importers
+Content for the Qodalis server: articles and news links, categories, tags and custom taxonomies, feed importers
 (RSS 2.0 and Atom 1.0), comments with moderation, and a public read API (JSON, RSS and Atom feeds, sitemap). Managed
 from the Qodalis Console (a Content page), the web terminal (`content`), MCP and the admin API. The contract shared with
 the Python and .NET servers is `web-cli/docs/superpowers/specs/2026-12-14-content-plugin-design.md`.
 
 ```bash
-npm install @qodalis/cli-server-plugin-content
+npm install @qodalis/server-plugin-content
 ```
 
 ## Use
 
 ```ts
-import { createCliServer } from '@qodalis/cli-server-node';
-import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
+import { createQdServer } from '@qodalis/server-node';
+import { QdContentBuilder } from '@qodalis/server-plugin-content';
 
-const { mountPlugin } = createCliServer();
+const { mountPlugin } = createQdServer();
 mountPlugin(
-    new CliContentBuilder()
-        .useDatabase(databases, 'main') // the databases plugin's result or its CliDatabases; without it: in memory
+    new QdContentBuilder()
+        .useDatabase(databases, 'main') // the databases plugin's result or its QdDatabases; without it: in memory
         .publicBaseUrl('https://example.com/blog')
         .addSource({ id: 'ecb', name: 'ECB', feedUrl: 'https://example.org/feed.xml', requireApproval: true, terms: { currencies: ['EUR'] } })
         .useJobs(jobsPlugin.scheduler) // scheduled publishing and the importers run as jobs
@@ -49,10 +49,10 @@ error are kept); sources made in the Console live only in the database.
 
 ## Data
 
-Tables `QcliContentArticles`, `QcliContentSlugs` (old slugs), `QcliContentCategories`, `QcliContentArticleCategories`,
-`QcliContentTags`, `QcliContentTerms`, `QcliContentRevisions`, `QcliContentSources`, `QcliContentComments`,
-`QcliContentReports` and `QcliContentSettings`, created by the migration source `qcli-content` (a `code` source of the
-databases plugin, applied when the plugin starts and listed with that database's migrations). `MetaDescription` holds 1000 characters, a source's `FeedUrl` 2000, `AuthorEmail` 320, `CreatedBy`/`UpdatedBy` 200 (a longer name is cut). Slugs, links, tags and taxonomy terms compare case-sensitively in every dialect (`utf8mb4_bin` on MySQL, `Latin1_General_100_CS_AS` on SQL Server); tags and terms that differ only in case are one value (the first spelling stays). Updates are guarded by the article's revision in the database, so two writers never both win. `QcliContentReports` also has `ReporterKey` and `Ip` (the hashed address). The `tablePrefix`, `schema`
+Tables `QdContentArticles`, `QdContentSlugs` (old slugs), `QdContentCategories`, `QdContentArticleCategories`,
+`QdContentTags`, `QdContentTerms`, `QdContentRevisions`, `QdContentSources`, `QdContentComments`,
+`QdContentReports` and `QdContentSettings`, created by the migration source `qd-content` (a `code` source of the
+databases plugin, applied when the plugin starts and listed with that database's migrations). `MetaDescription` holds 1000 characters, a source's `FeedUrl` 2000, `AuthorEmail` 320, `CreatedBy`/`UpdatedBy` 200 (a longer name is cut). Slugs, links, tags and taxonomy terms compare case-sensitively in every dialect (`utf8mb4_bin` on MySQL, `Latin1_General_100_CS_AS` on SQL Server); tags and terms that differ only in case are one value (the first spelling stays). Updates are guarded by the article's revision in the database, so two writers never both win. `QdContentReports` also has `ReporterKey` and `Ip` (the hashed address). The `tablePrefix`, `schema`
 and per-table names of the database follow the usual plugin table rule. Dates are ISO 8601 UTC text (`varchar(30)` /
 `TEXT`), which sorts and compares like dates in every dialect. PostgreSQL, MySQL, SQL Server and SQLite are supported.
 
@@ -72,7 +72,7 @@ A source is the job `content-import:<id>` (paused while the source is disabled, 
 `POST /sources/{id}/fetch` runs it at once (inline, also without the jobs plugin or when the source is disabled) and
 answers `{ fetched, added, skipped, error? }`. It reads RSS 2.0, RSS 1.0 and Atom 1.0 with a small built-in XML parser
 (DOCTYPE entities are never expanded), fetches with a 20 s timeout and `User-Agent: QodalisCLI-Content/<version>` and
-refuses non-http(s) URLs. A feed host is checked against server-side request forgery: the name is resolved and every address must be public (loopback, private, link-local, carrier-grade NAT, unique-local, multicast, unspecified and documentation addresses are refused, in IPv4 and IPv6, also IPv4-mapped), redirects are followed by hand (at most 5) and checked at every hop, and the body is read as a stream with an 8 MB cap. `new CliContentBuilder().allowPrivateFeedHosts()` (plugin option `allowPrivateFeedHosts`) lifts the address check for development. A response that is not a feed is reported as `not a valid RSS/Atom feed (HTTP <status>, content-type <type>)`, never echoed. Each item is skipped when an article with its link exists (any status, so hidden articles stay
+refuses non-http(s) URLs. A feed host is checked against server-side request forgery: the name is resolved and every address must be public (loopback, private, link-local, carrier-grade NAT, unique-local, multicast, unspecified and documentation addresses are refused, in IPv4 and IPv6, also IPv4-mapped), redirects are followed by hand (at most 5) and checked at every hop, and the body is read as a stream with an 8 MB cap. `new QdContentBuilder().allowPrivateFeedHosts()` (plugin option `allowPrivateFeedHosts`) lifts the address check for development. A response that is not a feed is reported as `not a valid RSS/Atom feed (HTTP <status>, content-type <type>)`, never echoed. Each item is skipped when an article with its link exists (any status, so hidden articles stay
 away). A new item becomes a `link` article: `excerpt` is the summary without HTML, cut to `summaryLength` (default 300) at
 a word boundary with `…`, `coverUrl` only with `allowImages`, `language`, `terms` and `categories` from the source,
 `PublishedAt` the item's date (or now), status `draft` with `requireApproval` (the default for a source made without it),
@@ -84,7 +84,7 @@ Signed-in users comment when the article's `commentsMode` is `open`; guests only
 `authorName` is required). A comment is approved at once when its author has `comments:moderate`, or is signed in with
 `autoApproveUsers`; otherwise it waits (`pending`). A word of `wordFilter` or more than `maxLinks` links (`http://`,
 `https://`, `www.`) always holds a comment. A filled honeypot field `website` answers 201 but stores spam. Guests are
-limited to `guestRateLimitPerHour` comments per hashed address (429 beyond it). **Behind a proxy set `trustProxy`** on the server (`createCliServer({ trustProxy: n })`, the number of proxies): the limits use `req.ip`, which without it is the proxy's address, so every guest would share one limit. The author edits or deletes within
+limited to `guestRateLimitPerHour` comments per hashed address (429 beyond it). **Behind a proxy set `trustProxy`** on the server (`createQdServer({ trustProxy: n })`, the number of proxies): the limits use `req.ip`, which without it is the proxy's address, so every guest would share one limit. The author edits or deletes within
 `editWindowMinutes`; deleting keeps the row. Anyone can report a visible comment, once: a report counts per reporter (the user, or the hashed address of an anonymous one), a repeat is accepted and changes nothing, and reports are limited per address like guest comments (429); `reportThreshold` distinct reporters send it back to
 moderation. One level of replies. `commentCount` of an article counts approved comments. Each new pending comment notifies
 the holders of `comments:moderate` (notification kind `content.comment.pending`, when the server has notifications).
@@ -97,7 +97,7 @@ not when the page has no author ids. The public and admin comment answers (also 
 `authorAvatarUrl`: the URL, or null for guests, without a hook, or when the hook has no answer. A throwing hook is logged and the
 comments are answered without pictures (unlike the `commenter` hook: pictures are decoration).
 
-Settings (`GET/PUT /api/v1/qcli/content/settings`, `content:admin`): `allowGuests` (false), `autoApproveUsers` (false),
+Settings (`GET/PUT /api/v1/qd/content/settings`, `content:admin`): `allowGuests` (false), `autoApproveUsers` (false),
 `wordFilter` ([]), `maxLinks` (2), `guestRateLimitPerHour` (5), `editWindowMinutes` (15), `reportThreshold` (3),
 `defaultCommentsMode` (`open`).
 
@@ -112,12 +112,12 @@ Settings (`GET/PUT /api/v1/qcli/content/settings`, `content:admin`): `allowGuest
 | `comments:moderate` | the queue, status changes, reports |
 | `content:admin` | settings, deleting articles and sources |
 
-The plugin declares route permissions (`content:read` GET and `content:write` changes under `/api/v1/qcli/content`,
+The plugin declares route permissions (`content:read` GET and `content:write` changes under `/api/v1/qd/content`,
 `/sources` `content:sources`, `/comments` `comments:moderate`, `/settings` `content:admin`); publishing, restoring and
 deleting are checked again inside. Every change is audited: `content.article.create|update|publish|hide|restore|delete`,
 `content.source.create|update|delete|fetch`, `content.comment.approve|spam|delete|pending|reported`, `content.category.create|update|delete`, `content.settings.update`.
 
-## Admin API (`/api/v1/qcli/content`)
+## Admin API (`/api/v1/qd/content`)
 
 ```
 GET    /articles?status=&kind=&language=&category=&tag=&source=&q=&taxonomy.<key>=<value>&page=1&size=20&sort=-publishedAt
@@ -132,15 +132,15 @@ GET|PUT /settings    GET /stats
 Errors are `{ "error": "...", "field": "slug" }`: 400 invalid input, 401/403 permissions, 404, 409 (taken slug, taken
 `sourceUrl`, stale revision), 429 (guest rate limit).
 
-## Public API (`/api/qcli/content/public`)
+## Public API (`/api/qd/content/public`)
 
 Served without sign-in, also on a protected server, for every method: it is the plugin's `publicRoutes` entry
-`GET /api/qcli/content/public/*` under its asset routes, which the server accepts and treats as **optional sign-in**. A
+`GET /api/qd/content/public/*` under its asset routes, which the server accepts and treats as **optional sign-in**. A
 request with a valid session or API token is identified (the comment's author is that user, `GET .../comments` then also
 lists the reader's own pending comments and answers `Cache-Control: private, no-store`); any other request, also one with
 an invalid token, is a guest. Guests comment and report only with the setting `allowGuests` (reports are open to
 everyone); only a signed-in author edits or deletes their comment (a guest gets 401). The server refuses to mount a public
-prefix that lies in the CLI's own routes (`/api/v1/qcli`, `/api/qcli/fs`, `/api/qcli/data-explorer`, MCP, ...) or covers
+prefix that lies in the CLI's own routes (`/api/v1/qd`, `/api/qd/fs`, `/api/qd/data-explorer`, MCP, ...) or covers
 another plugin's mount.
 
 ```
@@ -172,8 +172,8 @@ approve|spam|rm <id>...` (`comments:moderate`), `content stats` (`content:read`;
 
 ## Console
 
-The Content page (`@qodalis/console-module-content`, at `/qcli/content`) is copied into `console/` by `npm run
-copy-console` and served by the plugin; `new CliContentBuilder().setConsoleDir(false)` leaves it out.
+The Content page (`@qodalis/console-module-content`, at `/qd/content`) is copied into `console/` by `npm run
+copy-console` and served by the plugin; `new QdContentBuilder().setConsoleDir(false)` leaves it out.
 
 ## Parity rules (shared with the .NET server)
 

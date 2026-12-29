@@ -1,6 +1,6 @@
 /** An account can get an id of the host's choosing, so a host that keeps records by account id outside the users store (the demo's tasks) survives a restart. */
 import { describe, expect, it } from 'vitest';
-import { CliUsersBuilder, InMemoryUserStore } from '../../plugins/users/index';
+import { QdUsersBuilder, InMemoryUserStore } from '../../plugins/users/index';
 
 const idOf = (name: string) => `id-of-${name.toLowerCase()}`;
 
@@ -15,7 +15,7 @@ describe('stable account ids', () => {
 
     it('root and the seeded people have the same ids after a restart (a second plugin on a new store)', async () => {
         const start = async () => {
-            const plugin = new CliUsersBuilder().setUserStore(new InMemoryUserStore({ newId: (d) => idOf(d.name) })).setDefaultAdminPassword('a-long-enough-password').setConsoleDir(false).build();
+            const plugin = new QdUsersBuilder().setUserStore(new InMemoryUserStore({ newId: (d) => idOf(d.name) })).setDefaultAdminPassword('a-long-enough-password').setConsoleDir(false).build();
             await plugin.ready;
             const root = await plugin.userStore.getUser('root');
             plugin.dispose();

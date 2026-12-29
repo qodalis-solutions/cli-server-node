@@ -1,6 +1,6 @@
 /**
  * `ExternalAuthResult.permissions` and read-only user/group stores
- * (mirrors qodalis-solutions/cli-server-dotnet#27).
+ * (mirrors qodalis-solutions/server-dotnet#27).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import http from 'http';
@@ -8,10 +8,10 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import {
     AuthAdapter,
-    CliUsersBuilder,
+    QdUsersBuilder,
     ExternalAuthResult,
     InMemoryGroupStore,
     InMemoryUserStore,
@@ -20,7 +20,7 @@ import {
     User,
 } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ORIGIN = 'http://localhost:4300';
 const USERS_MSG = { error: 'Users are managed by the host application' };
 const GROUPS_MSG = { error: 'Groups are managed by the host application' };
@@ -93,7 +93,7 @@ async function setup(options: UsersModuleOptions = {}, fill?: (u: InMemoryUserSt
     const userStore = new CountingUserStore();
     const groupStore = new CountingGroupStore();
     await fill?.(userStore, groupStore);
-    const plugin = new CliUsersBuilder()
+    const plugin = new QdUsersBuilder()
         .setUserStore(userStore)
         .setGroupStore(groupStore)
         .setAllowedOrigins([ORIGIN])
@@ -141,8 +141,8 @@ describe('ExternalAuthResult.permissions', () => {
             ['alice', { user: hostUser('alice'), permissions: ['commands:execute', 'logs:read'] }],
             ['bob', { user: hostUser('bob') }],
         ]);
-        const cli = createCliServer({ allowedOrigins: [ORIGIN] });
-        const plugin = new CliUsersBuilder().setAuthAdapter(adapter).build((m) => cli.eventSocketManager.broadcastMessage(m));
+        const cli = createQdServer({ allowedOrigins: [ORIGIN] });
+        const plugin = new QdUsersBuilder().setAuthAdapter(adapter).build((m) => cli.eventSocketManager.broadcastMessage(m));
         plugins.push(plugin);
         cli.mountPlugin(plugin);
         await plugin.ready;
@@ -157,7 +157,7 @@ describe('ExternalAuthResult.permissions', () => {
             const ticket = await request(cli.app).post(`${V1}/sessions/ws-ticket`).set('X-Host-User', 'alice').set('Origin', ORIGIN);
             expect(ticket.status).toBe(201);
             const port = (server.address() as AddressInfo).port;
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/logs?ticket=${ticket.body.ticket}`);
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/logs?ticket=${ticket.body.ticket}`);
             const first = await new Promise<any>((resolve, reject) => {
                 ws.on('message', (raw) => resolve(JSON.parse(raw.toString())));
                 ws.on('unexpected-response', (_q, r) => reject(new Error(`upgrade rejected ${r.statusCode}`)));
@@ -322,7 +322,7 @@ describe('session payloads publish usersReadOnly and groupsReadOnly', () => {
     it('login response session and GET /sessions/current (stored session)', async () => {
         const userStore = new InMemoryUserStore();
         const dave = await userStore.createUser({ name: 'dave', email: 'dave@host.io', groups: ['admin'] });
-        const plugin = new CliUsersBuilder().setUserStore(userStore).setReadOnlyUsers().setIpRateLimit(10_000).build();
+        const plugin = new QdUsersBuilder().setUserStore(userStore).setReadOnlyUsers().setIpRateLimit(10_000).build();
         plugins.push(plugin);
         await plugin.ready;
         await plugin.authService.setPassword(dave.id, 'davepass1');
@@ -337,9 +337,9 @@ describe('session payloads publish usersReadOnly and groupsReadOnly', () => {
     });
 
     it('builder setters and raw options set the flags', async () => {
-        const fluent = new CliUsersBuilder().setReadOnlyUsers().setReadOnlyGroups().build();
-        const off = new CliUsersBuilder().setDefaultAdminPassword('rootpass1').setReadOnlyUsers().setReadOnlyUsers(false).build();
-        const raw = new CliUsersBuilder().setOptions({ readOnlyUsers: true, readOnlyGroups: true }).build();
+        const fluent = new QdUsersBuilder().setReadOnlyUsers().setReadOnlyGroups().build();
+        const off = new QdUsersBuilder().setDefaultAdminPassword('rootpass1').setReadOnlyUsers().setReadOnlyUsers(false).build();
+        const raw = new QdUsersBuilder().setOptions({ readOnlyUsers: true, readOnlyGroups: true }).build();
         plugins.push(fluent, off, raw);
         expect([fluent.authService.usersReadOnly, fluent.authService.groupsReadOnly]).toEqual([true, true]);
         expect([off.authService.usersReadOnly, off.authService.groupsReadOnly]).toEqual([false, false]);

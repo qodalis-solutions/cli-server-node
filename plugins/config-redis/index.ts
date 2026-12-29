@@ -1,7 +1,7 @@
 export {
-    CliRedisConfigStore,
-    CliRedisConfigStoreOptions,
-    CliRedisConfigClient,
+    QdRedisConfigStore,
+    QdRedisConfigStoreOptions,
+    QdRedisConfigClient,
     DEFAULT_REDIS_CONFIG_KEY_PREFIX,
     DEFAULT_REDIS_COMMAND_TIMEOUT_MS,
     REDIS_CONFIG_WRITE_SCRIPT,

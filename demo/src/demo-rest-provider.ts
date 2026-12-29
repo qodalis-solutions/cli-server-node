@@ -12,7 +12,7 @@ import {
     type ReportSourceInfo,
     type ReportsCaller,
     type SourceSchema,
-} from '@qodalis/cli-server-plugin-reports';
+} from '@qodalis/server-plugin-reports';
 
 interface RestSource {
     title: string;

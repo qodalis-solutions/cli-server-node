@@ -1,9 +1,9 @@
 /** The types the server (or a plugin) publishes for itself are refused for a user who holds `events:publish`: the route, the `events publish` command and a flow's publish-event step. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import type { CliEvent, FlowStepContext } from '@qodalis/cli-server-abstractions';
-import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/cli-event-catalog';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import type { QdEvent, FlowStepContext } from '@qodalis/server-abstractions';
+import { QdEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/qd-event-catalog';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { FLOWS_EVENTS } from '../../plugins/flows/events';
 import { MESSAGING_EVENTS } from '../../plugins/messaging/events';
 import { createPublishEventStep } from '../../plugins/flows/steps/publish-event';
@@ -13,7 +13,7 @@ const E = `${V1}/events`;
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const RESERVED = ['cache:invalidated', 'config:changed', 'flows:actions-changed', 'messaging:providers-changed', 'server:heartbeat', 'log:remote', 'events:group-changed'];
 
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
         cli.eventSocketManager.dispose();
@@ -22,15 +22,15 @@ afterEach(() => {
 });
 
 async function rig() {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     open.push(cli);
     // The flows and messaging plugins declare their types when mounted: the same declarations, without mounting them
-    const catalog = cli.builder.pluginServices.get<CliEventCatalog>(EVENTS_CATALOG_SERVICE)!;
+    const catalog = cli.builder.pluginServices.get<QdEventCatalog>(EVENTS_CATALOG_SERVICE)!;
     catalog.add('flows', FLOWS_EVENTS);
     catalog.add('messaging', MESSAGING_EVENTS);
     const { tokens } = await protect(cli, { pub: ['events:read', 'events:publish', 'commands:execute'] });
     await cli.startEvents();
-    const seen: CliEvent[] = [];
+    const seen: QdEvent[] = [];
     cli.eventBus.subscribe('*', (e) => void seen.push(e));
     return { cli, catalog, token: tokens.pub, seen };
 }

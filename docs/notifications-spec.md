@@ -6,7 +6,7 @@ sources, so the Console (bell, Notifications page, Plugins → Updates) works ag
 
 ## 1. The notifications service (core)
 
-One service per server: `builder.notifications` (Node), `builder.notifications` / `CliBuilder.Notifications`
+One service per server: `builder.notifications` (Node), `builder.notifications` / `QdBuilder.Notifications`
 (.NET), `builder.notifications` (Python). Plugins reach it through their entry context (`context.notifications`,
 optional: older servers have none) or the builder.
 
@@ -59,10 +59,10 @@ Invalid input throws (an error naming the field). Rules:
       "kind": "update",
       "severity": "info",
       "title": "Update available: Weather 1.2.0",
-      "message": "@qodalis/cli-server-plugin-weather 1.0.0 → 1.2.0.",
+      "message": "@qodalis/server-plugin-weather 1.0.0 → 1.2.0.",
       "link": "/plugins?tab=updates",
       "requiredPermission": "updates:read",
-      "data": { "kind": "server", "name": "weather", "package": "@qodalis/cli-server-plugin-weather", "current": "1.0.0", "latest": "1.2.0", "source": "marketplace", "canUpdate": true },
+      "data": { "kind": "server", "name": "weather", "package": "@qodalis/server-plugin-weather", "current": "1.0.0", "latest": "1.2.0", "source": "marketplace", "canUpdate": true },
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z",
       "readBy": ["u_1"],
@@ -77,7 +77,7 @@ caller. Optional fields are left out when unset.
 
 ## 2. API
 
-All under `/api/v1/qcli/notifications`. On a protected server every route needs a signed-in user and no specific
+All under `/api/v1/qd/notifications`. On a protected server every route needs a signed-in user and no specific
 permission (each user sees their own); without sign-in the routes are open (one shared reader).
 
 | Route | Answer |
@@ -95,7 +95,7 @@ New permissions in the core catalog, group `Server`, surface `cli`, right after 
 
 ## 3. Event: `notification:changed`
 
-Published on the event bus on every change and delivered on `/ws/v1/qcli/events`:
+Published on the event bus on every change and delivered on `/ws/v1/qd/events`:
 
 ```json
 {
@@ -175,8 +175,8 @@ Lives in the admin plugin (it owns the plugin store clients); only when the plug
     `codePlugins` with `install` per platform: this platform's command first (`npm install <pkg>@<latest>`,
     `pip install --upgrade <pkg>==<latest>`, `dotnet add package <pkg> --version <latest>`), then the other platforms'
     from the plugin store item's `platforms` (their `install` when given, else the same patterns).
-  - The server package: `<npmRegistry>/<package>/latest` (Node `@qodalis/cli-server-node`; Python PyPI
-    `https://pypi.org/pypi/qodalis-cli-server/json` → `info.version`; .NET NuGet flat container
+  - The server package: `<npmRegistry>/<package>/latest` (Node `@qodalis/server-node`; Python PyPI
+    `https://pypi.org/pypi/qodalis-server/json` → `info.version`; .NET NuGet flat container
     `https://api.nuget.org/v3-flatcontainer/qodalis.cli/index.json` → the newest version) compared with the running
     version (prereleases compare as semver).
 - **Failures:** a category that does not answer keeps its last items and notifications; `error` lists what failed,
@@ -187,7 +187,7 @@ Lives in the admin plugin (it owns the plugin store clients); only when the plug
 - **Persistence:** the last result in `<dataDir>/updates.json` (without `checking`); on load the server item's
   `current` and `updateAvailable` are recomputed from the running version.
 
-### `GET /api/v1/qcli/updates` and `POST /api/v1/qcli/updates/check`
+### `GET /api/v1/qd/updates` and `POST /api/v1/qd/updates/check`
 
 Behind the admin sign-in; on a protected server `updates:read` or `plugins:install` (403
 `{ error: "forbidden: missing permission updates:read" }`). `GET` answers the last result (`Cache-Control: no-store`),
@@ -199,25 +199,25 @@ Behind the admin sign-in; on a protected server `updates:read` or `plugins:insta
   "checking": false,
   "error": "Console plugins: plugin store unreachable",
   "server": {
-    "kind": "core", "name": "@qodalis/cli-server-node", "package": "@qodalis/cli-server-node", "title": "Server",
+    "kind": "core", "name": "@qodalis/server-node", "package": "@qodalis/server-node", "title": "Server",
     "current": "1.0.0-beta.33", "latest": "1.0.0-beta.34", "source": "npm", "updateAvailable": true, "canUpdate": false,
-    "reason": "update the server packages in code (every @qodalis/cli-server-* package shares the version)",
-    "install": { "node": "npm install @qodalis/cli-server-node@1.0.0-beta.34" }
+    "reason": "update the server packages in code (every @qodalis/server-* package shares the version)",
+    "install": { "node": "npm install @qodalis/server-node@1.0.0-beta.34" }
   },
   "consolePlugins": [
-    { "kind": "dashboard", "name": "@acme/cli-dashboard-tickets", "package": "@acme/cli-dashboard-tickets", "title": "Tickets", "icon": null,
+    { "kind": "dashboard", "name": "@acme/console-plugin-tickets", "package": "@acme/console-plugin-tickets", "title": "Tickets", "icon": null,
       "current": "1.0.0", "latest": "1.1.0", "source": "marketplace", "updateAvailable": true, "canUpdate": true }
   ],
   "dashboardPlugins": [ /* the same list as consolePlugins, for Consoles before the rename */ ],
   "serverPlugins": [
-    { "kind": "server", "name": "weather", "package": "@qodalis/cli-server-plugin-weather", "title": "Weather", "icon": "🌤️",
+    { "kind": "server", "name": "weather", "package": "@qodalis/server-plugin-weather", "title": "Weather", "icon": "🌤️",
       "current": "1.0.0", "latest": "1.2.0", "source": "marketplace", "updateAvailable": true, "canUpdate": false, "reason": "unverified publisher" }
   ],
   "codePlugins": [
-    { "kind": "server", "name": "jobs", "package": "@qodalis/cli-server-plugin-jobs", "title": "Jobs", "icon": null,
+    { "kind": "server", "name": "jobs", "package": "@qodalis/server-plugin-jobs", "title": "Jobs", "icon": null,
       "current": "1.0.0-beta.30", "latest": "1.0.0-beta.33", "source": "code", "updateAvailable": true, "canUpdate": false,
       "reason": "update in code",
-      "install": { "node": "npm install @qodalis/cli-server-plugin-jobs@1.0.0-beta.33", "python": "pip install --upgrade qodalis-cli-server-plugin-jobs==1.0.0b33" } }
+      "install": { "node": "npm install @qodalis/server-plugin-jobs@1.0.0-beta.33", "python": "pip install --upgrade qodalis-server-plugin-jobs==1.0.0b33" } }
   ],
   "count": 4
 }

@@ -1,7 +1,7 @@
 /** The cache API and the `cache` command (contract section 14): permissions, stats, keys, entry, clear, audit. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand, subPermissions } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 async function rig() {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     const audit: Array<Record<string, unknown>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
     const { plugin, tokens } = await protect(cli, { reader: ['cache:read', 'commands:execute'], manager: ['cache:read', 'cache:manage', 'commands:execute'], nobody: ['commands:execute', 'admin:access'] });
@@ -143,12 +143,12 @@ describe('the cache command', () => {
 
 describe('an unprotected server', () => {
     it('an anonymous caller may read stats but not values or clearing, unless allowAnonymousAdmin', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         await cli.cache.set('a:b', 1);
         expect((await request(cli.app).get(`${V1}/cache/stats`)).status).toBe(200);
         expect((await request(cli.app).get(`${V1}/cache/entry?key=a:b`)).status).toBe(403);
         expect((await request(cli.app).post(`${V1}/cache/clear`).send({ all: true })).status).toBe(403);
-        const open = createCliServer({ allowAnonymousAdmin: true });
+        const open = createQdServer({ allowAnonymousAdmin: true });
         await open.cache.set('a:b', 1);
         expect((await request(open.app).get(`${V1}/cache/entry?key=a:b`)).body.value).toBe('1');
         expect((await request(open.app).post(`${V1}/cache/clear`).send({ all: true })).body).toEqual({ deleted: 1 });

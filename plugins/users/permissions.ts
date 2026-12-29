@@ -1,17 +1,15 @@
-import { canonicalCliPermission } from '@qodalis/cli-server-abstractions';
-import type { CliPermission, UsersPermissionCatalog } from './models';
+import type { QdPermission, UsersPermissionCatalog } from './models';
 
 /**
  * Permission strings are `resource:action`. A `*` as the last segment matches
  * that level and everything below it (`*`, `users:*`); a `*` in any other
  * segment matches exactly one segment (`*:read` matches `users:read`, not
  * `users:delete`). Matching is case-insensitive.
- * Same semantics as `cliPermissionMatches` in `@qodalis/cli-core`. A renamed permission matches under
- * either name: `dashboard:install` is `console:install` (`canonicalCliPermission`).
+ * Same semantics as `qdPermissionMatches` in `@qodalis/cli-core`.
  */
 export function permissionMatches(granted: string, required: string): boolean {
-    const g = canonicalCliPermission(granted).split(':');
-    const r = canonicalCliPermission(required).split(':');
+    const g = granted.trim().toLowerCase().split(':');
+    const r = required.trim().toLowerCase().split(':');
     for (let i = 0; i < g.length; i++) {
         if (g[i] === '*' && i === g.length - 1) return true;
         if (i >= r.length || (g[i] !== '*' && g[i] !== r[i])) return false;
@@ -69,7 +67,7 @@ export function inGroup(groups: readonly string[] | undefined, group: string): b
 }
 
 /** The permissions the users plugin checks, registered in the server's catalog as `cli`. */
-export const USERS_PERMISSION_ENTRIES: readonly Omit<CliPermission, 'surface'>[] = [
+export const USERS_PERMISSION_ENTRIES: readonly Omit<QdPermission, 'surface'>[] = [
     { name: 'users:read', description: 'See users and their permissions', group: 'Users' },
     { name: 'users:create', description: 'Create users', group: 'Users' },
     { name: 'users:update', description: 'Change users, their groups and passwords', group: 'Users' },
@@ -89,17 +87,17 @@ const CATALOG_NAME_RE = /^[a-z0-9_.-]+:[a-z0-9_.-]+$/;
 /**
  * The plugin's own catalog, used until `attachToServer` hands it the server's
  * (`builder.permissions`), e.g. when the router is mounted without a CLI server.
- * Same rules as core's `CliPermissionCatalog`, which the plugin cannot import (it
+ * Same rules as core's `QdPermissionCatalog`, which the plugin cannot import (it
  * must run against older servers).
  */
 export class LocalPermissionCatalog implements UsersPermissionCatalog {
-    private readonly entries: CliPermission[] = [];
+    private readonly entries: QdPermission[] = [];
 
-    constructor(entries: readonly Omit<CliPermission, 'surface'>[] = [], surface: 'cli' | 'host' = 'cli') {
+    constructor(entries: readonly Omit<QdPermission, 'surface'>[] = [], surface: 'cli' | 'host' = 'cli') {
         this.add(entries, surface);
     }
 
-    add(entries: readonly Omit<CliPermission, 'surface'>[], surface: 'cli' | 'host'): void {
+    add(entries: readonly Omit<QdPermission, 'surface'>[], surface: 'cli' | 'host'): void {
         const batch = new Set<string>();
         for (const entry of entries) {
             const key = typeof entry?.name === 'string' ? entry.name.toLowerCase() : undefined;
@@ -127,14 +125,14 @@ export class LocalPermissionCatalog implements UsersPermissionCatalog {
         }
     }
 
-    all(): CliPermission[] {
+    all(): QdPermission[] {
         return [
             ...this.entries.filter((p) => p.surface === 'cli'),
             ...this.entries.filter((p) => p.surface === 'host'),
         ].map((p) => ({ ...p }));
     }
 
-    find(name: string): CliPermission | undefined {
+    find(name: string): QdPermission | undefined {
         const lower = typeof name === 'string' ? name.toLowerCase() : undefined;
         const found = this.entries.find((p) => p.name.toLowerCase() === lower);
         return found ? { ...found } : undefined;

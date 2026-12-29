@@ -6,19 +6,19 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { CliCommandProcessor, CliStoredConfigProvider, type CliProcessCommand } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { CliCommandProcessor, QdStoredConfigProvider, type CliProcessCommand } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { anonymousAdminRefusal, ANONYMOUS_ADMIN_PERMISSIONS } from '../auth/anonymous-admin';
 import { runCommand } from './command-test-helpers';
 import { FakeServerNet, cleanupServerHosts, startServer } from './server-marketplace-test-helpers';
 import { FakeNet, TICKETS, cleanupMarketplaceHosts, start as startConsoleHost } from './console-marketplace-test-helpers';
 
-const V1 = '/api/v1/qcli';
-const MCP = '/api/qcli/mcp';
+const V1 = '/api/v1/qd';
+const MCP = '/api/qd/mcp';
 const REFUSAL = /^sign-in required: protect the server \(users plugin\) or set allowAnonymousAdmin: true/;
 
 function app() {
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'app',
         title: 'App',
         sections: [
@@ -45,9 +45,9 @@ class InstallLike extends CliCommandProcessor {
     }
 }
 
-const servers: CliServerResult[] = [];
-function server(options: Parameters<typeof createCliServer>[0] = {}): CliServerResult {
-    const cli = createCliServer(options);
+const servers: QdServerResult[] = [];
+function server(options: Parameters<typeof createQdServer>[0] = {}): QdServerResult {
+    const cli = createQdServer(options);
     servers.push(cli);
     return cli;
 }
@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 let rpcId = 0;
-async function mcpCall(cli: CliServerResult, name: string, args: Record<string, unknown> = {}) {
+async function mcpCall(cli: QdServerResult, name: string, args: Record<string, unknown> = {}) {
     const res = await request(cli.app)
         .post(MCP)
         .send({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } });
@@ -72,7 +72,7 @@ async function mcpCall(cli: CliServerResult, name: string, args: Record<string, 
 
 describe('anonymousAdminRefusal', () => {
     it('names the refused permissions, nothing for the others', () => {
-        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'connections:write', 'data:admin']);
+        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'console:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'connections:write', 'data:admin']);
         expect(anonymousAdminRefusal(['commands:execute', 'config:read'])).toBeUndefined();
         expect(anonymousAdminRefusal([])).toBeUndefined();
         expect(anonymousAdminRefusal(['admin:access', 'PLUGINS:INSTALL', 'config:write'])).toBe(

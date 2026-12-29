@@ -1,21 +1,21 @@
-# @qodalis/cli-server-plugin-filesystem-s3
+# @qodalis/server-plugin-filesystem-s3
 
-Amazon S3 storage provider for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Implements the `IFileStorageProvider` interface using S3 (or any S3-compatible service such as MinIO) as the storage backend.
+Amazon S3 storage provider for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Implements the `IFileStorageProvider` interface using S3 (or any S3-compatible service such as MinIO) as the storage backend.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-filesystem-s3
+npm install @qodalis/server-plugin-filesystem-s3
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { FileSystemModule } from '@qodalis/cli-server-plugin-filesystem';
-import { S3FileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-s3';
+import { createQdServer } from '@qodalis/server-node';
+import { FileSystemModule } from '@qodalis/server-plugin-filesystem';
+import { S3FileStorageProvider } from '@qodalis/server-plugin-filesystem-s3';
 
-const { app } = createCliServer({
+const { app } = createQdServer({
     configure: (builder) => {
         builder.addModule(new FileSystemModule());
         builder.setFileStorageProvider(

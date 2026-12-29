@@ -1,18 +1,18 @@
-# @qodalis/cli-server-plugin-tasks
+# @qodalis/server-plugin-tasks
 
-Tasks for the Qodalis CLI server: projects with a board, a workflow of statuses, labels, members and roles, and tasks with
+Tasks for the Qodalis server: projects with a board, a workflow of statuses, labels, members and roles, and tasks with
 a readable reference (`RB-42`), assignees, priority, dates, subtasks, comments with mentions, an activity log and
 watchers. Plugins can add their own kinds to a person's **My work** list (see Other plugins). HTTP API at
-`/api/v1/qcli/tasks`; the Console page (module `tasks`, group Operations, permission `tasks:use`, widget slot `menu`: the Console loads the module's menu badge, the count of `GET /my-work/count`) is built from `@qodalis/console-module-tasks` and served by the server at `/qcli/modules/tasks`: `npm run copy-console` puts its build into `console/` (from a sibling `qodalis-console` checkout, the folder `TASKS_CONSOLE_DIST` names, or the installed npm package), `setConsoleDir(dir)` points the builder at another build and `setConsoleDir(false)` leaves the page out.
+`/api/v1/qd/tasks`; the Console page (module `tasks`, group Operations, permission `tasks:use`, widget slot `menu`: the Console loads the module's menu badge, the count of `GET /my-work/count`) is built from `@qodalis/console-module-tasks` and served by the server at `/qd/modules/tasks`: `npm run copy-console` puts its build into `console/` (from a sibling `qodalis-console` checkout, the folder `TASKS_CONSOLE_DIST` names, or the installed npm package), `setConsoleDir(dir)` points the builder at another build and `setConsoleDir(false)` leaves the page out.
 
 ## Install
 
 ```ts
-import { createCliServer } from '@qodalis/cli-server-node';
-import { CliTasksBuilder } from '@qodalis/cli-server-plugin-tasks';
+import { createQdServer } from '@qodalis/server-node';
+import { QdTasksBuilder } from '@qodalis/server-plugin-tasks';
 
-const { mountPlugin } = createCliServer({ /* ... */ });
-mountPlugin(new CliTasksBuilder().useDatabase(databasesPlugin, 'main').build());
+const { mountPlugin } = createQdServer({ /* ... */ });
+mountPlugin(new QdTasksBuilder().useDatabase(databasesPlugin, 'main').build());
 ```
 
 Or as a plugin entry: `builder.addPlugin(tasksPluginEntry, { database: 'main' })`. The plugin **needs the users plugin** (who
@@ -42,7 +42,7 @@ anyway, can ask.
 
 ## Routes
 
-All under `/api/v1/qcli/tasks`. Lists are `{ items, total }` with `page`/`size` (default 20, at most 100).
+All under `/api/v1/qd/tasks`. Lists are `{ items, total }` with `page`/`size` (default 20, at most 100).
 
 | Route | Needs | What |
 |---|---|---|
@@ -130,7 +130,7 @@ that is mine" checks `member: true` and `role: 'admin'`.
 
 | Key | Default | What it does |
 |---|---|---|
-| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection; with none resolved the tasks stay in memory (lost on a restart); a server without the connections service reads a database name of the databases plugin (tables `QcliTasksProjects`, `Members`, `Statuses`, `Labels`, `Tasks` (with `DeletedAt`), `Assignees`, `TaskLabels`, `Comments`, `Activity`, `Watchers`, `Mentions` (`Id`, `TaskId`, `CommentId`, `UserId`, `ById`, `At`, `ReadAt`, behind the `mentioned` kind of My work) and `ReminderRuns` (`Day`, `StartedAt`: the days the reminders ran); migration source `qcli-tasks`, migration `1` the tables of projects and tasks and `2` the reminder runs); empty: in memory |
+| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection; with none resolved the tasks stay in memory (lost on a restart); a server without the connections service reads a database name of the databases plugin (tables `QdTasksProjects`, `Members`, `Statuses`, `Labels`, `Tasks` (with `DeletedAt`), `Assignees`, `TaskLabels`, `Comments`, `Activity`, `Watchers`, `Mentions` (`Id`, `TaskId`, `CommentId`, `UserId`, `ById`, `At`, `ReadAt`, behind the `mentioned` kind of My work) and `ReminderRuns` (`Day`, `StartedAt`: the days the reminders ran); migration source `qd-tasks`, migration `1` the tables of projects and tasks and `2` the reminder runs); empty: in memory |
 | `timeZone` | the server's | The IANA time zone (`Europe/Chisinau`) whose calendar days decide what is overdue, due today or this week, My work's `due` and the reminders, which the job is registered with (needs a restart); a name that is not a time zone is ignored with a warning |
 | `allowProjectCreation` | `everyone` | `everyone` (every `tasks:use` holder) or `admins` (only `tasks:admin`) |
 | `deletedTaskDays` | 30 | Days a deleted task is kept before the cleanup removes it |
@@ -209,10 +209,10 @@ With the server's MCP endpoint on (`mcp: true`): `tasks_my_work`, `tasks_list`, 
 `tasks_move`, `tasks_comment`, `tasks_projects`. The same service, the same permissions and project roles (a tool never sees
 a project the caller cannot); a refusal is an error result with the route's body (`{ error: "forbidden", ... }`). The
 four reads are annotated `readOnlyHint: true`; the four writes are not, so the server's read-only switch (`mcp: { readOnly: true }`,
-`QCLI_READ_ONLY`) hides and refuses them. Schemas carry the limits (title 300, description and comment 50000, 20 assignees, 10
+`QD_READ_ONLY`) hides and refuses them. Schemas carry the limits (title 300, description and comment 50000, 20 assignees, 10
 labels, page size 1-100). People, labels and the status are written by name; `tasks_update` takes `expectedVersion` to fail with a
 conflict when someone changed the task meanwhile, and `tasks_move` takes `before` / `after` for a place in the column.
-`tasks_projects` lists each project's statuses and labels, the names a write takes. A tool reads like the routes: `tasks_get` does not read the caller's mentions. A date is `YYYY-MM-DD`, an ISO date-time (its date part counts), `today`, `tomorrow`, a weekday or `+3d`, counted in the tasks time zone. The `todo` commands are **not** offered as MCP tools next to these (the server's commands provider skips a command that sets `exposeToMcp = false`), so there is no delete over MCP. A scoped API token (`qcli_pat_…`) that lacks `tasks:use` is refused by every tool, though its owner holds it.
+`tasks_projects` lists each project's statuses and labels, the names a write takes. A tool reads like the routes: `tasks_get` does not read the caller's mentions. A date is `YYYY-MM-DD`, an ISO date-time (its date part counts), `today`, `tomorrow`, a weekday or `+3d`, counted in the tasks time zone. The `todo` commands are **not** offered as MCP tools next to these (the server's commands provider skips a command that sets `exposeToMcp = false`), so there is no delete over MCP. A scoped API token (`qd_pat_…`) that lacks `tasks:use` is refused by every tool, though its owner holds it.
 
 ## Other plugins
 
@@ -231,7 +231,7 @@ With the flows plugin mounted (in either order; neither imports the other) the p
   `viewer`, `member` or `admin`; a public project is not open to it, `tasks:admin` granted to the flow is). A viewer flow reads and waits, it does not
   write; a project the flow cannot see is 404 `not_found`. A project admin adds a flow in the members list (`PUT /projects/{key}/members`
   with `{ kind: 'flow', subjectId: <flow id>, role }`; the answer names it); adding one needs the flow to exist and the person to hold `flows:read`
-  (a flow already in the list stays when someone else saves it), the picker is `GET /api/v1/qcli/flows?q=` (flows the person may read), and a
+  (a flow already in the list stays when someone else saves it), the picker is `GET /api/v1/qd/flows?q=` (flows the person may read), and a
   project keeps at least one admin that is a person or a group. A deleted flow is removed from every project (`flow:deleted`).
 - **What shows.** Reporter, comment author and the actor of the history read `Flow: <name>` (the id kept is `flow:<flowId>`; a flow that no
   longer exists reads `Flow: (deleted)`). A task made by a step has `source: flows` (a body's own `source` is ignored) and a `sourceRef`: `tasks.create` sets `<runId>:<nodeId>:<visit>` (a retry of the step answers the existing task), while a task created by a command or tool that a step runs gets `<runId>` and is never deduplicated (two `todo add` in a run make two tasks),

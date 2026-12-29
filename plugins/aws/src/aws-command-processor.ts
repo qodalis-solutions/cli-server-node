@@ -6,7 +6,7 @@ import {
     col,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { AwsConfigService } from './services/aws-config-service';
 import { AwsCredentialManager } from './services/aws-credential-manager';
 import { errorText, withProgress, writeError, writeSubCommands } from './utils/output-helpers';

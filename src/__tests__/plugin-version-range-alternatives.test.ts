@@ -1,6 +1,6 @@
 /** `||` in a plugin version range: alternatives, any one of which may hold; an empty alternative is not a range. */
 import { describe, expect, it } from 'vitest';
-import { isValidPluginVersionRange, satisfiesPluginVersionRange } from '@qodalis/cli-server-abstractions';
+import { isValidPluginVersionRange, satisfiesPluginVersionRange } from '@qodalis/server-abstractions';
 
 describe('plugin version ranges with ||', () => {
     it('a version in any alternative satisfies', () => {

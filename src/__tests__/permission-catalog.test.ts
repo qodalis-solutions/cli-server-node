@@ -3,9 +3,9 @@
  * (`builder.permissions`, `builder.addPermissions`).
  */
 import { describe, it, expect } from 'vitest';
-import { createCliServer } from '../create-cli-server';
-import { CliPermissionCatalog, CORE_PERMISSIONS } from '../permissions/cli-permission-catalog';
-import type { ICliServerAuth } from '../auth/cli-server-auth';
+import { createQdServer } from '../create-qd-server';
+import { QdPermissionCatalog, CORE_PERMISSIONS } from '../permissions/qd-permission-catalog';
+import type { IQdServerAuth } from '../auth/qd-server-auth';
 
 const CORE_NAMES = [
     'commands:execute',
@@ -46,7 +46,7 @@ const CORE_NAMES = [
 
 describe('permission catalog', () => {
     it('seeds the core permissions', () => {
-        const { builder } = createCliServer({});
+        const { builder } = createQdServer({});
         const all = builder.permissions.all();
         expect(all.map((p) => p.name)).toEqual(CORE_NAMES);
         expect(all.every((p) => p.surface === 'cli')).toBe(true);
@@ -56,7 +56,7 @@ describe('permission catalog', () => {
     });
 
     it('addPermissions adds host entries', () => {
-        const { builder } = createCliServer({});
+        const { builder } = createQdServer({});
         const result = builder.addPermissions([{ name: 'rates:read', description: 'Official exchange rates', group: 'Rates' }]);
         expect(result).toBe(builder);
         const all = builder.permissions.all();
@@ -67,15 +67,15 @@ describe('permission catalog', () => {
     });
 
     it('all() returns copies', () => {
-        const catalog = new CliPermissionCatalog();
+        const catalog = new QdPermissionCatalog();
         catalog.add([{ name: 'a:b', description: 'A', group: 'G' }], 'host');
         catalog.all()[0].description = 'changed';
         expect(catalog.find('a:b')?.description).toBe('A');
-        expect(new CliPermissionCatalog().all()).toEqual([]);
+        expect(new QdPermissionCatalog().all()).toEqual([]);
     });
 
     it('rejects invalid entries', () => {
-        const catalog = new CliPermissionCatalog();
+        const catalog = new QdPermissionCatalog();
         const cases = [
             { name: 'rates', description: 'd', group: 'g' },
             { name: 'rates:*', description: 'd', group: 'g' },
@@ -97,14 +97,14 @@ describe('permission catalog', () => {
     });
 
     it('rejects duplicates', () => {
-        const { builder } = createCliServer({});
+        const { builder } = createQdServer({});
         expect(() => builder.addPermissions([{ name: 'files:read', description: 'd', group: 'g' }])).toThrow(
             'permission already registered: files:read',
         );
         expect(() => builder.addPermissions([{ name: 'FILES:READ', description: 'd', group: 'g' }])).toThrow(
             'permission already registered: FILES:READ',
         );
-        const catalog = new CliPermissionCatalog();
+        const catalog = new QdPermissionCatalog();
         expect(() =>
             catalog.add(
                 [
@@ -117,9 +117,9 @@ describe('permission catalog', () => {
     });
 
     it('hands the catalog to the auth provider', () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         let arg: any;
-        const auth: ICliServerAuth = {
+        const auth: IQdServerAuth = {
             protectServer: false,
             handlesPath: () => false,
             authenticateRequest: async () => ({ userId: 'u', userName: 'u', permissions: [] }),

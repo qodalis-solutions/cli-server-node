@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's Flows page: `@qodalis/console-module-flows`, served at `/qcli/modules/flows`. */
-export const FLOWS_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Flows page: `@qodalis/console-module-flows`, served at `/qd/modules/flows`. */
+export const FLOWS_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'flows',
     title: 'Flows',
     titles: {
@@ -28,6 +28,6 @@ export const FLOWS_CONSOLE_MODULE: CliConsoleModuleInfo = {
  * The page from its build: `dir`, else the copy next to the package (`npm run copy-console`), else the installed
  * `@qodalis/console-module-flows`. `false` or no build leaves it out (the module is not published yet: the plugin works without it).
  */
-export function flowsConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function flowsConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-flows', require), FLOWS_CONSOLE_MODULE);
 }

@@ -3,14 +3,14 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionalText,
     ICliCommandProcessor,
     type CliOutputTone,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { CliMigrationError, type CliMigrationRun } from './runner';
-import type { CliDatabases } from './databases';
+} from '@qodalis/server-abstractions';
+import { QdMigrationError, type QdMigrationRun } from './runner';
+import type { QdDatabases } from './databases';
 import { DatabasesPermissions } from './controller';
 
 const toParam = new CliCommandParameterDescriptor('to', 'Migration to stop at (id or source:id; down: base for everything)', false, 'string');
@@ -18,9 +18,9 @@ const dryRunParam = new CliCommandParameterDescriptor('dry-run', 'Show the SQL i
 const forceParam = new CliCommandParameterDescriptor('force', 'Run although migrations changed or went missing', false, 'boolean');
 const yesParam = new CliCommandParameterDescriptor('yes', 'Roll back without asking', false, 'boolean');
 
-function databaseOf(databases: CliDatabases, command: CliProcessCommand): string {
+function databaseOf(databases: QdDatabases, command: CliProcessCommand): string {
     const name = getPositionalText(command) || databases.defaultName() || '';
-    if (!name) throw new CliMigrationError(`name the database: ${databases.sqlConnections().map((d) => d.name).join(', ')}`, 400);
+    if (!name) throw new QdMigrationError(`name the database: ${databases.sqlConnections().map((d) => d.name).join(', ')}`, 400);
     return name;
 }
 
@@ -42,7 +42,7 @@ const MIGRATION_TONES: Record<string, CliOutputTone> = { applied: 'success', pen
 const RUN_TONES: Record<string, CliOutputTone> = { succeeded: 'success', running: 'info', failed: 'error' };
 
 /** A run: a success (or error) text with the count and status, a table Migration (code), Name, Took (duration), a callout danger with the error. */
-function writeRun(out: ICliOutput, run: CliMigrationRun): number {
+function writeRun(out: ICliOutput, run: QdMigrationRun): number {
     const summary = `${run.direction === 'up' ? 'Applied' : 'Rolled back'} ${run.applied.length} migration(s) (${run.status})`;
     if (run.status === 'failed') out.error(summary);
     else out.success(summary);
@@ -82,7 +82,7 @@ function shortTime(iso?: string): string {
 }
 
 /** One run as a line of `databases runs`: time, direction, status, count, trigger/actor, error. */
-export function formatRunLine(run: CliMigrationRun): string {
+export function formatRunLine(run: QdMigrationRun): string {
     const who = run.actor ? `${run.trigger} (${run.actor})` : run.trigger;
     const columns = [shortTime(run.startedAt).padEnd(19), run.direction.padEnd(4), run.status.padEnd(9), String(run.applied.length).padStart(5), who];
     return [columns.join(' '), run.target ? `to ${run.target}` : '', run.error ?? ''].filter(Boolean).join('  ');
@@ -93,7 +93,7 @@ class DatabasesListProcessor extends CliCommandProcessor {
     description = 'Lists the databases: size, applied and pending migrations';
     requiredPermissions = [DatabasesPermissions.Read];
 
-    constructor(private readonly databases: CliDatabases) {
+    constructor(private readonly databases: QdDatabases) {
         super();
     }
 
@@ -121,7 +121,7 @@ class DatabasesStatsProcessor extends CliCommandProcessor {
     requiredPermissions = [DatabasesPermissions.Read];
     examples = [{ command: 'databases stats main', description: 'Stats of the database main' }];
 
-    constructor(private readonly databases: CliDatabases) {
+    constructor(private readonly databases: QdDatabases) {
         super();
     }
 
@@ -172,7 +172,7 @@ class MigrationsStatusProcessor extends CliCommandProcessor {
     requiredPermissions = [DatabasesPermissions.Read];
     examples = [{ command: 'databases migrations main', description: 'Migrations of the database main' }];
 
-    constructor(private readonly databases: CliDatabases) {
+    constructor(private readonly databases: QdDatabases) {
         super();
     }
 
@@ -205,7 +205,7 @@ class MigrationsRunProcessor extends CliCommandProcessor {
     parameters = [toParam, dryRunParam, forceParam];
 
     constructor(
-        private readonly databases: CliDatabases,
+        private readonly databases: QdDatabases,
         readonly direction: 'up' | 'down',
     ) {
         super();
@@ -246,7 +246,7 @@ class MigrationsRunProcessor extends CliCommandProcessor {
                 return 0;
             }
             // The signed-in user (protected servers): the run history and the audit say who ran it
-            const actor = getCliCaller()?.userName;
+            const actor = getQdCaller()?.userName;
             const run = await this.databases.run(name, this.direction, { to, force: command.args?.force === true, trigger: 'terminal', ...(actor ? { actor } : {}) });
             return writeRun(out, run);
         } catch (err) {
@@ -266,7 +266,7 @@ class MigrationRunsProcessor extends CliCommandProcessor {
         { command: 'databases runs main -n 5 --json', description: 'The last 5 runs as JSON' },
     ];
 
-    constructor(private readonly databases: CliDatabases) {
+    constructor(private readonly databases: QdDatabases) {
         super();
     }
 
@@ -313,7 +313,7 @@ export class CliDatabasesCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: DatabasesListProcessor;
 
-    constructor(databases: CliDatabases) {
+    constructor(databases: QdDatabases) {
         super();
         this.list = new DatabasesListProcessor(databases);
         this.processors = [

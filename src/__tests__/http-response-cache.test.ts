@@ -2,18 +2,18 @@
 import { describe, expect, it } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { cliResponseCache, cliResponseCacheKey, cliResponseNotStoredReason } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import { qdResponseCache, qdResponseCacheKey, qdResponseNotStoredReason } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 
 function rig(options: { vary?: string[]; maxEntryBytes?: number; afterGuard?: boolean } = {}) {
-    const cache = new CliCache({ store: new MemoryCacheStore() });
+    const cache = new QdCache({ store: new MemoryCacheStore() });
     const calls = { n: 0 };
     const app = express();
-    const mw = cliResponseCache({ cache, ttl: 60, tags: (req) => ['things', `thing:${req.url.split('?')[0].slice(1)}`], ...options });
+    const mw = qdResponseCache({ cache, ttl: 60, tags: (req) => ['things', `thing:${req.url.split('?')[0].slice(1)}`], ...options });
     app.use((req, _res, next) => {
-        if (req.headers['x-principal']) (req as unknown as { qcliServerAuth: unknown }).qcliServerAuth = { userId: 'u' };
+        if (req.headers['x-principal']) (req as unknown as { qdServerAuth: unknown }).qdServerAuth = { userId: 'u' };
         next();
     });
     app.use('/api', mw as never);
@@ -37,20 +37,20 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe('the key and what is stored (vectors)', () => {
     it('key: GET, path, the query sorted by name then value, the lower-case values of the vary headers', () => {
-        expect(cliResponseCacheKey({ host: 'Example.com', path: '/a/b', query: 'z=1&a=2&a=1' })).toBe('http:GET:example.com:/a/b?a=1&a=2&z=1|');
-        expect(cliResponseCacheKey({ host: 'h', path: '/a', query: '', headers: { 'accept-language': 'RO-ro' } })).toBe('http:GET:h:/a?|ro-ro');
-        expect(cliResponseCacheKey({ host: 'h', path: '/a', headers: { 'accept-language': 'en', 'x-tenant': 'ACME' }, vary: ['accept-language', 'x-tenant', 'accept-encoding'] })).toBe('http:GET:h:/a?|en|acme');
+        expect(qdResponseCacheKey({ host: 'Example.com', path: '/a/b', query: 'z=1&a=2&a=1' })).toBe('http:GET:example.com:/a/b?a=1&a=2&z=1|');
+        expect(qdResponseCacheKey({ host: 'h', path: '/a', query: '', headers: { 'accept-language': 'RO-ro' } })).toBe('http:GET:h:/a?|ro-ro');
+        expect(qdResponseCacheKey({ host: 'h', path: '/a', headers: { 'accept-language': 'en', 'x-tenant': 'ACME' }, vary: ['accept-language', 'x-tenant', 'accept-encoding'] })).toBe('http:GET:h:/a?|en|acme');
     });
 
     it('stored only with status 200, no Set-Cookie, no private / no-store / no-cache and a body within the limit', () => {
         const ok = { status: 200, headers: {}, bytes: 10 };
-        expect(cliResponseNotStoredReason(ok)).toBeUndefined();
-        expect(cliResponseNotStoredReason({ ...ok, headers: { 'cache-control': 'public, max-age=60' } })).toBeUndefined();
-        expect(cliResponseNotStoredReason({ ...ok, status: 404 })).toBe('status');
-        expect(cliResponseNotStoredReason({ ...ok, status: 304 })).toBe('status');
-        expect(cliResponseNotStoredReason({ ...ok, headers: { 'set-cookie': 'a=b' } })).toBe('set-cookie');
-        for (const value of ['private', 'no-store', 'public, no-cache', 'max-age=0, PRIVATE', 'no-cache="set-cookie"']) expect(cliResponseNotStoredReason({ ...ok, headers: { 'cache-control': value } }), value).toBe('cache-control');
-        expect(cliResponseNotStoredReason({ ...ok, bytes: 2000 }, 1000)).toBe('size');
+        expect(qdResponseNotStoredReason(ok)).toBeUndefined();
+        expect(qdResponseNotStoredReason({ ...ok, headers: { 'cache-control': 'public, max-age=60' } })).toBeUndefined();
+        expect(qdResponseNotStoredReason({ ...ok, status: 404 })).toBe('status');
+        expect(qdResponseNotStoredReason({ ...ok, status: 304 })).toBe('status');
+        expect(qdResponseNotStoredReason({ ...ok, headers: { 'set-cookie': 'a=b' } })).toBe('set-cookie');
+        for (const value of ['private', 'no-store', 'public, no-cache', 'max-age=0, PRIVATE', 'no-cache="set-cookie"']) expect(qdResponseNotStoredReason({ ...ok, headers: { 'cache-control': value } }), value).toBe('cache-control');
+        expect(qdResponseNotStoredReason({ ...ok, bytes: 2000 }, 1000)).toBe('size');
     });
 });
 
@@ -169,7 +169,7 @@ describe('the middleware', () => {
 
     it('entries are tagged and drop by tag, by prefix, and through an event with invalidateOn', async () => {
         const { app, cache, calls } = rig();
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         cache.attachBus(bus);
         cache.invalidateOn('thing:*', () => ['thing:thing']);
         await request(app).get('/api/thing');
@@ -203,10 +203,10 @@ describe('the middleware', () => {
 
 describe('the review rules (contract 20.2)', () => {
     function app2(options: Record<string, unknown> = {}) {
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         const calls = { n: 0 };
         const app = express();
-        app.use('/api', cliResponseCache({ cache, ttl: 60, ...options }) as never);
+        app.use('/api', qdResponseCache({ cache, ttl: 60, ...options }) as never);
         app.get('/api/echo', (req, res) => void (calls.n++, res.json({ q: req.query, host: req.hostname, n: calls.n })));
         app.get('/api/headers', (_req, res) => {
             calls.n++;
@@ -269,7 +269,7 @@ describe('the review rules (contract 20.2)', () => {
         expect(other.headers['x-cache']).toBe('MISS');
         expect(other.body.host).toBe('other.example');
         await settle();
-        expect(await cache.get(cliResponseCacheKey({ host: 'evil.example', path: '/api/echo', query: '' }))).toBeUndefined();
+        expect(await cache.get(qdResponseCacheKey({ host: 'evil.example', path: '/api/echo', query: '' }))).toBeUndefined();
         expect(calls.n).toBe(2);
     });
 

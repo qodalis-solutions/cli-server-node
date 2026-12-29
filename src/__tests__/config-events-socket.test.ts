@@ -1,6 +1,6 @@
 /**
- * `config:changed` end to end: a WebSocket client on /ws/v1/qcli/events receives it after
- * PATCH /api/v1/qcli/config/{provider}/{section} (the admin plugin's API) and after the `config set` command, on an
+ * `config:changed` end to end: a WebSocket client on /ws/v1/qd/events receives it after
+ * PATCH /api/v1/qd/config/{provider}/{section} (the admin plugin's API) and after the `config set` command, on an
  * open server and on a protected one (a signed-in admin; a user without config:read gets nothing).
  */
 import { describe, it, expect, afterEach } from 'vitest';
@@ -8,12 +8,12 @@ import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder } from '../../plugins/admin/index';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder } from '../../plugins/admin/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { ROOT_PASS, runCommand } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
     while (cleanups.length) await cleanups.pop()!();
@@ -53,11 +53,11 @@ function connect(port: number, path: string): Promise<Socket> {
 }
 
 /** A real HTTP server with the events socket attached and the admin plugin mounted, like the demo. */
-async function start(protectWithUsers: boolean): Promise<{ cli: CliServerResult; port: number; users?: UsersPluginResult; adminToken: string }> {
-    const cli = createCliServer(protectWithUsers ? {} : { allowAnonymousAdmin: true });
-    const users = protectWithUsers ? new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build() : undefined;
+async function start(protectWithUsers: boolean): Promise<{ cli: QdServerResult; port: number; users?: UsersPluginResult; adminToken: string }> {
+    const cli = createQdServer(protectWithUsers ? {} : { allowAnonymousAdmin: true });
+    const users = protectWithUsers ? new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build() : undefined;
     if (users) await users.ready;
-    const builder = new CliAdminBuilder().setCredentials('admin', 'adminpass').setJwtSecret('secret');
+    const builder = new QdAdminBuilder().setCredentials('admin', 'adminpass').setJwtSecret('secret');
     if (users) builder.setAuthProvider(users.serverAuth);
     const admin = builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor, eventBus: cli.eventBus });
     admin.logBuffer.restoreConsole();
@@ -80,7 +80,7 @@ async function start(protectWithUsers: boolean): Promise<{ cli: CliServerResult;
     return { cli, port: (server.address() as AddressInfo).port, users, adminToken: login.body.token };
 }
 
-async function patchCors(cli: CliServerResult, token: string, origins: string[]) {
+async function patchCors(cli: QdServerResult, token: string, origins: string[]) {
     const current = await request(cli.app).get(`${V1}/config/cors`).set('Authorization', `Bearer ${token}`).expect(200);
     const version = current.body.sections[0].version;
     return request(cli.app)
@@ -93,7 +93,7 @@ async function patchCors(cli: CliServerResult, token: string, origins: string[])
 describe('config:changed on the events socket', () => {
     it('open server: delivered after PATCH and after config set', async () => {
         const { cli, port, adminToken } = await start(false);
-        const socket = await connect(port, '/ws/v1/qcli/events');
+        const socket = await connect(port, '/ws/v1/qd/events');
         cleanups.push(() => socket.ws.close());
 
         await patchCors(cli, adminToken, ['https://a.example']);
@@ -105,9 +105,9 @@ describe('config:changed on the events socket', () => {
         expect(await socket.next('config:changed')).toMatchObject({ provider: 'cors', keys: ['allowedOrigins'], version: '2' });
     });
 
-    it('the unversioned path /ws/qcli/events gets it too', async () => {
+    it('the unversioned path /ws/qd/events gets it too', async () => {
         const { cli, port } = await start(false);
-        const socket = await connect(port, '/ws/qcli/events');
+        const socket = await connect(port, '/ws/qd/events');
         cleanups.push(() => socket.ws.close());
         await runCommand(cli, 'config set cors.cors.allowedOrigins https://c.example');
         expect(await socket.next('config:changed')).toMatchObject({ provider: 'cors' });
@@ -120,8 +120,8 @@ describe('config:changed on the events socket', () => {
         await users!.authService.setPassword((await users!.userStore.getUser('plain'))!.id, 'plainpass');
         const plainToken = (await request(cli.app).post(`${V1}/sessions`).send({ username: 'plain', password: 'plainpass' })).body.token;
 
-        const adminSocket = await connect(port, `/ws/v1/qcli/events?ticket=${await ticket(adminToken)}`);
-        const plainSocket = await connect(port, `/ws/v1/qcli/events?ticket=${await ticket(plainToken)}`);
+        const adminSocket = await connect(port, `/ws/v1/qd/events?ticket=${await ticket(adminToken)}`);
+        const plainSocket = await connect(port, `/ws/v1/qd/events?ticket=${await ticket(plainToken)}`);
         cleanups.push(() => adminSocket.ws.close(), () => plainSocket.ws.close());
 
         await patchCors(cli, adminToken, ['https://a.example']);

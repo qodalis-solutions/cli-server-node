@@ -1,4 +1,4 @@
-import { FlowStepError, hasCliPermission, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type FlowStepType } from '@qodalis/server-abstractions';
 import { ReportError } from './model';
 import type { ReportsService } from './service';
 import type { ReportsCaller } from './records';
@@ -10,7 +10,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 
 /** The reports caller a flow step acts as: the flow's identity and permissions (`reports:run` is checked per report). */
 function callerOf(ctx: { caller: { userId?: string; userName?: string; permissions?: string[] } }): ReportsCaller {
-    const can = (p: string) => hasCliPermission(ctx.caller.permissions, p);
+    const can = (p: string) => hasQdPermission(ctx.caller.permissions, p);
     return { name: ctx.caller.userName, userId: ctx.caller.userId, signedIn: true, can, explorer: { userId: ctx.caller.userId, userName: ctx.caller.userName, hasPermission: can } };
 }
 

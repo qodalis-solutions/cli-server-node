@@ -1,18 +1,18 @@
 import {
-    CLI_NOTIFICATIONS_MANAGE_PERMISSION,
+    QD_NOTIFICATIONS_MANAGE_PERMISSION,
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
     col,
     getPositionals,
-    type CliNotification,
+    type QdNotification,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import type { CliNotificationService, CliNotificationViewer } from './cli-notification-service';
+} from '@qodalis/server-abstractions';
+import type { QdNotificationService, QdNotificationViewer } from './qd-notification-service';
 
 /** The viewer of the command's caller (the server decides: the signed-in user, or everyone on an open server). */
-export type CliNotificationViewerResolver = () => CliNotificationViewer;
+export type QdNotificationViewerResolver = () => QdNotificationViewer;
 
 const SEVERITY_MARK: Record<string, string> = { info: 'i', warning: '!', error: 'x' };
 
@@ -21,12 +21,12 @@ function shortTime(iso: string): string {
 }
 
 /** One notification as a line: `* ! 2026-11-26 10:00  Restart required  (n_ab12…)`. */
-export function formatNotificationLine(n: CliNotification): string {
+export function formatNotificationLine(n: QdNotification): string {
     return `${n.read ? ' ' : '*'} ${SEVERITY_MARK[n.severity] ?? ' '} ${shortTime(n.updatedAt)}  ${n.title}  (${n.id})`;
 }
 
 /** Finds a notification by its id or a unique id prefix (as listed). */
-function findByIdOrPrefix(service: CliNotificationService, viewer: CliNotificationViewer, ref: string): CliNotification | string {
+function findByIdOrPrefix(service: QdNotificationService, viewer: QdNotificationViewer, ref: string): QdNotification | string {
     const exact = service.find(viewer, ref);
     if (exact) return exact;
     const matches = service.list(viewer).items.filter((n) => n.id.startsWith(ref) || n.key === ref);
@@ -43,8 +43,8 @@ class NotificationsListProcessor extends CliCommandProcessor {
     ];
 
     constructor(
-        private readonly service: CliNotificationService,
-        private readonly viewer: CliNotificationViewerResolver,
+        private readonly service: QdNotificationService,
+        private readonly viewer: QdNotificationViewerResolver,
     ) {
         super();
     }
@@ -82,8 +82,8 @@ class NotificationsReadProcessor extends CliCommandProcessor {
     parameters = [new CliCommandParameterDescriptor('all', 'Mark every notification read', false, 'boolean')];
 
     constructor(
-        private readonly service: CliNotificationService,
-        private readonly viewer: CliNotificationViewerResolver,
+        private readonly service: QdNotificationService,
+        private readonly viewer: QdNotificationViewerResolver,
     ) {
         super();
     }
@@ -114,14 +114,14 @@ class NotificationsReadProcessor extends CliCommandProcessor {
 
 class NotificationsClearProcessor extends CliCommandProcessor {
     command = 'clear';
-    description = `Dismisses a notification for you (notifications clear <id>); --all clears it for everyone (${CLI_NOTIFICATIONS_MANAGE_PERMISSION})`;
+    description = `Dismisses a notification for you (notifications clear <id>); --all clears it for everyone (${QD_NOTIFICATIONS_MANAGE_PERMISSION})`;
     acceptsValue = true;
     valueRequired = true;
-    parameters = [new CliCommandParameterDescriptor('all', `Clear it for every user (${CLI_NOTIFICATIONS_MANAGE_PERMISSION})`, false, 'boolean')];
+    parameters = [new CliCommandParameterDescriptor('all', `Clear it for every user (${QD_NOTIFICATIONS_MANAGE_PERMISSION})`, false, 'boolean')];
 
     constructor(
-        private readonly service: CliNotificationService,
-        private readonly viewer: CliNotificationViewerResolver,
+        private readonly service: QdNotificationService,
+        private readonly viewer: QdNotificationViewerResolver,
     ) {
         super();
     }
@@ -136,7 +136,7 @@ class NotificationsClearProcessor extends CliCommandProcessor {
         const [ref] = getPositionals(command);
         if (!ref) return fail('Error: usage: notifications clear <id> [--all]');
         const all = command.args?.all === true || command.args?.all === 'true';
-        if (all && !viewer.can(CLI_NOTIFICATIONS_MANAGE_PERMISSION)) return fail(`Error: forbidden: missing permission ${CLI_NOTIFICATIONS_MANAGE_PERMISSION}`);
+        if (all && !viewer.can(QD_NOTIFICATIONS_MANAGE_PERMISSION)) return fail(`Error: forbidden: missing permission ${QD_NOTIFICATIONS_MANAGE_PERMISSION}`);
         const found = findByIdOrPrefix(this.service, viewer, ref);
         if (typeof found === 'string') return fail(found);
         if (all) {
@@ -163,7 +163,7 @@ export class CliNotificationsCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: NotificationsListProcessor;
 
-    constructor(service: CliNotificationService, viewer: CliNotificationViewerResolver) {
+    constructor(service: QdNotificationService, viewer: QdNotificationViewerResolver) {
         super();
         this.list = new NotificationsListProcessor(service, viewer);
         this.processors = [this.list, new NotificationsReadProcessor(service, viewer), new NotificationsClearProcessor(service, viewer)];

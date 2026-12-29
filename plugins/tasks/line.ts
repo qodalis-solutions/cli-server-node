@@ -1,4 +1,4 @@
-import { splitShellWords } from '@qodalis/cli-server-abstractions';
+import { splitShellWords } from '@qodalis/server-abstractions';
 
 /**
  * The words of a `todo` command line, read the way the commands mean them. The server's own parser stores one value per flag and takes the

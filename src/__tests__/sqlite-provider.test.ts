@@ -2,16 +2,16 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 
 // Skip the entire suite when better-sqlite3 is not available (native module).
-let SqliteFileStorageProvider: typeof import('@qodalis/cli-server-plugin-filesystem-sqlite').SqliteFileStorageProvider;
-let FileNotFoundError: typeof import('@qodalis/cli-server-plugin-filesystem').FileNotFoundError;
-let IsADirectoryError: typeof import('@qodalis/cli-server-plugin-filesystem').IsADirectoryError;
-let NotADirectoryError: typeof import('@qodalis/cli-server-plugin-filesystem').NotADirectoryError;
-let FileExistsError: typeof import('@qodalis/cli-server-plugin-filesystem').FileExistsError;
+let SqliteFileStorageProvider: typeof import('@qodalis/server-plugin-filesystem-sqlite').SqliteFileStorageProvider;
+let FileNotFoundError: typeof import('@qodalis/server-plugin-filesystem').FileNotFoundError;
+let IsADirectoryError: typeof import('@qodalis/server-plugin-filesystem').IsADirectoryError;
+let NotADirectoryError: typeof import('@qodalis/server-plugin-filesystem').NotADirectoryError;
+let FileExistsError: typeof import('@qodalis/server-plugin-filesystem').FileExistsError;
 
 let canRun = true;
 try {
-    ({ SqliteFileStorageProvider } = await import('@qodalis/cli-server-plugin-filesystem-sqlite'));
-    ({ FileNotFoundError, IsADirectoryError, NotADirectoryError, FileExistsError } = await import('@qodalis/cli-server-plugin-filesystem'));
+    ({ SqliteFileStorageProvider } = await import('@qodalis/server-plugin-filesystem-sqlite'));
+    ({ FileNotFoundError, IsADirectoryError, NotADirectoryError, FileExistsError } = await import('@qodalis/server-plugin-filesystem'));
 } catch {
     canRun = false;
 }
@@ -427,8 +427,8 @@ describe.skipIf(!canRun)('SqliteFileStorageProvider (file-based persistence)', (
     });
 });
 
-describe('SqliteFileStorageProvider table names (Qcli + PascalCase)', () => {
-    const tmp = () => require('path').join(require('os').tmpdir(), `qcli-fs-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+describe('SqliteFileStorageProvider table names (Qd + PascalCase)', () => {
+    const tmp = () => require('path').join(require('os').tmpdir(), `qd-fs-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
 
     it('upgrades a database of a previous release: files and its columns renamed, the data kept', async () => {
         const file = tmp();
@@ -450,15 +450,15 @@ describe('SqliteFileStorageProvider table names (Qcli + PascalCase)', () => {
 
         const check = new Database(file, { readonly: true });
         const tables = check.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name").all().map((r: { name: string }) => r.name);
-        expect(tables).toEqual(expect.arrayContaining(['QcliFiles', 'IX_QcliFiles_ParentPath', 'QcliMigrations', 'QcliMigrationRuns']));
+        expect(tables).toEqual(expect.arrayContaining(['QdFiles', 'IX_QdFiles_ParentPath', 'QdMigrations', 'QdMigrationRuns']));
         expect(tables).not.toContain('files');
         expect(tables).not.toContain('idx_files_parent');
-        expect(check.prepare('PRAGMA table_info("QcliFiles")').all().map((c: { name: string }) => c.name)).toEqual([
+        expect(check.prepare('PRAGMA table_info("QdFiles")').all().map((c: { name: string }) => c.name)).toEqual([
             'Id', 'Path', 'Name', 'Type', 'Content', 'Size', 'Permissions', 'CreatedAt', 'ModifiedAt', 'ParentPath',
         ]);
-        expect(check.prepare('SELECT "Source", "Id" FROM "QcliMigrations" ORDER BY "Id"').all()).toEqual([
-            { Source: 'qcli-filesystem', Id: '1' },
-            { Source: 'qcli-filesystem', Id: '2' },
+        expect(check.prepare('SELECT "Source", "Id" FROM "QdMigrations" ORDER BY "Id"').all()).toEqual([
+            { Source: 'qd-filesystem', Id: '1' },
+            { Source: 'qd-filesystem', Id: '2' },
         ]);
         check.close();
     });

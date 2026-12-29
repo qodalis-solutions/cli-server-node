@@ -4,20 +4,20 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliJobsBuilder, type CliJobsPluginResult } from '../../plugins/jobs/index';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
-import { CliMessagingBuilder, type CliMessagingPluginResult } from '../../plugins/messaging/index';
+import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdJobsBuilder, type QdJobsPluginResult } from '../../plugins/jobs/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
+import { QdMessagingBuilder, type QdMessagingPluginResult } from '../../plugins/messaging/index';
 import { FakeProvider } from './messaging/messaging-test-helpers';
 import { waitUntil } from './jobs-test-helpers';
 
-const F = '/api/v1/qcli/flows';
+const F = '/api/v1/qd/flows';
 interface Host {
-    cli: CliServerResult;
-    jobs: CliJobsPluginResult;
-    flows: CliFlowsPluginResult;
-    messaging: CliMessagingPluginResult;
+    cli: QdServerResult;
+    jobs: QdJobsPluginResult;
+    flows: QdFlowsPluginResult;
+    messaging: QdMessagingPluginResult;
     ran: string[];
 }
 const hosts: Host[] = [];
@@ -33,9 +33,9 @@ afterEach(async () => {
 });
 
 async function build(order: Array<'jobs' | 'messaging' | 'flows'>): Promise<Host> {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const ran: string[] = [];
-    const jobs = new CliJobsBuilder()
+    const jobs = new QdJobsBuilder()
         .addJob({ executeAsync: async () => void ran.push('nightly') }, { id: 'nightly', name: 'Nightly', interval: '1h', maxRetries: 0 })
         .addJob(
             {
@@ -47,8 +47,8 @@ async function build(order: Array<'jobs' | 'messaging' | 'flows'>): Promise<Host
             { id: 'broken', name: 'Broken', interval: '1h', maxRetries: 0 },
         )
         .build(cli.eventBus);
-    const messaging = new CliMessagingBuilder().useMemory().addProvider(new FakeProvider('fake', ['email'])).tickMs(0).build();
-    const flows = new CliFlowsBuilder()
+    const messaging = new QdMessagingBuilder().useMemory().addProvider(new FakeProvider('fake', ['email'])).tickMs(0).build();
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setScheduler(jobs.scheduler)

@@ -1,10 +1,10 @@
 import { randomUUID } from 'crypto';
 import { Group, CreateGroupDto, UpdateGroupDto } from '../models';
-import { ICliGroupStore } from './interfaces';
+import { IQdGroupStore } from './interfaces';
 
 const clone = (g: Group): Group => ({ ...g, permissions: [...g.permissions] });
 
-export class InMemoryGroupStore implements ICliGroupStore {
+export class InMemoryGroupStore implements IQdGroupStore {
     /** Keyed by lower-cased name; the name itself is stored as given. */
     private groups: Map<string, Group> = new Map();
 

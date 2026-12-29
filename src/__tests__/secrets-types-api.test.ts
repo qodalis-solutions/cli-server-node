@@ -7,7 +7,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -17,9 +17,9 @@ afterEach(() => {
 });
 
 async function rig(options: { revealLimit?: { max: number; windowMs: number } } = {}) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-types-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-types-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir, ...(options.revealLimit ? { secrets: { revealRateLimit: options.revealLimit } } : {}) } as never);
+    const cli = createQdServer({ dataDir, ...(options.revealLimit ? { secrets: { revealRateLimit: options.revealLimit } } : {}) } as never);
     const audit: Array<Record<string, any>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never), getEntries: async () => [...audit].reverse() } as never);
     const { plugin, tokens } = await protect(cli, {

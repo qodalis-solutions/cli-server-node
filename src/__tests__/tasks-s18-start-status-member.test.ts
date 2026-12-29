@@ -65,7 +65,7 @@ describe.each(STORE_KINDS)('startAt through the routes, tools and commands (%s)'
         const call = async (name: string, args: object) =>
             (
                 await request(w.cli.app)
-                    .post('/api/qcli/mcp')
+                    .post('/api/qd/mcp')
                     .set('Content-Type', 'application/json')
                     .set('Accept', 'application/json, text/event-stream')
                     .set('Authorization', `Bearer ${w.tokens.ann}`)
@@ -166,7 +166,7 @@ describe.each(STORE_KINDS)('the status filter matches names loosely (%s)', (stor
         const list = async (args: object) =>
             (
                 await request(w.cli.app)
-                    .post('/api/qcli/mcp')
+                    .post('/api/qd/mcp')
                     .set('Content-Type', 'application/json')
                     .set('Accept', 'application/json, text/event-stream')
                     .set('Authorization', `Bearer ${w.tokens.ann}`)
@@ -229,7 +229,7 @@ describe.each(STORE_KINDS)('the project answer says member (%s)', (store) => {
         const w = await start();
         const r = (
             await request(w.cli.app)
-                .post('/api/qcli/mcp')
+                .post('/api/qd/mcp')
                 .set('Content-Type', 'application/json')
                 .set('Accept', 'application/json, text/event-stream')
                 .set('Authorization', `Bearer ${w.tokens.boss}`)

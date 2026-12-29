@@ -1,29 +1,29 @@
 /**
- * The audit plugin (`@qodalis/cli-server-plugin-audit`): on its own, added by the
+ * The audit plugin (`@qodalis/server-plugin-audit`): on its own, added by the
  * users plugin, its store set on either side, its API and the route policy
- * protecting it (mirrors cli-server-dotnet 1.0.0-beta.16).
+ * protecting it (mirrors server-dotnet 1.0.0-beta.16).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { AuditEntry, ICliAuditStore, pruneAudit as abstractionsPruneAudit } from '@qodalis/cli-server-abstractions';
+import { AuditEntry, IQdAuditStore, pruneAudit as abstractionsPruneAudit } from '@qodalis/server-abstractions';
 import {
     AUDIT_CLEARED_EVENT,
     AUDIT_PLUGIN_ID,
-    CliAuditBuilder,
+    QdAuditBuilder,
     DEFAULT_AUDIT_LIMIT,
     InMemoryAuditStore,
     MAX_AUDIT_LIMIT,
     pruneAudit,
-} from '@qodalis/cli-server-plugin-audit';
+} from '@qodalis/server-plugin-audit';
 import * as usersPackage from '../../plugins/users/index';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { requiredServerPermissions } from '../auth/cli-server-auth-gate';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { requiredServerPermissions } from '../auth/qd-server-auth-gate';
 import { CliCommandRegistry } from '../services';
 import { auth, createGroup, createUser, login } from './users-test-helpers';
 
-const AUDIT = '/api/v1/qcli/audit';
+const AUDIT = '/api/v1/qd/audit';
 const ROOT_PASS = 'admin123';
 
 const disposables: Array<() => void> = [];
@@ -31,7 +31,7 @@ afterEach(() => {
     for (const dispose of disposables.splice(0)) dispose();
 });
 
-function track(cli: CliServerResult, users?: UsersPluginResult): void {
+function track(cli: QdServerResult, users?: UsersPluginResult): void {
     disposables.push(() => {
         users?.dispose();
         cli.eventSocketManager.dispose();
@@ -39,22 +39,22 @@ function track(cli: CliServerResult, users?: UsersPluginResult): void {
     });
 }
 
-function usersBuilder(): CliUsersBuilder {
-    return new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setMinPasswordLength(4).setIpRateLimit(10_000);
+function usersBuilder(): QdUsersBuilder {
+    return new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setMinPasswordLength(4).setIpRateLimit(10_000);
 }
 
 /** A server with the audit plugin alone (no auth provider). */
-function auditOnlyServer(store: ICliAuditStore = new InMemoryAuditStore(5000)) {
-    const cli = createCliServer();
+function auditOnlyServer(store: IQdAuditStore = new InMemoryAuditStore(5000)) {
+    const cli = createQdServer();
     track(cli);
-    const plugin = new CliAuditBuilder().setStore(store).build();
+    const plugin = new QdAuditBuilder().setStore(store).build();
     cli.mountPlugin(plugin);
     return { cli, plugin, store };
 }
 
 /** A protected server with the users plugin (which adds the audit plugin). */
-async function protectedServer(configure: (b: CliUsersBuilder) => CliUsersBuilder = (b) => b) {
-    const cli = createCliServer();
+async function protectedServer(configure: (b: QdUsersBuilder) => QdUsersBuilder = (b) => b) {
+    const cli = createQdServer();
     const users = configure(usersBuilder()).build((msg) => cli.eventSocketManager.broadcastMessage(msg));
     track(cli, users);
     await users.ready;
@@ -65,7 +65,7 @@ async function protectedServer(configure: (b: CliUsersBuilder) => CliUsersBuilde
 
 describe('audit plugin on its own', () => {
     it('builds with an in-memory store, its prefix and its package', () => {
-        const plugin = new CliAuditBuilder().build();
+        const plugin = new QdAuditBuilder().build();
         expect(plugin.prefix).toBe(AUDIT);
         expect(plugin.store).toBeInstanceOf(InMemoryAuditStore);
         expect(plugin.installedPlugin).toMatchObject({ id: AUDIT_PLUGIN_ID, name: 'Audit' });
@@ -88,7 +88,7 @@ describe('audit plugin on its own', () => {
         expect(pruneAudit).toBe(abstractionsPruneAudit);
         expect(usersPackage.pruneAudit).toBe(abstractionsPruneAudit);
         expect(usersPackage.InMemoryAuditStore).toBe(InMemoryAuditStore);
-        expect(usersPackage.CliAuditBuilder).toBe(CliAuditBuilder);
+        expect(usersPackage.QdAuditBuilder).toBe(QdAuditBuilder);
     });
 });
 
@@ -175,7 +175,7 @@ describe('users plugin adds the audit plugin', () => {
         expect(users.auditPlugin.store).toBe(users.auditStore);
         expect(users.installedPlugins.map((p) => p.id)).toEqual([AUDIT_PLUGIN_ID]);
         const ids = cli.builder.installedPlugins.map((p) => p.id);
-        expect(ids.indexOf(AUDIT_PLUGIN_ID)).toBe(ids.indexOf('@qodalis/cli-server-plugin-users') + 1);
+        expect(ids.indexOf(AUDIT_PLUGIN_ID)).toBe(ids.indexOf('@qodalis/server-plugin-users') + 1);
 
         const res = await request(cli.app).get(`${AUDIT}?event=login`).set(auth(root.token));
         expect(res.status).toBe(200);
@@ -216,8 +216,8 @@ describe('audit store set on either side', () => {
     it("the host's audit plugin with its own store, mounted before or after the users plugin", async () => {
         for (const auditFirst of [true, false]) {
             const store = new InMemoryAuditStore();
-            const audit = new CliAuditBuilder().setStore(store).build();
-            const cli = createCliServer();
+            const audit = new QdAuditBuilder().setStore(store).build();
+            const cli = createQdServer();
             const users = usersBuilder().setAuditPlugin(audit).build();
             track(cli, users);
             await users.ready;
@@ -237,7 +237,7 @@ describe('audit store set on either side', () => {
     });
 
     it('refuses an audit store and an audit plugin that disagree', () => {
-        const audit = new CliAuditBuilder().build();
+        const audit = new QdAuditBuilder().build();
         expect(() => usersBuilder().setAuditPlugin(audit).setAuditStore(new InMemoryAuditStore()).build()).toThrow(/disagree/);
         const same = usersBuilder().setAuditPlugin(audit).setAuditStore(audit.store).build();
         disposables.push(() => same.dispose());
@@ -246,20 +246,20 @@ describe('audit store set on either side', () => {
 });
 
 describe('audit route permissions', () => {
-    const options = { cliPrefixes: ['/api/qcli', '/api/v1/qcli'], registry: new CliCommandRegistry(), publicRoutes: new Set<string>() };
+    const options = { qdPrefixes: ['/api/qd', '/api/v1/qd'], registry: new CliCommandRegistry(), publicRoutes: new Set<string>() };
 
     it('maps GET to audit:read and DELETE to audit:clear', () => {
         expect(requiredServerPermissions('GET', AUDIT, undefined, options as never)).toEqual(['audit:read']);
         expect(requiredServerPermissions('GET', `${AUDIT}/x`, undefined, options as never)).toEqual(['audit:read']);
         expect(requiredServerPermissions('DELETE', AUDIT, undefined, options as never)).toEqual(['audit:clear']);
-        expect(requiredServerPermissions('GET', '/api/v1/qcli/auditing', undefined, options as never)).toEqual([]);
+        expect(requiredServerPermissions('GET', '/api/v1/qd/auditing', undefined, options as never)).toEqual([]);
     });
 
     it('the users plugin no longer authenticates the audit routes itself', async () => {
         const users = usersBuilder().build();
         disposables.push(() => users.dispose());
         expect(users.serverAuth.handlesPath(AUDIT, 'GET')).toBe(false);
-        expect(users.serverAuth.handlesPath('/api/v1/qcli/users', 'GET')).toBe(true);
+        expect(users.serverAuth.handlesPath('/api/v1/qd/users', 'GET')).toBe(true);
     });
 
     it('a protected server requires audit:read to read and audit:clear to clear', async () => {
@@ -281,8 +281,8 @@ describe('audit route permissions', () => {
     });
 
     it("protects the host's own audit plugin mounted on a protected server", async () => {
-        const audit = new CliAuditBuilder().build();
-        const cli = createCliServer();
+        const audit = new QdAuditBuilder().build();
+        const cli = createQdServer();
         const users = usersBuilder().setAuditPlugin(audit).build();
         track(cli, users);
         await users.ready;

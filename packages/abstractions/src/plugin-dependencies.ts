@@ -25,15 +25,15 @@
 // ------------------------------------------------------------------------ versions
 
 /** A plugin id or a capability: `users`, `data-explorer-postgres`, `messaging.email`. */
-export const CLI_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const QD_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** True for a plugin id or capability name. */
 export function isValidPluginId(value: unknown): value is string {
-    return typeof value === 'string' && CLI_PLUGIN_ID_PATTERN.test(value);
+    return typeof value === 'string' && QD_PLUGIN_ID_PATTERN.test(value);
 }
 
 /** A version's parts: `1.0.0-beta.35` -> `[1, 0, 0]` and `['beta', '35']`. */
-export interface CliPluginVersion {
+export interface QdPluginVersion {
     release: [number, number, number];
     prerelease: string[];
 }
@@ -57,14 +57,14 @@ export function normalizePluginVersion(version: string): string {
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 /** The parts of a version (normalized first); undefined when it is not `N.N.N[-prerelease]`. */
-export function parsePluginVersion(version: unknown): CliPluginVersion | undefined {
+export function parsePluginVersion(version: unknown): QdPluginVersion | undefined {
     if (typeof version !== 'string') return undefined;
     const m = VERSION.exec(normalizePluginVersion(version));
     if (!m) return undefined;
     return { release: [Number(m[1]), Number(m[2]), Number(m[3])], prerelease: m[4] ? m[4].split('.') : [] };
 }
 
-function compareRelease(a: CliPluginVersion, b: CliPluginVersion): number {
+function compareRelease(a: QdPluginVersion, b: QdPluginVersion): number {
     for (let i = 0; i < 3; i++) if (a.release[i] !== b.release[i]) return a.release[i] < b.release[i] ? -1 : 1;
     return 0;
 }
@@ -88,7 +88,7 @@ function comparePrerelease(a: string[], b: string[]): number {
 }
 
 /** Semver precedence of two parsed versions (-1, 0, 1). */
-function compareParsed(a: CliPluginVersion, b: CliPluginVersion): number {
+function compareParsed(a: QdPluginVersion, b: QdPluginVersion): number {
     return compareRelease(a, b) || comparePrerelease(a.prerelease, b.prerelease);
 }
 
@@ -105,17 +105,17 @@ export function comparePluginVersions(a: string, b: string): number {
 /** One test of a range: `>=1.2.0`. With a prerelease tag it compares by semver precedence, else the release only. */
 interface Bound {
     op: '>=' | '>' | '<=' | '<' | '=';
-    version: CliPluginVersion;
+    version: QdPluginVersion;
 }
 
 /**
  * A parsed range: every bound must hold (an empty list accepts every version). `or` holds the alternatives after a
  * `||`: the range is satisfied when this one is or any of them is.
  */
-export interface CliPluginVersionRange {
+export interface QdPluginVersionRange {
     any: boolean;
     bounds: ReadonlyArray<Readonly<Bound>>;
-    or?: ReadonlyArray<CliPluginVersionRange>;
+    or?: ReadonlyArray<QdPluginVersionRange>;
 }
 
 const COMPARATOR = /^(>=|<=|>|<|=|\^|~)?(\d+)(?:\.(\d+)(?:\.(\d+))?)?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
@@ -125,16 +125,16 @@ const COMPARATOR = /^(>=|<=|>|<|=|\^|~)?(\d+)(?:\.(\d+)(?:\.(\d+))?)?(?:-([0-9A-
  * `~1.2`, `1.2.3` (exact), `1.2` (a prefix: `>=1.2.0 <1.3.0`); alternatives separated by `||` (any one may hold:
  * `^1.0.0-beta.30 || ^3.0.0`; an empty alternative is not a range). Undefined when it cannot be read (`>=1.x`, `>=1.0 ||`).
  */
-export function parsePluginVersionRange(range: unknown): CliPluginVersionRange | undefined {
+export function parsePluginVersionRange(range: unknown): QdPluginVersionRange | undefined {
     if (typeof range !== 'string') return undefined;
     if (!range.includes('||')) return parseAlternative(range);
     const parts = range.split('||').map((part) => (part.trim() === '' ? undefined : parseAlternative(part)));
     if (parts.some((p) => p === undefined)) return undefined;
-    const [first, ...rest] = parts as CliPluginVersionRange[];
+    const [first, ...rest] = parts as QdPluginVersionRange[];
     return { any: parts.some((p) => p!.any), bounds: first.bounds, or: rest };
 }
 
-function parseAlternative(range: string): CliPluginVersionRange | undefined {
+function parseAlternative(range: string): QdPluginVersionRange | undefined {
     const text = range.trim();
     if (text === '' || text === '*') return { any: true, bounds: [] };
     const bounds: Bound[] = [];
@@ -145,7 +145,7 @@ function parseAlternative(range: string): CliPluginVersionRange | undefined {
         const parts = m[4] !== undefined ? 3 : m[3] !== undefined ? 2 : 1;
         const [major, minor, patch] = [Number(m[2]), Number(m[3] ?? 0), Number(m[4] ?? 0)];
         const prerelease = m[5] ? m[5].split('.') : [];
-        const low: CliPluginVersion = { release: [major, minor, patch], prerelease };
+        const low: QdPluginVersion = { release: [major, minor, patch], prerelease };
         const upper = (release: [number, number, number]): Bound => ({ op: '<', version: { release, prerelease: [] } });
         if (op === '^') {
             bounds.push({ op: '>=', version: low });
@@ -171,7 +171,7 @@ export function isValidPluginVersionRange(range: unknown): boolean {
     return parsePluginVersionRange(range) !== undefined;
 }
 
-function holds(bound: Bound, version: CliPluginVersion): boolean {
+function holds(bound: Bound, version: QdPluginVersion): boolean {
     // Without a prerelease tag a bound compares the release only: 1.0.0-beta.35 satisfies >=1.0
     const c = bound.version.prerelease.length ? compareParsed(version, bound.version) : compareRelease(version, bound.version);
     switch (bound.op) {
@@ -192,7 +192,7 @@ function holds(bound: Bound, version: CliPluginVersion): boolean {
  * True when `version` is in `range` (both normalized: `1.0.0b35` satisfies `>=1.0`). An unparsable version satisfies
  * only `*` (and an empty range); a range that cannot be read accepts nothing.
  */
-export function satisfiesPluginVersionRange(version: string | undefined, range: string | CliPluginVersionRange): boolean {
+export function satisfiesPluginVersionRange(version: string | undefined, range: string | QdPluginVersionRange): boolean {
     const parsed = typeof range === 'string' ? parsePluginVersionRange(range) : range;
     if (!parsed) return false;
     if (parsed.any) return true;
@@ -204,18 +204,18 @@ export function satisfiesPluginVersionRange(version: string | undefined, range: 
 // ------------------------------------------------------------------------ declarations
 
 /** A `requires` value: a range, `before:<range>`, or `{ range, order }`. */
-export type CliPluginRequirement = string | { range?: string; order?: 'before' | 'after' };
+export type QdPluginRequirement = string | { range?: string; order?: 'before' | 'after' };
 
 /** The four fields as a package or an entry declares them. */
-export interface CliPluginDependencyDeclaration {
-    requires?: Record<string, CliPluginRequirement>;
+export interface QdPluginDependencyDeclaration {
+    requires?: Record<string, QdPluginRequirement>;
     optional?: Record<string, string>;
     requiresCapability?: string[];
     provides?: string[];
 }
 
 /** The four fields normalized: `requires` values are strings (`before:<range>` for the before form). */
-export interface CliPluginDependencies {
+export interface QdPluginDependencies {
     requires: Record<string, string>;
     optional: Record<string, string>;
     requiresCapability: string[];
@@ -256,8 +256,8 @@ function listOf(value: unknown): string[] {
  * Values that cannot be read are kept as `invalid` so they show as an `invalid` dependency; `provides` keeps valid
  * names only.
  */
-export function normalizePluginDependencies(...sources: Array<Partial<CliPluginDependencyDeclaration> | Record<string, unknown> | null | undefined>): CliPluginDependencies {
-    const field = (name: keyof CliPluginDependencyDeclaration): unknown => {
+export function normalizePluginDependencies(...sources: Array<Partial<QdPluginDependencyDeclaration> | Record<string, unknown> | null | undefined>): QdPluginDependencies {
+    const field = (name: keyof QdPluginDependencyDeclaration): unknown => {
         let found: unknown;
         for (const s of sources) if (s && typeof s === 'object' && (s as Record<string, unknown>)[name] !== undefined) found = (s as Record<string, unknown>)[name];
         return found;
@@ -271,12 +271,12 @@ export function normalizePluginDependencies(...sources: Array<Partial<CliPluginD
 }
 
 /** True when a plugin declares anything. */
-export function hasPluginDependencies(d: CliPluginDependencies | undefined): boolean {
+export function hasPluginDependencies(d: QdPluginDependencies | undefined): boolean {
     return !!d && (Object.keys(d.requires).length > 0 || Object.keys(d.optional).length > 0 || d.requiresCapability.length > 0 || d.provides.length > 0);
 }
 
 /** The declared fields only (for a state or a record: absent when empty). */
-export function pluginDependencyFields(d: CliPluginDependencies | undefined): Partial<CliPluginDependencies> {
+export function pluginDependencyFields(d: QdPluginDependencies | undefined): Partial<QdPluginDependencies> {
     if (!d) return {};
     return {
         ...(Object.keys(d.requires).length ? { requires: { ...d.requires } } : {}),
@@ -287,7 +287,7 @@ export function pluginDependencyFields(d: CliPluginDependencies | undefined): Pa
 }
 
 /** One declared dependency, parsed. */
-export interface CliPluginDependencyEntry {
+export interface QdPluginDependencyEntry {
     kind: 'requires' | 'optional' | 'capability';
     /** The plugin id or the capability. */
     id: string;
@@ -299,12 +299,12 @@ export interface CliPluginDependencyEntry {
 }
 
 /** The dependencies of a plugin, in declaration order: requires, then capabilities, then optional. */
-export function pluginDependencyEntries(selfId: string, d: CliPluginDependencies): CliPluginDependencyEntry[] {
-    const out: CliPluginDependencyEntry[] = [];
+export function pluginDependencyEntries(selfId: string, d: QdPluginDependencies): QdPluginDependencyEntry[] {
+    const out: QdPluginDependencyEntry[] = [];
     const plugin = (kind: 'requires' | 'optional', id: string, value: string) => {
         const before = kind === 'requires' && value.startsWith(BEFORE);
         const range = (before ? value.slice(BEFORE.length) : value).trim() || '*';
-        const entry: CliPluginDependencyEntry = { kind, id, range, ...(before ? { order: 'before' as const } : {}) };
+        const entry: QdPluginDependencyEntry = { kind, id, range, ...(before ? { order: 'before' as const } : {}) };
         if (!isValidPluginId(id)) entry.invalid = `invalid plugin id: ${id}`;
         else if (id === selfId) entry.invalid = 'a plugin cannot require itself';
         else if (value === INVALID || !isValidPluginVersionRange(range)) entry.invalid = `invalid range: ${value}`;
@@ -320,13 +320,13 @@ export function pluginDependencyEntries(selfId: string, d: CliPluginDependencies
 
 /**
  * The id a host package counts as (a package the host installed without an entry: `mountPlugin`, `addModule`): the
- * name without its scope and the `cli-server-plugin-` / `qodalis-cli-server-plugin-` / `Qodalis.Cli.Plugin.` prefix,
- * lower-cased, dots to dashes (`@qodalis/cli-server-plugin-users` -> `users`, `Qodalis.Cli.Plugin.Users.Postgres` ->
+ * name without its scope and the `server-plugin-` / `qodalis-server-plugin-` / `Qodalis.Server.Plugin.` prefix,
+ * lower-cased, dots to dashes (`@qodalis/server-plugin-users` -> `users`, `Qodalis.Server.Plugin.Users.Postgres` ->
  * `users-postgres`).
  */
 export function pluginIdOfPackage(pkg: string): string {
     let name = pkg.includes('/') ? pkg.slice(pkg.lastIndexOf('/') + 1) : pkg;
-    for (const prefix of ['qodalis-cli-server-plugin-', 'cli-server-plugin-', 'qodalis.cli.plugin.']) {
+    for (const prefix of ['qodalis-server-plugin-', 'server-plugin-', 'qodalis.server.plugin.', 'qodalis.cli.plugin.']) {
         if (name.toLowerCase().startsWith(prefix) && name.length > prefix.length) {
             name = name.slice(prefix.length);
             break;
@@ -338,17 +338,17 @@ export function pluginIdOfPackage(pkg: string): string {
 // ------------------------------------------------------------------------ resolution
 
 /** How a dependency of a plugin is doing. */
-export type CliPluginDependencyStatus = 'ok' | 'missing' | 'incompatible' | 'not-loaded' | 'cycle' | 'invalid';
+export type QdPluginDependencyStatus = 'ok' | 'missing' | 'incompatible' | 'not-loaded' | 'cycle' | 'invalid';
 
-/** A dependency of a plugin and how it is doing (`CliServerPluginState.dependencies`, `CliInstalledPlugin.dependencies`). */
-export interface CliPluginDependencyState {
+/** A dependency of a plugin and how it is doing (`QdServerPluginState.dependencies`, `QdInstalledPlugin.dependencies`). */
+export interface QdPluginDependencyState {
     kind: 'requires' | 'optional' | 'capability';
     /** The plugin id or the capability. */
     id: string;
     /** Without the `before:` prefix (absent for a capability). */
     range?: string;
     order?: 'before';
-    status: CliPluginDependencyStatus;
+    status: QdPluginDependencyStatus;
     /** The version found. */
     version?: string;
     /** A capability: the ids of the plugins that provide it. */
@@ -358,7 +358,7 @@ export interface CliPluginDependencyState {
 }
 
 /** A plugin about to load, for {@link resolvePluginDependencies}. */
-export interface CliPluginGraphNode extends Partial<CliPluginDependencyDeclaration> {
+export interface QdPluginGraphNode extends Partial<QdPluginDependencyDeclaration> {
     id: string;
     /** Undefined when unknown (satisfies only `*`). */
     version?: string;
@@ -369,39 +369,39 @@ export interface CliPluginGraphNode extends Partial<CliPluginDependencyDeclarati
 }
 
 /** A package the host installed without an entry: a loaded plugin that provides only its id. */
-export interface CliPluginGraphHost {
+export interface QdPluginGraphHost {
     id: string;
     version?: string;
 }
 
 /** What {@link resolvePluginDependencies} found for one plugin (by its index in the input). */
-export interface CliPluginResolved {
+export interface QdPluginResolved {
     id: string;
     /** The minimum of its own order and the effective order of what must load after it. */
     effectiveOrder: number;
     /** Not attempted: a hard dependency is not `ok` (`needs-dependencies`). */
     blocked: boolean;
     /** Every declared dependency with its static status. */
-    dependencies: CliPluginDependencyState[];
+    dependencies: QdPluginDependencyState[];
     /** Ids of the plugins that hard-require it (by id or through a capability it provides). */
     dependents: string[];
 }
 
 /** The load order and the static status of every dependency. */
-export interface CliPluginResolution {
+export interface QdPluginResolution {
     /** Ids in load order (only the plugins attempted). */
     order: string[];
     /** The same, as indexes into the input (ids may repeat). */
     indexes: number[];
     /** Per input index. */
-    plugins: CliPluginResolved[];
+    plugins: QdPluginResolved[];
     /** Id -> effective order. */
     effectiveOrder: Record<string, number>;
     /** Id -> its hard dependencies that are not `ok` (the plugins not attempted). */
-    blocked: Record<string, CliPluginDependencyState[]>;
+    blocked: Record<string, QdPluginDependencyState[]>;
 }
 
-/** The default load order (`CLI_PLUGIN_LOAD_ORDER.DEFAULT`). */
+/** The default load order (`QD_PLUGIN_LOAD_ORDER.DEFAULT`). */
 const DEFAULT_ORDER = 50;
 
 /** `contacts >=1.2` (no range for `*`). */
@@ -410,7 +410,7 @@ function named(id: string, range: string | undefined): string {
 }
 
 /** The one line for people of a dependency that is not ok. */
-export function pluginDependencyMessage(d: CliPluginDependencyState): string {
+export function pluginDependencyMessage(d: QdPluginDependencyState): string {
     const what = d.kind === 'capability' ? `a plugin that provides ${d.id}` : named(d.id, d.range);
     switch (d.status) {
         case 'missing':
@@ -429,7 +429,7 @@ export function pluginDependencyMessage(d: CliPluginDependencyState): string {
 }
 
 /** The dependencies that block a plugin: its hard ones (requires, capabilities) that are not `ok`; never an optional one. */
-export function blockingPluginDependencies(dependencies: readonly CliPluginDependencyState[]): CliPluginDependencyState[] {
+export function blockingPluginDependencies(dependencies: readonly QdPluginDependencyState[]): QdPluginDependencyState[] {
     return dependencies.filter((d) => d.kind !== 'optional' && d.status !== 'ok');
 }
 
@@ -437,14 +437,14 @@ export function blockingPluginDependencies(dependencies: readonly CliPluginDepen
  * `contacts (missing), messaging >=1.2 (found 1.1.0)`: the problems that block a plugin in one line (logs, the
  * command); optional dependencies are never listed.
  */
-export function pluginDependencyProblems(dependencies: readonly CliPluginDependencyState[]): string {
+export function pluginDependencyProblems(dependencies: readonly QdPluginDependencyState[]): string {
     return blockingPluginDependencies(dependencies)
         .map((d) => `${named(d.id, d.range)} (${d.status === 'incompatible' ? `found ${d.version ?? 'unknown'}` : d.status})`)
         .join(', ');
 }
 
-function state(entry: CliPluginDependencyEntry, status: CliPluginDependencyStatus, extra: Partial<CliPluginDependencyState> = {}): CliPluginDependencyState {
-    const d: CliPluginDependencyState = {
+function state(entry: QdPluginDependencyEntry, status: QdPluginDependencyStatus, extra: Partial<QdPluginDependencyState> = {}): QdPluginDependencyState {
+    const d: QdPluginDependencyState = {
         kind: entry.kind,
         id: entry.id,
         ...(entry.kind !== 'capability' ? { range: entry.range } : {}),
@@ -467,7 +467,7 @@ function state(entry: CliPluginDependencyEntry, status: CliPluginDependencyStatu
  * A plugin that requires a blocked one is not blocked here: it becomes `not-loaded` at load time
  * ({@link pluginDependenciesAtLoad}).
  */
-export function resolvePluginDependencies(plugins: readonly CliPluginGraphNode[], host: readonly CliPluginGraphHost[] = []): CliPluginResolution {
+export function resolvePluginDependencies(plugins: readonly QdPluginGraphNode[], host: readonly QdPluginGraphHost[] = []): QdPluginResolution {
     const n = plugins.length;
     const ids = plugins.map((p) => p.id);
     const orders = plugins.map((p) => (typeof p.order === 'number' && Number.isFinite(p.order) ? p.order : DEFAULT_ORDER));
@@ -475,7 +475,7 @@ export function resolvePluginDependencies(plugins: readonly CliPluginGraphNode[]
     ids.forEach((id, i) => {
         if (!index.has(id)) index.set(id, i);
     });
-    const hostById = new Map<string, CliPluginGraphHost>();
+    const hostById = new Map<string, QdPluginGraphHost>();
     for (const h of host) if (!index.has(h.id) && !hostById.has(h.id)) hostById.set(h.id, h);
     const declared = plugins.map((p) => normalizePluginDependencies(p));
     // capability -> provider ids (plugins in input order, then host packages)
@@ -490,11 +490,11 @@ export function resolvePluginDependencies(plugins: readonly CliPluginGraphNode[]
 
     // 2. Static check; the hard edges (from -> to: `from` loads first) between plugins (the host's are loaded already)
     const entries = plugins.map((p, i) => pluginDependencyEntries(p.id, declared[i]));
-    const deps: CliPluginDependencyState[][] = [];
+    const deps: QdPluginDependencyState[][] = [];
     const hard: Array<Array<{ from: number; to: number; dep: number }>> = plugins.map(() => []);
     const optionalEdges: Array<{ from: number; to: number }> = [];
     for (let i = 0; i < n; i++) {
-        const list: CliPluginDependencyState[] = [];
+        const list: QdPluginDependencyState[] = [];
         entries[i].forEach((e, k) => {
             if (e.invalid) {
                 list.push(state(e, 'invalid'));
@@ -600,9 +600,9 @@ export function resolvePluginDependencies(plugins: readonly CliPluginGraphNode[]
         }
     }
 
-    const resolved: CliPluginResolved[] = plugins.map((p, i) => ({ id: p.id, effectiveOrder: effective[i], blocked: blocked[i], dependencies: deps[i], dependents: dependents[i] }));
+    const resolved: QdPluginResolved[] = plugins.map((p, i) => ({ id: p.id, effectiveOrder: effective[i], blocked: blocked[i], dependencies: deps[i], dependents: dependents[i] }));
     const effectiveOrder: Record<string, number> = {};
-    const blockedById: Record<string, CliPluginDependencyState[]> = {};
+    const blockedById: Record<string, QdPluginDependencyState[]> = {};
     resolved.forEach((r) => {
         if (!(r.id in effectiveOrder)) effectiveOrder[r.id] = r.effectiveOrder;
         if (r.blocked && !(r.id in blockedById)) blockedById[r.id] = r.dependencies.filter((d) => d.kind !== 'optional' && d.status !== 'ok');
@@ -681,15 +681,15 @@ function stronglyConnected(n: number, succ: number[][]): number[] {
  * `isLoaded(id)` tells whether a plugin of this start is loaded (false for one not attempted yet).
  */
 export function pluginDependenciesAtLoad(
-    dependencies: readonly CliPluginDependencyState[],
+    dependencies: readonly QdPluginDependencyState[],
     isLoaded: (id: string) => boolean,
     isHost: (id: string) => boolean,
-): CliPluginDependencyState[] {
+): QdPluginDependencyState[] {
     return dependencies.map((d) => {
         if (d.status !== 'ok' || d.kind === 'optional' || d.order === 'before') return d;
         const targets = d.kind === 'capability' ? (d.providedBy ?? []) : [d.id];
         if (targets.some((id) => isHost(id) || isLoaded(id))) return d;
-        const notLoaded: CliPluginDependencyState = { ...d, status: 'not-loaded' };
+        const notLoaded: QdPluginDependencyState = { ...d, status: 'not-loaded' };
         return { ...notLoaded, message: pluginDependencyMessage(notLoaded) };
     });
 }

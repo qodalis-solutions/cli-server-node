@@ -8,15 +8,15 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliConfigError, CliStoredConfigProvider, InMemoryConfigStore, cliConfigContext, type CliPluginLogger, type ICliSecretBackend } from '@qodalis/cli-server-abstractions';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService } from '../config/cli-config-service';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdConfigError, QdStoredConfigProvider, InMemoryConfigStore, qdConfigContext, type QdPluginLogger, type IQdSecretBackend } from '@qodalis/server-abstractions';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService } from '../config/qd-config-service';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { createConfigSecretResolver } from '../secrets/secret-settings';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { startJobs } from './jobs-test-helpers';
 import { V1, protect } from './command-test-helpers';
 
@@ -31,10 +31,10 @@ const OPEN = 'open-shared-password-22';
 const TOKEN = 'stored-vault-token-0001';
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-review-refs-'));
-    const cli = createCliServer({ dataDir } as never);
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-review-refs-'));
+    const cli = createQdServer({ dataDir } as never);
     const connects: Array<Record<string, unknown>> = [];
-    const backend: ICliSecretBackend = {
+    const backend: IQdSecretBackend = {
         id: 'fake',
         title: 'Fake vault',
         settings: [
@@ -190,15 +190,15 @@ describe('the endpoint fields of the fixture', () => {
 
 describe('a setting that saves a reference needs the right to use the secret (finding 9)', () => {
     it('refuses a hidden, a missing and an environment reference alike for a person, tells an administrator why, and lets a permitted one through', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-review-settings-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-review-settings-'));
         closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-        const logger: CliPluginLogger = { debug() {}, info() {}, warn() {}, error() {} };
-        const registry = new CliConfigRegistry();
+        const logger: QdPluginLogger = { debug() {}, info() {}, warn() {}, error() {} };
+        const registry = new QdConfigRegistry();
         registry.setStore(new InMemoryConfigStore());
-        registry.add(new CliStoredConfigProvider({ id: 'billing', title: 'Billing', sections: [{ id: 'invoices', settings: [{ key: 'apiKey', type: 'secret' }] }] }));
+        registry.add(new QdStoredConfigProvider({ id: 'billing', title: 'Billing', sections: [{ id: 'invoices', settings: [{ key: 'apiKey', type: 'secret' }] }] }));
         registry.start();
         await registry.ready();
-        const secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
+        const secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
         await secrets.start();
         closers.push(() => secrets.stop());
         registry.setSecretResolver(createConfigSecretResolver(secrets));
@@ -206,14 +206,14 @@ describe('a setting that saves a reference needs the right to use the secret (fi
         await secrets.set('prod/db@prod', 'env-record-value-1');
         await secrets.set('open/shared', OPEN);
         await secrets.putFolder('prod', { rules: [{ subject: { kind: 'group', id: 'readers' }, actions: ['read'] }] });
-        const service = new CliConfigService(registry);
-        const ann = cliConfigContext({ userName: 'ann', groups: ['cws'], permissions: ['config:write'] } as never, 'api');
-        const root = cliConfigContext({ userName: 'root', permissions: ['config:write', 'secrets:admin'] } as never, 'api');
-        const set = (name: string, context: typeof ann) => service.update('billing', 'invoices', { changes: { apiKey: { secretRef: name } } as never }, context).then(() => undefined, (e) => e as CliConfigError);
+        const service = new QdConfigService(registry);
+        const ann = qdConfigContext({ userName: 'ann', groups: ['cws'], permissions: ['config:write'] } as never, 'api');
+        const root = qdConfigContext({ userName: 'root', permissions: ['config:write', 'secrets:admin'] } as never, 'api');
+        const set = (name: string, context: typeof ann) => service.update('billing', 'invoices', { changes: { apiKey: { secretRef: name } } as never }, context).then(() => undefined, (e) => e as QdConfigError);
         const refusals = new Set<string>();
         for (const name of ['prod/db', 'prod/nope', 'prod/db@prod']) {
             const err = await set(name, ann);
-            expect(err, name).toBeInstanceOf(CliConfigError);
+            expect(err, name).toBeInstanceOf(QdConfigError);
             refusals.add(String(err?.errors?.apiKey));
         }
         expect([...refusals]).toEqual([fixture.secretReferences.refusal]);
@@ -225,10 +225,10 @@ describe('a setting that saves a reference needs the right to use the secret (fi
 
 describe('a flow that newly reads a secret needs the right to use it (finding 9)', () => {
     it('refuses a person a hidden secret, keeps existing references working and lets an administrator and a permitted secret through', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-review-flows-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-review-flows-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
-        const flows = new CliFlowsBuilder()
+        const cli = createQdServer({ dataDir } as never);
+        const flows = new QdFlowsBuilder()
             .useMemory()
             .setConsoleDir(false)
             .setSecretUse(() => cli.builder.pluginServices.get('flows.secretUse') as never)

@@ -1,18 +1,18 @@
 import { Router } from 'express';
-import { eventGroupDeclaration, type CliInstalledPlugin, type ICliConfigProvider, type ICliEventBus, type ICliModule } from '@qodalis/cli-server-abstractions';
-import type { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
-import type { UsersPluginResult } from '@qodalis/cli-server-plugin-users';
+import { eventGroupDeclaration, type QdInstalledPlugin, type IQdConfigProvider, type IQdEventBus, type ICliModule } from '@qodalis/server-abstractions';
+import type { QdStoredConfigProvider } from '@qodalis/server-abstractions';
+import type { UsersPluginResult } from '@qodalis/server-plugin-users';
 import { CliIdentityCommandProcessor } from './commands';
 import { createIdentityRouter } from './controller';
 import { InMemoryIdentityStore } from './memory-store';
-import type { ICliIdentityProvider, ICliIdentityStore, IdentitySignUpHook } from './model';
+import type { IQdIdentityProvider, IQdIdentityStore, IdentitySignUpHook } from './model';
 import { identityInstalledPlugin } from './package-info';
 import { IDENTITY_PREFIX, IdentityService, type IdentityLogger } from './service';
 import { createIdentitySettingsProvider, readIdentitySettings, type IdentitySettings } from './settings';
 
 /** What `build(usersPlugin)` returns: mount it with `mountPlugin`. */
-export interface CliIdentityPluginResult {
-    /** `/api/v1/qcli/identity`. */
+export interface QdIdentityPluginResult {
+    /** `/api/v1/qd/identity`. */
     prefix: typeof IDENTITY_PREFIX;
     router: Router;
     /** The routes that need no sign-in: `GET /providers` and each provider's `start` and `callback`. */
@@ -24,18 +24,18 @@ export interface CliIdentityPluginResult {
     selfServiceRoutes: string[];
     /** The `identity` terminal command (none when the plugin is not active). */
     module?: ICliModule;
-    installedPlugin: CliInstalledPlugin;
+    installedPlugin: QdInstalledPlugin;
     /** The `identity` settings, and the settings of the providers added in code. */
-    configProviders: ICliConfigProvider[];
+    configProviders: IQdConfigProvider[];
     /** False when the users plugin is in guard-only or external-auth mode: the plugin serves no routes. */
     active: boolean;
     service: IdentityService;
-    store: ICliIdentityStore;
+    store: IQdIdentityStore;
     /**
      * Registers a provider after the plugin was built (a provider plugin that loads later). Once mounted, its
      * `start` and `callback` routes are made public through the server.
      */
-    addProvider(provider: ICliIdentityProvider): void;
+    addProvider(provider: IQdIdentityProvider): void;
     /** Receives the function that opens one more public `GET` route under the prefix (called when mounted). */
     setPublicRouteRegistrar(add: (route: string) => void): void;
     /** Receives the server's plugin services when mounted: each sign-in provider is listed in the health list (`identity:<provider id>`). */
@@ -48,7 +48,7 @@ export interface CliIdentityPluginResult {
  *
  * @example
  * ```ts
- * const identity = new CliIdentityBuilder()
+ * const identity = new QdIdentityBuilder()
  *     .setPublicUrl('https://plugins.qodalis.com')
  *     .allowSignUp({ groups: ['publishers'] })
  *     .addProvider(gitHubIdentityProvider({ clientId, clientSecret }))
@@ -56,17 +56,17 @@ export interface CliIdentityPluginResult {
  * mountPlugin(identity);
  * ```
  */
-export class CliIdentityBuilder {
+export class QdIdentityBuilder {
     private publicUrl?: string;
-    private eventBus?: ICliEventBus;
+    private eventBus?: IQdEventBus;
     private secret?: string | Buffer;
     private origins: string[] = [];
     private defaults: Partial<IdentitySettings> = {};
     private hook?: IdentitySignUpHook;
-    private store?: ICliIdentityStore;
-    private settingsProvider?: CliStoredConfigProvider;
+    private store?: IQdIdentityStore;
+    private settingsProvider?: QdStoredConfigProvider;
     private logger?: IdentityLogger;
-    private readonly providers: ICliIdentityProvider[] = [];
+    private readonly providers: IQdIdentityProvider[] = [];
 
     /** The address providers redirect to (`https://plugins.qodalis.com`); default: the request's own origin. */
     setPublicUrl(url: string): this {
@@ -118,24 +118,24 @@ export class CliIdentityBuilder {
     }
 
     /** Where the links are kept (default memory; `createPostgresUsersStores(...).identityStore` in PostgreSQL). */
-    setStore(store: ICliIdentityStore): this {
+    setStore(store: IQdIdentityStore): this {
         this.store = store;
         return this;
     }
 
-    addProvider(provider: ICliIdentityProvider): this {
+    addProvider(provider: IQdIdentityProvider): this {
         this.providers.push(provider);
         return this;
     }
 
     /** The settings provider to read (the plugin entry hands it the server's); by default one is built and returned in `configProviders`. */
-    useSettingsProvider(provider: CliStoredConfigProvider): this {
+    useSettingsProvider(provider: QdStoredConfigProvider): this {
         this.settingsProvider = provider;
         return this;
     }
 
     /** The server's event bus: a deleted user's links are dropped on `user:deleted` (stores without a cascading foreign key). */
-    useEventBus(bus: ICliEventBus | undefined): this {
+    useEventBus(bus: IQdEventBus | undefined): this {
         this.eventBus = bus;
         return this;
     }
@@ -145,17 +145,17 @@ export class CliIdentityBuilder {
         return this;
     }
 
-    build(users: UsersPluginResult): CliIdentityPluginResult {
+    build(users: UsersPluginResult): QdIdentityPluginResult {
         const logger = this.logger ?? { warn: (m: string) => console.warn(`[identity] ${m}`), error: (m: string) => console.error(`[identity] ${m}`) };
         const settingsProvider = this.settingsProvider ?? createIdentitySettingsProvider(this.defaults);
         const settings = () => readIdentitySettings(settingsProvider);
         const store = this.store ?? new InMemoryIdentityStore();
         const service = new IdentityService(users, { store, settings, publicUrl: this.publicUrl, secret: this.secret, allowedReturnOrigins: this.origins, onSignUp: this.hook, logger });
-        const configProviders: ICliConfigProvider[] = this.settingsProvider ? [] : [settingsProvider];
+        const configProviders: IQdConfigProvider[] = this.settingsProvider ? [] : [settingsProvider];
         const publicRoutes: string[] = [];
         let register: ((route: string) => void) | undefined;
-        const openRoutes = (provider: ICliIdentityProvider) => [`GET ${IDENTITY_PREFIX}/${provider.id}/start`, `GET ${IDENTITY_PREFIX}/${provider.id}/callback`];
-        const addProvider = (provider: ICliIdentityProvider) => {
+        const openRoutes = (provider: IQdIdentityProvider) => [`GET ${IDENTITY_PREFIX}/${provider.id}/start`, `GET ${IDENTITY_PREFIX}/${provider.id}/callback`];
+        const addProvider = (provider: IQdIdentityProvider) => {
             service.addProvider(provider);
             configProviders.push(...(provider.configProviders ?? []));
             for (const route of openRoutes(provider)) {
@@ -198,7 +198,7 @@ export class CliIdentityBuilder {
         const unsubscribe = this.eventBus?.subscribe('user:deleted', async (event) => {
             const userId = event.data?.userId;
             if (typeof userId === 'string' && store.removeAllForUser) await store.removeAllForUser(userId);
-        }, { group: 'identity.links', source: '@qodalis/cli-server-plugin-identity', maxAttempts: 5, ...eventGroupDeclaration('identity.links') });
+        }, { group: 'identity.links', source: '@qodalis/server-plugin-identity', maxAttempts: 5, ...eventGroupDeclaration('identity.links') });
         const sweep = setInterval(() => service.sweep(), 60_000);
         sweep.unref?.();
         return {

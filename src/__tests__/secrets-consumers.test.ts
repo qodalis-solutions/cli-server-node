@@ -7,9 +7,9 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliNotificationInput } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import type { QdNotificationInput } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
@@ -26,7 +26,7 @@ afterEach(() => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 const tmp = (): string => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-consumers-'));
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-consumers-'));
     dirs.push(d);
     return d;
 };
@@ -35,9 +35,9 @@ describe('a use is counted with its consumer', () => {
     const make = () => {
         const dir = tmp();
         const usage = new SecretUsageStore({ file: false });
-        const secrets = new CliSecrets({
+        const secrets = new QdSecrets({
             store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-            keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
+            keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
             logger,
             usage,
         } as never);
@@ -60,14 +60,14 @@ describe('a use is counted with its consumer', () => {
 
     it("the server's flows.secrets service counts flow:<id> for a flow and plain `flow` for the old call without one", async () => {
         const dir = tmp();
-        const cli = createCliServer({ dataDir: dir });
+        const cli = createQdServer({ dataDir: dir });
         await cli.serverPlugins.ready();
         closers.push(() => cli.builder.secrets?.stop());
         await cli.builder.secrets!.set('api-key', 'flow-key-value-1');
         const service = cli.builder.pluginServices.get<{ get(name: string, flow?: { id: string; name?: string }): string | null }>('flows.secrets')!;
         expect(service.get('api-key', { id: 'f-1', name: 'nightly' })).toBe('flow-key-value-1');
         expect(service.get('api-key')).toBe('flow-key-value-1');
-        const consumers = (cli.builder.secrets as unknown as CliSecrets).usageOf('api-key').map((r) => r.consumer).sort();
+        const consumers = (cli.builder.secrets as unknown as QdSecrets).usageOf('api-key').map((r) => r.consumer).sort();
         expect(consumers).toEqual(['flow', 'flow:f-1']);
     });
 });
@@ -76,19 +76,19 @@ describe('the expiry notification', () => {
     it('links to the Secrets tab of the System page, filtered by the status', async () => {
         const dir = tmp();
         const clock = Date.parse('2026-12-28T12:00:00.000Z');
-        const secrets = new CliSecrets({
+        const secrets = new QdSecrets({
             store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-            keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
+            keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
             logger,
             now: () => clock,
         } as never);
         await secrets.start();
         await secrets.put('old', { value: 'old-value-111', expiresAt: '2026-12-01T00:00:00Z' });
         await secrets.put('soon', { value: 'soon-value-11', expiresAt: '2026-12-30T00:00:00Z' });
-        const notes: CliNotificationInput[] = [];
+        const notes: QdNotificationInput[] = [];
         const monitor = new SecretExpiryMonitor({
             secrets,
-            notifications: { get: () => undefined, notify: (n: CliNotificationInput) => (notes.push(n), n as never), resolveMissing: () => undefined },
+            notifications: { get: () => undefined, notify: (n: QdNotificationInput) => (notes.push(n), n as never), resolveMissing: () => undefined },
             publish: () => undefined,
             now: () => clock,
         } as never);
@@ -104,7 +104,7 @@ describe('the expiry notification', () => {
 describe('the activity reads the users plugin audit', () => {
     async function rig(withStore: boolean) {
         const dataDir = tmp();
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const queries: Array<Record<string, unknown>> = [];
         if (withStore) {
             const audit: Array<Record<string, any>> = [];

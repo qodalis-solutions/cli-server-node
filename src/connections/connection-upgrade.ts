@@ -3,56 +3,56 @@ import {
     isSecretReference,
     redactSecretValues,
     secretReferenceName,
-    type CliConfigSectionDefinition,
-    type CliConfigSettingDefinition,
-    type CliConfigValue,
-    type CliConnectionLegacy,
-    type CliConnectionTypeDescriptor,
-    type CliLegacySourceDeclaration,
-    type CliPluginLogger,
-    type CliStoredConfigProvider,
-    type ICliConnections,
-} from '@qodalis/cli-server-abstractions';
-import { connectionNameProblem } from './cli-connections';
+    type QdConfigSectionDefinition,
+    type QdConfigSettingDefinition,
+    type QdConfigValue,
+    type QdConnectionLegacy,
+    type QdConnectionTypeDescriptor,
+    type QdLegacySourceDeclaration,
+    type QdPluginLogger,
+    type QdStoredConfigProvider,
+    type IQdConnections,
+} from '@qodalis/server-abstractions';
+import { connectionNameProblem } from './qd-connections';
 
 /** A source record the data explorer's stored sources take (its service is injected, it comes with the data explorer). */
-export interface CliLegacySourceRecord {
+export interface QdLegacySourceRecord {
     name: string;
     /** The connection the source reads. */
     connection?: string;
     description?: string;
     /** The old settings under the source fields' names. */
-    settings: Record<string, CliConfigValue>;
+    settings: Record<string, QdConfigValue>;
 }
 
 /** What the step needs of the data explorer's source service. */
-export interface CliLegacySources {
-    createStored(record: CliLegacySourceRecord): Promise<void>;
+export interface QdLegacySources {
+    createStored(record: QdLegacySourceRecord): Promise<void>;
     /** Undoes `createStored` when a later write of the step fails. */
     deleteStored?(name: string): Promise<unknown>;
 }
 
 /** What the step needs of the vault (the unscoped service). */
-export interface CliUpgradeSecrets {
+export interface QdUpgradeSecrets {
     resolveSync(valueOrReference: string): string | undefined;
     describeSync(name: string): { managed: boolean } | undefined;
     delete(name: string): Promise<unknown>;
 }
 
-export interface CliUpgradeArgs {
+export interface QdUpgradeArgs {
     pluginId: string;
-    provider: Pick<CliStoredConfigProvider, 'id' | 'store' | 'update' | 'setLegacyValues' | 'setRuntimeDefault'>;
-    sections: CliConfigSectionDefinition[];
-    legacySource?: CliLegacySourceDeclaration;
+    provider: Pick<QdStoredConfigProvider, 'id' | 'store' | 'update' | 'setLegacyValues' | 'setRuntimeDefault'>;
+    sections: QdConfigSectionDefinition[];
+    legacySource?: QdLegacySourceDeclaration;
     codeOptions: Readonly<Record<string, unknown>>;
-    connections: Omit<ICliConnections, 'create'> & {
+    connections: Omit<IQdConnections, 'create'> & {
         upgraded(): string[];
         markUpgraded(id: string): Promise<void>;
         /** Creates without making the connection the default of its kind: `settleUpgrade` decides for every plugin at once. */
-        create(input: Parameters<ICliConnections['create']>[0], options?: { promote?: boolean }): ReturnType<ICliConnections['create']>;
+        create(input: Parameters<IQdConnections['create']>[0], options?: { promote?: boolean }): ReturnType<IQdConnections['create']>;
     };
-    sources?: CliLegacySources;
-    secrets?: CliUpgradeSecrets;
+    sources?: QdLegacySources;
+    secrets?: QdUpgradeSecrets;
     /** The plugin's data folder: a relative SQLite file of the old settings was kept under it. */
     dataDir: string;
     /**
@@ -60,12 +60,12 @@ export interface CliUpgradeArgs {
      * explicit value. A plugin installed later has nothing to keep: an empty setting means the default of its kind, as designed. Default true.
      */
     existed?: boolean;
-    logger: CliPluginLogger;
+    logger: QdPluginLogger;
 }
 
 /** The `connection` settings of the sections that declare `legacy`. */
-export function legacyConnectionSettings(sections: CliConfigSectionDefinition[]): Array<{ section: string; setting: CliConfigSettingDefinition; legacy: CliConnectionLegacy }> {
-    const found: Array<{ section: string; setting: CliConfigSettingDefinition; legacy: CliConnectionLegacy }> = [];
+export function legacyConnectionSettings(sections: QdConfigSectionDefinition[]): Array<{ section: string; setting: QdConfigSettingDefinition; legacy: QdConnectionLegacy }> {
+    const found: Array<{ section: string; setting: QdConfigSettingDefinition; legacy: QdConnectionLegacy }> = [];
     for (const section of sections) {
         for (const setting of section.settings) {
             if (setting.type === 'connection' && setting.connection?.legacy) found.push({ section: section.id, setting, legacy: setting.connection.legacy });
@@ -80,8 +80,8 @@ const has = (o: Readonly<Record<string, unknown>>, key: string): boolean => Obje
 interface Item {
     section: string;
     key: string;
-    legacy: CliConnectionLegacy;
-    kind: CliConfigSettingDefinition['connection'];
+    legacy: QdConnectionLegacy;
+    kind: QdConfigSettingDefinition['connection'];
     mode: 'stored' | 'code' | 'empty' | 'keep';
     oldKeys: string[];
     /** A provider plugin's source names its connection: there is no setting of its own to write an explicit value to. */
@@ -93,7 +93,7 @@ interface Item {
 /** Where a value of an old key is: the store, else the code options (they were the old setting's default). */
 class Olds {
     constructor(
-        private readonly raw: Record<string, Record<string, CliConfigValue>>,
+        private readonly raw: Record<string, Record<string, QdConfigValue>>,
         private readonly code: Readonly<Record<string, unknown>>,
     ) {}
     stored(section: string, key: string | undefined): string {
@@ -110,7 +110,7 @@ class Olds {
  * not recorded and the next start tries again). Code options under the old keys become a code connection with a deprecation warning and are not
  * recorded. Moves no data: afterwards the plugin resolves the storage it used before.
  */
-export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boolean> {
+export async function upgradePluginSettings(args: QdUpgradeArgs): Promise<boolean> {
     const { pluginId, provider, sections, connections, logger } = args;
     const existed = args.existed !== false;
     const decls = legacyConnectionSettings(sections);
@@ -133,7 +133,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
 
     const undo: Array<() => Promise<unknown>> = [];
     try {
-        const raw: Record<string, Record<string, CliConfigValue>> = {};
+        const raw: Record<string, Record<string, QdConfigValue>> = {};
         for (const section of sections) raw[section.id] = (await store.read(provider.id, section.id)).values;
         const olds = new Olds(raw, args.codeOptions);
         const ran = existed;
@@ -156,7 +156,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
             return { section, key: setting.key, legacy, kind: setting.connection, mode, oldKeys, synthetic, ...(leftover ? { leftover } : {}) };
         });
         // What is still stored under the old keys, for the plugin's own fallback when the step fails
-        const legacyValues: Record<string, CliConfigValue> = {};
+        const legacyValues: Record<string, QdConfigValue> = {};
         for (const item of items) {
             for (const key of item.oldKeys) {
                 const value = raw[item.section]?.[key];
@@ -187,7 +187,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
                 const means = item.legacy.emptyMeans;
                 const value = means && means !== 'none' && means !== 'default' ? means : 'none';
                 await provider.update(item.section, { [item.key]: value }, undefined);
-                undo.push(() => provider.update(item.section, { [item.key]: null as unknown as CliConfigValue }, undefined));
+                undo.push(() => provider.update(item.section, { [item.key]: null as unknown as QdConfigValue }, undefined));
                 logger.info(`connections: ${pluginId}: ${item.key} was empty, now ${value}`);
                 continue;
             }
@@ -197,7 +197,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
             const descriptor = connections.types().find((t) => t.id === typeId);
             if (!descriptor) throw new Error(`${item.key}: unknown connection type "${typeId}"`);
 
-            const settings: Record<string, CliConfigValue | { secretRef: string }> = {};
+            const settings: Record<string, QdConfigValue | { secretRef: string }> = {};
             const field = valueField(descriptor);
             const primary = get(item.legacy.from);
             let literal: string | undefined;
@@ -226,7 +226,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
                     type: descriptor.id,
                     kind: descriptor.kind,
                     origin: 'code',
-                    settings: settings as Record<string, CliConfigValue | { secretRef: string }>,
+                    settings: settings as Record<string, QdConfigValue | { secretRef: string }>,
                     description: `From the ${pluginId} plugin's code options`,
                 });
                 provider.setRuntimeDefault(item.section, item.key, name);
@@ -237,7 +237,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
             const name = reuse(connections, descriptor, settings, literal) ?? (await createConnection(connections, descriptor, settings, nameValue, pluginId, undo));
             created.set(item.key, name);
             await provider.update(item.section, { [item.key]: name }, undefined);
-            undo.push(() => provider.update(item.section, { [item.key]: null as unknown as CliConfigValue }, undefined));
+            undo.push(() => provider.update(item.section, { [item.key]: null as unknown as QdConfigValue }, undefined));
             logger.info(`connections: ${pluginId}: ${item.key} now uses the ${descriptor.id} connection ${name}`);
         }
 
@@ -245,8 +245,8 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
         if (args.legacySource && args.sources) {
             const decl = args.legacySource;
             const sectionOf = sections.find((s) => raw[s.id] && (has(raw[s.id], decl.nameFrom) || Object.keys(decl.options).some((k) => has(raw[s.id], k)))) ?? sections[0];
-            const val = (key: string | undefined): CliConfigValue | undefined => (key && sectionOf ? raw[sectionOf.id]?.[key] : undefined);
-            const sourceValues: Record<string, CliConfigValue> = {};
+            const val = (key: string | undefined): QdConfigValue | undefined => (key && sectionOf ? raw[sectionOf.id]?.[key] : undefined);
+            const sourceValues: Record<string, QdConfigValue> = {};
             for (const [oldKey, field] of Object.entries(decl.options)) {
                 const v = val(oldKey);
                 if (v !== undefined && v !== '') sourceValues[field] = v;
@@ -286,9 +286,9 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
         }
         for (const [section, keys] of removable) {
             if (keys.length === 0) continue;
-            const before: Record<string, CliConfigValue> = {};
+            const before: Record<string, QdConfigValue> = {};
             for (const key of keys) before[key] = raw[section][key];
-            await provider.update(section, Object.fromEntries(keys.map((k) => [k, null as unknown as CliConfigValue])), undefined);
+            await provider.update(section, Object.fromEntries(keys.map((k) => [k, null as unknown as QdConfigValue])), undefined);
             undo.push(() => provider.update(section, before, undefined));
         }
         provider.setLegacyValues({});
@@ -316,7 +316,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
 }
 
 /** The field of a type that takes the old value (a connection string, a file, a node). */
-function valueField(descriptor: CliConnectionTypeDescriptor): string {
+function valueField(descriptor: QdConnectionTypeDescriptor): string {
     if (descriptor.id === 'sqlite') return 'file';
     for (const key of ['connectionString', 'file', 'node']) if (descriptor.fields.some((f) => f.key === key)) return key;
     throw new Error(`the type ${descriptor.id} has no field for the old value`);
@@ -325,7 +325,7 @@ function valueField(descriptor: CliConnectionTypeDescriptor): string {
 const absoluteFile = (file: string, dataDir: string): string => (path.isAbsolute(file) || file === ':memory:' ? file : path.join(dataDir, file));
 
 /** What an old stored value stands for: itself, or the value of the secret it referenced (a shared secret stays a reference). */
-function resolveOld(value: string, secrets: CliUpgradeSecrets | undefined, key: string): { value?: string; ref?: string; drop?: string } {
+function resolveOld(value: string, secrets: QdUpgradeSecrets | undefined, key: string): { value?: string; ref?: string; drop?: string } {
     if (!isSecretReference(value)) return { value };
     const name = secretReferenceName(value);
     const info = secrets?.describeSync(name);
@@ -340,9 +340,9 @@ function resolveOld(value: string, secrets: CliUpgradeSecrets | undefined, key: 
 
 /** A stored connection of the type that already holds this value (and the same extra fields): shared instead of a second copy. */
 function reuse(
-    connections: ICliConnections,
-    descriptor: CliConnectionTypeDescriptor,
-    settings: Record<string, CliConfigValue | { secretRef: string }>,
+    connections: IQdConnections,
+    descriptor: QdConnectionTypeDescriptor,
+    settings: Record<string, QdConfigValue | { secretRef: string }>,
     literal: string | undefined,
 ): string | undefined {
     const field = valueField(descriptor);
@@ -363,7 +363,7 @@ function reuse(
 }
 
 /** The name for a new connection: the old name when it is one, else the plugin id; `-2`, `-3` when it is taken. */
-function freeName(connections: ICliConnections, wanted: string, pluginId: string): string {
+function freeName(connections: IQdConnections, wanted: string, pluginId: string): string {
     let base = wanted && !connectionNameProblem(wanted) ? wanted : pluginId;
     if (connectionNameProblem(base)) base = base.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 60) || 'connection';
     let name = base;
@@ -372,9 +372,9 @@ function freeName(connections: ICliConnections, wanted: string, pluginId: string
 }
 
 async function createConnection(
-    connections: CliUpgradeArgs['connections'],
-    descriptor: CliConnectionTypeDescriptor,
-    settings: Record<string, CliConfigValue | { secretRef: string }>,
+    connections: QdUpgradeArgs['connections'],
+    descriptor: QdConnectionTypeDescriptor,
+    settings: Record<string, QdConfigValue | { secretRef: string }>,
     nameValue: string,
     pluginId: string,
     undo: Array<() => Promise<unknown>>,

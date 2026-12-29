@@ -1,12 +1,12 @@
-# @qodalis/cli-server-plugin-reports
+# @qodalis/server-plugin-reports
 
-Reports for the Qodalis CLI server: define a report once (datasets from pluggable data providers (the data explorer, code, or any a plugin adds), with a visual query builder; parameters; stats, tables and charts), view it in the Qodalis Console (a Reports page), download it (CSV, JSON, HTML,
+Reports for the Qodalis server: define a report once (datasets from pluggable data providers (the data explorer, code, or any a plugin adds), with a visual query builder; parameters; stats, tables and charts), view it in the Qodalis Console (a Reports page), download it (CSV, JSON, HTML,
 SVG; XLSX and PDF with the `reports-xlsx` and `reports-pdf` store plugins) and send it on a schedule. Managed from the
 Console, the web terminal (`reports`), MCP and the admin API. The contract shared with the Python and .NET servers is
 `web-cli/docs/superpowers/specs/2026-12-19-reports-plugin-design.md`.
 
 ```bash
-npm install @qodalis/cli-server-plugin-reports
+npm install @qodalis/server-plugin-reports
 ```
 
 ## Use
@@ -30,7 +30,7 @@ or in code with the builder:
 
 ```ts
 mountPlugin(
-    new CliReportsBuilder()
+    new QdReportsBuilder()
         .useDatabase(databases, 'main')
         .useJobs(jobsPlugin.scheduler)
         .useDataExplorer(() => dataExplorerService)
@@ -43,7 +43,7 @@ mountPlugin(
 
 | Setting (`reports.settings.<key>`) | Default | Meaning |
 |---|---|---|
-| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (lost on a restart). It keeps definitions, runs, schedules and favorites (`QcliReport*` tables, migration source `qcli-reports`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
+| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (lost on a restart). It keeps definitions, runs, schedules and favorites (`QdReport*` tables, migration source `qd-reports`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
 | `maxRows` | `50000` | Rows per dataset; more and the dataset is `truncated` |
 | `timeoutSeconds` | `60` | Per run (every dataset shares it) |
 | `runRetentionDays` | `30` | Stored runs and their files are deleted after this many days (at start and every hour) |
@@ -70,7 +70,7 @@ Any plugin or host adds more (an HTTP endpoint, Prometheus, a spreadsheet, ...) 
 `IReportDataProvider`: `id`, `title`, `sources(caller?)`, `canUse(caller, source)`, `execute(request)` and optionally
 `schema`, `compile` (builder), `validate`. It is added through the builder (`builder.addDataProvider`), the shared service
 (`reports.addDataProvider`), the plugin option `dataProviders`, or, for a plugin that loads before reports, shared as
-`reports.providers:<providerId>` (the provider, or a function taking `ICliReports` and returning it). A provider id
+`reports.providers:<providerId>` (the provider, or a function taking `IQdReports` and returning it). A provider id
 registered twice: the later replaces the earlier (logged). A provider removed after a report was saved fails only that dataset
 (`unknown_source`). Reports saved before providers existed (`source.kind` `query`, `builder`, `handler`) are upgraded when read
 and imported. `run.datasets` and every export follow the order of the definition. A `dateRange` value is a preset, a `{ from, to }` object (`to` exclusive) or the text `from..to` that people type (terminal
@@ -84,7 +84,7 @@ Chart data (bucketing in the run's time zone, aggregation, split, top-N, percent
 Console, the terminal and every export draw the same numbers. Runs are stored without rows; the rows and files are kept
 only for runs that were exported or scheduled.
 
-## API (`/api/v1/qcli/reports`)
+## API (`/api/v1/qd/reports`)
 
 Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, ... }` with the codes `not_found`,
 `invalid_definition` (`path`), `invalid_parameter` (`parameter`), `unknown_column` (`column`), `source_forbidden`,
@@ -101,7 +101,7 @@ Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, 
 | GET, POST, PUT, DELETE | `/{id}/schedules[/{sid}]` · POST `/{id}/schedules/{sid}/run-now` | `reports:schedule` |
 | PUT, DELETE | `/{id}/favorite` | `reports:read` |
 | GET, POST | `/definition-sources` · `/definition-sources/{id}/reload` | `reports:admin` |
-| GET | `/api/qcli/reports/files/{token}` | none (signed link) |
+| GET | `/api/qd/reports/files/{token}` | none (signed link) |
 
 Permissions in the catalog: `reports:read`, `reports:run`, `reports:write`, `reports:schedule`, `reports:admin` (handler
 data sources in UI reports). Saving, previewing, importing or compiling a report that uses a source needs the provider's right
@@ -138,7 +138,7 @@ the jobs plugin, `reports:schedule:<id>` (group `reports`, tags `reports`, `repo
 plugin the schedule routes answer 409 `jobs_unavailable`. A scheduled run resolves presets (`last-7-days`, ...) when it runs,
 in the schedule's time zone, keeps its rows, makes each format's file and delivers:
 
-- `{ kind: 'hook' }`: the host's `delivery.deliver(run, files, schedule)` (`ICliReportDelivery`: files carry bytes and a signed link);
+- `{ kind: 'hook' }`: the host's `delivery.deliver(run, files, schedule)` (`IQdReportDelivery`: files carry bytes and a signed link);
 - `{ kind: 'messaging', channel, to: [address | 'user:<id>'], attach }`: the messaging plugin sends the template
   `reports.run.delivered` (defaults for email and chat; an admin's template wins): subject `{{ report.title }} — {{ run.date }}`,
   the stats, the files. With `attach` and a provider that supports attachments the files are attached, else the message holds signed links
@@ -157,14 +157,14 @@ A host that keeps Chromium (and the background work) out of its API runs the plu
 no `reports-pdf`, in a worker with `background: true` and `reports-pdf`. Both use the same reports database, the same jobs plugin
 and **the same files directory** (`filesDir`: a shared volume, the worker writes the file and the API serves its link). A process
 that cannot do a piece of work hands it to one that can; without the jobs plugin nothing changes. Download links are signed with
-`linkSecret`: with a database and no `linkSecret` set, the processes share one stored in the database (`QcliReportSettings`, name
+`linkSecret`: with a database and no `linkSecret` set, the processes share one stored in the database (`QdReportSettings`, name
 `reports.linkSecret`, created once), so a link signed by the worker opens in the API; set `linkSecret` to choose it yourself.
 
 - **The channel** is a queue in the reports store, not the jobs scheduler (a scheduler only runs the jobs registered in its own
   process): a run in status `queued` that carries its request. Every process with `background: true` and the jobs plugin looks at the
   queue every 5 seconds and takes the runs it can do (the claim is one atomic `UPDATE`, so two workers never run one). A queued
   run nobody takes fails after 10 minutes (`no_worker`), a `running` one of a worker that stopped fails as `interrupted`.
-- **Which formats a worker has**: each worker writes a heartbeat row (`QcliReportWorkers`: its exporter formats and the time) at
+- **Which formats a worker has**: each worker writes a heartbeat row (`QdReportWorkers`: its exporter formats and the time) at
   start and every minute, and deletes it on shutdown. One younger than 3 minutes is alive. `/capabilities` → `reports.formats`
   (this process) and `reports.queuedFormats` (formats only a live worker has; the API reads them every 30 seconds).
 - **Exports**: `GET` or `POST /{id}/export` (and `GET /{id}/runs/{runId}/export`, which reuses the stored run's rows) in a format this
@@ -191,7 +191,7 @@ directory, a package, an https URL, or a source of your own. A source returns th
 plugin validates them like `addReport`, diffs them against the previous load and applies the difference.
 
 ```ts
-new CliReportsBuilder()
+new QdReportsBuilder()
     // configuration: an array, one definition, { definitions: [...] } or an object of definitions by key (a function is read again on every reload)
     .definitionsFromConfig(() => config.reports)
     // files: paths or globs (*, **, ?) relative to baseDir (default the current directory); watched, reloaded 500 ms after a change
@@ -209,7 +209,7 @@ new CliReportsBuilder()
 Every built-in takes `{ id?, title?, mode?, failOnError? }`. Default ids: `configuration`, `files`, `directory`,
 `embedded.<package>`, `url.<host>` (a `:` is not allowed in an id); several sources of one kind need distinct ids. The plugin
 option `definitionSources: [...]` and the shared service `reports.definitionSources:<id>` (a source, or a function taking
-`ICliReports` that returns one) add custom sources from other plugins.
+`IQdReports` that returns one) add custom sources from other plugins.
 
 **Content** of a file, a URL answer or a configuration value: one definition (an object), a list (an array), or the export
 wrappers `{ "definition": {...} }` and `{ "definitions": [...] }`: the same JSON as `reports definition <id>` and `reports import`.
@@ -246,7 +246,7 @@ the server's data directory. Their source ids are `settings.files`, `settings.di
 
 ## Other plugins' reports
 
-`context.provide('reports', service)` shares `ICliReports` (`add`, `addDataSource`, `addDataProvider`, `addExporter`, `run`). A plugin that loads
+`context.provide('reports', service)` shares `IQdReports` (`add`, `addDataSource`, `addDataProvider`, `addExporter`, `run`). A plugin that loads
 **after** reports (order above 70) calls it from its `createPlugin`. A plugin that loads **before** it shares a function under
 `reports.definitions:<id>` (`context.services.set('reports.definitions:jobs', (reports) => { ... })`); reports calls it once when it
 loads. The jobs ("Runs by outcome per day", "Failed runs by job"), audit ("Actions per user and day") and users ("Sign-ups per week")
@@ -292,7 +292,7 @@ reports create --id sales --title Sales --param-def range*:dateRange:last-30-day
   --table orders --column created_at:day:day --column total:sum:revenue --where "created_at inRange @range" --yes
 ```
 
-**MCP** (`/api/qcli/mcp`). Read-only tools: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first
+**MCP** (`/api/qd/mcp`). Read-only tools: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first
 50 rows per dataset), `reports_export` (a signed link, or `{ status: 'queued', runId }` when a worker makes the format) (`reports:run`), `reports_run_status` (`reports:read`), `reports_providers`, `reports_sources`
 (optional `provider`), `reports_schema` (`provider`, `source`) (`reports:write`, as the API). Not offered in read-only mode:
 `reports_create` (`definition`), `reports_update` (`id`, `definition` with its `version`), `reports_delete`, `reports_preview`
@@ -303,5 +303,5 @@ reports create --id sales --title Sales --param-def range*:dateRange:last-30-day
 ## Console page
 
 The Console's Reports page (`@qodalis/console-module-reports`, group `insights`) is copied into the package by `npm run copy-console`.
-The plugin serves its module files at `/qcli/reports` (same origin, no token) and the Console loads the page from there: people open
-it from the Console's navigation (`/qcli/admin`, page `/qcli/admin/x/reports`). A server without the build has no page.
+The plugin serves its module files at `/qd/reports` (same origin, no token) and the Console loads the page from there: people open
+it from the Console's navigation (`/qd/admin`, page `/qd/admin/x/reports`). A server without the build has no page.

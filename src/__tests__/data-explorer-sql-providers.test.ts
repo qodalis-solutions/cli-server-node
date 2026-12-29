@@ -118,10 +118,10 @@ vi.mock('mssql', () => ({
 // Imports (after mocks)
 // ---------------------------------------------------------------------------
 
-import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
-import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
-import { MssqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mssql';
-import type { DataExplorerExecutionContext, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { PostgresDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-postgres';
+import { MysqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-mysql';
+import { MssqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-mssql';
+import type { DataExplorerExecutionContext, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 
 // ---------------------------------------------------------------------------
 // Helpers

@@ -1,13 +1,13 @@
 /** Rebuilding the event waits and cancelling subflows read the waiting rows of a run, however many rows it has. */
 import { describe, expect, it } from 'vitest';
-import type { ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { IQdEventBus } from '@qodalis/server-abstractions';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
 import { SubflowService } from '../../plugins/flows/subflow';
 import type { FlowRecord, FlowRunRecord, FlowRunStepRecord } from '../../plugins/flows/store';
 
 const T = '2026-12-25T10:00:00.000Z';
-const bus: ICliEventBus = { publish: async () => undefined, subscribe: () => () => undefined };
+const bus: IQdEventBus = { publish: async () => undefined, subscribe: () => () => undefined };
 
 async function seeded(rows: number, waitingAt: number): Promise<MemoryFlowsStore> {
     const store = new MemoryFlowsStore();

@@ -2,30 +2,30 @@ import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import {
-    ICliJob,
-    ICliJobExecutionContext,
-    ICliJobStorageProvider,
+    IQdJob,
+    IQdJobExecutionContext,
+    IQdJobStorageProvider,
     JobExecution,
     JobExecutionStatus,
     selectRunsBreakingRetention,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler } from '../../plugins/jobs/cli-job-scheduler';
-import { CliJobsBuilder } from '../../plugins/jobs/cli-jobs-builder';
+import { QdJobScheduler } from '../../plugins/jobs/qd-job-scheduler';
+import { QdJobsBuilder } from '../../plugins/jobs/qd-jobs-builder';
 import { HISTORY_PRUNE_JOB_ID } from '../../plugins/jobs/job-history-prune-job';
 import { formatDuration, parseDuration } from '../../plugins/jobs/interval-parser';
 
 const DAY = 86_400_000;
 const NOW = Date.now();
 
-class NoopJob implements ICliJob {
-    async executeAsync(_context: ICliJobExecutionContext): Promise<void> {}
+class NoopJob implements IQdJob {
+    async executeAsync(_context: IQdJobExecutionContext): Promise<void> {}
 }
 
 let seq = 0;
 
 /** Saves a run of `jobId` that started `ageMs` ago. */
-async function seed(storage: ICliJobStorageProvider, jobId: string, ageMs: number, status: JobExecutionStatus = 'completed'): Promise<JobExecution> {
+async function seed(storage: IQdJobStorageProvider, jobId: string, ageMs: number, status: JobExecutionStatus = 'completed'): Promise<JobExecution> {
     const execution: JobExecution = {
         id: `run-${++seq}`,
         jobId,
@@ -39,11 +39,11 @@ async function seed(storage: ICliJobStorageProvider, jobId: string, ageMs: numbe
     return execution;
 }
 
-async function idsOf(storage: ICliJobStorageProvider, jobId: string): Promise<string[]> {
+async function idsOf(storage: IQdJobStorageProvider, jobId: string): Promise<string[]> {
     return (await storage.getExecutions(jobId, { limit: 1000 })).items.map((e) => e.id);
 }
 
-async function untilIdle(scheduler: CliJobScheduler, id: string): Promise<void> {
+async function untilIdle(scheduler: QdJobScheduler, id: string): Promise<void> {
     const reg = scheduler.jobs.get(id)!;
     const start = Date.now();
     while (reg.runs.size > 0 || reg.queued) {
@@ -53,7 +53,7 @@ async function untilIdle(scheduler: CliJobScheduler, id: string): Promise<void> 
 }
 
 describe('job history retention', () => {
-    let scheduler: CliJobScheduler | undefined;
+    let scheduler: QdJobScheduler | undefined;
 
     afterEach(async () => {
         await scheduler?.stop();
@@ -62,7 +62,7 @@ describe('job history retention', () => {
 
     it('deletes runs older than maxAge, keeping the newest run', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, { history: { maxAge: '30d' } });
+        scheduler = new QdJobScheduler(storage, { history: { maxAge: '30d' } });
         scheduler.register(new NoopJob(), { id: 'a' });
         scheduler.register(new NoopJob(), { id: 'old' });
         await seed(storage, 'a', 40 * DAY);
@@ -77,7 +77,7 @@ describe('job history retention', () => {
 
     it('keeps at most maxRunsPerJob runs per job, the newest', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, { history: { maxRunsPerJob: 2 } });
+        scheduler = new QdJobScheduler(storage, { history: { maxRunsPerJob: 2 } });
         scheduler.register(new NoopJob(), { id: 'a' });
         const runs = [];
         for (let i = 5; i >= 1; i--) runs.push(await seed(storage, 'a', i * 1000));
@@ -88,7 +88,7 @@ describe('job history retention', () => {
 
     it('applies failedMaxAge and failedMaxRunsPerJob to failed runs', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, {
+        scheduler = new QdJobScheduler(storage, {
             history: { maxAge: '7d', maxRunsPerJob: 2, failedMaxAge: '90d', failedMaxRunsPerJob: 1 },
         });
         scheduler.register(new NoopJob(), { id: 'a' });
@@ -116,7 +116,7 @@ describe('job history retention', () => {
 
     it('lets a job override the global limits and keep everything', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, { history: { maxAge: '1d', maxRunsPerJob: 10 } });
+        scheduler = new QdJobScheduler(storage, { history: { maxAge: '1d', maxRunsPerJob: 10 } });
         scheduler.register(new NoopJob(), { id: 'noisy', history: { maxRunsPerJob: 1 } });
         scheduler.register(new NoopJob(), { id: 'report', history: { keepAll: true } });
         scheduler.register(new NoopJob(), { id: 'plain' });
@@ -135,7 +135,7 @@ describe('job history retention', () => {
 
     it('never deletes running runs', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, { history: { maxAge: '1d', maxRunsPerJob: 1 } });
+        scheduler = new QdJobScheduler(storage, { history: { maxAge: '1d', maxRunsPerJob: 1 } });
         scheduler.register(new NoopJob(), { id: 'a' });
         const running = await seed(storage, 'a', 10 * DAY, 'running');
         await seed(storage, 'a', 5 * DAY);
@@ -147,7 +147,7 @@ describe('job history retention', () => {
 
     it('prunes the runs of jobs no longer registered under the global limits', async () => {
         const storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage, { history: { maxRunsPerJob: 1 } });
+        scheduler = new QdJobScheduler(storage, { history: { maxRunsPerJob: 1 } });
         await seed(storage, 'gone', 2000);
         const newest = await seed(storage, 'gone', 1000);
         expect(await scheduler.pruneHistoryAsync()).toBe(1);
@@ -157,7 +157,7 @@ describe('job history retention', () => {
     it('falls back to an age-only prune when the storage has no pruneHistory', async () => {
         const inner = new InMemoryJobStorageProvider();
         const pruned: Date[] = [];
-        const plain: ICliJobStorageProvider = {
+        const plain: IQdJobStorageProvider = {
             saveExecution: (e) => inner.saveExecution(e),
             getExecutions: (id, o) => inner.getExecutions(id, o),
             getExecution: (id) => inner.getExecution(id),
@@ -169,7 +169,7 @@ describe('job history retention', () => {
                 return inner.prune(before);
             },
         };
-        scheduler = new CliJobScheduler(plain, { history: { maxAge: '10d', failedMaxAge: '30d' } });
+        scheduler = new QdJobScheduler(plain, { history: { maxAge: '10d', failedMaxAge: '30d' } });
         scheduler.register(new NoopJob(), { id: 'a' });
         await seed(plain, 'a', 40 * DAY);
         await seed(plain, 'a', 20 * DAY);
@@ -178,7 +178,7 @@ describe('job history retention', () => {
         expect(Math.round((Date.now() - pruned[0].getTime()) / DAY)).toBe(30);
 
         // A keep-all job (or one without an age limit) disables the fallback
-        const s2 = new CliJobScheduler(plain, { history: { maxAge: '1d' } });
+        const s2 = new QdJobScheduler(plain, { history: { maxAge: '1d' } });
         s2.register(new NoopJob(), { id: 'a' });
         s2.register(new NoopJob(), { id: 'b', history: { keepAll: true } });
         expect(await s2.pruneHistoryAsync()).toBe(0);
@@ -186,10 +186,10 @@ describe('job history retention', () => {
 
     it('validates the limits', () => {
         const storage = new InMemoryJobStorageProvider();
-        expect(() => new CliJobScheduler(storage, { history: { maxAge: 'soon' } })).toThrow(/maxAge/);
-        expect(() => new CliJobScheduler(storage, { history: { maxRunsPerJob: 0 } })).toThrow(/maxRunsPerJob/);
-        expect(() => new CliJobScheduler(storage, { history: { pruneInterval: -1 } })).toThrow(/pruneInterval/);
-        const s = new CliJobScheduler(storage);
+        expect(() => new QdJobScheduler(storage, { history: { maxAge: 'soon' } })).toThrow(/maxAge/);
+        expect(() => new QdJobScheduler(storage, { history: { maxRunsPerJob: 0 } })).toThrow(/maxRunsPerJob/);
+        expect(() => new QdJobScheduler(storage, { history: { pruneInterval: -1 } })).toThrow(/pruneInterval/);
+        const s = new QdJobScheduler(storage);
         expect(() => s.register(new NoopJob(), { id: 'x', history: { failedMaxRunsPerJob: 1.5 } })).toThrow(/failedMaxRunsPerJob/);
     });
 
@@ -204,7 +204,7 @@ describe('job history retention', () => {
 
     describe('jobs:prune-history', () => {
         it('is not registered without retention', () => {
-            const plugin = new CliJobsBuilder()
+            const plugin = new QdJobsBuilder()
                 .addJob(new NoopJob(), { id: 'a', interval: '1h', history: { keepAll: true } })
                 .build();
             scheduler = plugin.scheduler;
@@ -212,7 +212,7 @@ describe('job history retention', () => {
         });
 
         it('is registered with global retention, every pruneInterval, in group system', () => {
-            const plugin = new CliJobsBuilder({ history: { maxAge: '30d', pruneInterval: '6h' } }).build();
+            const plugin = new QdJobsBuilder({ history: { maxAge: '30d', pruneInterval: '6h' } }).build();
             scheduler = plugin.scheduler;
             const job = scheduler.get(HISTORY_PRUNE_JOB_ID)!;
             expect(job).toMatchObject({ id: 'jobs:prune-history', name: 'jobs:prune-history', group: 'system', interval: '6h', status: 'active' });
@@ -225,7 +225,7 @@ describe('job history retention', () => {
         });
 
         it('defaults pruneInterval to 1 day and is registered by per-job retention alone', () => {
-            const plugin = new CliJobsBuilder()
+            const plugin = new QdJobsBuilder()
                 .addJob(new NoopJob(), { id: 'a', history: { maxRunsPerJob: 5 } })
                 .build();
             scheduler = plugin.scheduler;
@@ -235,7 +235,7 @@ describe('job history retention', () => {
 
         it('is registered on start for jobs registered after build', async () => {
             const storage = new InMemoryJobStorageProvider();
-            scheduler = new CliJobScheduler(storage);
+            scheduler = new QdJobScheduler(storage);
             scheduler.register(new NoopJob(), { id: 'a', history: { maxAge: 1000 } });
             expect(scheduler.get(HISTORY_PRUNE_JOB_ID)).toBeUndefined();
             await scheduler.start();
@@ -244,7 +244,7 @@ describe('job history retention', () => {
 
         it('runs on start when it never ran', async () => {
             const storage = new InMemoryJobStorageProvider();
-            const plugin = new CliJobsBuilder({ history: { maxRunsPerJob: 1 } })
+            const plugin = new QdJobsBuilder({ history: { maxRunsPerJob: 1 } })
                 .setStorageProvider(storage)
                 .addJob(new NoopJob(), { id: 'a' })
                 .build();
@@ -267,7 +267,7 @@ describe('job history retention', () => {
                 lastRunAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
             });
-            const plugin = new CliJobsBuilder({ history: { maxRunsPerJob: 1 } })
+            const plugin = new QdJobsBuilder({ history: { maxRunsPerJob: 1 } })
                 .setStorageProvider(storage)
                 .addJob(new NoopJob(), { id: 'a' })
                 .build();
@@ -279,7 +279,7 @@ describe('job history retention', () => {
 
         it('records how many runs it deleted in the deleted property and its log', async () => {
             const storage = new InMemoryJobStorageProvider();
-            const plugin = new CliJobsBuilder({ history: { maxRunsPerJob: 1 } })
+            const plugin = new QdJobsBuilder({ history: { maxRunsPerJob: 1 } })
                 .setStorageProvider(storage)
                 .addJob(new NoopJob(), { id: 'a' })
                 .build();
@@ -303,7 +303,7 @@ describe('job history retention', () => {
 
     describe('historyRetention in job info', () => {
         it('is the effective limits, overridden per job, null when none apply', async () => {
-            const plugin = new CliJobsBuilder()
+            const plugin = new QdJobsBuilder()
                 .setHistory({ maxAge: 30 * DAY, failedMaxAge: '90d' })
                 .addJob(new NoopJob(), { id: 'plain', interval: '1h' })
                 .addJob(new NoopJob(), { id: 'noisy', interval: '1h', history: { maxRunsPerJob: 50, maxAge: '2d' } })
@@ -314,7 +314,7 @@ describe('job history retention', () => {
             app.use(express.json());
             app.use(plugin.prefix, plugin.router);
 
-            const list = await request(app).get('/api/v1/qcli/jobs');
+            const list = await request(app).get('/api/v1/qd/jobs');
             const byId = Object.fromEntries(list.body.map((j: any) => [j.id, j.historyRetention]));
             expect(byId.plain).toEqual({
                 maxAge: '30d', maxRunsPerJob: null, failedMaxAge: '90d', failedMaxRunsPerJob: null, overridden: false, keepAll: false,
@@ -326,12 +326,12 @@ describe('job history retention', () => {
                 maxAge: null, maxRunsPerJob: null, failedMaxAge: null, failedMaxRunsPerJob: null, overridden: true, keepAll: true,
             });
 
-            const one = await request(app).get('/api/v1/qcli/jobs/noisy');
+            const one = await request(app).get('/api/v1/qd/jobs/noisy');
             expect(one.body.historyRetention.maxRunsPerJob).toBe(50);
         });
 
         it('is null without any retention', () => {
-            const plugin = new CliJobsBuilder().addJob(new NoopJob(), { id: 'a', interval: '1h' }).build();
+            const plugin = new QdJobsBuilder().addJob(new NoopJob(), { id: 'a', interval: '1h' }).build();
             scheduler = plugin.scheduler;
             expect(scheduler.get('a')?.historyRetention).toBeNull();
         });

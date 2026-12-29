@@ -8,11 +8,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { CliPluginContext, CliPluginEntry, CliPluginEntryInfo, CliServerPluginRecord } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import type { QdPluginContext, QdPluginEntry, QdPluginEntryInfo, QdServerPluginRecord } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -22,13 +22,13 @@ afterEach(() => {
 });
 
 function dataDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-deps-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-deps-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(options: CliServerOptions): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: options.dataDir ?? dataDir(), allowAnonymousAdmin: true, ...options });
+async function start(options: QdServerOptions): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: options.dataDir ?? dataDir(), allowAnonymousAdmin: true, ...options });
     servers.push(cli);
     await cli.serverPlugins.ready();
     await new Promise((r) => setImmediate(r));
@@ -36,9 +36,9 @@ async function start(options: CliServerOptions): Promise<CliServerResult> {
 }
 
 /** A code plugin that records when it loads (`log`) and does `run` with its context. */
-function entry(log: string[], info: Omit<CliPluginEntryInfo, 'package'> & { package?: string }, extra: { order?: number; run?: (c: CliPluginContext) => unknown } = {}): CliPluginEntry {
+function entry(log: string[], info: Omit<QdPluginEntryInfo, 'package'> & { package?: string }, extra: { order?: number; run?: (c: QdPluginContext) => unknown } = {}): QdPluginEntry {
     return {
-        plugin: { package: `@acme/cli-server-plugin-${info.id}`, version: '1.0.0', ...info },
+        plugin: { package: `@acme/server-plugin-${info.id}`, version: '1.0.0', ...info },
         ...(extra.order !== undefined ? { order: extra.order } : {}),
         createPlugin: (context) => {
             log.push(info.id);
@@ -47,7 +47,7 @@ function entry(log: string[], info: Omit<CliPluginEntryInfo, 'package'> & { pack
     };
 }
 
-const stateOf = (cli: CliServerResult, name: string) => cli.serverPlugins.states().find((s) => s.name === name);
+const stateOf = (cli: QdServerResult, name: string) => cli.serverPlugins.states().find((s) => s.name === name);
 
 describe('plugin dependencies: loading', () => {
     it('loads a dependency first and lists the declarations, the statuses and the dependents', async () => {
@@ -69,7 +69,7 @@ describe('plugin dependencies: loading', () => {
             ],
         });
         expect(stateOf(cli, 'contacts')).toMatchObject({ status: 'loaded', provides: ['contacts.directory'], dependents: ['store'] });
-        const contacts = cli.builder.installedPlugins.find((p) => p.id === '@acme/cli-server-plugin-contacts');
+        const contacts = cli.builder.installedPlugins.find((p) => p.id === '@acme/server-plugin-contacts');
         expect(contacts).toMatchObject({ pluginId: 'contacts', provides: ['contacts.directory'], dependents: ['store'] });
         expect(contacts).not.toHaveProperty('status');
     });
@@ -94,13 +94,13 @@ describe('plugin dependencies: loading', () => {
                 { kind: 'optional', id: 'search', status: 'missing' },
             ],
         });
-        expect(cli.builder.installedPlugins.find((p) => p.id === '@acme/cli-server-plugin-store')).toMatchObject({ status: 'needs-dependencies', pluginId: 'store' });
+        expect(cli.builder.installedPlugins.find((p) => p.id === '@acme/server-plugin-store')).toMatchObject({ status: 'needs-dependencies', pluginId: 'store' });
         expect(cli.notifications.get('plugin.needs-dependencies:store')).toMatchObject({
             kind: 'plugin',
             severity: 'warning',
             title: 'Plugin store needs other plugins',
             message: 'needs contacts: not installed\nneeds media >=2: 1.1.0 is installed',
-            link: '/plugins/%40acme%2Fcli-server-plugin-store',
+            link: '/plugins/%40acme%2Fserver-plugin-store',
         });
         // the log line lists what blocks it only (search is optional)
         const lines = warn.mock.calls.map((c) => String(c[0]));
@@ -147,7 +147,7 @@ describe('plugin dependencies: loading', () => {
         const cli = await start({
             configure: (b) =>
                 b
-                    .addInstalledPlugin({ id: '@acme/cli-server-plugin-contacts', name: 'Contacts', version: '1.0.0-beta.35' })
+                    .addInstalledPlugin({ id: '@acme/server-plugin-contacts', name: 'Contacts', version: '1.0.0-beta.35' })
                     .addPlugin(entry(log, { id: 'portal', requires: { contacts: '>=1.0' } }))
                     .addPlugin(entry(log, { id: 'newer', requires: { contacts: '>=1.0.0-beta.40' } })),
         });
@@ -182,7 +182,7 @@ describe('plugin dependencies: loading', () => {
                             run: (c) => {
                                 seen.search = c.plugin!('search');
                                 seen.broken = c.plugin!('broken');
-                                seen.core = c.plugin!('cli-server-node');
+                                seen.core = c.plugin!('server-node');
                                 seen.unknown = c.plugin!('nope');
                                 seen.later = c.plugin!('late');
                                 seen.service = c.services.get<{ query(): number }>('search.index')?.query();
@@ -194,7 +194,7 @@ describe('plugin dependencies: loading', () => {
         });
         expect(seen.search).toEqual({ id: 'search', version: '1.0.0', status: 'loaded' });
         expect(seen.broken).toEqual({ id: 'broken', version: '1.0.0', status: 'failed' });
-        expect(seen.core).toMatchObject({ id: 'cli-server-node', status: 'loaded' });
+        expect(seen.core).toMatchObject({ id: 'server-node', status: 'loaded' });
         expect(seen.unknown).toBeUndefined();
         expect(seen.later).toBeUndefined();
         expect(seen.service).toBe(42);
@@ -202,9 +202,9 @@ describe('plugin dependencies: loading', () => {
 });
 
 describe('plugin dependencies: installed.json', () => {
-    const record = (name: string, version = '1.0.0'): CliServerPluginRecord => ({
+    const record = (name: string, version = '1.0.0'): QdServerPluginRecord => ({
         name,
-        package: `@acme/cli-server-plugin-${name}`,
+        package: `@acme/server-plugin-${name}`,
         version,
         integrity: 'sha512-test',
         installedAt: '2026-12-02T10:00:00.000Z',
@@ -212,17 +212,17 @@ describe('plugin dependencies: installed.json', () => {
     });
 
     function writePackage(dir: string, name: string, version: string, qodalis: Record<string, unknown>): void {
-        const root = join(dir, 'server-plugins', 'node_modules', `@acme/cli-server-plugin-${name}`);
+        const root = join(dir, 'server-plugins', 'node_modules', `@acme/server-plugin-${name}`);
         mkdirSync(root, { recursive: true });
-        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: `@acme/cli-server-plugin-${name}`, version, qodalis: { kind: 'server', entry: './plugin.js', ...qodalis } }));
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: `@acme/server-plugin-${name}`, version, qodalis: { kind: 'server', entry: './plugin.js', ...qodalis } }));
         writeFileSync(join(root, 'plugin.js'), `exports.createPlugin = () => { (globalThis.__depsLog ??= []).push(${JSON.stringify(name)}); };`);
     }
 
-    const list = (dir: string, records: CliServerPluginRecord[]) => {
+    const list = (dir: string, records: QdServerPluginRecord[]) => {
         mkdirSync(join(dir, 'server-plugins'), { recursive: true });
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: records }));
     };
-    const listed = (dir: string): CliServerPluginRecord[] => JSON.parse(readFileSync(join(dir, 'server-plugins', 'installed.json'), 'utf8')).plugins;
+    const listed = (dir: string): QdServerPluginRecord[] => JSON.parse(readFileSync(join(dir, 'server-plugins', 'installed.json'), 'utf8')).plugins;
 
     it('keeps needs-dependencies with the unmet dependencies, cleared once they are installed; dependencies load first', async () => {
         const g = globalThis as { __depsLog?: string[] };
@@ -261,10 +261,10 @@ describe('plugin dependencies: installed.json', () => {
 
     it('a field of the entry wins over the package.json', async () => {
         const dir = dataDir();
-        const root = join(dir, 'server-plugins', 'node_modules', '@acme/cli-server-plugin-store');
+        const root = join(dir, 'server-plugins', 'node_modules', '@acme/server-plugin-store');
         mkdirSync(root, { recursive: true });
-        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@acme/cli-server-plugin-store', version: '1.0.0', qodalis: { kind: 'server', entry: './plugin.js', requires: { contacts: '*' }, provides: ['shop'] } }));
-        writeFileSync(join(root, 'plugin.js'), `exports.plugin = { id: 'store', package: '@acme/cli-server-plugin-store', requires: {} }; exports.createPlugin = () => undefined;`);
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@acme/server-plugin-store', version: '1.0.0', qodalis: { kind: 'server', entry: './plugin.js', requires: { contacts: '*' }, provides: ['shop'] } }));
+        writeFileSync(join(root, 'plugin.js'), `exports.plugin = { id: 'store', package: '@acme/server-plugin-store', requires: {} }; exports.createPlugin = () => undefined;`);
         list(dir, [record('store')]);
         const cli = await start({ dataDir: dir });
         expect(stateOf(cli, 'store')).toMatchObject({ status: 'loaded', provides: ['shop'] });

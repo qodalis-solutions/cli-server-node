@@ -1,22 +1,22 @@
-# @qodalis/cli-server-plugin-weather
+# @qodalis/server-plugin-weather
 
-Weather information plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides current weather conditions and 3-day forecast commands using the Open-Meteo API (no key needed), the same data as a REST API (`/api/v1/qcli/weather`) and a page of the Qodalis Console.
+Weather information plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Provides current weather conditions and 3-day forecast commands using the Open-Meteo API (no key needed), the same data as a REST API (`/api/v1/qd/weather`) and a page of the Qodalis Console.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-weather
+npm install @qodalis/server-plugin-weather
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { CliWeatherBuilder } from '@qodalis/cli-server-plugin-weather';
+import { createQdServer } from '@qodalis/server-node';
+import { QdWeatherBuilder } from '@qodalis/server-plugin-weather';
 
-const { mountPlugin } = createCliServer();
+const { mountPlugin } = createQdServer();
 // The commands, the REST API and the Console's Weather page
-mountPlugin(new CliWeatherBuilder().setDefaultLocation('Paris').build());
+mountPlugin(new QdWeatherBuilder().setDefaultLocation('Paris').build());
 ```
 
 Through its entry point, as the plugin store installs it (the default place becomes a setting of the Config page):
@@ -74,11 +74,11 @@ Pressure (hPa): 1015
 
 ## REST API
 
-Mounted at `/api/v1/qcli/weather`. Data from Open-Meteo (the place is geocoded, then its forecast fetched), mapped by the same function the commands use. On a protected
+Mounted at `/api/v1/qd/weather`. Data from Open-Meteo (the place is geocoded, then its forecast fetched), mapped by the same function the commands use. On a protected
 server (users plugin, `protectServer`) the routes need a signed-in caller (session or API token) and no specific
 permission, like the commands.
 
-`GET /api/v1/qcli/weather/current?location=<place>`: `location` is optional (missing or blank: `defaultLocation`).
+`GET /api/v1/qd/weather/current?location=<place>`: `location` is optional (missing or blank: `defaultLocation`).
 
 ```json
 { "query": "paris", "location": "Paris, France", "condition": "Partly cloudy", "temperatureC": 12,
@@ -93,7 +93,7 @@ is Open-Meteo's observation time (`current.time`, local) converted to UTC with `
 `null` when it cannot be parsed. A place can be a name (`Paris`), a name with a country, region or country code
 (`Paris, France`: the first result matching it is used) or coordinates (`51.5,-0.12`).
 
-`GET /api/v1/qcli/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (missing: 3; blank or anything but 1-3 is 400).
+`GET /api/v1/qd/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (missing: 3; blank or anything but 1-3 is 400).
 
 ```json
 { "query": "paris", "location": "Paris, France",
@@ -115,7 +115,7 @@ call. Failures are not cached. The commands always fetch live.
 
 ## Console page
 
-The Qodalis Console's Weather page (`@qodalis/console-module-weather`, served at `/qcli/modules/weather`): a place
+The Qodalis Console's Weather page (`@qodalis/console-module-weather`, served at `/qd/modules/weather`): a place
 field, current conditions, the 3-day forecast and an Overview card for the default place. Module info: id `weather`,
 group `data` (order 30, after the Filesystem, Data explorer and Databases pages), no permission, widgets `overview`.
 

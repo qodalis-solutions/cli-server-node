@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { scrubSecrets } from '@qodalis/cli-server-abstractions';
-import type { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import { scrubSecrets } from '@qodalis/server-abstractions';
+import type { DataExplorerCaller } from '@qodalis/server-abstractions';
 import { scrubJsonErrors, scrubbedErrorHandler } from '../data-explorer-scrub';
 import { PagingError, readPaging, sendPagingError } from '../paging';
 import type { DataExplorerRegistry } from '../data-explorer-registry';

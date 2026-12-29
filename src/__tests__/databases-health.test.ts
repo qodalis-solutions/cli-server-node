@@ -1,15 +1,15 @@
 /** Each database is in the health list from the start (`databases:<name>`): unknown until a session opened, failing when opening one failed (contract 37). */
 import { describe, it, expect, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
-import { CliDatabasesBuilder, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { QdDatabasesBuilder, sqliteConnection, type QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
 const open: Array<() => void> = [];
 afterEach(() => open.splice(0).forEach((f) => f()));
 
-function mount(connection: CliSqlConnection) {
-    const cli: CliServerResult = createCliServer({});
-    const plugin = new CliDatabasesBuilder().addDatabase('main', { connection }).build();
+function mount(connection: QdSqlConnection) {
+    const cli: QdServerResult = createQdServer({});
+    const plugin = new QdDatabasesBuilder().addDatabase('main', { connection }).build();
     cli.mountPlugin(plugin as never);
     open.push(() => {
         cli.eventSocketManager.dispose();
@@ -33,7 +33,7 @@ describe('databases health', () => {
         open.push(() => db.close());
         const real = sqliteConnection(db);
         let down = true;
-        const flaky: CliSqlConnection = { ...real, session: (fn) => (down ? Promise.reject(new Error('connection refused')) : real.session(fn)) };
+        const flaky: QdSqlConnection = { ...real, session: (fn) => (down ? Promise.reject(new Error('connection refused')) : real.session(fn)) };
         const { cli, plugin } = mount(flaky);
         await expect(plugin.databases.database('main')!.connection.session(async () => 1)).rejects.toThrow('connection refused');
         expect(cli.serviceHealth.get('databases:main')).toMatchObject({ state: 'failing', lastError: 'connection refused' });

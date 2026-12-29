@@ -355,10 +355,10 @@ describe('webhook provider with attachments', () => {
         const body = JSON.parse(calls[0].body);
         expect(body.attachments).toEqual(A);
         expect(Buffer.from(body.attachments[0].content, 'base64').equals(PDF)).toBe(true);
-        expect(calls[0].headers['X-Qcli-Signature']).toBe(`sha256=${createHmac('sha256', 's3cret').update(calls[0].body).digest('hex')}`);
+        expect(calls[0].headers['X-Qd-Signature']).toBe(`sha256=${createHmac('sha256', 's3cret').update(calls[0].body).digest('hex')}`);
         // Changing an attachment changes the signature
         const tampered = calls[0].body.replace(A[1].content, Buffer.from('zzzz').toString('base64'));
-        expect(`sha256=${createHmac('sha256', 's3cret').update(tampered).digest('hex')}`).not.toBe(calls[0].headers['X-Qcli-Signature']);
+        expect(`sha256=${createHmac('sha256', 's3cret').update(tampered).digest('hex')}`).not.toBe(calls[0].headers['X-Qd-Signature']);
     });
 
     it('without attachments the body has no attachments key', async () => {

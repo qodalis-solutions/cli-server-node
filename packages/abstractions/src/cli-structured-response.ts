@@ -3,7 +3,7 @@
  * `{ "skip": 50, "take": 50, "total": 120, "hasMore": true }`.
  * `total` and `truncated` are omitted when not set.
  */
-export interface CliTablePage {
+export interface QdTablePage {
     /** Rows skipped before the first row of the table. */
     skip: number;
     /** Rows asked for (the table may hold fewer). */
@@ -30,7 +30,7 @@ export type CliStructuredOutput =
            * Which rows of a longer result these are, when the command pages (`--skip`, `--take`);
            * the terminal shows it under the table with the command for the next rows.
            */
-          page?: CliTablePage;
+          page?: QdTablePage;
       }
     | { type: 'list'; items: string[]; ordered?: boolean }
     | { type: 'json'; value: any }

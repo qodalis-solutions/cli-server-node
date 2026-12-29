@@ -1,21 +1,21 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { ReportError } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
 import { SYSTEM_CALLER, type ExportedFile, type QueuedWork, type ReportsService } from './service';
 
-export const REPORTS_PREFIX = '/api/v1/qcli/reports';
-export const REPORTS_FILES_PREFIX = '/api/qcli/reports/files';
+export const REPORTS_PREFIX = '/api/v1/qd/reports';
+export const REPORTS_FILES_PREFIX = '/api/qd/reports/files';
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) one who may do everything. */
 export function callerOf(req: Request): ReportsCaller {
-    const auth = (req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth;
+    const auth = (req as Request & { qdServerAuth?: AuthLike }).qdServerAuth;
     const ip = req.ip || req.socket?.remoteAddress || undefined;
     if (!auth) return { ...SYSTEM_CALLER, ip, explorer: { remoteAddress: ip } };
-    const can = (permission: string) => hasCliPermission(auth.permissions, permission);
+    const can = (permission: string) => hasQdPermission(auth.permissions, permission);
     return { name: auth.userName, userId: auth.userId, signedIn: true, can, ip, explorer: { userId: auth.userId, userName: auth.userName, remoteAddress: ip, hasPermission: can } };
 }
 
@@ -76,7 +76,7 @@ export function sendFile(res: Response, file: Pick<ExportedFile, 'name' | 'conte
     res.end(file.bytes);
 }
 
-/** The admin API (`/api/v1/qcli/reports`): reports, runs, exports, links, schedules and favorites (contract section 11). */
+/** The admin API (`/api/v1/qd/reports`): reports, runs, exports, links, schedules and favorites (contract section 11). */
 export function createReportsController(service: ReportsService): Router {
     const router = Router();
     router.use(json({ limit: '4mb' }));
@@ -216,7 +216,7 @@ export function createReportsController(service: ReportsService): Router {
     return router;
 }
 
-/** `GET /api/qcli/reports/files/{token}`: a stored file by its signed link, without sign-in. */
+/** `GET /api/qd/reports/files/{token}`: a stored file by its signed link, without sign-in. */
 export function createReportsFilesRouter(service: ReportsService): Router {
     const router = Router();
     router.get('/:token', wrap(async (req, res) => {

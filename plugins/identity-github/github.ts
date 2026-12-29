@@ -1,11 +1,11 @@
-import { CliStoredConfigProvider, type CliConfigSettingDefinition } from '@qodalis/cli-server-abstractions';
-import { IdentityProviderError, type AuthorizeContext, type ICliIdentityProvider, type IdentityProfile, type ProfileContext } from '@qodalis/cli-server-plugin-identity';
+import { QdStoredConfigProvider, type QdConfigSettingDefinition } from '@qodalis/server-abstractions';
+import { IdentityProviderError, type AuthorizeContext, type IQdIdentityProvider, type IdentityProfile, type ProfileContext } from '@qodalis/server-plugin-identity';
 
 /** The id of the provider and of its settings. */
 export const GITHUB_PROVIDER_ID = 'github';
 export const GITHUB_SETTINGS_ID = 'identity-github';
 export const DEFAULT_GITHUB_SCOPES = ['read:user', 'user:email'];
-const USER_AGENT = 'qodalis-cli-server';
+const USER_AGENT = 'qodalis-server';
 
 export interface GitHubIdentityOptions {
     clientId?: string;
@@ -23,13 +23,13 @@ export interface GitHubIdentityOptions {
     /** Default true; the setting `enabled` changes it. */
     enabled?: boolean;
     /** The live settings (the plugin entry hands the server's); by default a provider of its own is built and brought along. */
-    settings?: CliStoredConfigProvider;
+    settings?: QdStoredConfigProvider;
 }
 
 /** The settings of the provider (config provider `identity-github`); options given in code are the defaults. */
-export function gitHubSettingDefinitions(options: GitHubIdentityOptions = {}): CliConfigSettingDefinition[] {
+export function gitHubSettingDefinitions(options: GitHubIdentityOptions = {}): QdConfigSettingDefinition[] {
     return [
-        { key: 'clientId', label: 'Client ID', description: 'Of the GitHub OAuth app (callback: <server>/api/v1/qcli/identity/github/callback)', type: 'string', default: options.clientId ?? '', ...(options.clientId ? { source: 'code' as const } : {}) },
+        { key: 'clientId', label: 'Client ID', description: 'Of the GitHub OAuth app (callback: <server>/api/v1/qd/identity/github/callback)', type: 'string', default: options.clientId ?? '', ...(options.clientId ? { source: 'code' as const } : {}) },
         { key: 'clientSecret', label: 'Client secret', description: 'Of the GitHub OAuth app (kept as a secret, never returned)', type: 'secret', default: options.clientSecret ?? null, sensitive: true, ...(options.clientSecret ? { source: 'code' as const } : {}) },
         { key: 'enabled', label: 'Enabled', description: 'Offer "Continue with GitHub"', type: 'boolean', default: options.enabled ?? true },
         { key: 'allowedOrganizations', label: 'Allowed organizations', description: 'Only members of these GitHub organizations may sign in; empty: anyone with a GitHub account', type: 'string[]', default: options.allowedOrganizations ?? [] },
@@ -37,8 +37,8 @@ export function gitHubSettingDefinitions(options: GitHubIdentityOptions = {}): C
 }
 
 /** A provider of the settings, for the host that did not get the server's. */
-export function createGitHubSettingsProvider(options: GitHubIdentityOptions = {}): CliStoredConfigProvider {
-    return new CliStoredConfigProvider({
+export function createGitHubSettingsProvider(options: GitHubIdentityOptions = {}): QdStoredConfigProvider {
+    return new QdStoredConfigProvider({
         id: GITHUB_SETTINGS_ID,
         title: 'Identity: GitHub',
         description: 'Sign in with GitHub',
@@ -51,7 +51,7 @@ const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const list = (value: unknown): string[] => (Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []).map((v) => String(v).trim()).filter(Boolean);
 
 /** The GitHub sign-in provider: OAuth authorization code with PKCE (contract 2.1). */
-export function gitHubIdentityProvider(options: GitHubIdentityOptions = {}): ICliIdentityProvider {
+export function gitHubIdentityProvider(options: GitHubIdentityOptions = {}): IQdIdentityProvider {
     const own = options.settings ? undefined : createGitHubSettingsProvider(options);
     const settings = options.settings ?? own!;
     const base = (options.baseUrl ?? 'https://github.com').replace(/\/+$/, '');

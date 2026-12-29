@@ -6,21 +6,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliStoredConfigProvider, InMemoryConfigStore, type CliConfigSectionDefinition, type CliPluginContext, type CliPluginEntry, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdStoredConfigProvider, InMemoryConfigStore, type QdConfigSectionDefinition, type QdPluginContext, type QdPluginEntry, type QdPluginLogger } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
-import { upgradePluginSettings, type CliLegacySourceRecord, type CliLegacySources } from '../connections/connection-upgrade';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { serverExistedBefore } from '../server-plugins/cli-server-plugins';
+import { upgradePluginSettings, type QdLegacySourceRecord, type QdLegacySources } from '../connections/connection-upgrade';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { serverExistedBefore } from '../server-plugins/qd-server-plugins';
 import vectors from './fixtures/2026-12-28-connections-and-secrets-vectors.json';
 
 let dir: string;
 const closers: Array<() => void> = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-upgrade-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-upgrade-'));
 });
 afterEach(() => {
     for (const c of closers.splice(0)) c();
@@ -30,21 +30,21 @@ afterEach(() => {
 interface Logs {
     warnings: string[];
     infos: string[];
-    logger: CliPluginLogger;
+    logger: QdPluginLogger;
 }
 const logs = (): Logs => {
-    const l: Logs = { warnings: [], infos: [], logger: { debug() {}, info: (m: string) => void l.infos.push(m), warn: (m: string) => void l.warnings.push(m), error() {} } as CliPluginLogger };
+    const l: Logs = { warnings: [], infos: [], logger: { debug() {}, info: (m: string) => void l.infos.push(m), warn: (m: string) => void l.warnings.push(m), error() {} } as QdPluginLogger };
     return l;
 };
 
 async function rig() {
-    const secrets = new CliSecrets({
+    const secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: dir, allowGenerated: false }),
         logger: logs().logger,
     });
     await secrets.start();
-    const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logs().logger, dataDir: dir });
+    const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logs().logger, dataDir: dir });
     await connections.start();
     closers.push(() => {
         connections.stop();
@@ -55,9 +55,9 @@ async function rig() {
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function providerOf(r: Rig, id: string, sections: CliConfigSectionDefinition[], stored: Record<string, Record<string, unknown>>) {
+async function providerOf(r: Rig, id: string, sections: QdConfigSectionDefinition[], stored: Record<string, Record<string, unknown>>) {
     for (const [section, values] of Object.entries(stored)) if (Object.keys(values).length) await r.store.write(id, section, values as never);
-    const provider = new CliStoredConfigProvider({ id, title: id, sections: JSON.parse(JSON.stringify(sections)) });
+    const provider = new QdStoredConfigProvider({ id, title: id, sections: JSON.parse(JSON.stringify(sections)) });
     await provider.attachStore(r.store);
     return provider;
 }
@@ -66,7 +66,7 @@ const subst = (v: unknown): unknown => JSON.parse(JSON.stringify(v).split('<data
 
 interface Run {
     pluginId: string;
-    sections: CliConfigSectionDefinition[];
+    sections: QdConfigSectionDefinition[];
     stored: Record<string, Record<string, unknown>>;
     codeOptions: Record<string, unknown>;
     /** false: the plugin did not run before (its data folder did not exist): an empty connection setting stays empty (the default). */
@@ -94,7 +94,7 @@ describe('vectors: upgrade', () => {
             for (const id of c.upgradedBefore ?? []) await r.connections.markUpgraded(id);
             const l = logs();
             const dataDir = path.join(dir, 'plugin-data');
-            const providers = new Map<string, CliStoredConfigProvider>();
+            const providers = new Map<string, QdStoredConfigProvider>();
             for (const run of c.runs) {
                 const provider = await providerOf(r, run.pluginId, run.sections, run.stored);
                 providers.set(run.pluginId, provider);
@@ -145,7 +145,7 @@ describe('vectors: the server-level era decision', () => {
             }
             const store = path.join(dir, 'era-connections.json');
             fs.writeFileSync(store, JSON.stringify({ format: 1, items: [], defaults: {}, upgraded: c.markerRecorded ? ['format:2', 'era:2026-12-29T00:00:00.000Z'] : [] }));
-            const connections = new CliConnections({ store: new JsonFileConnectionStore(store), secrets: undefined as never, logger: logs().logger, dataDir: root });
+            const connections = new QdConnections({ store: new JsonFileConnectionStore(store), secrets: undefined as never, logger: logs().logger, dataDir: root });
             await connections.start();
             expect(connections.decideEra(serverExistedBefore(root))).toBe(c.expectedExisted);
             connections.stop();
@@ -153,7 +153,7 @@ describe('vectors: the server-level era decision', () => {
     }
 });
 
-const DB: CliConfigSectionDefinition[] = [
+const DB: QdConfigSectionDefinition[] = [
     {
         id: 'settings',
         settings: [
@@ -163,7 +163,7 @@ const DB: CliConfigSectionDefinition[] = [
     },
 ];
 
-const args = (r: Rig, provider: CliStoredConfigProvider, l: Logs, extra: Record<string, unknown> = {}) => ({
+const args = (r: Rig, provider: QdStoredConfigProvider, l: Logs, extra: Record<string, unknown> = {}) => ({
     pluginId: 'databases',
     provider,
     sections: DB,
@@ -192,7 +192,7 @@ describe('upgrade step', () => {
         const l = logs();
         const provider = await providerOf(r, 'databases', DB, { settings: { name: 'main', dialect: 'postgres', connectionString: 'postgres://u:hunter2hunter2@h/d' } });
         const before = await r.store.read('databases', 'settings');
-        const broken = Object.create(r.connections) as CliConnections;
+        const broken = Object.create(r.connections) as QdConnections;
         broken.create = async () => {
             throw new Error('boom');
         };
@@ -217,7 +217,7 @@ describe('upgrade step', () => {
         const provider = await providerOf(r, 'databases', DB, { settings: { name: 'main', dialect: 'sqlite', connectionString: 'app.db', migrationsFolder: 'm' } });
         const before = await r.store.read('databases', 'settings');
         let calls = 0;
-        const failing = Object.create(provider) as CliStoredConfigProvider;
+        const failing = Object.create(provider) as QdStoredConfigProvider;
         failing.update = (async (section: string, changes: Record<string, never>, expected: string | undefined) => {
             // the first write sets the new setting, the second clears the old keys
             if (++calls === 2) throw new Error('disk full');
@@ -243,7 +243,7 @@ describe('upgrade step', () => {
     it('a secret kept in the vault under the old key moves to the connection and the old managed secret goes', async () => {
         const r = await rig();
         await r.secrets.set('config:cache-redis:settings:url', 'redis://:pw-secret-2@h:6379/0', { owner: null, managed: true });
-        const sections: CliConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connection', type: 'connection', connection: { kind: 'redis', legacy: { from: 'url', type: 'redis' } } }] }];
+        const sections: QdConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connection', type: 'connection', connection: { kind: 'redis', legacy: { from: 'url', type: 'redis' } } }] }];
         const provider = await providerOf(r, 'cache-redis', sections, { settings: { url: 'secret://config:cache-redis:settings:url' } });
         await upgradePluginSettings({ ...args(r, provider, logs()), pluginId: 'cache-redis', sections });
         expect(r.connections.resolve('cache-redis')?.connectionString).toBe('redis://:pw-secret-2@h:6379/0');
@@ -253,7 +253,7 @@ describe('upgrade step', () => {
 
     it('a plugin version without legacy declarations is not touched', async () => {
         const r = await rig();
-        const sections: CliConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connectionString', type: 'string' }] }];
+        const sections: QdConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connectionString', type: 'string' }] }];
         const provider = await providerOf(r, 'databases', sections, { settings: { connectionString: 'postgres://h/d' } });
         await upgradePluginSettings({ ...args(r, provider, logs()), sections });
         expect(r.connections.upgraded()).toEqual([]);
@@ -276,7 +276,7 @@ describe('upgrade step', () => {
     });
 
     it('a provider plugin converts its source through the injected service, and waits for it when there is none', async () => {
-        const sections: CliConfigSectionDefinition[] = [
+        const sections: QdConfigSectionDefinition[] = [
             { id: 'settings', settings: [{ key: 'connection', type: 'connection', connection: { types: ['mongodb'], legacy: { from: 'connectionString', type: 'mongodb', nameFrom: 'name', extra: { database: 'database' } } } }] },
         ];
         const legacySource = { nameFrom: 'name', descriptionFrom: 'description', options: { readOnly: 'readOnly', maxRows: 'maxRows' } };
@@ -290,8 +290,8 @@ describe('upgrade step', () => {
         expect((await waiting.store.read('data-explorer-mongodb', 'settings')).values).toEqual(stored.settings);
 
         const r = await rig();
-        const created: CliLegacySourceRecord[] = [];
-        const sources: CliLegacySources = {
+        const created: QdLegacySourceRecord[] = [];
+        const sources: QdLegacySources = {
             createStored: async (record) => {
                 created.push(record);
             },
@@ -305,7 +305,7 @@ describe('upgrade step', () => {
     });
 
     it('a source that cannot be created undoes the connection and keeps the old settings', async () => {
-        const sections: CliConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connection', type: 'connection', connection: { types: ['mongodb'], legacy: { from: 'connectionString', type: 'mongodb', nameFrom: 'name' } } }] }];
+        const sections: QdConfigSectionDefinition[] = [{ id: 'settings', settings: [{ key: 'connection', type: 'connection', connection: { types: ['mongodb'], legacy: { from: 'connectionString', type: 'mongodb', nameFrom: 'name' } } }] }];
         const legacySource = { nameFrom: 'name', options: { readOnly: 'readOnly' } };
         const r = await rig();
         const l = logs();
@@ -329,7 +329,7 @@ describe('upgrade step', () => {
 });
 
 describe('the hook in context.settings', () => {
-    const servers: CliServerResult[] = [];
+    const servers: QdServerResult[] = [];
     afterEach(() => {
         for (const s of servers.splice(0)) {
             s.builder.secrets?.stop();
@@ -337,20 +337,20 @@ describe('the hook in context.settings', () => {
         }
     });
 
-    const entry = (seen: { provider?: CliStoredConfigProvider; runs: number }): CliPluginEntry =>
+    const entry = (seen: { provider?: QdStoredConfigProvider; runs: number }): QdPluginEntry =>
         ({
             plugin: { id: 'upgrade-probe', package: '@acme/upgrade-probe' },
-            createPlugin: async (context: CliPluginContext) => {
+            createPlugin: async (context: QdPluginContext) => {
                 seen.runs++;
                 seen.provider = await context.settings({ id: 'upgrade-probe', title: 'Probe', sections: DB });
                 return undefined;
             },
-        }) as CliPluginEntry;
+        }) as QdPluginEntry;
 
     const seedAndStart = async (stored: Record<string, unknown>, options: Record<string, unknown> = {}) => {
         fs.writeFileSync(path.join(dir, 'plugin-settings.json'), JSON.stringify({ 'upgrade-probe': { settings: { values: stored, version: 1 } } }));
-        const seen: { provider?: CliStoredConfigProvider; runs: number } = { runs: 0 };
-        const cli = createCliServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry(seen), options) });
+        const seen: { provider?: QdStoredConfigProvider; runs: number } = { runs: 0 };
+        const cli = createQdServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry(seen), options) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         return { cli, seen };
@@ -367,7 +367,7 @@ describe('the hook in context.settings', () => {
         expect(file['upgrade-probe'].settings.values).toEqual({ connection: 'main' });
         servers.pop()!.builder.connections?.stop();
 
-        const again = createCliServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry({ runs: 0 }), {}) });
+        const again = createQdServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry({ runs: 0 }), {}) });
         servers.push(again);
         await again.serverPlugins.ready();
         expect(again.builder.connections!.list().total).toBe(1);

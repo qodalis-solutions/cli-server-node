@@ -7,8 +7,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { ICliSecretBackend } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { IQdSecretBackend } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { secretOfAudit } from '../secrets/secrets-controller';
 import { buildRestore } from '../secrets/secrets-transfer';
 import { V1, protect } from './command-test-helpers';
@@ -20,9 +20,9 @@ afterEach(async () => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-review-visibility-'));
-    const cli = createCliServer({ dataDir } as never);
-    const backend: ICliSecretBackend = {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-review-visibility-'));
+    const cli = createQdServer({ dataDir } as never);
+    const backend: IQdSecretBackend = {
         id: 'fake',
         title: 'Fake vault',
         settings: [

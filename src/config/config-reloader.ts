@@ -1,5 +1,5 @@
-import { isReloadableConfigProvider, type CliEvent, type CliReloadableConfigProvider, type ICliConfigProvider, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
-import type { CliConfigRegistry } from './cli-config-registry';
+import { isReloadableConfigProvider, type QdEvent, type QdReloadableConfigProvider, type IQdConfigProvider, type IQdConfigStore } from '@qodalis/server-abstractions';
+import type { QdConfigRegistry } from './qd-config-registry';
 
 /** The title of the system subscription on `config:changed` (core and admin). */
 export const CONFIG_RELOAD_TITLE = 'Reloads changed settings';
@@ -7,7 +7,7 @@ export const CONFIG_RELOAD_TITLE = 'Reloads changed settings';
 export const CONFIG_RELOAD_HEALTH_ID = 'config:reload';
 
 export interface ConfigReloaderOptions {
-    registry: CliConfigRegistry;
+    registry: QdConfigRegistry;
     /** This copy's id: an event it published itself is ignored. */
     instanceId: string;
     health: { ok(): void; failing(message: string): void };
@@ -54,8 +54,8 @@ export class ConfigReloader {
      * be read again) and reloads the sections that are behind: a lost `config:changed` is repaired (contract 36).
      */
     async check(): Promise<void> {
-        const groups = new Map<ICliConfigStore, Array<{ provider: CliReloadableConfigProvider; section: string; held: number }>>();
-        for (const provider of this.options.registry.providers as Array<ICliConfigProvider & Partial<CliReloadableConfigProvider>>) {
+        const groups = new Map<IQdConfigStore, Array<{ provider: QdReloadableConfigProvider; section: string; held: number }>>();
+        for (const provider of this.options.registry.providers as Array<IQdConfigProvider & Partial<QdReloadableConfigProvider>>) {
             if (!isReloadableConfigProvider(provider) || typeof provider.heldVersions !== 'function') continue;
             const held = provider.heldVersions();
             if (!held) continue;
@@ -92,23 +92,23 @@ export class ConfigReloader {
      * The handler of the subscription. `source` is the plugin that subscribes: `core` handles every reloadable provider that names no other source,
      * a plugin handles the providers that name it as their `reloadSource`.
      */
-    handler(source = 'core'): (event: CliEvent) => Promise<void> {
+    handler(source = 'core'): (event: QdEvent) => Promise<void> {
         return (event) => this.handle(event, source);
     }
 
-    async handle(event: CliEvent, source: string): Promise<void> {
+    async handle(event: QdEvent, source: string): Promise<void> {
         const data = event.data ?? {};
         if (data.origin === this.options.instanceId) return;
         const providerId = typeof data.provider === 'string' ? data.provider : undefined;
         const sectionId = typeof data.section === 'string' ? data.section : undefined;
         if (!providerId || !sectionId) return;
-        const provider = this.options.registry.find(providerId) as (ICliConfigProvider & Partial<CliReloadableConfigProvider>) | undefined;
+        const provider = this.options.registry.find(providerId) as (IQdConfigProvider & Partial<QdReloadableConfigProvider>) | undefined;
         if (!provider || !isReloadableConfigProvider(provider) || (provider.reloadSource ?? 'core') !== source) return;
         await this.reload(provider, sectionId);
     }
 
     /** Reloads a section; a failure raises the health entry and is tried again after 5 s, 10 s, 20 s ... at most 5 min, until it works. */
-    private async reload(provider: CliReloadableConfigProvider, sectionId: string): Promise<void> {
+    private async reload(provider: QdReloadableConfigProvider, sectionId: string): Promise<void> {
         const key = `${provider.id}.${sectionId}`;
         const pending = this.retries.get(key);
         if (pending?.timer) clearTimeout(pending.timer);

@@ -4,8 +4,8 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { JsonJobDefinitionStore, MemoryJobDefinitionStore, SqlJobDefinitionStore, type ICliJobDefinitionStore, type JobDefinitionRecord, type JobDefinitionVersionRecord } from '../../plugins/jobs/index';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import { JsonJobDefinitionStore, MemoryJobDefinitionStore, SqlJobDefinitionStore, type IQdJobDefinitionStore, type JobDefinitionRecord, type JobDefinitionVersionRecord } from '../../plugins/jobs/index';
 
 const dirs: string[] = [];
 const closers: Array<() => void> = [];
@@ -14,7 +14,7 @@ afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 const tmp = () => {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-jobdefs-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-jobdefs-'));
     dirs.push(d);
     return d;
 };
@@ -30,9 +30,9 @@ function record(name: string, revision = 1, version = 1, extra: Record<string, u
 }
 
 interface Harness {
-    store: ICliJobDefinitionStore;
+    store: IQdJobDefinitionStore;
     /** A new store over the same data (a restart). */
-    reopen?: () => Promise<ICliJobDefinitionStore>;
+    reopen?: () => Promise<IQdJobDefinitionStore>;
 }
 
 function suite(kind: string, make: () => Promise<Harness>) {
@@ -133,7 +133,7 @@ if (PG) {
     suite('postgresql', async () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { Pool } = require('pg') as typeof import('pg');
-        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { postgresConnection } = await import('@qodalis/server-plugin-databases');
         const pool = new Pool({ connectionString: PG, max: 6 });
         const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
         closers.push(() => void pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitionVersions"`).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitions"`)).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}MigrationRuns"`)).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}Migrations"`)).finally(() => pool.end()));
@@ -173,14 +173,14 @@ describe('the JSON store file', () => {
 });
 
 describe('the SQL store', () => {
-    it('creates its tables with the migration source qcli-jobs and survives a restart', async () => {
+    it('creates its tables with the migration source qd-jobs and survives a restart', async () => {
         const db = new Database(':memory:');
         closers.push(() => db.close());
         const first = new SqlJobDefinitionStore({ connection: sqliteConnection(db) });
         await first.ready();
         const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
-        expect(tables).toEqual(expect.arrayContaining(['QcliJobDefinitions', 'QcliJobDefinitionVersions']));
-        expect(first.migrationSource.name).toBe('qcli-jobs');
+        expect(tables).toEqual(expect.arrayContaining(['QdJobDefinitions', 'QdJobDefinitionVersions']));
+        expect(first.migrationSource.name).toBe('qd-jobs');
         const a = record('j');
         await first.insert(a.record, a.version);
         const second = new SqlJobDefinitionStore({ connection: sqliteConnection(db) });

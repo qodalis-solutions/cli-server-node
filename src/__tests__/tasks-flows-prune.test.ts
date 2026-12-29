@@ -4,7 +4,7 @@
  */
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FlowsNamesPort } from '@qodalis/cli-server-abstractions';
+import type { FlowsNamesPort } from '@qodalis/server-abstractions';
 import { disposeWorlds, makeProject, startWorld, type TasksWorld } from './tasks-api-helpers';
 import { ORDERS, disposeBoth, publishFlow, startBoth } from './tasks-flows-helpers';
 
@@ -21,7 +21,7 @@ const addStale = async (w: { tasks: { store: any } }, key: string, flowId: strin
     const current = await w.tasks.store.getMembers(project.id);
     await w.tasks.store.replaceMembers(project.id, [...current, { projectId: project.id, kind: 'flow', subjectId: flowId, role: 'member' }], new Date().toISOString());
 };
-const fakeFlows = (port: Partial<FlowsNamesPort> & Record<string, unknown>) => ({ prefix: '/api/v1/qcli/flows-fake', router: express.Router(), shared: [{ name: 'flows', value: port }] });
+const fakeFlows = (port: Partial<FlowsNamesPort> & Record<string, unknown>) => ({ prefix: '/api/v1/qd/flows-fake', router: express.Router(), shared: [{ name: 'flows', value: port }] });
 async function tasksWorld(): Promise<TasksWorld> {
     const w = await startWorld({ users: { ann: ['tasks:use'] } });
     await makeProject(w, 'root');
@@ -59,8 +59,8 @@ describe('pruning stale flow memberships', () => {
         await addStale(w, 'RB', GONE);
         expect(await w.tasks.service.pruneStaleFlowMembers()).toMatchObject({ removed: 0, skipped: 'absent' });
         expect(await members(w, GONE)).toBe(1);
-        const { CliFlowsBuilder } = await import('../../plugins/flows/index');
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+        const { QdFlowsBuilder } = await import('../../plugins/flows/index');
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
         w.cli.mountPlugin(flows as never);
         await flows.ready;
         const deadline = Date.now() + 8000;

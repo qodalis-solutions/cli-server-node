@@ -1,4 +1,4 @@
-import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type QdEventDeclaration } from '@qodalis/server-abstractions';
 
 const FIELDS = eventFields({
     projectId: 'string',
@@ -23,7 +23,7 @@ const SAMPLE = { projectId: 'p1', projectKey: 'RB', ref: 'RB-42', taskId: 't1', 
  * publish narrows it to the accounts that can see the project (a list of user ids per event), so a person outside a private project
  * never receives its events.
  */
-export const TASKS_EVENTS: CliEventDeclaration[] = [
+export const TASKS_EVENTS: QdEventDeclaration[] = [
     { type: 'task:created', description: 'A task was created', group: 'Tasks', audience: 'authenticated', sample: SAMPLE, schema: FIELDS },
     { type: 'task:updated', description: 'A task was changed (the names of the fields, not their values)', group: 'Tasks', audience: 'authenticated', sample: { ...SAMPLE, fields: ['title', 'priority'] }, schema: FIELDS },
     { type: 'task:moved', description: 'A task changed status or place on the board (every status change is a move: the move route, an update, a bulk change, a status deleted with its tasks moved)', group: 'Tasks', audience: 'authenticated', sample: { ...SAMPLE, fields: ['status'], fromStatusId: 's1', toStatusId: 's2', fromCategory: 'todo', toCategory: 'active' }, schema: FIELDS },

@@ -1,5 +1,5 @@
-export { CliDockerBuilder, DOCKER_PERMISSION_ENTRIES } from './builder';
-export type { CliDockerPluginResult } from './builder';
+export { QdDockerBuilder, DOCKER_PERMISSION_ENTRIES } from './builder';
+export type { QdDockerPluginResult } from './builder';
 export { DOCKER_CONSOLE_MODULE, dockerConsolePage } from './console-page';
 export { createDockerController, DockerPermissions, DOCKER_PREFIX } from './controller';
 export { DockerService, unmanagedWarning, DEFAULT_SHELL, HOST_NAME_PATTERN, LOCAL_HOST, OPERATION_EVENT, UNPROTECTED_TEXT } from './service';

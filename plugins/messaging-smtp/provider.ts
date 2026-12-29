@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { connect as netConnect, type Socket } from 'net';
 import { createTransport } from 'nodemailer';
-import { ProviderError, currentSendSignal, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
+import { ProviderError, currentSendSignal, ProviderSettingsError, type IQdMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/server-plugin-messaging';
 
 export interface SmtpSettings {
     host: string;
@@ -35,7 +35,7 @@ export function smtpSettingsOf(settings: Record<string, unknown>): SmtpSettings 
 }
 
 /** Sends email through an SMTP server with nodemailer. */
-export class SmtpProvider implements ICliMessageProvider {
+export class SmtpProvider implements IQdMessageProvider {
     readonly type = 'smtp';
     readonly channels = ['email'] as const;
     readonly attachments = true;

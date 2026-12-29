@@ -11,8 +11,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
-import { CLI_PLUGIN_LOAD_ORDER, InMemoryConfigStore, type CliPluginContext, type CliPluginEntry, type CliServerPluginRecord } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult, type CliServerOptions } from '../create-cli-server';
+import { QD_PLUGIN_LOAD_ORDER, InMemoryConfigStore, type QdPluginContext, type QdPluginEntry, type QdServerPluginRecord } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult, type QdServerOptions } from '../create-qd-server';
 import { runCommand } from './command-test-helpers';
 import { ROOT_PASS } from './users-test-helpers';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
@@ -26,15 +26,15 @@ import * as docsEntry from '../../plugins/docs/plugin';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import * as configRedisEntry from '../../plugins/config-redis/plugin';
 import * as weatherEntry from '../../plugins/weather/plugin';
-import { REDIS_CONFIG_WRITE_SCRIPT, type CliRedisConfigClient } from '@qodalis/cli-server-plugin-config-redis';
+import { REDIS_CONFIG_WRITE_SCRIPT, type QdRedisConfigClient } from '@qodalis/server-plugin-config-redis';
 
 const ROOT = resolve(__dirname, '..', '..');
 const SITE = join(__dirname, 'fixtures', 'portal-site');
 const DOCS = join(__dirname, 'fixtures', 'docs');
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(async () => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -47,29 +47,29 @@ afterEach(async () => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-install-paths-'));
+    const dir = mkdtempSync(join(base, 'qd-install-paths-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(dir: string, options: CliServerOptions = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, ...options });
+async function start(dir: string, options: QdServerOptions = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, ...options });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
 }
 
-const login = async (cli: CliServerResult, password = ROOT_PASS) =>
+const login = async (cli: QdServerResult, password = ROOT_PASS) =>
     (await request(cli.app).post(`${V1}/sessions`).send({ username: 'root', password })).body.token as string;
 
 /** The config service as the API and the Console read it (an admin caller). */
 const ADMIN = { hasPermission: () => true, via: 'api' as const };
-const providerView = (cli: CliServerResult, provider: string) => cli.config.get(provider, ADMIN);
-const entryOf = async (cli: CliServerResult, provider: string, key: string) =>
+const providerView = (cli: QdServerResult, provider: string) => cli.config.get(provider, ADMIN);
+const entryOf = async (cli: QdServerResult, provider: string, key: string) =>
     (await providerView(cli, provider)).sections.flatMap((s) => s.entries).find((e) => e.key === key);
 
 /** Redis in memory: HGETALL and the store's write script. */
-class FakeRedis implements CliRedisConfigClient {
+class FakeRedis implements QdRedisConfigClient {
     readonly hashes = new Map<string, Map<string, string>>();
     readonly options = { host: 'cache', port: 6379, db: 0 };
     async hgetall(key: string): Promise<Record<string, string>> {
@@ -93,12 +93,12 @@ class FakeRedis implements CliRedisConfigClient {
 describe('every official plugin installs from its entry point with settings', () => {
     it('users: the sign-in from its settings, protecting the very first request; its root password a secret', async () => {
         const dir = dataDir();
-        const cli = createCliServer({ dataDir: dir, configure: (b) => b.addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }) });
+        const cli = createQdServer({ dataDir: dir, configure: (b) => b.addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }) });
         servers.push(cli);
         // not awaited: the request waits for the users plugin, then is refused
         expect((await request(cli.app).get(`${V1}/commands`)).status).toBe(401);
         expect(cli.serverPlugins.states()).toEqual([
-            { name: 'users', package: '@qodalis/cli-server-plugin-users', version: '0.0.0', status: 'loaded', source: 'code', order: CLI_PLUGIN_LOAD_ORDER.AUTH, settings: 'users-plugin' },
+            { name: 'users', package: '@qodalis/server-plugin-users', version: '0.0.0', status: 'loaded', source: 'code', order: QD_PLUGIN_LOAD_ORDER.AUTH, settings: 'users-plugin' },
         ]);
         const token = await login(cli);
         expect(token).toBeTruthy();
@@ -106,7 +106,7 @@ describe('every official plugin installs from its entry point with settings', ()
         const password = view.sections[0].entries.find((e) => e.key === 'defaultAdminPassword');
         expect(password).toMatchObject({ value: null, default: null, sensitive: true, isSet: true, source: 'code', origin: 'code' });
         expect(JSON.stringify(view)).not.toContain(ROOT_PASS);
-        expect(cli.builder.installedPlugins.find((p) => p.id === '@qodalis/cli-server-plugin-users')).toMatchObject({ source: 'code', settings: 'users-plugin' });
+        expect(cli.builder.installedPlugins.find((p) => p.id === '@qodalis/server-plugin-users')).toMatchObject({ source: 'code', settings: 'users-plugin' });
     });
 
     it('users-postgres: needs-configuration without a connection string, the users plugin then on memory stores', async () => {
@@ -121,13 +121,13 @@ describe('every official plugin installs from its entry point with settings', ()
         ]);
         expect(cli.builder.pluginServices.has('users.stores')).toBe(false);
         expect(await login(cli)).toBeTruthy();
-        expect(cli.builder.installedPlugins.find((p) => p.id === '@qodalis/cli-server-plugin-users-postgres')).toMatchObject({ status: 'needs-configuration', missing: ['settings.connectionString'] });
+        expect(cli.builder.installedPlugins.find((p) => p.id === '@qodalis/server-plugin-users-postgres')).toMatchObject({ status: 'needs-configuration', missing: ['settings.connectionString'] });
     });
 
-    it.skipIf(!process.env.QCLI_TEST_POSTGRES)('users-postgres with a connection string: the users plugin on its stores', async () => {
+    it.skipIf(!process.env.QD_TEST_POSTGRES)('users-postgres with a connection string: the users plugin on its stores', async () => {
         const dir = dataDir();
         const cli = await start(dir, {
-            configure: (b) => b.addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }).addPlugin(usersPostgresEntry, { connectionString: process.env.QCLI_TEST_POSTGRES, tablePrefix: 'QpathsT' }),
+            configure: (b) => b.addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }).addPlugin(usersPostgresEntry, { connectionString: process.env.QD_TEST_POSTGRES, tablePrefix: 'QpathsT' }),
         });
         expect(cli.serverPlugins.states().map((s) => s.status)).toEqual(['loaded', 'loaded']);
         expect(cli.builder.pluginServices.has('users.stores')).toBe(true);
@@ -139,7 +139,7 @@ describe('every official plugin installs from its entry point with settings', ()
         const cli = await start(dataDir(), {
             configure: (b) =>
                 b
-                    .addInstalledPlugin({ id: '@qodalis/cli-server-plugin-users', name: 'Users' })
+                    .addInstalledPlugin({ id: '@qodalis/server-plugin-users', name: 'Users' })
                     .addPlugin(usersPostgresEntry, { connectionString: 'postgres://nobody@127.0.0.1:1/none' }),
         });
         const [state] = cli.serverPlugins.states();
@@ -151,7 +151,7 @@ describe('every official plugin installs from its entry point with settings', ()
     it('databases: a SQLite database from its settings, shared as the databases service', async () => {
         const dir = dataDir();
         const cli = await start(dir, { configure: (b) => b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: ':memory:', name: 'local' }) });
-        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'databases', status: 'loaded', order: CLI_PLUGIN_LOAD_ORDER.CORE });
+        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'databases', status: 'loaded', order: QD_PLUGIN_LOAD_ORDER.CORE });
         const res = await request(cli.app).get(`${V1}/databases`);
         expect(res.status).toBe(200);
         expect(JSON.stringify(res.body)).toContain('local');
@@ -162,8 +162,8 @@ describe('every official plugin installs from its entry point with settings', ()
         const dir = dataDir();
         const cli = await start(dir, { configure: (b) => b.addPlugin(filesystemSqliteEntry) });
         expect(cli.serverPlugins.states()[0]).toMatchObject({ status: 'loaded' });
-        expect((await request(cli.app).post('/api/qcli/fs/mkdir').send({ path: '/docs' })).status).toBe(200);
-        expect((await request(cli.app).get('/api/qcli/fs/ls').query({ path: '/' })).body.entries.map((e: { name: string }) => e.name)).toEqual(['docs']);
+        expect((await request(cli.app).post('/api/qd/fs/mkdir').send({ path: '/docs' })).status).toBe(200);
+        expect((await request(cli.app).get('/api/qd/fs/ls').query({ path: '/' })).body.entries.map((e: { name: string }) => e.name)).toEqual(['docs']);
         expect(existsSync(join(dir, 'plugin-data', 'filesystem-sqlite', 'files.db'))).toBe(true);
     });
 
@@ -199,15 +199,15 @@ describe('every official plugin installs from its entry point with settings', ()
         const json = await request(cli.app).get('/portal/portal.json');
         expect(json.status).toBe(200);
         expect(json.body).toMatchObject({ name: 'Guides' });
-        expect(json.body.docs).toMatchObject({ pages: '/qcli/docs/pages' });
+        expect(json.body.docs).toMatchObject({ pages: '/qd/docs/pages' });
         expect(json.body.api).toBeNull();
     });
 
     it('data explorer: its rules apply to the sources loaded after it', async () => {
-        const source: CliPluginEntry = {
+        const source: QdPluginEntry = {
             plugin: { id: 'mem-source', package: '@acme/mem-source' },
-            order: CLI_PLUGIN_LOAD_ORDER.SOURCE,
-            createPlugin: (context: CliPluginContext) => {
+            order: QD_PLUGIN_LOAD_ORDER.SOURCE,
+            createPlugin: (context: QdPluginContext) => {
                 context.builder.addDataExplorerProvider({ executeAsync: async () => ({}) as never }, { name: 'mem', description: 'm', language: 'sql' as never, defaultOutputFormat: 'table' as never, readOnly: false, maxRows: 5000 });
             },
         };
@@ -222,7 +222,7 @@ describe('every official plugin installs from its entry point with settings', ()
     it('data explorer without a source: its API answers (no sources), not a 404 that reads as "plugin not installed"', async () => {
         const cli = await start(dataDir(), { configure: (b) => b.addPlugin(dataExplorerEntry) });
         expect(cli.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['data-explorer', 'loaded']]);
-        const sources = await request(cli.app).get('/api/qcli/data-explorer/sources');
+        const sources = await request(cli.app).get('/api/qd/data-explorer/sources');
         expect(sources.status).toBe(200);
         expect(sources.body).toEqual([]);
         // The page's extension is listed too (served by the server when the Console plugin is not installed)
@@ -233,7 +233,7 @@ describe('every official plugin installs from its entry point with settings', ()
         const moduleDir = join(dataDir(), 'module');
         mkdirSync(moduleDir, { recursive: true });
         writeFileSync(join(moduleDir, 'extension.js'), 'export default {};');
-        const marketplacePage = (id: string) => ({ id, title: id, entry: `/qcli/admin/marketplace/${id}/extension.js` });
+        const marketplacePage = (id: string) => ({ id, title: id, entry: `/qd/admin/marketplace/${id}/extension.js` });
         const cli = await start(dataDir(), {
             configure: (b) =>
                 b
@@ -249,25 +249,25 @@ describe('every official plugin installs from its entry point with settings', ()
             ['filesystem-sqlite', 'loaded'],
         ]);
         expect(cli.builder.consoleExtensions.filter((e) => e.id === 'data-explorer' || e.id === 'filesystem').map((e) => e.entry)).toEqual([
-            '/qcli/admin/marketplace/data-explorer/extension.js',
-            '/qcli/admin/marketplace/filesystem/extension.js',
+            '/qd/admin/marketplace/data-explorer/extension.js',
+            '/qd/admin/marketplace/filesystem/extension.js',
         ]);
-        expect((await request(cli.app).get('/api/qcli/data-explorer/sources')).status).toBe(200);
-        expect((await request(cli.app).get('/api/qcli/fs/ls?path=/')).status).not.toBe(404);
+        expect((await request(cli.app).get('/api/qd/data-explorer/sources')).status).toBe(200);
+        expect((await request(cli.app).get('/api/qd/fs/ls?path=/')).status).not.toBe(404);
     });
 
     it('without the data explorer plugin or a source, its API is missing (the Console page says so)', async () => {
         const cli = await start(dataDir());
-        expect((await request(cli.app).get('/api/qcli/data-explorer/sources')).status).toBe(404);
+        expect((await request(cli.app).get('/api/qd/data-explorer/sources')).status).toBe(404);
     });
 
     it('config-redis: Redis becomes the default store; the providers registered before it move there', async () => {
         const redis = new FakeRedis();
         const cli = await start(dataDir(), { configure: (b) => b.addPlugin(configRedisEntry, { client: redis }) });
-        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'config-redis', status: 'loaded', order: CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE });
+        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'config-redis', status: 'loaded', order: QD_PLUGIN_LOAD_ORDER.CONFIG_STORE });
         expect(cli.builder.configRegistry.defaultStore.source).toBe('database');
         expect((await runCommand(cli, 'config set custom.custom.motd hello')).status).toBe(200);
-        expect([...redis.hashes.keys()]).toContain('qcli:config:custom:custom');
+        expect([...redis.hashes.keys()]).toContain('qd:config:custom:custom');
         // its own settings are not in Redis
         expect([...redis.hashes.keys()].some((k) => k.includes('config-redis'))).toBe(false);
 
@@ -282,7 +282,7 @@ describe('needs-configuration, then the setting saved and a restart', () => {
         const dir = dataDir();
         const first = await start(dir, { configure: (b) => b.addPlugin(databasesEntry, { dialect: 'sqlite' }) });
         expect(first.serverPlugins.states()[0]).toMatchObject({ name: 'databases', status: 'loaded' });
-        expect((await request(first.app).get('/api/qcli/versions')).status).toBe(200);
+        expect((await request(first.app).get('/api/qd/versions')).status).toBe(200);
         const none = await request(first.app).get(`${V1}/databases`);
         expect(none.status).toBe(200);
         expect(none.body.databases).toEqual([]);
@@ -301,12 +301,12 @@ describe('needs-configuration, then the setting saved and a restart', () => {
         const dir = dataDir();
         const pkgDir = join(ROOT, 'plugins', 'users-postgres');
         const version = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).version;
-        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-users-postgres');
+        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'server-plugin-users-postgres');
         mkdirSync(target, { recursive: true });
         for (const f of ['package.json', 'dist']) cpSync(join(pkgDir, f), join(target, f), { recursive: true });
-        const record: CliServerPluginRecord = {
+        const record: QdServerPluginRecord = {
             name: 'users-postgres',
-            package: '@qodalis/cli-server-plugin-users-postgres',
+            package: '@qodalis/server-plugin-users-postgres',
             version,
             integrity: 'sha512-test',
             installedAt: '2026-11-25T10:00:00.000Z',
@@ -329,7 +329,7 @@ describe('load order', () => {
     it('code and installed plugins sorted together by order; code first on a tie; the auth plugins before requests', async () => {
         const dir = dataDir();
         const calls: string[] = [];
-        const entry = (id: string, order?: number): CliPluginEntry => ({
+        const entry = (id: string, order?: number): QdPluginEntry => ({
             plugin: { id, package: `@acme/${id}` },
             ...(order !== undefined ? { order } : {}),
             createPlugin: async () => {
@@ -339,9 +339,9 @@ describe('load order', () => {
         const pkg = join(dir, 'server-plugins', 'node_modules', '@acme', 'installed');
         mkdirSync(pkg, { recursive: true });
         writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@acme/installed', version: '1.0.0', qodalis: { kind: 'server', entry: './p.js', order: 30 } }));
-        writeFileSync(join(pkg, 'p.js'), `exports.createPlugin = () => { globalThis.__qcliOrder.push('installed'); };`);
+        writeFileSync(join(pkg, 'p.js'), `exports.createPlugin = () => { globalThis.__qdOrder.push('installed'); };`);
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: [{ name: 'installed', package: '@acme/installed', version: '1.0.0', integrity: 'sha512-x', installedAt: '', installedBy: '' }] }));
-        (globalThis as { __qcliOrder?: string[] }).__qcliOrder = calls;
+        (globalThis as { __qdOrder?: string[] }).__qdOrder = calls;
         const cli = await start(dir, {
             configure: (b) => b.addPlugin(entry('source', 70)).addPlugin(entry('plain')).addPlugin(entry('core', 30)).addPlugin(entry('store', 20)).addPlugin(entry('auth', 10)),
         });
@@ -354,13 +354,13 @@ describe('load order', () => {
             ['plain', 50, 'code'],
             ['source', 70, 'code'],
         ]);
-        expect(CLI_PLUGIN_LOAD_ORDER).toEqual({ AUTH: 10, CONFIG_STORE: 20, CORE: 30, DEFAULT: 50, SOURCE: 70 });
-        delete (globalThis as { __qcliOrder?: string[] }).__qcliOrder;
+        expect(QD_PLUGIN_LOAD_ORDER).toEqual({ AUTH: 10, CONFIG_STORE: 20, CORE: 30, DEFAULT: 50, SOURCE: 70 });
+        delete (globalThis as { __qdOrder?: string[] }).__qdOrder;
     });
 
     it('a CONFIG_STORE plugin moves the settings of the AUTH plugin loaded before it', async () => {
         const redis = new FakeRedis();
-        redis.hashes.set('qcli:config:users-plugin:settings', new Map([['version', '1'], ['values', JSON.stringify({ allowNonExpiringTokens: true })], ['updatedAt', '']]));
+        redis.hashes.set('qd:config:users-plugin:settings', new Map([['version', '1'], ['values', JSON.stringify({ allowNonExpiringTokens: true })], ['updatedAt', '']]));
         const cli = await start(dataDir(), { configure: (b) => b.addPlugin(configRedisEntry, { client: redis }).addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }) });
         expect(cli.serverPlugins.states().map((s) => s.name)).toEqual(['users', 'config-redis']);
         expect(cli.builder.configRegistry.storeOf('users-plugin')).toBe(cli.builder.configRegistry.defaultStore);
@@ -406,7 +406,7 @@ describe('load order', () => {
     });
 
     it('addPlugin refuses an entry without createPlugin or plugin info, twice the same package, or once loading started', async () => {
-        const cli = createCliServer({ dataDir: dataDir() });
+        const cli = createQdServer({ dataDir: dataDir() });
         servers.push(cli);
         expect(() => cli.builder.addPlugin({} as never)).toThrow('exports no createPlugin');
         expect(() => cli.builder.addPlugin({ createPlugin: () => undefined })).toThrow('exports no plugin');
@@ -422,7 +422,7 @@ describe('load order', () => {
         });
         expect(cli.serverPlugins.states()).toEqual([{ name: 'boom', package: '@acme/boom', version: '0.0.0', status: 'failed', error: 'no luck', source: 'code', order: 50 }]);
         expect(cli.builder.installedPlugins.some((p) => p.id === '@acme/boom')).toBe(false);
-        expect((await request(cli.app).get('/api/qcli/versions')).status).toBe(200);
+        expect((await request(cli.app).get('/api/qd/versions')).status).toBe(200);
     });
 });
 
@@ -505,7 +505,7 @@ describe('package.json qodalis blocks', () => {
     it('the admin plugin is still refused when installed at runtime', async () => {
         const dir = dataDir();
         const admin = JSON.parse(readFileSync(join(ROOT, 'plugins', 'admin', 'package.json'), 'utf8'));
-        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-admin');
+        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'server-plugin-admin');
         mkdirSync(target, { recursive: true });
         writeFileSync(join(target, 'package.json'), JSON.stringify({ name: admin.name, version: admin.version, qodalis: admin.qodalis }));
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: [{ name: 'admin', package: admin.name, version: admin.version, integrity: 'sha512-x', installedAt: '', installedBy: '' }] }));

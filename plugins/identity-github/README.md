@@ -1,21 +1,21 @@
-# @qodalis/cli-server-plugin-identity-github
+# @qodalis/server-plugin-identity-github
 
-"Continue with GitHub" for the [identity plugin](../identity/README.md) of the [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): OAuth authorization code with PKCE (S256), the profile and primary verified email, an optional organization allow-list.
+"Continue with GitHub" for the [identity plugin](../identity/README.md) of the [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node): OAuth authorization code with PKCE (S256), the profile and primary verified email, an optional organization allow-list.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-identity @qodalis/cli-server-plugin-identity-github
+npm install @qodalis/server-plugin-identity @qodalis/server-plugin-identity-github
 ```
 
-Create an OAuth app at GitHub (Settings → Developer settings) with the callback `<server>/api/v1/qcli/identity/github/callback`.
+Create an OAuth app at GitHub (Settings → Developer settings) with the callback `<server>/api/v1/qd/identity/github/callback`.
 
 ## Usage
 
 ```typescript
-import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
+import { gitHubIdentityProvider } from '@qodalis/server-plugin-identity-github';
 
-new CliIdentityBuilder().addProvider(gitHubIdentityProvider({ clientId, clientSecret })).build(usersPlugin);
+new QdIdentityBuilder().addProvider(gitHubIdentityProvider({ clientId, clientSecret })).build(usersPlugin);
 ```
 
 | Option | Default | Description |
@@ -33,7 +33,7 @@ The email is the primary address **GitHub marks verified** (`GET /user/emails`);
 
 Config provider `identity-github` (section `settings`), edited on the Console's Config page or with `config set`: `clientId`, `clientSecret` (a secret, never returned), `enabled` (default true), `allowedOrganizations`. Options given in code are the defaults.
 
-## Install from the dashboard
+## Install from the Console
 
 The entry (`qodalis.entry`, `dist/plugin.js`, order 73) requires the identity plugin and registers the provider on it. Options: `baseUrl`, `apiUrl`, `scopes`, `timeoutMs`; the settings above are also options (their defaults).
 

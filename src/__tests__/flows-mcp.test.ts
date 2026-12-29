@@ -1,8 +1,8 @@
 /** The flows MCP tools: schemas and permissions, the service behind them, refusals, flows_run with wait, the server's tool list. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect } from './command-test-helpers';
 
 const hello = {
@@ -19,7 +19,7 @@ const hello = {
 };
 const boom = { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'bad', type: 'control.fail', config: { message: 'no luck' } }], edges: [{ id: 'e1', from: 'trigger', to: 'bad', port: 'out' }] };
 
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -31,8 +31,8 @@ afterEach(async () => {
 const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_stats', 'flows_run_get', 'flows_run_explain', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
 
 async function start() {
-    const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+    const cli = createQdServer({ allowAnonymousAdmin: true, mcp: true });
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
     cli.mountPlugin(flows);
     running.push({ cli, flows });
     const { tokens } = await protect(cli, {
@@ -45,7 +45,7 @@ async function start() {
     });
     let id = 1;
     const rpc = (method: string, params: unknown, token?: string) => {
-        const r = request(cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
+        const r = request(cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
         if (token) r.set('Authorization', `Bearer ${token}`);
         return r.send({ jsonrpc: '2.0', id: id++, method, params });
     };

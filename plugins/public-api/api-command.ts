@@ -3,10 +3,10 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     col,
-    getCliCaller,
+    getQdCaller,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type { PublicApiQuota } from './quota';
 import { PublicApiAccountUsage, PublicApiError, PublicApiUsageService, USAGE_DAYS } from './usage-service';
 
@@ -109,7 +109,7 @@ class ApiUsageProcessor extends CliCommandProcessor {
         const rawDays = command.args?.days;
         const days = rawDays === undefined || rawDays === null ? 7 : rawDays === true ? NaN : Number(rawDays);
         if (!Number.isInteger(days) || days < 1 || days > USAGE_DAYS) return fail(`Error: --days must be a whole number from 1 to ${USAGE_DAYS}`);
-        const caller = getCliCaller();
+        const caller = getQdCaller();
         const userArg = command.args?.user;
         if (userArg === true || (userArg !== undefined && userArg !== null && String(userArg).trim() === '')) return fail('Error: --user needs a name or id');
         let user: { id: string; name: string } | undefined;

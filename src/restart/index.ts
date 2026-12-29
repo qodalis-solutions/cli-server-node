@@ -1,2 +1,2 @@
-export * from './cli-server-restart';
+export * from './qd-server-restart';
 export { createRestartController } from './restart-controller';

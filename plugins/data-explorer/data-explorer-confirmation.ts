@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import type { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerCaller } from '@qodalis/server-abstractions';
 
 /** How long a confirmation token is valid. */
 export const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
@@ -76,7 +76,7 @@ export class ConfirmationTokens {
 
     private mac(expires: string, nonce: string, binding: ConfirmationBinding): string {
         const configured = this.secret();
-        const key = configured ? createHmac('sha256', 'qcli-data-explorer-confirmation').update(configured).digest() : this.processKey;
+        const key = configured ? createHmac('sha256', 'qd-data-explorer-confirmation').update(configured).digest() : this.processKey;
         const message = `${expires}.${nonce}.${canonicalJson({ caller: binding.caller, source: binding.source, statements: binding.statements, parameters: binding.parameters, ...(binding.parameterTypes ? { parameterTypes: binding.parameterTypes } : {}) })}`;
         return createHmac('sha256', key).update(message).digest('hex');
     }

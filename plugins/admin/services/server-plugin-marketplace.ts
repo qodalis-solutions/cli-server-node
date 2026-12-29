@@ -11,14 +11,14 @@ import {
     pluginDependencyFields,
     pluginIdOfPackage,
     satisfiesPluginVersionRange,
-    type CliInstalledPlugin,
-    type CliPluginDependencies,
-    type CliPluginDependencyState,
-    type CliServerPluginRecord,
-    type CliServerPluginState,
-    type ICliServerPlugins,
-    type ICliServerRestart,
-} from '@qodalis/cli-server-abstractions';
+    type QdInstalledPlugin,
+    type QdPluginDependencies,
+    type QdPluginDependencyState,
+    type QdServerPluginRecord,
+    type QdServerPluginState,
+    type IQdServerPlugins,
+    type IQdServerRestart,
+} from '@qodalis/server-abstractions';
 import {
     DEFAULT_MARKETPLACE_URL,
     ConsoleMarketplaceActor,
@@ -48,9 +48,9 @@ export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 /** The largest tarball accepted. */
 export const SERVER_PLUGIN_MAX_TARBALL_BYTES = 50 * 1024 * 1024;
 /** The server package whose version this server reports (every server package shares one version). */
-export const SERVER_CORE_PACKAGE = '@qodalis/cli-server-node';
+export const SERVER_CORE_PACKAGE = '@qodalis/server-node';
 /** The packages a plugin's `serverRange` may be on (as the marketplace reads it: the core, then the abstractions). */
-export const SERVER_CORE_PACKAGES: readonly string[] = ['@qodalis/cli-server-node', '@qodalis/cli-server-abstractions'];
+export const SERVER_CORE_PACKAGES: readonly string[] = ['@qodalis/server-node', '@qodalis/server-abstractions'];
 /** Published when a server plugin is installed, updated or removed (audience `admin:access`). */
 export const SERVER_PLUGINS_CHANGED_EVENT = 'server:plugins-changed';
 
@@ -146,14 +146,14 @@ interface ResolvedDependency {
 
 export interface ServerPluginMarketplaceDeps {
     /** The server's runtime plugins (`builder.serverPlugins`): the installed list and what this process loaded. */
-    plugins: ICliServerPlugins;
+    plugins: IQdServerPlugins;
     /** Every installed package (the host's and the marketplace's), for clashes and the server's version. */
-    installedPlugins: () => ReadonlyArray<CliInstalledPlugin>;
+    installedPlugins: () => ReadonlyArray<QdInstalledPlugin>;
     /** The server's restart service: every change is marked as needing a restart. */
-    restart?: ICliServerRestart;
+    restart?: IQdServerRestart;
     audit?: () => ((entry: ConsoleMarketplaceAuditEntry) => Promise<void>) | undefined;
     publish?: (type: string, data: Record<string, unknown>) => void;
-    /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QCLI_DATA_DIR`). */
+    /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QD_DATA_DIR`). */
     folderHint?: string;
 }
 
@@ -168,7 +168,7 @@ export interface MarketplaceServerVersion {
     registry?: string;
     status?: string;
     publishedAt?: string;
-    /** The range of `@qodalis/cli-server-node` the version needs. */
+    /** The range of `@qodalis/server-node` the version needs. */
     serverRange?: string | null;
     /** `sha512-…` (npm's `dist.integrity`). */
     integrity?: string | null;
@@ -270,7 +270,7 @@ export interface InstalledServerPlugin {
     error?: string;
     /** `needs-configuration`: the settings it needs (`<section>.<key>`) or the reason. */
     missing?: string[];
-    /** Its settings provider (`GET /api/v1/qcli/config/<id>`, `config get <id>`), once it registered one. */
+    /** Its settings provider (`GET /api/v1/qd/config/<id>`, `config get <id>`), once it registered one. */
     settings?: string;
     updateAvailable?: boolean;
     /** Its dependencies on other plugins, as the package declares them (normalized: `before:<range>`). */
@@ -279,7 +279,7 @@ export interface InstalledServerPlugin {
     requiresCapability?: string[];
     provides?: string[];
     /** How its dependencies are doing (this start's, else the unmet ones the last start kept). */
-    dependencies?: CliPluginDependencyState[];
+    dependencies?: QdPluginDependencyState[];
     /** The installed and loaded plugins that hard-require it. */
     dependents?: string[];
     /** Installed as a dependency of another plugin. */
@@ -353,7 +353,7 @@ interface PresentPlugin {
     package: string;
     version: string | null;
     source: 'marketplace' | 'code' | 'host';
-    dependencies: CliPluginDependencies;
+    dependencies: QdPluginDependencies;
 }
 
 /** One install or update the plan carries out, dependencies first. */
@@ -590,7 +590,7 @@ function withoutPlatformView(item: MarketplaceServerItem): MarketplaceServerItem
 }
 
 /** Loaded in this process (registered, or waiting for its settings or its dependencies). */
-function isRunning(s: CliServerPluginState): boolean {
+function isRunning(s: QdServerPluginState): boolean {
     return s.status === 'loaded' || s.status === 'needs-configuration' || s.status === 'needs-dependencies';
 }
 
@@ -645,7 +645,7 @@ export class ServerPluginMarketplace {
         this.hostPackageVersion = options.hostPackageVersion ?? defaultHostPackageVersion;
     }
 
-    /** The running server's version (`@qodalis/cli-server-node`). */
+    /** The running server's version (`@qodalis/server-node`). */
     get serverVersion(): string | null {
         return this.deps.installedPlugins().find((p) => p.id === SERVER_CORE_PACKAGE)?.version ?? null;
     }
@@ -728,7 +728,7 @@ export class ServerPluginMarketplace {
     }
 
     /** The package as the host adds it in its code (listed among the installed plugins, not from the marketplace). */
-    private addedInCode(pkg: string): CliInstalledPlugin | undefined {
+    private addedInCode(pkg: string): QdInstalledPlugin | undefined {
         return this.deps.installedPlugins().find((p) => p.id === pkg && p.source !== 'marketplace');
     }
 
@@ -783,7 +783,7 @@ export class ServerPluginMarketplace {
         };
     }
 
-    /** `install disabled`, `unverified publisher`, `not available for node`, `needs setup in code`, `needs @qodalis/cli-server-node <range>`. */
+    /** `install disabled`, `unverified publisher`, `not available for node`, `needs setup in code`, `needs @qodalis/server-node <range>`. */
     private blockedReason(
         item: MarketplaceServerItem,
         own: MarketplaceServerPlatform | undefined,
@@ -839,27 +839,27 @@ export class ServerPluginMarketplace {
     // ---------------------------------------------------------------- installed
 
     /** The installed list (`installed.json`): the update checker compares its versions after a change. */
-    installedRecords(): CliServerPluginRecord[] {
+    installedRecords(): QdServerPluginRecord[] {
         return this.deps.plugins.records();
     }
 
-    private recordOf(name: string): CliServerPluginRecord | undefined {
+    private recordOf(name: string): QdServerPluginRecord | undefined {
         return this.deps.plugins.records().find((r) => r.name === name);
     }
 
-    private loadedOf(name: string): CliServerPluginState | undefined {
+    private loadedOf(name: string): QdServerPluginState | undefined {
         return this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === name && isRunning(s));
     }
 
     /** One installed plugin with how it runs in this process. */
-    view(record: CliServerPluginRecord): InstalledServerPlugin {
+    view(record: QdServerPluginRecord): InstalledServerPlugin {
         const state = this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === record.name);
         const running = !!state && isRunning(state);
         const loaded = running ? state!.version : null;
         let status: InstalledServerPlugin['status'];
         let error = record.error;
         let missing: string[] | undefined;
-        let dependencies: CliPluginDependencyState[] | undefined;
+        let dependencies: QdPluginDependencyState[] | undefined;
         if (loaded === record.version) {
             status = state!.status as 'loaded' | 'needs-configuration' | 'needs-dependencies';
             if (status === 'needs-configuration') missing = state!.missing ?? record.missing ?? [];
@@ -1085,7 +1085,7 @@ export class ServerPluginMarketplace {
         const steps: PlanStep[] = [];
         const present = this.present();
         // What will be there once the plan is carried out: id -> version and dependencies
-        const planned = new Map<string, { version: string; dependencies: CliPluginDependencies; step?: PlanStep }>();
+        const planned = new Map<string, { version: string; dependencies: QdPluginDependencies; step?: PlanStep }>();
         planned.set(plugin.name, { version: target.version, dependencies: normalizePluginDependencies(target) });
         const conflict = (c: ServerPluginPlanConflict) => {
             if (!plan.conflicts.some((x) => x.id === c.id && x.reason === c.reason && x.kind === c.kind)) plan.conflicts.push(c);
@@ -1097,7 +1097,7 @@ export class ServerPluginMarketplace {
         const versionOf = (id: string) => planned.get(id)?.version ?? present.get(id)?.version ?? undefined;
         const provides = (id: string, cap: string) => id === cap || (planned.get(id)?.dependencies ?? present.get(id)?.dependencies)?.provides.includes(cap) === true;
 
-        const visit = async (from: string, dependencies: CliPluginDependencies): Promise<void> => {
+        const visit = async (from: string, dependencies: QdPluginDependencies): Promise<void> => {
             for (const entry of pluginDependencyEntries(from, dependencies)) {
                 if (entry.kind === 'optional') {
                     if (!plan.optional.some((o) => o.name === entry.id)) {
@@ -1317,7 +1317,7 @@ export class ServerPluginMarketplace {
         own: MarketplaceServerPlatform,
         target: MarketplaceServerVersion,
         actor: ConsoleMarketplaceActor,
-    ): Promise<CliServerPluginRecord> {
+    ): Promise<QdServerPluginRecord> {
         const pkgName = own.package;
         const npmRecord = await this.npmManifest(pkgName, target.version);
         if (!npmRecord) throw new ConsoleMarketplaceError(404, `not on the npm registry: ${pkgName}@${target.version}`);
@@ -1591,7 +1591,7 @@ export class ServerPluginMarketplace {
         return pending;
     }
 
-    private async changed(action: 'install' | 'update' | 'remove', record: CliServerPluginRecord, actor: ConsoleMarketplaceActor, previousVersion?: string): Promise<void> {
+    private async changed(action: 'install' | 'update' | 'remove', record: QdServerPluginRecord, actor: ConsoleMarketplaceActor, previousVersion?: string): Promise<void> {
         const sink = this.deps.audit?.();
         if (sink) {
             try {
@@ -1606,7 +1606,7 @@ export class ServerPluginMarketplace {
                     properties: { name: record.name, package: record.package, version: record.version, ...(previousVersion ? { previousVersion } : {}) },
                 });
             } catch (err) {
-                console.error('[qcli-admin] audit of a server plugin change failed:', (err as Error)?.message ?? err);
+                console.error('[qd-admin] audit of a server plugin change failed:', (err as Error)?.message ?? err);
             }
         }
         this.deps.publish?.(SERVER_PLUGINS_CHANGED_EVENT, {

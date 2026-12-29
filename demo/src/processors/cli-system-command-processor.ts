@@ -1,5 +1,5 @@
 import os from 'os';
-import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/server-node';
 
 const startTime = Date.now();
 

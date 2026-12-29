@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliCache } from '@qodalis/cli-server-abstractions';
-import { CliCache, CliCachePluginService } from '../cache/cli-cache';
+import { FlowStepError, type FlowStepContext, type FlowStepResult, type IQdCache } from '@qodalis/server-abstractions';
+import { QdCache, QdCachePluginService } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
 import { createHash } from 'crypto';
@@ -62,11 +62,11 @@ describe('the key of a cached step result', () => {
 
 function rig() {
     let now = Date.now();
-    const cache = new CliCache({ store: new MemoryCacheStore({ now: () => now }), now: () => now });
-    const service = new CliCachePluginService(cache);
+    const cache = new QdCache({ store: new MemoryCacheStore({ now: () => now }), now: () => now });
+    const service = new QdCachePluginService(cache);
     const steps = service.namespace('flows.steps');
     const stepKey = new StepCacheKey(() => service.namespace('flows.steps-key', { private: true }));
-    const deps = { cache: () => steps as ICliCache | undefined, key: () => stepKey.get() };
+    const deps = { cache: () => steps as IQdCache | undefined, key: () => stepKey.get() };
     return { cache, service, steps, stepKey, deps, advance: (s: number) => void (now += s * 1000) };
 }
 

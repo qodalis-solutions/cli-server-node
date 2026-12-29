@@ -1,11 +1,11 @@
 /** Rules added by the review of the .NET port (contract section 22) that bind the Node server too. */
 import { describe, expect, it } from 'vitest';
-import { audienceAllows, createCliEvent, cloudEventToEvent, eventToCloudEvent } from '@qodalis/cli-server-abstractions';
+import { audienceAllows, createQdEvent, cloudEventToEvent, eventToCloudEvent } from '@qodalis/server-abstractions';
 import { decodeEvent, encodeEvent } from '../../plugins/events-rabbitmq/codec';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 
 describe('a narrowing to nobody survives every hop (22)', () => {
-    const event = createCliEvent('a:one', {}, { authenticated: true, narrow: { userIds: [] } } as never, { source: 'test' });
+    const event = createQdEvent('a:one', {}, { authenticated: true, narrow: { userIds: [] } } as never, { source: 'test' });
     const nobody = { userId: 'u1', permissions: [] as string[] };
 
     it('the audience reaches no one at the start, through the CloudEvents document and through the RabbitMQ codec', () => {
@@ -23,22 +23,22 @@ describe('a publish that was not taken fails (22)', () => {
     it('the memory transport refuses a publish once it is stopped', async () => {
         const transport = new MemoryEventTransport();
         await transport.stop();
-        await expect(transport.publish([createCliEvent('a:one', {}, {}, { source: 'test' })])).rejects.toThrow(/stopped/);
+        await expect(transport.publish([createQdEvent('a:one', {}, {}, { source: 'test' })])).rejects.toThrow(/stopped/);
     });
 });
 
 // ------------------------------------------------------------------ the response cache (22)
 import express from 'express';
 import request from 'supertest';
-import { cliResponseCache } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import { qdResponseCache } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 
 function cached(options: { tags?: string[] } = {}) {
-    const cache = new CliCache({ store: new MemoryCacheStore() });
+    const cache = new QdCache({ store: new MemoryCacheStore() });
     const calls = { n: 0 };
     const app = express();
-    app.use('/api', cliResponseCache({ cache, ttl: 60, tags: options.tags ?? ['t'] }) as never);
+    app.use('/api', qdResponseCache({ cache, ttl: 60, tags: options.tags ?? ['t'] }) as never);
     app.get('/api/*', (_req, res) => {
         calls.n++;
         res.setHeader('Access-Control-Allow-Origin', 'https://one.example');
@@ -87,7 +87,7 @@ describe('the response cache (22)', () => {
 
 describe('the cache (22)', () => {
     it('a caller that joins a flight after an invalidation gets no value from before it: a new flight starts', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         let runs = 0;
         let release!: () => void;
         const gate = new Promise<void>((r) => (release = r));
@@ -108,7 +108,7 @@ describe('the cache (22)', () => {
     });
 
     it('a plugin reaches only its own namespace of cache.local too', async () => {
-        const root = new CliCache({ store: new MemoryCacheStore() });
+        const root = new QdCache({ store: new MemoryCacheStore() });
         const view = root.namespace('plug');
         await view.local.set('k', 1);
         expect(await root.local.get('plug:k')).toBe(1);
@@ -123,11 +123,11 @@ describe('the cache (22)', () => {
 import http from 'http';
 import { AddressInfo } from 'net';
 import { WebSocket } from 'ws';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 
 describe('every socket checks the origin (23)', () => {
     it('a cross-site upgrade to the logs and shell sockets of a server without sign-in or allowed origins is refused (403)', async () => {
-        const cli = createCliServer({ enableShell: true, shell: { allowAnonymous: true } } as never);
+        const cli = createQdServer({ enableShell: true, shell: { allowAnonymous: true } } as never);
         const server = http.createServer(cli.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(server);
@@ -141,7 +141,7 @@ describe('every socket checks the origin (23)', () => {
                 ws.on('error', () => resolve(0));
             });
         try {
-            for (const path of ['/ws/v1/qcli/logs', '/ws/v1/qcli/shell']) {
+            for (const path of ['/ws/v1/qd/logs', '/ws/v1/qd/shell']) {
                 expect(await upgrade(path, { Origin: 'https://evil.example' })).toBe(403);
                 expect(await upgrade(path, { Origin: `http://127.0.0.1:${port}` })).toBe(101);
                 expect(await upgrade(path, {})).toBe(101);
@@ -155,9 +155,9 @@ describe('every socket checks the origin (23)', () => {
 
 describe('the host guard (23)', () => {
     it('with trustProxy both the Host and the forwarded host must be allowed: a page cannot name an allowed host in a header it sets', async () => {
-        const cli = createCliServer({ allowedHosts: ['app.example'], trustProxy: true } as never);
+        const cli = createQdServer({ allowedHosts: ['app.example'], trustProxy: true } as never);
         const get = (host: string, forwarded?: string) => {
-            const r = request(cli.app).get('/api/v1/qcli/version').set('Host', host);
+            const r = request(cli.app).get('/api/v1/qd/version').set('Host', host);
             return (forwarded ? r.set('X-Forwarded-Host', forwarded) : r).then((res) => res.status);
         };
         expect(await get('app.example')).toBe(200);
@@ -176,7 +176,7 @@ describe('a store that cannot be reached (23)', () => {
                 throw new Error('redis is down');
             }
         }
-        const cache = new CliCache({ store: new Down() as never });
+        const cache = new QdCache({ store: new Down() as never });
         const started = Date.now();
         expect(await cache.getOrCreate('ns:k', async () => ({ n: 1 }), { ttl: 60 })).toEqual({ n: 1 });
         expect(Date.now() - started).toBeLessThan(1000);
@@ -186,10 +186,10 @@ describe('a store that cannot be reached (23)', () => {
 describe('the attempts header of a message (contract 23)', () => {
     it('a header that is not a whole number counts as 0, so the message is always settled', async () => {
         const { attemptsOf } = await import('../../plugins/events-rabbitmq/rabbit-event-transport');
-        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 'x' } } })).toBe(0);
-        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 2.5 } } })).toBe(0);
-        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': -1 } } })).toBe(0);
-        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 3 } } })).toBe(3);
+        expect(attemptsOf({ properties: { headers: { 'x-qd-attempts': 'x' } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qd-attempts': 2.5 } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qd-attempts': -1 } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qd-attempts': 3 } } })).toBe(3);
         expect(attemptsOf({ properties: {} })).toBe(0);
     });
 });
@@ -204,13 +204,13 @@ describe('RabbitMQ details (review of the Python port)', () => {
     });
 
     it('decoding refuses a time that is not ISO 8601 and hops beyond the bound', async () => {
-        const { cloudEventToEvent } = await import('@qodalis/cli-server-abstractions');
-        const good = { specversion: '1.0', id: '1', type: 'a:b', time: '2026-12-25T10:00:00.000Z', source: 'qcli/x', data: {} };
+        const { cloudEventToEvent } = await import('@qodalis/server-abstractions');
+        const good = { specversion: '1.0', id: '1', type: 'a:b', time: '2026-12-25T10:00:00.000Z', source: 'qd/x', data: {} };
         expect(cloudEventToEvent(good).event).toBeDefined();
         expect(cloudEventToEvent({ ...good, time: 'yesterday' }).event).toBeUndefined();
         expect(cloudEventToEvent({ ...good, time: '2026-12-25' }).event).toBeUndefined();
-        expect(cloudEventToEvent({ ...good, qclihops: 2000 }).event).toBeUndefined();
-        expect(cloudEventToEvent({ ...good, qclihops: 16 }).event).toBeDefined();
+        expect(cloudEventToEvent({ ...good, qdhops: 2000 }).event).toBeUndefined();
+        expect(cloudEventToEvent({ ...good, qdhops: 16 }).event).toBeDefined();
     });
 
     it('a failed republish is requeued after the delay, not at once', async () => {
@@ -227,14 +227,14 @@ describe('RabbitMQ details (review of the Python port)', () => {
 describe('events tail follows its principal (contract 25)', () => {
     it('resolves the caller again on the refresh and ends the stream with the session', async () => {
         const { EventsTailProcessor } = await import('../processors/cli-events-command-processor');
-        const { runAsCliCaller } = await import('@qodalis/cli-server-abstractions');
+        const { runAsQdCaller } = await import('@qodalis/server-abstractions');
         const lines: string[] = [];
         const answers: Array<unknown> = [undefined];
         const tail = new EventsTailProcessor({ find: () => undefined } as never, () => ({ subscribeUnlisted: () => () => undefined }) as never, () => async () => answers.shift() as never);
         (tail as unknown as { refreshMs: number }).refreshMs = 20;
         const ctrl = new AbortController();
         const ctx = { userId: 'u1', userName: 'ann', permissions: ['events:read'] } as never;
-        const code = await runAsCliCaller(ctx, () => tail.handleStreamAsync({ command: 'tail', value: '', chainCommands: [], args: {} } as never, (o) => void lines.push(String((o as { value: string }).value)), ctrl.signal));
+        const code = await runAsQdCaller(ctx, () => tail.handleStreamAsync({ command: 'tail', value: '', chainCommands: [], args: {} } as never, (o) => void lines.push(String((o as { value: string }).value)), ctrl.signal));
         expect(code).toBe(0);
         expect(lines.some((l) => l.includes('session ended'))).toBe(true);
     });
@@ -242,8 +242,8 @@ describe('events tail follows its principal (contract 25)', () => {
 
 describe('the memory transport (review of the Python port)', () => {
     it('delivers thousands of waiting entries to a synchronous handler without recursing', async () => {
-        const { CliEventBus } = await import('../services/cli-event-bus');
-        const bus = new CliEventBus();
+        const { QdEventBus } = await import('../services/qd-event-bus');
+        const bus = new QdEventBus();
         const seen: string[] = [];
         let first = true;
         let release!: () => void;

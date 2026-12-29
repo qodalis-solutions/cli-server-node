@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import type { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
+import type { QdStoredConfigProvider } from '@qodalis/server-abstractions';
 import { ACCESS_TOKEN, BASE, IDENTITY, addUser, auth, startHarness, type FakeProfile, type Harness } from './identity-test-helpers';
 
 const octocat: FakeProfile = { id: 583231, login: 'octocat', name: 'The Octocat', avatar_url: 'https://avatars.githubusercontent.com/u/583231', emails: [{ email: 'Octo@Example.com', primary: true, verified: true }] };
@@ -25,7 +25,7 @@ describe('identity: sign-in of a linked user', () => {
 
         const { res, location } = await h.signIn(octocat);
         expect(res.status).toBe(302);
-        expect(location.pathname).toBe('/qcli/admin/');
+        expect(location.pathname).toBe('/qd/admin/');
         expect(location.search).toBe('');
         const token = h.tokenOf(location);
         expect(token).toMatch(/^[0-9a-f]{64}$/);
@@ -44,7 +44,7 @@ describe('identity: sign-in of a linked user', () => {
         expect(audit).toContain('identity.signIn');
         expect(audit).toContain('login');
         // the cookie is cleared by the callback
-        expect(String(res.headers['set-cookie'])).toMatch(/qcli_identity=; Max-Age=0/);
+        expect(String(res.headers['set-cookie'])).toMatch(/qd_identity=; Max-Age=0/);
     });
 
     it('a user who must change their password is signed in as usual', async () => {
@@ -235,7 +235,7 @@ describe('identity: provider failures', () => {
         const q = authorize!.searchParams;
         expect(`${authorize!.origin}${authorize!.pathname}`).toBe(`${h.fake.url}/login/oauth/authorize`);
         expect(q.get('client_id')).toBe('client-id');
-        expect(q.get('redirect_uri')).toMatch(/\/api\/v1\/qcli\/identity\/github\/callback$/);
+        expect(q.get('redirect_uri')).toMatch(/\/api\/v1\/qd\/identity\/github\/callback$/);
         expect(q.get('scope')).toBe('read:user user:email');
         expect(q.get('code_challenge_method')).toBe('S256');
         expect(q.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -265,7 +265,7 @@ describe('identity: the provider list', () => {
         expect((await request(h.cli.app).get(`${IDENTITY}/providers`)).body.providers).toEqual([]);
         await h.close();
         h = await startHarness();
-        const settings = h.identity.service.registered()[0].configProviders![0] as CliStoredConfigProvider;
+        const settings = h.identity.service.registered()[0].configProviders![0] as QdStoredConfigProvider;
         expect(settings.id).toBe('identity-github');
         await settings.update('settings', { enabled: false }, undefined);
         expect((await request(h.cli.app).get(`${IDENTITY}/providers`)).body.providers).toEqual([]);

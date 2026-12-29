@@ -10,7 +10,7 @@ import {
 export const DATA_EXPLORER_SERVICE = 'data-explorer';
 
 /** A data explorer source as plugins see it. */
-export interface CliDataExplorerSource {
+export interface QdDataExplorerSource {
     /** Source name, as `execute` and `schema` take it. */
     name: string;
     language: DataExplorerLanguage;
@@ -21,8 +21,8 @@ export interface CliDataExplorerSource {
     description: string;
 }
 
-/** A query run through {@link ICliDataExplorerService.execute}. */
-export interface CliDataExplorerRequest {
+/** A query run through {@link IQdDataExplorerService.execute}. */
+export interface QdDataExplorerRequest {
     /** The source's name. */
     source: string;
     /** The query (SQL sources: `@name` marks a parameter, see `bindNamedParameters`). */
@@ -47,9 +47,9 @@ export interface CliDataExplorerRequest {
  * objects, masking, row cap and audit). Available to every plugin whatever its load order: the service exists from the
  * start and reads the sources when called, so sources added later (the `SOURCE` phase) are seen.
  */
-export interface ICliDataExplorerService {
+export interface IQdDataExplorerService {
     /** The sources now registered (every one, whatever the caller: see {@link canQuery}). */
-    sources(): CliDataExplorerSource[];
+    sources(): QdDataExplorerSource[];
     /**
      * The source's schema as its callers see it (allowed objects, without dropped columns).
      * @throws When the source is unknown or has no schema support.
@@ -59,7 +59,7 @@ export interface ICliDataExplorerService {
      * Runs a query, read-only. Never throws for a failed or refused query: the result says it
      * (`success`, `error`, `errorCode`: `forbidden`, `read_only`, `missing_parameter`, ...).
      */
-    execute(request: CliDataExplorerRequest): Promise<DataExplorerResult>;
+    execute(request: QdDataExplorerRequest): Promise<DataExplorerResult>;
     /** Whether the caller may query the source: the check the API makes (`data:query` and the source's `requiredPermissions`). */
     canQuery(caller: DataExplorerCaller, source: string): boolean;
 }

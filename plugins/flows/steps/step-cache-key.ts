@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { cacheInvalidationTargets, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { cacheInvalidationTargets, type IQdCache } from '@qodalis/server-abstractions';
 
 /** The private cache namespace that holds the key of the step cache (contract 39). */
 export const STEP_KEY_NAMESPACE = 'flows.steps-key';
@@ -36,7 +36,7 @@ export class StepCacheKey {
     private epoch = 0;
 
     /** @param view the private namespace {@link STEP_KEY_NAMESPACE} of the cache; undefined without a cache service. */
-    constructor(private readonly view: () => ICliCache | undefined) {}
+    constructor(private readonly view: () => IQdCache | undefined) {}
 
     /** The key, or undefined without a cache service. Rejects when the cache cannot make or read it. */
     async get(): Promise<Buffer | undefined> {
@@ -58,7 +58,7 @@ export class StepCacheKey {
         return this.loading;
     }
 
-    private async load(view: ICliCache): Promise<Buffer> {
+    private async load(view: IQdCache): Promise<Buffer> {
         const make = () => view.getOrCreate<string>(STEP_KEY_ENTRY, async () => randomBytes(STEP_KEY_BYTES).toString('base64'), { ttl: STEP_KEY_TTL_SECONDS });
         const found = decode(await make());
         if (found) return found;

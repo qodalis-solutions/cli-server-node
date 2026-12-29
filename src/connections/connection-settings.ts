@@ -1,18 +1,18 @@
-import type { CliConfigConnectionHook, CliConnectionUse } from '@qodalis/cli-server-abstractions';
-import type { CliConfigRegistry } from '../config/cli-config-registry';
-import type { CliConnections } from './cli-connections';
+import type { QdConfigConnectionHook, QdConnectionUse } from '@qodalis/server-abstractions';
+import type { QdConfigRegistry } from '../config/qd-config-registry';
+import type { QdConnections } from './qd-connections';
 
-/** The part of a stored provider that tells which settings take a connection (`CliStoredConfigProvider.connectionSettings`; duck-typed, a plugin holds its own copy of the class). */
+/** The part of a stored provider that tells which settings take a connection (`QdStoredConfigProvider.connectionSettings`; duck-typed, a plugin holds its own copy of the class). */
 interface ConnectionSettingProvider {
     id: string;
-    connectionSettings(): Array<{ section: string; key: string; value: string; connection: Parameters<CliConnections['resolveDeclared']>[0]; requiresRestart: boolean }>;
+    connectionSettings(): Array<{ section: string; key: string; value: string; connection: Parameters<QdConnections['resolveDeclared']>[0]; requiresRestart: boolean }>;
 }
 
 const hasConnectionSettings = (provider: unknown): provider is ConnectionSettingProvider => typeof (provider as Partial<ConnectionSettingProvider>)?.connectionSettings === 'function';
 
 /** The settings that name the connection, or leave their value empty while it is the default of their kind. */
-export function settingsUsingConnection(registry: CliConfigRegistry, connections: CliConnections, name: string): CliConnectionUse[] {
-    const uses: CliConnectionUse[] = [];
+export function settingsUsingConnection(registry: QdConfigRegistry, connections: QdConnections, name: string): QdConnectionUse[] {
+    const uses: QdConnectionUse[] = [];
     for (const provider of registry.providers) {
         if (!hasConnectionSettings(provider)) continue;
         for (const s of provider.connectionSettings()) {
@@ -25,7 +25,7 @@ export function settingsUsingConnection(registry: CliConfigRegistry, connections
 }
 
 /** The connections service's part of the `connection` setting type: existence and kind on API writes, `resolved` in the entry. */
-export function createConnectionHook(connections: CliConnections): CliConfigConnectionHook {
+export function createConnectionHook(connections: QdConnections): QdConfigConnectionHook {
     return {
         check(declaration, value) {
             if (value === '' || value === 'none') return undefined;

@@ -1,21 +1,21 @@
-# @qodalis/cli-server-plugin-filesystem-sqlite
+# @qodalis/server-plugin-filesystem-sqlite
 
-SQLite-backed storage provider for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Implements the `IFileStorageProvider` interface using a SQLite database for persistent virtual filesystem storage.
+SQLite-backed storage provider for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Implements the `IFileStorageProvider` interface using a SQLite database for persistent virtual filesystem storage.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-filesystem-sqlite
+npm install @qodalis/server-plugin-filesystem-sqlite
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { FileSystemModule } from '@qodalis/cli-server-plugin-filesystem';
-import { SqliteFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-sqlite';
+import { createQdServer } from '@qodalis/server-node';
+import { FileSystemModule } from '@qodalis/server-plugin-filesystem';
+import { SqliteFileStorageProvider } from '@qodalis/server-plugin-filesystem-sqlite';
 
-const { app } = createCliServer({
+const { app } = createQdServer({
     configure: (builder) => {
         builder.addModule(new FileSystemModule());
         builder.setFileStorageProvider(
@@ -37,8 +37,8 @@ The parent directory is created automatically if it does not exist. The database
 
 ## Schema
 
-The provider keeps the files in one table, `QcliFiles` (plugin tables are `Qcli` + PascalCase), indexed on
-`ParentPath` (`IX_QcliFiles_ParentPath`):
+The provider keeps the files in one table, `QdFiles` (plugin tables are `Qd` + PascalCase), indexed on
+`ParentPath` (`IX_QdFiles_ParentPath`):
 
 | Column | Type | Description |
 |---|---|---|
@@ -53,9 +53,9 @@ The provider keeps the files in one table, `QcliFiles` (plugin tables are `Qcli`
 | `ModifiedAt` | `TEXT` | ISO 8601 modification timestamp |
 | `ParentPath` | `TEXT` | Path of the parent directory |
 
-The schema is versioned with `@qodalis/cli-server-plugin-databases` (source `qcli-filesystem`, history in
-`QcliMigrations` of the same database). Opening a database of an earlier release renames its `files` table and
-columns to these names, keeping the data. Options: `tablePrefix` (default `Qcli`), `tables: { Files: 'MyFiles' }`,
+The schema is versioned with `@qodalis/server-plugin-databases` (source `qd-filesystem`, history in
+`QdMigrations` of the same database). Opening a database of an earlier release renames its `files` table and
+columns to these names, keeping the data. Options: `tablePrefix` (default `Qd`), `tables: { Files: 'MyFiles' }`,
 and `legacyTableNames: true` to keep `files` and its snake_case columns. To see and run the table's migrations from
 the Console, register the store's database with the databases plugin:
 `builder.addDatabase('files', { connection: provider.connection }).addSource('files', provider.migrationSource)`.
@@ -63,7 +63,7 @@ the Console, register the store's database with the databases plugin:
 ## Dependencies
 
 - `better-sqlite3`
-- `@qodalis/cli-server-plugin-databases`
+- `@qodalis/server-plugin-databases`
 
 ## Terminal commands
 
@@ -80,12 +80,12 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the filesystem API over a f
 | Setting | Type | Default | | |
 |---|---|---|---|---|
 | `dbPath` | string | `files.db` | required | The SQLite file (relative paths from the plugin's data directory; :memory: for none) |
-| `tablePrefix` | string | `Qcli` |  | Prepended to the table name (default Qcli) |
+| `tablePrefix` | string | `Qd` |  | Prepended to the table name (default Qd) |
 | `readOnly` | boolean | `false` |  | Uploads, new folders and deletes are refused |
 
 Every setting needs a restart. Set them on the Config page or with `config set filesystem-sqlite.settings.<key> <value>`, then
 restart. Nothing is required. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
-with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
+with that status and its `missing` settings (installed.json, `GET /api/v1/qd/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
 The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
@@ -97,9 +97,9 @@ load order. Options of a setting's key are its defaults (origin `code` on the Co
 saved setting overrides them at the next start. Read from code only: nothing.
 
 ```ts
-import { filesystemSqlitePluginEntry } from '@qodalis/cli-server-plugin-filesystem-sqlite';
+import { filesystemSqlitePluginEntry } from '@qodalis/server-plugin-filesystem-sqlite';
 
-const cli = createCliServer({
+const cli = createQdServer({
     configure: (builder) => builder.addPlugin(filesystemSqlitePluginEntry, { dbPath: '/var/lib/app/files.db' }),
 });
 await cli.serverPlugins.ready(); // before listening

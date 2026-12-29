@@ -256,7 +256,7 @@ describe.each(STORES)('webhooks, unsubscribe and capture (%s)', (kind) => {
         await service.tick();
         expect(p.sent[0].headers!['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
         expect(p.sent[1].headers).toBeUndefined();
-        const link = /<(https:\/\/api\.example\.com)(\/api\/qcli\/messaging\/unsubscribe\?t=[^>]+)>/.exec(p.sent[0].headers!['List-Unsubscribe'])!;
+        const link = /<(https:\/\/api\.example\.com)(\/api\/qd\/messaging\/unsubscribe\?t=[^>]+)>/.exec(p.sent[0].headers!['List-Unsubscribe'])!;
         expect((await request(h.cli.app).get(link[2].replace(/.$/, 'X'))).status).toBe(400);
         expect((await request(h.cli.app).get(`${PUBLIC}/unsubscribe`)).status).toBe(400);
         const ok = await request(h.cli.app).get(link[2]);
@@ -427,7 +427,7 @@ describe('permissions and masking', () => {
         const { h, tokens } = await protectedServer(true);
         let id = 1;
         const rpc = (method: string, params: unknown, token?: string) => {
-            const r = request(h.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
+            const r = request(h.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
             if (token) r.set('Authorization', `Bearer ${token}`);
             return r.send({ jsonrpc: '2.0', id: id++, method, params });
         };

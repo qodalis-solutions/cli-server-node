@@ -1,10 +1,10 @@
 /**
- * Drift guard: core's `CliPermissionCatalog` and the users plugin's own
+ * Drift guard: core's `QdPermissionCatalog` and the users plugin's own
  * `LocalPermissionCatalog` (a copy, since the plugin may not import core) must accept,
  * refuse and order registrations identically, with the same error texts.
  */
 import { describe, it, expect } from 'vitest';
-import { CliPermissionCatalog } from '../permissions/cli-permission-catalog';
+import { QdPermissionCatalog } from '../permissions/qd-permission-catalog';
 import { LocalPermissionCatalog } from '../../plugins/users/permissions';
 
 type Entry = { name: string; description: string; group: string };
@@ -69,14 +69,14 @@ function run(catalog: Catalog, steps: { entries: Entry[]; surface: Surface }[], 
 describe('permission catalog drift guard (core vs users plugin)', () => {
     for (const c of CASES) {
         it(c.title, () => {
-            const core = run(new CliPermissionCatalog(), c.steps, c.finds);
+            const core = run(new QdPermissionCatalog(), c.steps, c.finds);
             const local = run(new LocalPermissionCatalog(), c.steps, c.finds);
             expect(local).toEqual(core);
         });
     }
 
     it('the cases exercise what they claim', () => {
-        const byTitle = (t: string) => run(new CliPermissionCatalog(), CASES.find((c) => c.title === t)!.steps, CASES.find((c) => c.title === t)!.finds);
+        const byTitle = (t: string) => run(new QdPermissionCatalog(), CASES.find((c) => c.title === t)!.steps, CASES.find((c) => c.title === t)!.finds);
         expect(byTitle('case-insensitive duplicate, reported before the syntax check').errors).toEqual([null, 'permission already registered: FILES:READ']);
         expect(byTitle('in-batch duplicate').errors).toEqual(['permission already registered: A:B']);
         expect(byTitle('invalid name "Rates:Read"').errors).toEqual(['invalid permission entry: Rates:Read']);

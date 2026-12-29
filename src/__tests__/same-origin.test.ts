@@ -1,6 +1,6 @@
 /**
  * Same-origin requests (e.g. the Qodalis Console served by the server at
- * /qcli/admin) always pass the Origin / CSRF checks, even when
+ * /qd/admin) always pass the Origin / CSRF checks, even when
  * `allowedOrigins` does not list the server's own origin.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -9,21 +9,21 @@ import express, { Request } from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { isSameOrigin, requestOrigin } from '../auth/cli-server-auth';
-import { CliUsersBuilder, UsersPluginResult, User, AuthAdapter } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { isSameOrigin, requestOrigin } from '../auth/qd-server-auth';
+import { QdUsersBuilder, UsersPluginResult, User, AuthAdapter } from '../../plugins/users/index';
 import { isSameOrigin as usersIsSameOrigin } from '../../plugins/users/security';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 
 // These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
-process.env.QCLI_ALLOWED_HOSTS = '*';
+process.env.QD_ALLOWED_HOSTS = '*';
 
 
 const FRONTEND = 'http://localhost:4300';
 const SERVER_HOST = 'localhost:8047';
 const SERVER_ORIGIN = `http://${SERVER_HOST}`;
 const ROOT_PASS = 'rootpass1';
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 function fakeReq(headers: Record<string, string>, opts: { encrypted?: boolean; trustProxyFn?: (addr?: string) => boolean } = {}) {
     return {
@@ -95,18 +95,18 @@ it('requestOrigin builds scheme://host:port', () => {
 // ---------------------------------------------------------------------------
 
 describe('HTTP same-origin requests', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
-    let admin: CliAdminPluginResult;
+    let admin: QdAdminPluginResult;
 
     const boss: User = { id: 'a1', name: 'boss', email: 'boss@host.io', groups: [], createdAt: 0, updatedAt: 0 };
     const adapter: AuthAdapter = (req: Request) => (req.headers.cookie?.includes('sid=ok') ? { user: boss, isAdmin: true } : null);
 
     beforeAll(async () => {
-        cli = createCliServer({ allowedOrigins: [FRONTEND] });
-        users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
+        cli = createQdServer({ allowedOrigins: [FRONTEND] });
+        users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
         await users.ready;
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setJwtSecret('same-origin-secret')
             .setAuthProvider(users.serverAuth)
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
@@ -139,18 +139,18 @@ describe('HTTP same-origin requests', () => {
     });
 
     it('CORS answers same-origin and configured origins, not foreign ones', async () => {
-        const same = await request(cli.app).get('/api/qcli/versions').set('Host', SERVER_HOST).set('Origin', SERVER_ORIGIN);
+        const same = await request(cli.app).get('/api/qd/versions').set('Host', SERVER_HOST).set('Origin', SERVER_ORIGIN);
         expect(same.headers['access-control-allow-origin']).toBe(SERVER_ORIGIN);
-        const configured = await request(cli.app).get('/api/qcli/versions').set('Host', SERVER_HOST).set('Origin', FRONTEND);
+        const configured = await request(cli.app).get('/api/qd/versions').set('Host', SERVER_HOST).set('Origin', FRONTEND);
         expect(configured.headers['access-control-allow-origin']).toBe(FRONTEND);
-        const foreign = await request(cli.app).get('/api/qcli/versions').set('Host', SERVER_HOST).set('Origin', 'https://evil.example');
+        const foreign = await request(cli.app).get('/api/qd/versions').set('Host', SERVER_HOST).set('Origin', 'https://evil.example');
         expect(foreign.headers['access-control-allow-origin']).toBeUndefined();
-        const otherPort = await request(cli.app).get('/api/qcli/versions').set('Host', SERVER_HOST).set('Origin', 'http://localhost:9999');
+        const otherPort = await request(cli.app).get('/api/qd/versions').set('Host', SERVER_HOST).set('Origin', 'http://localhost:9999');
         expect(otherPort.headers['access-control-allow-origin']).toBeUndefined();
     });
 
     it('users routes in cookie/adapter mode accept same-origin state changes (CSRF)', async () => {
-        const plugin = new CliUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([FRONTEND]).build();
+        const plugin = new QdUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([FRONTEND]).build();
         await plugin.ready;
         try {
             const app = express();
@@ -183,7 +183,7 @@ describe('HTTP same-origin requests', () => {
     });
 
     it('behind a trusted proxy the forwarded scheme/host define the server origin', async () => {
-        const plugin = new CliUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([FRONTEND]).build();
+        const plugin = new QdUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([FRONTEND]).build();
         await plugin.ready;
         try {
             const app = express();
@@ -218,12 +218,12 @@ function connect(port: number, path: string, headers: Record<string, string> = {
 }
 
 describe('WebSocket upgrades from the same origin', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let server: http.Server;
     let port: number;
 
     beforeAll(async () => {
-        cli = createCliServer({ allowedOrigins: [FRONTEND], enableShell: true, shell: { allowAnonymous: true } });
+        cli = createQdServer({ allowedOrigins: [FRONTEND], enableShell: true, shell: { allowAnonymous: true } });
         server = http.createServer(cli.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(server);
@@ -237,7 +237,7 @@ describe('WebSocket upgrades from the same origin', () => {
     });
 
     it('passes the Origin check when Origin equals the Host', async () => {
-        for (const path of ['/ws/v1/qcli/events', '/ws/v1/qcli/logs', '/ws/v1/qcli/shell']) {
+        for (const path of ['/ws/v1/qd/events', '/ws/v1/qd/logs', '/ws/v1/qd/shell']) {
             const same = await connect(port, path, { Origin: `http://127.0.0.1:${port}` });
             expect(same.ws, path).toBeDefined();
             same.ws!.terminate();
@@ -245,7 +245,7 @@ describe('WebSocket upgrades from the same origin', () => {
     });
 
     it('still rejects foreign origins with 403', async () => {
-        for (const path of ['/ws/v1/qcli/events', '/ws/v1/qcli/logs', '/ws/v1/qcli/shell']) {
+        for (const path of ['/ws/v1/qd/events', '/ws/v1/qd/logs', '/ws/v1/qd/shell']) {
             expect((await connect(port, path, { Origin: 'https://evil.example' })).status, path).toBe(403);
             expect((await connect(port, path, { Origin: `http://127.0.0.1:${port + 1}` })).status, path).toBe(403);
             expect((await connect(port, path, { Origin: `https://127.0.0.1:${port}` })).status, path).toBe(403);
@@ -253,7 +253,7 @@ describe('WebSocket upgrades from the same origin', () => {
     });
 
     it('ignores X-Forwarded-* without trustProxy', async () => {
-        const res = await connect(port, '/ws/v1/qcli/events', {
+        const res = await connect(port, '/ws/v1/qd/events', {
             Origin: 'https://evil.example',
             'X-Forwarded-Proto': 'https',
             'X-Forwarded-Host': 'evil.example',
@@ -262,20 +262,20 @@ describe('WebSocket upgrades from the same origin', () => {
     });
 
     it('honours X-Forwarded-Proto/Host with trustProxy', async () => {
-        const proxied = createCliServer({ allowedOrigins: [FRONTEND], trustProxy: true });
+        const proxied = createQdServer({ allowedOrigins: [FRONTEND], trustProxy: true });
         const s = http.createServer(proxied.app);
         await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
         proxied.eventSocketManager.attach(s);
         const p = (s.address() as AddressInfo).port;
         try {
-            const ok = await connect(p, '/ws/v1/qcli/events', {
+            const ok = await connect(p, '/ws/v1/qd/events', {
                 Origin: 'https://cli.example.com',
                 'X-Forwarded-Proto': 'wss',
                 'X-Forwarded-Host': 'cli.example.com',
             });
             expect(ok.ws).toBeDefined();
             ok.ws!.terminate();
-            expect((await connect(p, '/ws/v1/qcli/events', { Origin: `http://127.0.0.1:${p}`, 'X-Forwarded-Proto': 'https' })).status).toBe(403);
+            expect((await connect(p, '/ws/v1/qd/events', { Origin: `http://127.0.0.1:${p}`, 'X-Forwarded-Proto': 'https' })).status).toBe(403);
         } finally {
             proxied.eventSocketManager.dispose();
             proxied.logSocketManager.dispose();

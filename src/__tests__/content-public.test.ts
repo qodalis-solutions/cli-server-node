@@ -8,7 +8,7 @@ import { parseXml } from '../../plugins/content/index';
 import { ADMIN, PUBLIC, STORES, startContent, type Harness } from './content/content-test-helpers';
 
 // These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
-process.env.QCLI_ALLOWED_HOSTS = '*';
+process.env.QD_ALLOWED_HOSTS = '*';
 
 
 const harnesses: Harness[] = [];
@@ -114,7 +114,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         const text = (n: any, name: string) => n.children.find((c: any) => c.name === name)?.text;
         expect([text(channel, 'title'), text(channel, 'link'), text(channel, 'description')]).toEqual(['Example blog', 'https://example.com/blog', 'Notes & news']);
         // the feed's own address is the API's, the channel link the site's
-        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs).toMatchObject({ rel: 'self', href: 'https://api.example.com/api/qcli/content/public/feed.xml' });
+        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs).toMatchObject({ rel: 'self', href: 'https://api.example.com/api/qd/content/public/feed.xml' });
         const items = channel.children.filter((c: any) => c.name === 'item');
         expect(items.map((i: any) => text(i, 'title'))).toEqual(['A link', 'Al doilea', 'First post']);
         expect(items.map((i: any) => text(i, 'link'))).toEqual(['https://example.com/blog/a-link', 'https://example.com/blog/al-doilea', 'https://example.com/blog/first-post']);
@@ -150,7 +150,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         expect(entries.map((e: any) => e.children.find((c: any) => c.name === 'title').text)).toEqual(['A link', 'Al doilea', 'First post']);
         expect(entries[1].children.find((c: any) => c.name === 'link').attrs.href).toBe('https://example.com/blog/al-doilea');
         const links = feed.children.filter((c: any) => c.name === 'link').map((l: any) => [l.attrs.rel ?? 'alternate', l.attrs.href]);
-        expect(links).toEqual([['alternate', 'https://example.com/blog'], ['self', 'https://api.example.com/api/qcli/content/public/atom.xml']]);
+        expect(links).toEqual([['alternate', 'https://example.com/blog'], ['self', 'https://api.example.com/api/qd/content/public/atom.xml']]);
         expect(feed.children.find((c: any) => c.name === 'id').text).toBe('https://example.com/blog');
         expect(entries[1].children.find((c: any) => c.name === 'published').text).toBe(b.publishedAt);
         const sitemap = await pub('/sitemap.xml');
@@ -174,7 +174,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         const item = channel.children.find((c: any) => c.name === 'item');
         expect(text(item, 'title')).toBe('Bell and null');
         expect(item.children.some((c: any) => c.name === 'description')).toBe(false);
-        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs.href).toBe('http://api.test/api/qcli/content/public/feed.xml');
+        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs.href).toBe('http://api.test/api/qd/content/public/feed.xml');
         const atom = (await request(h.cli.app).get(`${PUBLIC}/atom.xml`).set('Host', 'api.test')).text;
         const feed = parseXml(atom);
         expect(feed.children.some((c: any) => c.name === 'subtitle')).toBe(false);

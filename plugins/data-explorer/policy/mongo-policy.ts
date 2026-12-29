@@ -3,7 +3,7 @@ import {
     MONGO_READ_OPERATIONS,
     MongoQuery,
     parseMongoQuery,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     DataExplorerWriteEstimate,
     MAX_MASK_WALK_DEPTH,

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import ExcelJS from 'exceljs';
 import { xlsxExporter, sheetName, numberFormat, xlsxPluginEntry, XLSX_CONTENT_TYPE } from '../../plugins/reports-xlsx/index';
-import { exportFileName, type ICliReports, type IReportExporter, type ReportDefinition, type ReportRun } from '../../plugins/reports/index';
+import { exportFileName, type IQdReports, type IReportExporter, type ReportDefinition, type ReportRun } from '../../plugins/reports/index';
 
 const def: ReportDefinition = {
     id: 'sales',
@@ -182,7 +182,7 @@ describe('xlsx exporter', () => {
 describe('xlsx plugin entry', () => {
     it('adds its exporter to the reports service', async () => {
         const added: IReportExporter[] = [];
-        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as ICliReports;
+        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as IQdReports;
         await xlsxPluginEntry.createPlugin({ services: { get: (n: string) => (n === 'reports' ? reports : undefined) } } as never);
         expect(added).toEqual([xlsxExporter]);
         expect(xlsxPluginEntry.order).toBe(71);

@@ -2,20 +2,20 @@ import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { InMemoryUserStore } from '../../plugins/users/stores/in-memory-user-store';
 import { InMemorySessionStore } from '../../plugins/users/stores/in-memory-session-store';
 import { InMemoryCredentialStore } from '../../plugins/users/stores/in-memory-credential-store';
-import { InMemoryAuditStore } from '@qodalis/cli-server-plugin-audit';
+import { InMemoryAuditStore } from '@qodalis/server-plugin-audit';
 import { InMemoryGroupStore } from '../../plugins/users/stores/in-memory-group-store';
 import { User } from '../../plugins/users/models';
-import type { ICliAuditStore, ICliCredentialStore, ICliGroupStore, ICliSessionStore, ICliUserStore } from '../../plugins/users/stores/interfaces';
+import type { IQdAuditStore, IQdCredentialStore, IQdGroupStore, IQdSessionStore, IQdUserStore } from '../../plugins/users/stores/interfaces';
 import { Pool } from 'pg';
 import { createPostgresUsersStores } from '../../plugins/users-postgres/index';
 
 /** A store of each kind, empty for each test. */
 interface StoreFactories {
-    users(): Promise<ICliUserStore>;
-    sessions(): Promise<ICliSessionStore>;
-    credentials(): Promise<ICliCredentialStore>;
-    audit(): Promise<ICliAuditStore>;
-    groups(): Promise<ICliGroupStore>;
+    users(): Promise<IQdUserStore>;
+    sessions(): Promise<IQdSessionStore>;
+    credentials(): Promise<IQdCredentialStore>;
+    audit(): Promise<IQdAuditStore>;
+    groups(): Promise<IQdGroupStore>;
 }
 
 /** The behaviour every users-plugin store must have: run for the in-memory and the PostgreSQL stores. */
@@ -27,7 +27,7 @@ function storeContract(kind: string, f: StoreFactories): void {
     // ---------------------------------------------------------------------------
 
     describe(`${kind} user store`, () => {
-        let store: ICliUserStore;
+        let store: IQdUserStore;
 
         beforeEach(async () => {
             store = await f.users();
@@ -112,7 +112,7 @@ function storeContract(kind: string, f: StoreFactories): void {
     // ---------------------------------------------------------------------------
 
     describe(`${kind} session store`, () => {
-        let store: ICliSessionStore;
+        let store: IQdSessionStore;
         const mockUser: User = {
             id: 'user-1',
             name: 'testuser',
@@ -219,7 +219,7 @@ function storeContract(kind: string, f: StoreFactories): void {
     // ---------------------------------------------------------------------------
 
     describe(`${kind} credential store`, () => {
-        let store: ICliCredentialStore;
+        let store: IQdCredentialStore;
 
         beforeEach(async () => {
             store = await f.credentials();
@@ -261,7 +261,7 @@ function storeContract(kind: string, f: StoreFactories): void {
     // ---------------------------------------------------------------------------
 
     describe(`${kind} audit store`, () => {
-        let store: ICliAuditStore;
+        let store: IQdAuditStore;
 
         beforeEach(async () => {
             store = await f.audit();
@@ -320,7 +320,7 @@ function storeContract(kind: string, f: StoreFactories): void {
     // ---------------------------------------------------------------------------
 
     describe(`${kind} group store`, () => {
-        let store: ICliGroupStore;
+        let store: IQdGroupStore;
 
         beforeEach(async () => {
             store = await f.groups();
@@ -422,22 +422,22 @@ storeContract('in-memory', {
     groups: async () => new InMemoryGroupStore(),
 });
 
-// PostgreSQL: runs when QCLI_TEST_POSTGRES holds a connection string to an empty database the tests may wipe
-const postgresUrl = process.env.QCLI_TEST_POSTGRES;
+// PostgreSQL: runs when QD_TEST_POSTGRES holds a connection string to an empty database the tests may wipe
+const postgresUrl = process.env.QD_TEST_POSTGRES;
 describe.skipIf(!postgresUrl)('PostgreSQL users stores', () => {
     const pool = new Pool({ connectionString: postgresUrl });
-    const stores = createPostgresUsersStores(pool, { tablePrefix: 'QcliTest' });
+    const stores = createPostgresUsersStores(pool, { tablePrefix: 'QdTest' });
     let ready: Promise<void> | undefined;
     const fresh = async () => {
         await (ready ??= (async () => {
-            await pool.query('DROP TABLE IF EXISTS "QcliTestIdentities", "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
+            await pool.query('DROP TABLE IF EXISTS "QdTestIdentities", "QdTestUsers", "QdTestGroups", "QdTestCredentials", "QdTestSessions", "QdTestApiTokens", "QdTestAuditEntries", "QdTestMigrations", "QdTestMigrationRuns"');
             await stores.init();
         })());
-        await pool.query('TRUNCATE "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestIdentities"');
+        await pool.query('TRUNCATE "QdTestUsers", "QdTestGroups", "QdTestCredentials", "QdTestSessions", "QdTestApiTokens", "QdTestAuditEntries", "QdTestIdentities"');
         return stores;
     };
     afterAll(async () => {
-        await pool.query('DROP TABLE IF EXISTS "QcliTestIdentities", "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
+        await pool.query('DROP TABLE IF EXISTS "QdTestIdentities", "QdTestUsers", "QdTestGroups", "QdTestCredentials", "QdTestSessions", "QdTestApiTokens", "QdTestAuditEntries", "QdTestMigrations", "QdTestMigrationRuns"');
         await pool.end();
     });
 

@@ -1,18 +1,18 @@
 import {
-    CliCaller,
+    QdCaller,
     CliPluginCommandExecutor,
     CliStructuredResponse,
     commandMatches,
-    ICliEventBus,
+    IQdEventBus,
     missingPermissions,
     renderOutputText,
-    runAsCliCaller,
+    runAsQdCaller,
     splitShellWords,
     type CliProcessCommand,
     type ICliCommandParameterDescriptor,
-} from '@qodalis/cli-server-abstractions';
-import { CliServerPermissions as P } from '../auth/cli-server-auth';
-import { processorPermissions } from '../auth/cli-server-auth-gate';
+} from '@qodalis/server-abstractions';
+import { QdServerPermissions as P } from '../auth/qd-server-auth';
+import { processorPermissions } from '../auth/qd-server-auth-gate';
 import { buildCliCommand } from '../mcp/providers/commands-provider';
 import { publishCommandExecuted } from './cli-command-events';
 import type { ICliCommandRegistry } from './cli-command-registry';
@@ -87,7 +87,7 @@ export class CliPluginCommandExecutorService implements CliPluginCommandExecutor
     constructor(
         private readonly registry: ICliCommandRegistry,
         private readonly executor: ICliCommandExecutorService,
-        private readonly eventBus: () => ICliEventBus | undefined,
+        private readonly eventBus: () => IQdEventBus | undefined,
     ) {}
 
     requiredPermissions(rawCommand: string): string[] {
@@ -99,7 +99,7 @@ export class CliPluginCommandExecutorService implements CliPluginCommandExecutor
         return renderOutputText(response.outputs ?? []);
     }
 
-    async execute(rawCommand: string, caller: CliCaller, signal?: AbortSignal): Promise<CliStructuredResponse> {
+    async execute(rawCommand: string, caller: QdCaller, signal?: AbortSignal): Promise<CliStructuredResponse> {
         const command = parseRawCommand(this.registry, rawCommand);
         const missing = missingPermissions(
             [P.CommandsExecute, ...processorPermissions(this.registry, command.command, command.chainCommands)],
@@ -111,7 +111,7 @@ export class CliPluginCommandExecutorService implements CliPluginCommandExecutor
         const started = Date.now();
         let response: CliStructuredResponse | undefined;
         try {
-            response = await runAsCliCaller(caller, () => this.executor.executeAsync(command, signal));
+            response = await runAsQdCaller(caller, () => this.executor.executeAsync(command, signal));
             return response;
         } finally {
             await publishCommandExecuted(this.eventBus(), this.registry, command.command, !!response && response.exitCode === 0, Date.now() - started, caller.userId);

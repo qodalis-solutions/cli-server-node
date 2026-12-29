@@ -1,11 +1,11 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 import { ReportsPermissions } from './records';
 
 /** Where the Console loads the reports page from (outside the API, so its `import()` needs no token). */
-export const REPORTS_CONSOLE_PREFIX = '/qcli/reports';
+export const REPORTS_CONSOLE_PREFIX = '/qd/reports';
 
 /** The Qodalis Console's Reports page (`@qodalis/console-module-reports`): reports, viewer, builder, schedules. */
-export const REPORTS_CONSOLE_MODULE: CliConsoleModuleInfo = {
+export const REPORTS_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'reports',
     title: 'Reports',
     titles: {
@@ -32,6 +32,6 @@ export const REPORTS_CONSOLE_MODULE: CliConsoleModuleInfo = {
  * The page from its build: `dir`, else the copy next to the plugin (`npm run copy-console`), else the installed
  * `@qodalis/console-module-reports`. `false` or no build leaves it out.
  */
-export function reportsConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function reportsConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-reports', require), REPORTS_CONSOLE_MODULE, REPORTS_CONSOLE_PREFIX);
 }

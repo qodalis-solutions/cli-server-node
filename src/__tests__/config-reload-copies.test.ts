@@ -1,11 +1,11 @@
 /** Settings reach every copy (contract 35.2): a section saved on one copy is read again by the others on `config:changed`. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { CliStoredConfigProvider, InMemoryConfigStore, type CliConfigStoredSection, type CliConfigValue, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { QdStoredConfigProvider, InMemoryConfigStore, type QdConfigStoredSection, type QdConfigValue, type IQdConfigStore } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { Hub, HubTransport } from './copies-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(condition: () => boolean, ms = 4000): Promise<void> {
     const end = Date.now() + ms;
@@ -16,21 +16,21 @@ async function until(condition: () => boolean, ms = 4000): Promise<void> {
 }
 
 /** One store of the settings that every copy of a test shares; a copy's view of it can be broken. */
-class SharedStore implements ICliConfigStore {
+class SharedStore implements IQdConfigStore {
     readonly source = 'database' as const;
     broken = false;
     constructor(private readonly inner: InMemoryConfigStore) {}
-    read(provider: string, section: string): Promise<CliConfigStoredSection> {
+    read(provider: string, section: string): Promise<QdConfigStoredSection> {
         if (this.broken) return Promise.reject(new Error('the store is down'));
         return this.inner.read(provider, section);
     }
-    write(provider: string, section: string, changes: Record<string, CliConfigValue | null>, expectedVersion?: number): Promise<CliConfigStoredSection> {
+    write(provider: string, section: string, changes: Record<string, QdConfigValue | null>, expectedVersion?: number): Promise<QdConfigStoredSection> {
         return this.inner.write(provider, section, changes, expectedVersion);
     }
 }
 
 describe('settings reach every copy (contract 35.2)', () => {
-    const open: CliServerResult[] = [];
+    const open: QdServerResult[] = [];
     afterEach(async () => {
         for (const cli of open.splice(0)) {
             cli.copies.stop();
@@ -47,12 +47,12 @@ describe('settings reach every copy (contract 35.2)', () => {
         const make = async () => {
             const store = new SharedStore(data);
             const applied: number[] = [];
-            const provider = new CliStoredConfigProvider({
+            const provider = new QdStoredConfigProvider({
                 id: 'billing',
                 title: 'Billing',
                 sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30, apply: (v) => void applied.push(v as number) }] }],
             });
-            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store, ...(catchUp ? { catchUp } : {}) } });
+            const cli = createQdServer({ allowAnonymousAdmin: true, config: { store, ...(catchUp ? { catchUp } : {}) } });
             cli.builder.addConfigProvider(provider);
             cli.eventBus.useTransport(new HubTransport(hub));
             open.push(cli);
@@ -152,12 +152,12 @@ describe('settings reach every copy (contract 35.2)', () => {
         const hub = new Hub();
         const data = new InMemoryConfigStore();
         const make = async (boom: boolean) => {
-            const provider = new CliStoredConfigProvider({
+            const provider = new QdStoredConfigProvider({
                 id: 'billing',
                 title: 'Billing',
                 sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30, apply: (v) => { if (boom && v === 99) throw new Error('refused'); } }] }],
             });
-            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store: new SharedStore(data) } });
+            const cli = createQdServer({ allowAnonymousAdmin: true, config: { store: new SharedStore(data) } });
             cli.builder.addConfigProvider(provider);
             cli.eventBus.useTransport(new HubTransport(hub));
             open.push(cli);

@@ -1,6 +1,6 @@
 import { hostname } from 'os';
-import type { CliEvent } from '@qodalis/cli-server-abstractions';
-import type { CliEventBus } from '../services/cli-event-bus';
+import type { QdEvent } from '@qodalis/server-abstractions';
+import type { QdEventBus } from '../services/qd-event-bus';
 
 /** The internal broadcast every copy publishes (contract 29.1). */
 export const HEARTBEAT_EVENT = 'server:heartbeat';
@@ -286,7 +286,7 @@ export class CopiesService {
     private readonly now: () => number;
 
     constructor(
-        private readonly bus: CliEventBus,
+        private readonly bus: QdEventBus,
         private readonly source: CopiesSource,
     ) {
         this.now = source.now ?? (() => Date.now());
@@ -352,7 +352,7 @@ export class CopiesService {
     }
 
     /** A heartbeat from the transport: dropped (and counted) when it is not valid. */
-    private receive(event: CliEvent): void {
+    private receive(event: QdEvent): void {
         let bytes = 0;
         try {
             bytes = Buffer.byteLength(JSON.stringify(event.data ?? {}));

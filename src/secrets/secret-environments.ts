@@ -1,4 +1,4 @@
-import { isValidSecretEnvironment } from '@qodalis/cli-server-abstractions';
+import { isValidSecretEnvironment } from '@qodalis/server-abstractions';
 
 /** The default of the setting `secrets.environments`. */
 export const DEFAULT_SECRET_ENVIRONMENTS = 'dev, staging, prod';
@@ -17,13 +17,13 @@ export function parseKnownEnvironments(setting: string | undefined | null, curre
     return out;
 }
 
-/** The environment of a server: the option, else `QCLI_ENVIRONMENT`; none is the base. A wrong name is an error (the server does not start). */
+/** The environment of a server: the option, else `QD_ENVIRONMENT`; none is the base. A wrong name is an error (the server does not start). */
 export function resolveSecretEnvironment(option: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
-    const fromEnv = env.QCLI_ENVIRONMENT?.trim();
+    const fromEnv = env.QD_ENVIRONMENT?.trim();
     const value = option !== undefined && option !== '' ? option : fromEnv;
     if (value === undefined || value === '') return undefined;
     if (!isValidSecretEnvironment(value)) {
-        throw new Error(`${option !== undefined && option !== '' ? 'the option environment' : 'QCLI_ENVIRONMENT'} is "${value}": an environment is lower case letters, digits and - (1 to 32 characters)`);
+        throw new Error(`${option !== undefined && option !== '' ? 'the option environment' : 'QD_ENVIRONMENT'} is "${value}": an environment is lower case letters, digits and - (1 to 32 characters)`);
     }
     return value;
 }

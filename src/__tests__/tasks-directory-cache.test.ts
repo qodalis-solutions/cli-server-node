@@ -52,7 +52,7 @@ describe.each(['memory', 'sql'] as const)('the user directory is cached (%s)', (
         const warm = count.reads();
         await w.api('get', '/tasks/RB-2', 'ann').expect(200);
         expect(count.reads()).toBe(warm);
-        const V1 = '/api/v1/qcli';
+        const V1 = '/api/v1/qd';
         await request(w.cli.app).post(`${V1}/users`).set('Authorization', `Bearer ${w.tokens.root}`).send({ name: 'zed', email: 'zed@x.io', password: 'zedpass', groups: [] }).expect(201);
         await vi.waitFor(async () => {
             const at = count.reads();

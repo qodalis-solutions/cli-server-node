@@ -1,10 +1,10 @@
-/** The connections API (`/api/v1/qcli/connections`): permissions, status codes, shapes, the picker route, tests with their rate limit, audit, no secret in any body. */
+/** The connections API (`/api/v1/qd/connections`): permissions, status codes, shapes, the picker route, tests with their rate limit, audit, no secret in any body. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -17,8 +17,8 @@ const PASSWORD = 'p@ss:w/rd?#%-secret';
 const settings = (extra: Record<string, unknown> = {}) => ({ host: 'db.example.com', database: 'app', username: 'app', password: PASSWORD, ...extra });
 
 async function rig(options: { allowAnonymousAdmin?: boolean } = {}) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-connections-api-'));
-    const cli = createCliServer({ dataDir, ...(options.allowAnonymousAdmin ? { allowAnonymousAdmin: true } : {}) });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-connections-api-'));
+    const cli = createQdServer({ dataDir, ...(options.allowAnonymousAdmin ? { allowAnonymousAdmin: true } : {}) });
     const audit: Array<Record<string, unknown>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
     const { plugin, tokens } = await protect(cli, {
@@ -269,9 +269,9 @@ describe('the connections API', () => {
     });
 
     it('an unprotected server: reads are open, writes are refused unless allowAnonymousAdmin', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-connections-anon-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-connections-anon-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const closed = createCliServer({ dataDir });
+        const closed = createQdServer({ dataDir });
         await closed.serverPlugins.ready();
         closers.push(() => {
             closed.builder.connections?.stop();
@@ -279,9 +279,9 @@ describe('the connections API', () => {
         });
         expect((await request(closed.app).get(`${V1}/connections/types`)).status).toBe(200);
         expect((await request(closed.app).post(`${V1}/connections`).send({ name: 'a', type: 'sqlite', settings: { file: 'a.db' } })).status).toBe(403);
-        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-connections-anon-'));
+        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-connections-anon-'));
         closers.push(() => fs.rmSync(dir2, { recursive: true, force: true }));
-        const open = createCliServer({ dataDir: dir2, allowAnonymousAdmin: true });
+        const open = createQdServer({ dataDir: dir2, allowAnonymousAdmin: true });
         await open.serverPlugins.ready();
         closers.push(() => {
             open.builder.connections?.stop();

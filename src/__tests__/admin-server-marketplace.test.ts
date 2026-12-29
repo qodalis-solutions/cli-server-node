@@ -31,10 +31,10 @@ const installedJson = (dataDir: string) => JSON.parse(readFileSync(join(dataDir,
 
 function seeded(): FakeServerNet {
     const net = new FakeServerNet();
-    net.publish('weather', { icon: '🌤️', others: { python: 'qodalis-cli-server-plugin-weather', dotnet: 'Qodalis.Cli.Plugin.Weather' }, versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
+    net.publish('weather', { icon: '🌤️', others: { python: 'qodalis-server-plugin-weather', dotnet: 'Qodalis.Server.Plugin.Weather' }, versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
     net.publish('jobs', { versions: [{ version: '2.0.0', serverRange: '^99.0.0' }] });
-    net.publish('kanban', { verified: false, node: '@acme/cli-server-plugin-kanban', versions: [{ version: '0.1.0' }] });
-    net.publish('logs-seq', { node: null, others: { dotnet: 'Qodalis.Cli.Plugin.Logs.Seq' }, versions: [] });
+    net.publish('kanban', { verified: false, node: '@acme/server-plugin-kanban', versions: [{ version: '0.1.0' }] });
+    net.publish('logs-seq', { node: null, others: { dotnet: 'Qodalis.Server.Plugin.Logs.Seq' }, versions: [] });
     net.publish('users', {
         versions: [{ version: '1.0.0', npmQodalis: { kind: 'server', autoInstall: false, autoInstallReason: 'replaces the sign-in: set up in code' } }],
     });
@@ -117,14 +117,14 @@ describe('server marketplace: browsing', () => {
         const h = await startServer({ net: seeded() });
         const res = await request(h.cli.app).get(`${SBASE}/plugins?query=`).set(bearer(h.token));
         expect(res.status).toBe(200);
-        expect(h.net.calls[0]).toBe(`${MARKET}/api/v1/qcli/marketplace/plugins?kind=server&platform=node&serverVersion=${encodeURIComponent(SERVER_VERSION)}`);
+        expect(h.net.calls[0]).toBe(`${MARKET}/api/v1/qd/marketplace/plugins?kind=server&platform=node&serverVersion=${encodeURIComponent(SERVER_VERSION)}`);
         const byName = Object.fromEntries(res.body.items.map((i: { name: string }) => [i.name, i]));
         // logs-seq has no Node package: the marketplace leaves it out
         expect(Object.keys(byName).sort()).toEqual(['jobs', 'kanban', 'users', 'weather']);
         expect(byName.weather).toMatchObject({
             kind: 'server',
-            platforms: { node: { package: '@qodalis/cli-server-plugin-weather', registry: 'npm', latest: '1.1.0' } },
-            platform: { package: '@qodalis/cli-server-plugin-weather', latest: '1.1.0', installed: null, compatible: true },
+            platforms: { node: { package: '@qodalis/server-plugin-weather', registry: 'npm', latest: '1.1.0' } },
+            platform: { package: '@qodalis/server-plugin-weather', latest: '1.1.0', installed: null, compatible: true },
             otherPlatforms: ['python', 'dotnet'],
             autoInstall: true,
             installed: null,
@@ -138,7 +138,7 @@ describe('server marketplace: browsing', () => {
     it('a plugin the host adds in code is installed with source code and its version: newer plugin store versions to update in code', async () => {
         const h = await startServer({
             net: seeded(),
-            configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-weather', name: 'Weather', version: '1.0.0', source: 'code' }),
+            configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/server-plugin-weather', name: 'Weather', version: '1.0.0', source: 'code' }),
         });
         const list = (await request(h.cli.app).get(`${SBASE}/plugins`).set(bearer(h.token))).body;
         const weather = list.items.find((i: { name: string }) => i.name === 'weather');
@@ -148,7 +148,7 @@ describe('server marketplace: browsing', () => {
         expect(details.installed).toEqual({ version: '1.0.0', source: 'code' });
         const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'weather' });
         expect(res.status).toBe(409);
-        expect(res.body).toEqual({ error: 'already added in code: @qodalis/cli-server-plugin-weather@1.0.0' });
+        expect(res.body).toEqual({ error: 'already added in code: @qodalis/server-plugin-weather@1.0.0' });
         expect(existsSync(join(h.dataDir, 'server-plugins', 'installed.json'))).toBe(false);
     });
 
@@ -186,7 +186,7 @@ describe('server marketplace: browsing', () => {
                 const { res, url, byName } = await list(h, platform);
                 expect(res.status).toBe(200);
                 expect(`${url.origin}${url.pathname}?${url.searchParams}`).toBe(
-                    `${MARKET}/api/v1/qcli/marketplace/plugins?kind=server&platform=node&serverVersion=${encodeURIComponent(SERVER_VERSION)}`,
+                    `${MARKET}/api/v1/qd/marketplace/plugins?kind=server&platform=node&serverVersion=${encodeURIComponent(SERVER_VERSION)}`,
                 );
                 expect(Object.keys(byName).sort()).toEqual(['jobs', 'kanban', 'users', 'weather']);
                 expect(res.body.total).toBe(4);
@@ -202,7 +202,7 @@ describe('server marketplace: browsing', () => {
             expect(Object.keys(byName).sort()).toEqual(['jobs', 'kanban', 'logs-seq', 'users', 'weather']);
             expect(res.body.total).toBe(5);
             expect(byName['logs-seq']).toMatchObject({ ...notForNode, otherPlatforms: ['dotnet'], installed: null, updateAvailable: false });
-            expect(byName.weather).toMatchObject({ platform: { package: '@qodalis/cli-server-plugin-weather', latest: '1.1.0', compatible: true }, otherPlatforms: ['python', 'dotnet'], allowed: true });
+            expect(byName.weather).toMatchObject({ platform: { package: '@qodalis/server-plugin-weather', latest: '1.1.0', compatible: true }, otherPlatforms: ['python', 'dotnet'], allowed: true });
             expect(byName.kanban).toMatchObject({ allowed: false, blockedReason: 'unverified publisher' });
         });
 
@@ -217,7 +217,7 @@ describe('server marketplace: browsing', () => {
             expect([...python.url.searchParams.entries()]).toEqual([['kind', 'server'], ['platform', 'python']]);
             expect(Object.keys(python.byName)).toEqual(['weather']);
             // the marketplace's latest is Python's (1.0.0b31): this server's annotation keeps the Node package's
-            expect(python.byName.weather).toMatchObject({ latest: '1.0.0b31', platform: { package: '@qodalis/cli-server-plugin-weather', latest: '1.1.0', compatible: true }, allowed: true });
+            expect(python.byName.weather).toMatchObject({ latest: '1.0.0b31', platform: { package: '@qodalis/server-plugin-weather', latest: '1.1.0', compatible: true }, allowed: true });
             expect(python.res.body.total).toBe(1);
 
             const dotnet = await list(h, 'dotnet');
@@ -238,7 +238,7 @@ describe('server marketplace: browsing', () => {
             const python = await list(h, 'python');
             expect(python.byName['logs-seq']).toMatchObject(notForNode);
             // Python's view (not available for python) is not this server's: jobs keeps its Node package
-            expect(python.byName.jobs).toMatchObject({ compatible: false, reason: 'not available for python', platform: { package: '@qodalis/cli-server-plugin-jobs' } });
+            expect(python.byName.jobs).toMatchObject({ compatible: false, reason: 'not available for python', platform: { package: '@qodalis/server-plugin-jobs' } });
             expect(python.byName.jobs.blockedReason).not.toBe('not available for python');
         });
 
@@ -274,7 +274,7 @@ describe('server marketplace: install, update, remove', () => {
         expect(res.status).toBe(202);
         expect(res.body).toMatchObject({
             name: 'weather',
-            package: '@qodalis/cli-server-plugin-weather',
+            package: '@qodalis/server-plugin-weather',
             version: '1.1.0',
             title: 'Weather',
             icon: '🌤️',
@@ -285,16 +285,16 @@ describe('server marketplace: install, update, remove', () => {
         });
         // the verified tarball, unpacked by the server (no npm, no install scripts) and kept
         const dir = join(h.dataDir, 'server-plugins');
-        expect(readdirSync(join(dir, 'tarballs'))).toEqual(['@qodalis+cli-server-plugin-weather-1.1.0.tgz']);
-        expect(JSON.parse(readFileSync(join(dir, 'node_modules', '@qodalis', 'cli-server-plugin-weather', 'package.json'), 'utf8')).version).toBe('1.1.0');
-        expect(existsSync(join(dir, 'node_modules', '@qodalis', 'cli-server-plugin-weather', 'node_modules'))).toBe(false);
+        expect(readdirSync(join(dir, 'tarballs'))).toEqual(['@qodalis+server-plugin-weather-1.1.0.tgz']);
+        expect(JSON.parse(readFileSync(join(dir, 'node_modules', '@qodalis', 'server-plugin-weather', 'package.json'), 'utf8')).version).toBe('1.1.0');
+        expect(existsSync(join(dir, 'node_modules', '@qodalis', 'server-plugin-weather', 'node_modules'))).toBe(false);
         expect(installedJson(h.dataDir)).toEqual([
-            expect.objectContaining({ name: 'weather', package: '@qodalis/cli-server-plugin-weather', version: '1.1.0', integrity: expect.stringMatching(/^sha512-/), installedBy: 'admin' }),
+            expect.objectContaining({ name: 'weather', package: '@qodalis/server-plugin-weather', version: '1.1.0', integrity: expect.stringMatching(/^sha512-/), installedBy: 'admin' }),
         ]);
         expect(h.cli.restart.pending()).toEqual([expect.objectContaining({ id: 'plugin:weather', source: 'plugins', description: 'Install weather 1.1.0' })]);
-        expect(h.audit.map((a) => [a.event, a.details])).toEqual([['server.plugin.install', '@qodalis/cli-server-plugin-weather@1.1.0']]);
+        expect(h.audit.map((a) => [a.event, a.details])).toEqual([['server.plugin.install', '@qodalis/server-plugin-weather@1.1.0']]);
         expect(h.events.filter((e) => e.type === 'server:plugins-changed').map((e) => e.data)).toEqual([
-            { action: 'install', name: 'weather', package: '@qodalis/cli-server-plugin-weather', version: '1.1.0' },
+            { action: 'install', name: 'weather', package: '@qodalis/server-plugin-weather', version: '1.1.0' },
         ]);
         // Not running yet
         expect(h.cli.registry.findProcessor('hello')).toBeUndefined();
@@ -306,8 +306,8 @@ describe('server marketplace: install, update, remove', () => {
         expect((await runCommand(next.cli, 'hello')).text).toBe('hi from 1.1.0');
         const installed = (await request(next.cli.app).get(`${SBASE}/installed`).set(bearer(next.token))).body;
         expect(installed).toEqual([expect.objectContaining({ name: 'weather', status: 'loaded', loadedVersion: '1.1.0', updateAvailable: false })]);
-        const packages = (await request(next.cli.app).get('/api/v1/qcli/plugins/installed').set(bearer(next.token))).body;
-        expect(packages).toContainEqual(expect.objectContaining({ id: '@qodalis/cli-server-plugin-weather', version: '1.1.0', source: 'marketplace' }));
+        const packages = (await request(next.cli.app).get('/api/v1/qd/plugins/installed').set(bearer(next.token))).body;
+        expect(packages).toContainEqual(expect.objectContaining({ id: '@qodalis/server-plugin-weather', version: '1.1.0', source: 'marketplace' }));
         expect(next.cli.restart.pending()).toEqual([]);
     });
 
@@ -326,7 +326,7 @@ describe('server marketplace: install, update, remove', () => {
         expect(up.status).toBe(202);
         expect(up.body).toMatchObject({ version: '1.1.0', previousVersion: '1.0.0', changed: true, status: 'pending', loadedVersion: '1.0.0', restartRequired: true });
         expect(h.cli.restart.pending()).toEqual([expect.objectContaining({ id: 'plugin:weather', description: 'Update weather 1.0.0 -> 1.1.0' })]);
-        expect(readdirSync(join(h.dataDir, 'server-plugins', 'tarballs'))).toEqual(['@qodalis+cli-server-plugin-weather-1.1.0.tgz']);
+        expect(readdirSync(join(h.dataDir, 'server-plugins', 'tarballs'))).toEqual(['@qodalis+server-plugin-weather-1.1.0.tgz']);
         const same = await request(h.cli.app).put(`${SBASE}/installed/weather`).set(bearer(h.token)).send({ version: '1.1.0' });
         expect(same.status).toBe(200);
         expect(same.body).toMatchObject({ changed: false, restartRequired: true });
@@ -339,7 +339,7 @@ describe('server marketplace: install, update, remove', () => {
         const removed = await request(h.cli.app).delete(`${SBASE}/installed/weather`).set(bearer(h.token));
         expect(removed.status).toBe(202);
         expect(removed.body).toMatchObject({ name: 'weather', status: 'removed', restartRequired: true });
-        expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-weather'))).toBe(false);
+        expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules', '@qodalis', 'server-plugin-weather'))).toBe(false);
         expect(installedJson(h.dataDir)).toEqual([]);
         expect(h.cli.restart.pending()).toEqual([expect.objectContaining({ id: 'plugin:weather', description: 'Remove weather 1.0.0' })]);
         // Still running until the restart, listed as removed
@@ -381,7 +381,7 @@ describe('server marketplace: install, update, remove', () => {
         const h = await startServer({ net });
         const a = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'tampered' });
         expect(a.status).toBe(502);
-        expect(a.body).toEqual({ error: 'integrity mismatch: @qodalis/cli-server-plugin-tampered@1.0.0' });
+        expect(a.body).toEqual({ error: 'integrity mismatch: @qodalis/server-plugin-tampered@1.0.0' });
         const b = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'disagree' });
         expect(b.body).toEqual({ error: 'integrity mismatch: the plugin store and the npm registry disagree' });
         // nothing downloaded for the second, nothing stored for either
@@ -394,42 +394,42 @@ describe('server marketplace: install, update, remove', () => {
     it('the server range: the version record and the package itself', async () => {
         const net = seeded();
         net.publish('peer', {
-            versions: [{ version: '1.0.0', serverRange: null, files: pluginPackage('@qodalis/cli-server-plugin-peer', '1.0.0', { peer: { '@qodalis/cli-server-abstractions': '^7.0.0' } }) }],
+            versions: [{ version: '1.0.0', serverRange: null, files: pluginPackage('@qodalis/server-plugin-peer', '1.0.0', { peer: { '@qodalis/server-abstractions': '^7.0.0' } }) }],
         });
         const h = await startServer({ net });
         const jobs = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'jobs' });
         expect(jobs.status).toBe(400);
-        expect(jobs.body.error).toBe(`incompatible: @qodalis/cli-server-plugin-jobs@2.0.0 needs server ^99.0.0 (this server has ${SERVER_VERSION})`);
+        expect(jobs.body.error).toBe(`incompatible: @qodalis/server-plugin-jobs@2.0.0 needs server ^99.0.0 (this server has ${SERVER_VERSION})`);
         const peer = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'peer' });
-        expect(peer.body.error).toBe(`incompatible: @qodalis/cli-server-plugin-peer@1.0.0 needs server ^7.0.0 (this server has ${SERVER_VERSION})`);
+        expect(peer.body.error).toBe(`incompatible: @qodalis/server-plugin-peer@1.0.0 needs server ^7.0.0 (this server has ${SERVER_VERSION})`);
         expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules'))).toBe(false);
     });
 
     it('refuses what needs the host: autoInstall false (npm record or tarball), no entry, not a server plugin, not for node', async () => {
         const net = seeded();
-        net.publish('noentry', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/cli-server-plugin-noentry', '1.0.0', { qodalis: { entry: undefined } }) }] });
-        net.publish('web', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/cli-server-plugin-web', '1.0.0', { qodalis: null }) }] });
-        net.publish('manual', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/cli-server-plugin-manual', '1.0.0', { qodalis: { autoInstall: false, autoInstallReason: 'set up in code' } }), npmQodalis: { kind: 'server' } }] });
+        net.publish('noentry', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/server-plugin-noentry', '1.0.0', { qodalis: { entry: undefined } }) }] });
+        net.publish('web', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/server-plugin-web', '1.0.0', { qodalis: null }) }] });
+        net.publish('manual', { versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/server-plugin-manual', '1.0.0', { qodalis: { autoInstall: false, autoInstallReason: 'set up in code' } }), npmQodalis: { kind: 'server' } }] });
         const h = await startServer({ net });
         const post = (name: string) => request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name });
         expect((await post('users')).body).toEqual({ error: 'needs setup in code: replaces the sign-in: set up in code' });
         expect((await post('manual')).body).toEqual({ error: 'needs setup in code: set up in code' });
-        expect((await post('noentry')).body).toEqual({ error: '@qodalis/cli-server-plugin-noentry declares no qodalis.entry' });
-        expect((await post('web')).body).toEqual({ error: 'not a server plugin package: @qodalis/cli-server-plugin-web (no qodalis.kind "server")' });
+        expect((await post('noentry')).body).toEqual({ error: '@qodalis/server-plugin-noentry declares no qodalis.entry' });
+        expect((await post('web')).body).toEqual({ error: 'not a server plugin package: @qodalis/server-plugin-web (no qodalis.kind "server")' });
         expect((await post('logs-seq')).body).toEqual({ error: 'not available for node: logs-seq' });
         expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules'))).toBe(false);
     });
 
     it('a package the host installed is refused; a failed dependency stores nothing', async () => {
         const net = seeded();
-        const h = await startServer({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-weather', name: 'Weather' }) });
+        const h = await startServer({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/server-plugin-weather', name: 'Weather' }) });
         expect((await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'weather' })).body).toEqual({
-            error: 'already added in code: @qodalis/cli-server-plugin-weather',
+            error: 'already added in code: @qodalis/server-plugin-weather',
         });
         const pin = net.publishPackage('left-pad', '1.3.0');
         net.publishPackage('left-pad', '1.3.0', { tampered: true });
         net.publish('other', {
-            versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/cli-server-plugin-other', '1.0.0', { deps: { 'left-pad': '^1.3.0' } }), dependencies: [{ id: 'left-pad', version: '1.3.0', integrity: pin }] }],
+            versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/server-plugin-other', '1.0.0', { deps: { 'left-pad': '^1.3.0' } }), dependencies: [{ id: 'left-pad', version: '1.3.0', integrity: pin }] }],
         });
         const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'other' });
         expect(res.status).toBe(502);
@@ -477,7 +477,7 @@ describe('server marketplace: permissions', () => {
         expect(ok.status).toBe(202);
         expect(ok.body.installedBy).toBe('installer');
         expect((await request(h.cli.app).delete(`${SBASE}/installed/weather`).set(bearer(h.tokens.viewer))).status).toBe(403);
-        const catalog = await request(h.cli.app).get('/api/v1/qcli/permissions?all=true').set(bearer(h.tokens.root));
+        const catalog = await request(h.cli.app).get('/api/v1/qd/permissions?all=true').set(bearer(h.tokens.root));
         expect(catalog.body).toContainEqual({ name: 'plugins:install', description: 'Install, update and remove server plugins from the plugin store', group: 'Server', surface: 'cli' });
     });
 });
@@ -490,7 +490,7 @@ describe('server marketplace: admin plugins command', () => {
         const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
         const search = await plain('admin plugins search');
         expect(search.split('\n')[0]).toBe('Plugin | Package | Version | Platforms | Publisher | Verified | Status | Detail');
-        expect(search).toContain('weather | @qodalis/cli-server-plugin-weather | 1.1.0 | node, python, dotnet | qodalis | yes | installable | ');
+        expect(search).toContain('weather | @qodalis/server-plugin-weather | 1.1.0 | node, python, dotnet | qodalis | yes | installable | ');
         expect(search).toMatch(/^jobs \|.*\| blocked \| needs server \^99\.0\.0/m);
         expect(search).toContain('| blocked | unverified publisher');
         const searched = (await runCommand(h.cli, 'admin plugins search', undefined, { outputVersion: 2 })).body.outputs[0];
@@ -509,7 +509,7 @@ describe('server marketplace: admin plugins command', () => {
         const all = await plain('admin plugins search --platform all');
         expect(all).toMatch(/^logs-seq \| \(not for node\) \|  \| dotnet \| qodalis \| yes \| blocked \| not available for node$/m);
         expect(new URL(net.calls[net.calls.length - 1]).searchParams.get('platform')).toBeNull();
-        expect(await plain('admin plugins search --platform python')).toMatch(/^weather \| @qodalis\/cli-server-plugin-weather \| 1\.1\.0 \| node, python, dotnet/m);
+        expect(await plain('admin plugins search --platform python')).toMatch(/^weather \| @qodalis\/server-plugin-weather \| 1\.1\.0 \| node, python, dotnet/m);
         expect(new URL(net.calls[net.calls.length - 1]).searchParams.get('platform')).toBe('python');
         expect(await run('admin plugins search --platform this')).not.toContain('logs-seq');
         expect(await run('admin plugins search --platform java')).toBe('Error: invalid platform: java (this, all, node, python, dotnet)');
@@ -519,7 +519,7 @@ describe('server marketplace: admin plugins command', () => {
         expect(info.slice(0, 11)).toEqual([
             'Weather',
             'Plugin: weather',
-            'Package: @qodalis/cli-server-plugin-weather',
+            'Package: @qodalis/server-plugin-weather',
             'Latest: 1.1.0',
             'Installed: no',
             'Status: installable',
@@ -538,7 +538,7 @@ describe('server marketplace: admin plugins command', () => {
         // Not interactive: the install's confirm has a default (yes)
         expect(await plain('admin plugins install weather@1.0.0')).toBe(
             [
-                'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.',
+                'Installed weather: @qodalis/server-plugin-weather@1.0.0.',
                 'Restart required: Restart the server to apply it: admin restart (or the Console).',
                 'Restart: admin restart',
             ].join('\n'),
@@ -551,7 +551,7 @@ describe('server marketplace: admin plugins command', () => {
         const installed = (await plain('admin plugins installed')).split('\n');
         expect(installed[0]).toBe(`1 server plugin(s) from ${MARKET} (install: verified)`);
         expect(installed[1]).toBe('Plugin | Package | Version | Update | Status | Error | Installed | By');
-        expect(installed[2]).toMatch(/^weather \| @qodalis\/cli-server-plugin-weather \| 1\.0\.0 \| yes \| pending \|  \| \d{4}-\d\d-\d\dT\S+ \| anonymous$/);
+        expect(installed[2]).toMatch(/^weather \| @qodalis\/server-plugin-weather \| 1\.0\.0 \| yes \| pending \|  \| \d{4}-\d\d-\d\dT\S+ \| anonymous$/);
         expect(installed[3]).toBe('Restart required: weather: Restart the server to apply it: admin restart (or the Console).');
         expect(installed.slice(4)).toEqual(['Update weather: admin plugins update weather', 'Restart: admin restart']);
         expect(JSON.parse(await run('admin plugins installed --json'))).toEqual([expect.objectContaining({ name: 'weather', status: 'pending' })]);
@@ -571,7 +571,7 @@ describe('server marketplace: admin plugins command', () => {
         expect(asked.exitCode).toBe(1);
         expect(asked.text).toBe('This command needs an answer (Remove the server plugin weather 1.1.0?). Run it in an interactive terminal, or pass --yes');
         expect(await plain('admin plugins remove weather --yes')).toBe(
-            'Removed weather (@qodalis/cli-server-plugin-weather@1.1.0).\nNo restart needed: the server already runs this.',
+            'Removed weather (@qodalis/server-plugin-weather@1.1.0).\nNo restart needed: the server already runs this.',
         );
         // the modules list is still `admin plugins`
         expect(await run('admin plugins')).toContain('admin');
@@ -592,13 +592,13 @@ describe('server marketplace: registry calls', () => {
     it('reads the npm record of the chosen version', async () => {
         const h = await startServer({ net: seeded() });
         await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'weather' }).expect(202);
-        expect(h.net.calls).toContain(`${REGISTRY}/@qodalis%2fcli-server-plugin-weather/1.1.0`);
+        expect(h.net.calls).toContain(`${REGISTRY}/@qodalis%2fserver-plugin-weather/1.1.0`);
     });
 });
 
 describe('server marketplace: dependencies', () => {
-    const PKG = '@qodalis/cli-server-plugin-deps';
-    const pluginDir = (dataDir: string) => join(dataDir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-deps');
+    const PKG = '@qodalis/server-plugin-deps';
+    const pluginDir = (dataDir: string) => join(dataDir, 'server-plugins', 'node_modules', '@qodalis', 'server-plugin-deps');
     /** A plugin whose command answers the versions it required: its own dependency and the server's express. */
     const depsPlugin = (deps: Record<string, string>) =>
         pluginPackage(PKG, '1.0.0', {
@@ -608,7 +608,7 @@ describe('server marketplace: dependencies', () => {
                 processors: [{ command: 'deps', description: 'versions', handleAsync: async () => require('left-pad').version + ' ' + require('tiny-dep').version + ' ' + require('express/package.json').version + ' ' + (require.resolve('express').includes('server-plugins') ? 'own' : 'host') }],
             });`,
         });
-    const DEPS = { 'left-pad': '^1.3.0', express: '^4.0.0', '@qodalis/cli-server-abstractions': '^1.0.0-beta.1 || ^3.0.0' };
+    const DEPS = { 'left-pad': '^1.3.0', express: '^4.0.0', '@qodalis/server-abstractions': '^1.0.0-beta.1 || ^3.0.0' };
     const EXPRESS: string = require('express/package.json').version;
     const post = (h: Awaited<ReturnType<typeof startServer>>, name = 'deps') => request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name });
 
@@ -705,8 +705,8 @@ describe('server marketplace: dependencies', () => {
         const old = net.publishPackage('left-pad', '1.0.0');
         net.publishPackage('tiny-dep', '2.1.0');
         net.publish('deps', { versions: [{ version: '1.0.0', files: depsPlugin(DEPS), dependencies: [{ id: 'left-pad', version: '1.3.0', integrity: leftPad }] }] });
-        net.publish('old', { node: '@qodalis/cli-server-plugin-deps', versions: [{ version: '1.0.0', files: depsPlugin(DEPS), dependencies: [{ id: 'left-pad', version: '1.0.0', integrity: old }] }] });
-        net.publish('liar', { node: '@qodalis/cli-server-plugin-deps', versions: [{ version: '1.0.0', files: depsPlugin(DEPS), dependencies: [{ id: 'left-pad', version: '1.3.0', integrity: old }] }] });
+        net.publish('old', { node: '@qodalis/server-plugin-deps', versions: [{ version: '1.0.0', files: depsPlugin(DEPS), dependencies: [{ id: 'left-pad', version: '1.0.0', integrity: old }] }] });
+        net.publish('liar', { node: '@qodalis/server-plugin-deps', versions: [{ version: '1.0.0', files: depsPlugin(DEPS), dependencies: [{ id: 'left-pad', version: '1.3.0', integrity: old }] }] });
         const h = await startServer({ net, hostPackages: { express: EXPRESS }, trustedDependencies: ['*'] });
         const unpinned = await post(h);
         expect(unpinned.status).toBe(400);
@@ -750,8 +750,8 @@ describe('server marketplace: dependencies', () => {
         net.publishPackage('express', '4.21.0');
         net.publish('deps', { versions: [{ version: '1.0.0', files: depsPlugin({ express: '^4.0.0' }), dependencies: [{ id: 'express', version: '4.21.0', integrity: 'sha512-x' }] }] });
         net.publish('needs', {
-            node: '@qodalis/cli-server-plugin-needs',
-            versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/cli-server-plugin-needs', '1.0.0', { deps: { '@qodalis/cli-server-plugin-billing': '^1.0.0' } }) }],
+            node: '@qodalis/server-plugin-needs',
+            versions: [{ version: '1.0.0', files: pluginPackage('@qodalis/server-plugin-needs', '1.0.0', { deps: { '@qodalis/server-plugin-billing': '^1.0.0' } }) }],
         });
         const old = await startServer({ net, hostPackages: { express: '3.21.0' }, trustedDependencies: ['*'] });
         const res = await post(old);
@@ -762,14 +762,14 @@ describe('server marketplace: dependencies', () => {
         expect((await post(ok)).status).toBe(202);
         expect(existsSync(join(pluginDir(ok.dataDir), 'node_modules'))).toBe(false);
         expect(installedJson(ok.dataDir)[0].dependencies).toBeUndefined();
-        const host = await startServer({ net, trustedDependencies: ['*'], hostPackages: { '@qodalis/cli-server-plugin-billing': null } });
-        expect((await post(host, 'needs')).body).toEqual({ error: 'incompatible dependency: @qodalis/cli-server-plugin-billing@^1.0.0 (a server package the host does not have)' });
+        const host = await startServer({ net, trustedDependencies: ['*'], hostPackages: { '@qodalis/server-plugin-billing': null } });
+        expect((await post(host, 'needs')).body).toEqual({ error: 'incompatible dependency: @qodalis/server-plugin-billing@^1.0.0 (a server package the host does not have)' });
     });
 
     it('the host\'s packages by default: read from what the server resolves', () => {
         expect(defaultHostPackageVersion('express')).toBe(EXPRESS);
-        expect(defaultHostPackageVersion('@qodalis/cli-server-abstractions')).toMatch(/^\d+\.\d+\.\d+/);
-        expect(defaultHostPackageVersion('no-such-package-qcli-test')).toBeUndefined();
+        expect(defaultHostPackageVersion('@qodalis/server-abstractions')).toMatch(/^\d+\.\d+\.\d+/);
+        expect(defaultHostPackageVersion('no-such-package-qd-test')).toBeUndefined();
     });
 
     it('trusted patterns', () => {
@@ -792,7 +792,7 @@ describe('server marketplace: the kind of every lookup', () => {
         expect((await send(request(h.cli.app).post(`${SBASE}/installed`).send({ name: 'weather', version: '1.0.0' }))).status).toBe(202);
         expect((await send(request(h.cli.app).put(`${SBASE}/installed/weather`).send({}))).status).toBe(202);
 
-        const lookups = net.calls.filter((c) => c.startsWith(`${MARKET}/api/v1/qcli/marketplace/plugins`));
+        const lookups = net.calls.filter((c) => c.startsWith(`${MARKET}/api/v1/qd/marketplace/plugins`));
         expect(lookups.length).toBeGreaterThan(3);
         for (const url of lookups) expect(new URL(url).searchParams.get('kind'), url).toBe('server');
     });

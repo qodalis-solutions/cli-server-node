@@ -1,7 +1,7 @@
 /**
  * The relations (diagram) and access (the connection's permissions) operations of the data explorer: the executor's
  * rules over a fake provider (allowed objects, masked and dropped columns, limits, cache, who sees grants), the two
- * routes and the two MCP tools over `createCliServer`, and the real SQLite provider on a temp file. The catalog
+ * routes and the two MCP tools over `createQdServer`, and the real SQLite provider on a temp file. The catalog
  * queries of each engine are tested in the engine's own test file.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
@@ -22,9 +22,9 @@ import {
     DataExplorerRelationsResult,
     DataExplorerRelationsRequest,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
@@ -370,13 +370,13 @@ describe('access through the executor', () => {
 
 // ── Routes and MCP ──────────────────────────────────────────────────
 
-const V1 = '/api/v1/qcli';
-const DE = '/api/qcli/data-explorer';
-const MCP = '/api/qcli/mcp';
+const V1 = '/api/v1/qd';
+const DE = '/api/qd/data-explorer';
+const MCP = '/api/qd/mcp';
 const ROOT_PASS = 'rootpass1';
 
 let dir: string;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let users: UsersPluginResult;
 let server: http.Server;
 let root: string;
@@ -397,7 +397,7 @@ async function createUser(name: string, groups: string[]): Promise<void> {
 }
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-relacc-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-relacc-'));
     const file = path.join(dir, 'shop.db');
     const db = new Database(file);
     db.exec(`PRAGMA foreign_keys = ON;
@@ -409,7 +409,7 @@ beforeAll(async () => {
         CREATE VIEW big_orders AS SELECT * FROM orders WHERE total > 100;`);
     db.close();
 
-    cli = createCliServer({
+    cli = createQdServer({
         mcp: true,
         configure: (b) => {
             b.addDataExplorerProvider(fakeProvider(routeLog), opts({ name: 'fake' }));
@@ -419,7 +419,7 @@ beforeAll(async () => {
             b.addDataExplorerProvider(new SqlDataExplorerProvider({ type: 'sqlite', filename: file }), opts({ name: 'lite', dialect: 'sqlite', readOnly: true }));
         },
     });
-    users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
+    users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
     await users.ready;
     cli.mountPlugin(users);
     server = http.createServer(cli.app);

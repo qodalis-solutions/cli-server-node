@@ -1,7 +1,7 @@
-import { CliInstalledPlugin, readInstalledPlugin } from '@qodalis/cli-server-abstractions';
+import { QdInstalledPlugin, readInstalledPlugin } from '@qodalis/server-abstractions';
 
 /** This package, as listed among the server's installed plugins (`icon` typed here too: earlier abstractions lack it). */
-export const weatherInstalledPlugin: CliInstalledPlugin & { icon?: string } = {
-    ...(readInstalledPlugin(__dirname, '@qodalis/cli-server-plugin-weather', 'Weather') ?? { id: '@qodalis/cli-server-plugin-weather', name: 'Weather' }),
+export const weatherInstalledPlugin: QdInstalledPlugin & { icon?: string } = {
+    ...(readInstalledPlugin(__dirname, '@qodalis/server-plugin-weather', 'Weather') ?? { id: '@qodalis/server-plugin-weather', name: 'Weather' }),
     icon: '🌤️',
 };

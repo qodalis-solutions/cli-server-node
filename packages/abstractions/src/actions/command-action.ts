@@ -1,4 +1,4 @@
-import type { CliCaller } from '../cli-caller';
+import type { QdCaller } from '../qd-caller';
 import type { CliPluginCommandExecutor } from '../commands/command-access';
 
 export interface CommandActionDeps {
@@ -25,7 +25,7 @@ export interface CommandActionResult {
  * Runs commands in order as `caller` through the plugin command executor. Stops at the first non-zero exit code unless
  * `continueOnError`. A refused command (missing permission, unknown) is an exit code 1 with its text, not an exception.
  */
-export async function runCommandAction(deps: CommandActionDeps, input: CommandActionInput, caller: CliCaller, signal?: AbortSignal): Promise<CommandActionResult> {
+export async function runCommandAction(deps: CommandActionDeps, input: CommandActionInput, caller: QdCaller, signal?: AbortSignal): Promise<CommandActionResult> {
     let exitCode = 0;
     const outputs: unknown[] = [];
     const texts: string[] = [];

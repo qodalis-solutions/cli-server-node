@@ -15,7 +15,7 @@ export interface CliCommandUsage {
     lastFailedAt: string | null;
 }
 
-/** `GET /api/v1/qcli/commands/stats` */
+/** `GET /api/v1/qd/commands/stats` */
 export interface CliCommandUsageStatsResponse {
     /** When counting started (server start), ISO 8601 UTC. */
     since: string;

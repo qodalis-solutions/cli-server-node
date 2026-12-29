@@ -1,5 +1,5 @@
-import { cliEtag, cliSendCached, CliCacheControl } from '@qodalis/cli-server-abstractions';
-import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { qdEtag, qdSendCached, QdCacheControl } from '@qodalis/server-abstractions';
+import { PagingError, hasQdPermission } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { FlowsError } from './errors';
 import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
@@ -9,20 +9,20 @@ import { HOOKS_PREFIX, type FlowWebhooks } from './webhooks';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 
-export const FLOWS_PREFIX = '/api/v1/qcli/flows';
+export const FLOWS_PREFIX = '/api/v1/qd/flows';
 const MAX_YAML_BODY_BYTES = 256 * 1024;
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[]; groups?: string[]; tokenId?: string };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
 export function callerOf(req: Request): FlowsCaller {
-    return callerFromAuth((req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth);
+    return callerFromAuth((req as Request & { qdServerAuth?: AuthLike }).qdServerAuth);
 }
 
 /** The caller of an auth context (a request's, a terminal command's, an MCP call's): the user, or without one the system. */
 export function callerFromAuth(auth: AuthLike | undefined): FlowsCaller {
     if (!auth) return SYSTEM_CALLER;
-    return { userId: auth.userId, userName: auth.userName, ...(auth.groups ? { groups: auth.groups } : {}), ...(auth.tokenId ? { tokenId: auth.tokenId } : {}), can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
+    return { userId: auth.userId, userName: auth.userName, ...(auth.groups ? { groups: auth.groups } : {}), ...(auth.tokenId ? { tokenId: auth.tokenId } : {}), can: (permission) => hasQdPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 
 /** Answers a {@link FlowsError} as `{ error, message, field?, ...details }`, a paging error and a bad body as 400; the rest goes on to the server's handler. */
@@ -84,10 +84,10 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             // Built (and serialized, and hashed) once per registry signature, not on every request
             if (!cached || cached.signature !== signature) {
                 const text = JSON.stringify(service.stepCatalog(caller));
-                cached = { signature, text, etag: cliEtag(text) };
+                cached = { signature, text, etag: qdEtag(text) };
             }
             const catalog = cached;
-            await cliSendCached(req, res, { etag: catalog.etag, cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(catalog.text));
+            await qdSendCached(req, res, { etag: catalog.etag, cacheControl: QdCacheControl.revalidate }, () => res.type('application/json').send(catalog.text));
         }),
     );
 
@@ -114,10 +114,10 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             const signature = registry.signature();
             if (!schemaCache || schemaCache.signature !== signature) {
                 const text = JSON.stringify(flowYamlSchema(registry));
-                schemaCache = { signature, text, etag: cliEtag(text) };
+                schemaCache = { signature, text, etag: qdEtag(text) };
             }
             const current = schemaCache;
-            await cliSendCached(req, res, { etag: current.etag, cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(current.text));
+            await qdSendCached(req, res, { etag: current.etag, cacheControl: QdCacheControl.revalidate }, () => res.type('application/json').send(current.text));
         }),
     );
     router.post('/yaml/check', wrap(async (req, res) => void res.json(await service.yamlCheck(callerOf(req), body(req) as never))));

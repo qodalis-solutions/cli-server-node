@@ -1,7 +1,7 @@
 import {
     DataExplorerLanguage,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     UNICODE_IDENTIFIER_MESSAGE,
     maskedRefusal,

@@ -1,4 +1,4 @@
-import { cliEventPatternMatches } from '@qodalis/cli-server-abstractions';
+import { qdEventPatternMatches } from '@qodalis/server-abstractions';
 
 export const MAX_SUBSCRIPTIONS = 32;
 export const MAX_PATTERNS = 16;
@@ -47,6 +47,6 @@ export class EventSocketProtocol {
 
     /** The ids of the subscriptions an event type matches, in subscription order. */
     matching(type: string): string[] {
-        return [...this.subs].filter(([, patterns]) => patterns.some((p) => cliEventPatternMatches(type, p))).map(([id]) => id);
+        return [...this.subs].filter(([, patterns]) => patterns.some((p) => qdEventPatternMatches(type, p))).map(([id]) => id);
     }
 }

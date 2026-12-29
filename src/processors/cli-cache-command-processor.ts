@@ -4,12 +4,12 @@ import {
     CliProcessCommand,
     col,
     getPositionals,
-    hasCliPermission,
+    hasQdPermission,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import type { CliCache } from '../cache/cli-cache';
-import { getCliCaller } from '../auth/cli-caller';
+} from '@qodalis/server-abstractions';
+import type { QdCache } from '../cache/qd-cache';
+import { getQdCaller } from '../auth/qd-caller';
 
 const READ = 'cache:read';
 const MANAGE = 'cache:manage';
@@ -26,13 +26,13 @@ const intArg = (command: CliProcessCommand, name: string, fallback: number, max:
 };
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
 const holds = (permission: string): boolean => {
-    const caller = getCliCaller();
-    return !caller || hasCliPermission(caller.permissions, permission);
+    const caller = getQdCaller();
+    return !caller || hasQdPermission(caller.permissions, permission);
 };
 const namespaceParam = new CliCommandParameterDescriptor('namespace', 'Only this namespace (the text of a key before the first `:`)', false, 'string');
 const storeParam = new CliCommandParameterDescriptor('store', 'The cache to use: main (default), memory (two-level mode) or local', false, 'string');
 /** The cache a command names with `--store`; fails with `unknown store` for another name. */
-const storeOf = (cache: CliCache, command: CliProcessCommand, out: ICliOutput): CliCache | undefined => {
+const storeOf = (cache: QdCache, command: CliProcessCommand, out: ICliOutput): QdCache | undefined => {
     const id = text(command, 'store') ?? 'main';
     const found = cache.forStore(id);
     if (!found) out.error(`Error: unknown store ${printable(id)}: the stores of this server are ${cache.storeIds().join(', ')}`);
@@ -45,7 +45,7 @@ class CacheStatsProcessor extends CliCommandProcessor {
     description = 'The cache: backend, size and the counters of each namespace';
     requiredPermissions = [READ];
     parameters = [namespaceParam, storeParam];
-    constructor(private readonly cache: CliCache) {
+    constructor(private readonly cache: QdCache) {
         super();
     }
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -84,7 +84,7 @@ class CacheKeysProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20),
         storeParam,
     ];
-    constructor(private readonly cache: CliCache) {
+    constructor(private readonly cache: QdCache) {
         super();
     }
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -111,7 +111,7 @@ class CacheGetProcessor extends CliCommandProcessor {
     description = 'Shows one cache entry with its value (needs cache:manage)';
     requiredPermissions = [MANAGE];
     parameters = [new CliCommandParameterDescriptor('key', 'The key', true, 'string'), storeParam];
-    constructor(private readonly cache: CliCache) {
+    constructor(private readonly cache: QdCache) {
         super();
     }
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -148,7 +148,7 @@ class CacheClearProcessor extends CliCommandProcessor {
         storeParam,
     ];
     constructor(
-        private readonly cache: CliCache,
+        private readonly cache: QdCache,
         private readonly audit: (details: string) => void,
     ) {
         super();
@@ -204,7 +204,7 @@ export class CliCacheCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly stats: CacheStatsProcessor;
 
-    constructor(cache: CliCache, audit: (details: string) => void) {
+    constructor(cache: QdCache, audit: (details: string) => void) {
         super();
         this.stats = new CacheStatsProcessor(cache);
         this.processors = [this.stats, new CacheKeysProcessor(cache), new CacheGetProcessor(cache), new CacheClearProcessor(cache, audit)];

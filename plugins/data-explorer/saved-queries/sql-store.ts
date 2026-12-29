@@ -1,24 +1,24 @@
 import { randomUUID } from 'crypto';
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
-import { CliMigrationRunner, codeSource, quoteIdent, quoteTable, tableExists, type CliMigrationSource, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
+import { QdMigrationRunner, codeSource, quoteIdent, quoteTable, tableExists, type QdMigrationSource, type QdSqlConnection, type QdSqlDialect, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import type { DataExplorerSavedQueryStore, SavedQuery, SavedQueryFilter, SavedQueryInput, SavedQueryOwner, SavedQueryUpdate } from './store';
 
-/** The migration source of the saved queries table (`qcli-data-explorer`). */
-export const SAVED_QUERIES_MIGRATION_SOURCE = 'qcli-data-explorer';
+/** The migration source of the saved queries table (`qd-data-explorer`). */
+export const SAVED_QUERIES_MIGRATION_SOURCE = 'qd-data-explorer';
 
-/** The base name of the table; the full name is the prefix (default `Qcli`) + `DataExplorerSavedQueries`. */
+/** The base name of the table; the full name is the prefix (default `Qd`) + `DataExplorerSavedQueries`. */
 export const SAVED_QUERIES_TABLE = 'DataExplorerSavedQueries';
 
-export interface SavedQueriesTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface SavedQueriesTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; name: string; text: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; name: string; text: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', name: 'varchar(200)', text: 'varchar(1000)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', name: 'varchar(200)', text: 'varchar(1000)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', name: 'nvarchar(200)', text: 'nvarchar(1000)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', name: 'TEXT', text: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -28,9 +28,9 @@ const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: strin
 /** The columns, in the order the statements use them. `Token` is internal: a nonce each write leaves, so a writer can tell its update won. */
 const COLUMNS = ['Id', 'Name', 'Description', 'Source', 'Language', 'Query', 'Parameters', 'Shared', 'OwnerId', 'OwnerName', 'CreatedAt', 'UpdatedAt', 'Version', 'Token'] as const;
 
-/** The saved queries table as a migration (source `qcli-data-explorer`). */
-export function savedQueriesMigrations(options: SavedQueriesTableOptions = {}): CliMigrationSource {
-    const table = qcliTableName(SAVED_QUERIES_TABLE, options);
+/** The saved queries table as a migration (source `qd-data-explorer`). */
+export function savedQueriesMigrations(options: SavedQueriesTableOptions = {}): QdMigrationSource {
+    const table = qdTableName(SAVED_QUERIES_TABLE, options);
     const schema = options.schema;
     return codeSource(SAVED_QUERIES_MIGRATION_SOURCE, [
         {
@@ -106,7 +106,7 @@ const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 const likePattern = (text: string) => `%${text.toLowerCase().replace(/[!%_[]/g, (c) => `!${c}`)}%`;
 
 export interface SqlSavedQueryStoreOptions extends SavedQueriesTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like this table: the databases plugin's. */
     history?: SavedQueriesTableOptions;
 }
@@ -119,30 +119,30 @@ export interface SqlSavedQueryStoreOptions extends SavedQueriesTableOptions {
 export class SqlSavedQueryStore implements DataExplorerSavedQueryStore {
     readonly kind = 'database' as const;
     readonly ready: Promise<void>;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly table: string;
     private readonly schema?: string;
 
     constructor(options: SqlSavedQueryStoreOptions) {
         this.connection = options.connection;
         this.schema = options.schema;
-        this.table = qcliTableName(SAVED_QUERIES_TABLE, options);
+        this.table = qdTableName(SAVED_QUERIES_TABLE, options);
         this.migrationSource = savedQueriesMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('data-explorer', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('data-explorer', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`saved queries schema: ${run.error}`);
         });
         this.ready.catch(() => undefined);
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: string, q: (name: string) => string) => Promise<T>): Promise<T> {
         await this.ready;
         return this.connection.session((db) => fn(db, quoteTable(db.dialect, this.table, this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private tx<T>(fn: (db: CliSqlSession, t: string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private tx<T>(fn: (db: QdSqlSession, t: string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);

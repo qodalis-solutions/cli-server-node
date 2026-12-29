@@ -4,7 +4,7 @@ import request from 'supertest';
 import { startFlowsRig, type FlowsRig } from '../../scripts/flows-harness';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 
-const V1 = '/api/v1/qcli/flows';
+const V1 = '/api/v1/qd/flows';
 const open: FlowsRig[] = [];
 afterEach(async () => {
     for (const r of open.splice(0)) await r.close();

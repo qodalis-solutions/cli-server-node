@@ -3,7 +3,7 @@
  * Elasticsearch, Redis, ...). Datasets run through the service with origin `reports` and the plugin's own access; the
  * visual builder is compiled for sources with a known SQL dialect.
  */
-import type { CliDataExplorerSource, DataExplorerSchemaResult, ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
+import type { QdDataExplorerSource, DataExplorerSchemaResult, IQdDataExplorerService } from '@qodalis/server-abstractions';
 import { ReportError, type CompiledQuery, type IReportDataProvider, type ReportDataRequest, type ReportDataResult, type ReportDataset, type ReportQueryModel, type ReportSourceInfo, type SourceSchema } from '../model';
 import { compileQuery } from '../query-builder';
 import { sqlParameterNames } from '../sql-names';
@@ -11,7 +11,7 @@ import { sqlParameterNames } from '../sql-names';
 export const DATA_EXPLORER_PROVIDER = 'data-explorer';
 
 export interface DataExplorerProviderOptions {
-    dataExplorer: () => ICliDataExplorerService | undefined;
+    dataExplorer: () => IQdDataExplorerService | undefined;
     /** The row cap the builder compiles its `limit` against (the plugin's `maxRows` setting). */
     maxRows?: () => number;
 }
@@ -40,7 +40,7 @@ export function explorerError(code: string | undefined, message: string): Report
     }
 }
 
-const infoOf = (s: CliDataExplorerSource): ReportSourceInfo => ({
+const infoOf = (s: QdDataExplorerSource): ReportSourceInfo => ({
     id: s.name,
     title: s.name,
     ...(s.description ? { description: s.description } : {}),
@@ -50,12 +50,12 @@ const infoOf = (s: CliDataExplorerSource): ReportSourceInfo => ({
 });
 
 export function createDataExplorerProvider(options: DataExplorerProviderOptions): IReportDataProvider {
-    const service = (): ICliDataExplorerService => {
+    const service = (): IQdDataExplorerService => {
         const de = options.dataExplorer();
         if (!de) throw ReportError.of('source_forbidden', 'the data explorer is not available on this server');
         return de;
     };
-    const find = (de: ICliDataExplorerService, name: string): CliDataExplorerSource => {
+    const find = (de: IQdDataExplorerService, name: string): QdDataExplorerSource => {
         const info = de.sources().find((s) => s.name === name);
         if (!info) throw new ReportError(404, 'unknown_source', `unknown source "${name}"`);
         return info;

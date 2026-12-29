@@ -14,16 +14,16 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliShellOptions, tokensEqual, buildShellEnv, SHELL_DEFAULTS } from '../services/cli-shell-options';
-import { CliUsersBuilder, UsersPluginResult, AuthAdapter, User } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdShellOptions, tokensEqual, buildShellEnv, SHELL_DEFAULTS } from '../services/qd-shell-options';
+import { QdUsersBuilder, UsersPluginResult, AuthAdapter, User } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 const TOKEN = 'shell-secret-123';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users?: UsersPluginResult;
     server: http.Server;
     port: number;
@@ -32,12 +32,12 @@ interface Harness {
 const harnesses: Harness[] = [];
 
 async function start(
-    opts: { enableShell?: boolean; shell?: CliShellOptions; users?: boolean; configureUsers?: (b: CliUsersBuilder) => void } = {},
+    opts: { enableShell?: boolean; shell?: QdShellOptions; users?: boolean; configureUsers?: (b: QdUsersBuilder) => void } = {},
 ): Promise<Harness> {
-    const cli = createCliServer({ enableShell: opts.enableShell ?? true, shell: opts.shell });
+    const cli = createQdServer({ enableShell: opts.enableShell ?? true, shell: opts.shell });
     let users: UsersPluginResult | undefined;
     if (opts.users) {
-        const builder = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000);
+        const builder = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000);
         opts.configureUsers?.(builder);
         users = builder.build((msg) => cli.eventSocketManager.broadcastMessage(msg));
         await users.ready;
@@ -123,7 +123,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Runs a one-shot command and returns its output once the socket closes normally. */
 async function run(port: number, cmd: string, headers: Record<string, string> = {}, extra = ''): Promise<string> {
-    const c = open(port, `/ws/v1/qcli/shell?cmd=${encodeURIComponent(cmd)}${extra}`, headers);
+    const c = open(port, `/ws/v1/qd/shell?cmd=${encodeURIComponent(cmd)}${extra}`, headers);
     const closed = await c.closed;
     expect(closed.code).toBe(1000);
     return c.output();
@@ -145,7 +145,7 @@ async function ticket(app: express.Express, token: string): Promise<string> {
 
 async function capabilities(h: Harness) {
     const res = await request(h.cli.app).get(`${V1}/capabilities`).expect(200);
-    const legacy = await request(h.cli.app).get('/api/qcli/capabilities').expect(200);
+    const legacy = await request(h.cli.app).get('/api/qd/capabilities').expect(200);
     expect({ shell: legacy.body.shell, shellAuth: legacy.body.shellAuth }).toEqual({ shell: res.body.shell, shellAuth: res.body.shellAuth });
     return res.body;
 }
@@ -174,8 +174,8 @@ describe('C1: enabling and access modes', () => {
         const caps = await capabilities(h);
         expect(caps.shell).toBe(false);
         expect(caps).not.toHaveProperty('shellAuth');
-        expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id')).toEqual({ code: 4404, reason: 'shell disabled' });
-        expect(await closeOf(h.port, '/ws/qcli/shell')).toEqual({ code: 4404, reason: 'shell disabled' });
+        expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id')).toEqual({ code: 4404, reason: 'shell disabled' });
+        expect(await closeOf(h.port, '/ws/qd/shell')).toEqual({ code: 4404, reason: 'shell disabled' });
     });
 
     it('enabled without any mode is locked: startup ERROR, capabilities "locked", every connection 4401', async () => {
@@ -184,8 +184,8 @@ describe('C1: enabling and access modes', () => {
             const h = await start({ enableShell: true });
             expect(errors.mock.calls.some((c) => /LOCKED/.test(String(c[0])) && /shell\.token/.test(String(c[0])))).toBe(true);
             expect(await capabilities(h)).toMatchObject({ shell: true, shellAuth: 'locked' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4401, reason: 'shell access is not configured' });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?_header_Authorization=${encodeURIComponent('Bearer x')}`)).toMatchObject({ code: 4401 });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4401, reason: 'shell access is not configured' });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?_header_Authorization=${encodeURIComponent('Bearer x')}`)).toMatchObject({ code: 4401 });
         } finally {
             errors.mockRestore();
         }
@@ -211,12 +211,12 @@ describe('C1: enabling and access modes', () => {
 
         it('missing token => 4401, wrong token => 4403', async () => {
             const h = await start({ shell: { token: TOKEN } });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id', bearer('nope'))).toEqual({ code: 4403, reason: 'forbidden' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id', bearer(TOKEN + 'x'))).toMatchObject({ code: 4403 });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id', { Authorization: TOKEN })).toMatchObject({ code: 4401 });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id', bearer('nope'))).toEqual({ code: 4403, reason: 'forbidden' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id', bearer(TOKEN + 'x'))).toMatchObject({ code: 4403 });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id', { Authorization: TOKEN })).toMatchObject({ code: 4401 });
             const q = encodeURIComponent('Bearer wrong');
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?cmd=id&_header_Authorization=${q}`)).toMatchObject({ code: 4403 });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?cmd=id&_header_Authorization=${q}`)).toMatchObject({ code: 4403 });
         });
 
         it('accepts the Authorization header', async () => {
@@ -243,7 +243,7 @@ describe('C1: enabling and access modes', () => {
             try {
                 const h = await start({ shell: { token: TOKEN } });
                 await run(h.port, 'true', bearer(TOKEN));
-                await closeOf(h.port, '/ws/v1/qcli/shell', bearer('bad-token-value'));
+                await closeOf(h.port, '/ws/v1/qd/shell', bearer('bad-token-value'));
                 const logged = spies.flatMap((s) => s.mock.calls.map((c) => format(...c))).join('\n');
                 expect(logged).not.toContain(TOKEN);
                 expect(logged).not.toContain('bad-token-value');
@@ -257,17 +257,17 @@ describe('C1: enabling and access modes', () => {
             const authorize = vi.fn((req: http.IncomingMessage) => req.headers['x-ok'] === '1');
             const h = await start({ shell: { token: TOKEN, authorize, allowAnonymous: true } });
             expect(await capabilities(h)).toMatchObject({ shellAuth: 'token' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
             expect(authorize).not.toHaveBeenCalled();
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id', bearer(TOKEN))).toEqual({ code: 4403, reason: 'forbidden' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?cmd=id', { ...bearer('bad'), 'x-ok': '1' })).toEqual({ code: 4403, reason: 'forbidden' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id', bearer(TOKEN))).toEqual({ code: 4403, reason: 'forbidden' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?cmd=id', { ...bearer('bad'), 'x-ok': '1' })).toEqual({ code: 4403, reason: 'forbidden' });
             expect(await run(h.port, 'echo both-pass', { ...bearer(TOKEN), 'x-ok': '1' })).toContain('both-pass');
         });
 
         it('allowAnonymous is ignored once authorize is set', async () => {
             const h = await start({ shell: { authorize: () => false, allowAnonymous: true } });
             expect(await capabilities(h)).toMatchObject({ shellAuth: 'custom' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4403, reason: 'forbidden' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4403, reason: 'forbidden' });
         });
     });
 
@@ -286,7 +286,7 @@ describe('C1: enabling and access modes', () => {
 
         it('false => 4403', async () => {
             const h = await start({ shell: { authorize: () => false } });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4403, reason: 'forbidden' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4403, reason: 'forbidden' });
         });
 
         it('async check is awaited', async () => {
@@ -298,11 +298,11 @@ describe('C1: enabling and access modes', () => {
             const warns = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
             try {
                 const h1 = await start({ shell: { authorize: () => { throw new Error('boom'); } } });
-                expect(await closeOf(h1.port, '/ws/v1/qcli/shell')).toEqual({ code: 4403, reason: 'forbidden' });
+                expect(await closeOf(h1.port, '/ws/v1/qd/shell')).toEqual({ code: 4403, reason: 'forbidden' });
                 const h2 = await start({ shell: { authorize: () => Promise.reject(new Error('nope')) } });
-                expect(await closeOf(h2.port, '/ws/v1/qcli/shell')).toEqual({ code: 4403, reason: 'forbidden' });
+                expect(await closeOf(h2.port, '/ws/v1/qd/shell')).toEqual({ code: 4403, reason: 'forbidden' });
                 const h3 = await start({ shell: { authorize: (() => 'yes') as any } });
-                expect(await closeOf(h3.port, '/ws/v1/qcli/shell')).toMatchObject({ code: 4403 });
+                expect(await closeOf(h3.port, '/ws/v1/qd/shell')).toMatchObject({ code: 4403 });
             } finally {
                 warns.mockRestore();
             }
@@ -315,7 +315,7 @@ describe('C1: enabling and access modes', () => {
         let root: { token: string; sessionId: string; userId: string };
         let plain: { token: string; sessionId: string; userId: string };
 
-        const setup = async (shell?: CliShellOptions) => {
+        const setup = async (shell?: QdShellOptions) => {
             h = await start({ users: true, shell });
             app = h.cli.app;
             root = await login(app, 'root', ROOT_PASS);
@@ -326,13 +326,13 @@ describe('C1: enabling and access modes', () => {
         it('applies when the users plugin is mounted (even with token/anonymous configured)', async () => {
             await setup({ allowAnonymous: true });
             expect(await capabilities(h)).toMatchObject({ shell: true, shellAuth: 'users' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4401, reason: 'login required' });
         });
 
         it('applies with protectServer: false too (a ticket is still required)', async () => {
             const e = await start({ users: true, configureUsers: (b) => b.setProtectServer(false) });
             expect(await capabilities(e)).toMatchObject({ shell: true, shellAuth: 'users' });
-            expect(await closeOf(e.port, '/ws/v1/qcli/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(e.port, '/ws/v1/qd/shell?cmd=id')).toEqual({ code: 4401, reason: 'login required' });
             const r = await login(e.cli.app, 'root', ROOT_PASS);
             expect(await run(e.port, 'echo unprotected-ok', {}, `&ticket=${await ticket(e.cli.app, r.token)}`)).toContain('unprotected-ok');
         });
@@ -348,14 +348,14 @@ describe('C1: enabling and access modes', () => {
             const t = await ticket(app, ops.token);
             // Flag set behind the API (an admin reset would also revoke the session)
             await h.users!.userStore.updateUser(ops.userId, { mustChangePassword: true });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${t}`)).toEqual({ code: 4403, reason: 'password change required' });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${t}`)).toEqual({ code: 4403, reason: 'password change required' });
         });
 
         it('needs a ticket (4401) and shell:execute (4403); root (*) gets a shell', async () => {
             await setup();
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4401, reason: 'login required' });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell?ticket=bogus')).toEqual({ code: 4401, reason: 'login required' });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, plain.token)}`)).toEqual({
+            expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell?ticket=bogus')).toEqual({ code: 4401, reason: 'login required' });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, plain.token)}`)).toEqual({
                 code: 4403,
                 reason: 'forbidden',
             });
@@ -365,18 +365,18 @@ describe('C1: enabling and access modes', () => {
         it('a configured token is required in addition (both must pass)', async () => {
             await setup({ token: TOKEN });
             expect(await capabilities(h)).toMatchObject({ shellAuth: 'users' });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, root.token)}`)).toEqual({
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, root.token)}`)).toEqual({
                 code: 4401,
                 reason: 'login required',
             });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, root.token)}`, bearer('bad'))).toMatchObject({ code: 4403 });
-            expect(await closeOf(h.port, '/ws/v1/qcli/shell', bearer(TOKEN))).toMatchObject({ code: 4401 });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, root.token)}`, bearer('bad'))).toMatchObject({ code: 4403 });
+            expect(await closeOf(h.port, '/ws/v1/qd/shell', bearer(TOKEN))).toMatchObject({ code: 4401 });
             expect(await run(h.port, 'echo both-ok', bearer(TOKEN), `&ticket=${await ticket(app, root.token)}`)).toContain('both-ok');
         });
 
         it('a configured authorize is required in addition', async () => {
             await setup({ authorize: (req) => req.headers['x-ok'] === '1' });
-            expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, root.token)}`)).toMatchObject({ code: 4403 });
+            expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, root.token)}`)).toMatchObject({ code: 4403 });
             expect(await run(h.port, 'echo auth-ok', { 'x-ok': '1' }, `&ticket=${await ticket(app, root.token)}`)).toContain('auth-ok');
         });
     });
@@ -392,7 +392,7 @@ describe('C2: session binding', () => {
     let root: { token: string; sessionId: string; userId: string };
 
     const shellFor = async (token: string) => {
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, token)}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, token)}`);
         await c.ready;
         return c;
     };
@@ -502,8 +502,8 @@ describe('C2: session binding', () => {
         const e = await start({ users: true, shell: { sessionCheckIntervalMs: 100 }, configureUsers: (b) => b.setSessionTimeout(1000) });
         const idle = await login(e.cli.app, 'root', ROOT_PASS);
         const busy = await login(e.cli.app, 'root', ROOT_PASS);
-        const ci = open(e.port, `/ws/v1/qcli/shell?ticket=${await ticket(e.cli.app, idle.token)}`);
-        const cb = open(e.port, `/ws/v1/qcli/shell?ticket=${await ticket(e.cli.app, busy.token)}`);
+        const ci = open(e.port, `/ws/v1/qd/shell?ticket=${await ticket(e.cli.app, idle.token)}`);
+        const cb = open(e.port, `/ws/v1/qd/shell?ticket=${await ticket(e.cli.app, busy.token)}`);
         await Promise.all([ci.ready, cb.ready]);
         await sleep(500);
         cb.ws.send(JSON.stringify({ type: 'stdin', data: ' ' }));
@@ -517,7 +517,7 @@ describe('C2: session binding', () => {
     it('server shutdown closes with 1001 and audits "server shutdown"', async () => {
         const e = await start({ users: true });
         const r = await login(e.cli.app, 'root', ROOT_PASS);
-        const c = open(e.port, `/ws/v1/qcli/shell?ticket=${await ticket(e.cli.app, r.token)}`);
+        const c = open(e.port, `/ws/v1/qd/shell?ticket=${await ticket(e.cli.app, r.token)}`);
         await c.ready;
         e.cli.eventSocketManager.dispose();
         expect((await c.closed).code).toBe(1001);
@@ -528,7 +528,7 @@ describe('C2: session binding', () => {
     it('session expiry closes the shell (checked periodically)', async () => {
         const e = await start({ users: true, shell: { sessionCheckIntervalMs: 50 }, configureUsers: (b) => b.setMaxSessionLifetime(600) });
         const s = await login(e.cli.app, 'root', ROOT_PASS);
-        const c = open(e.port, `/ws/v1/qcli/shell?ticket=${await ticket(e.cli.app, s.token)}`);
+        const c = open(e.port, `/ws/v1/qd/shell?ticket=${await ticket(e.cli.app, s.token)}`);
         await c.ready;
         const t0 = Date.now();
         expect(await c.closed).toEqual({ code: 4401, reason: 'session ended' });
@@ -538,7 +538,7 @@ describe('C2: session binding', () => {
     it('kills the process tree when the session ends', async () => {
         if (os.platform() !== 'linux') return;
         const s = await login(app, 'root', ROOT_PASS);
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, s.token)}&cmd=${encodeURIComponent('sleep 300 & echo CHILD:$!; wait')}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, s.token)}&cmd=${encodeURIComponent('sleep 300 & echo CHILD:$!; wait')}`);
         await waitFor(() => /CHILD:\d+/.test(c.output()));
         const child = Number(/CHILD:(\d+)/.exec(c.output())![1]);
         expect(processDead(child)).toBe(false);
@@ -567,7 +567,7 @@ describe('C2: session changes while the shell is being opened', () => {
         });
         token = (await login(h.cli.app, 'root', ROOT_PASS)).token;
         const t = await ticket(h.cli.app, token);
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${t}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${t}`);
         expect(await openOrClosed(c)).toEqual({ code: 4401, reason: 'session ended' });
         expect(c.messages.some((m) => m.type === 'ready')).toBe(false);
     });
@@ -591,7 +591,7 @@ describe('C2: session changes while the shell is being opened', () => {
             .send({ name: 'ops', email: 'ops@x.io', password: 'opspass1', groups: ['shellers'] })
             .expect(201);
         const ops = await login(h.cli.app, 'ops', 'opspass1');
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, ops.token)}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, ops.token)}`);
         expect(await openOrClosed(c)).toEqual({ code: 4401, reason: 'session ended' });
         expect(c.messages.some((m) => m.type === 'ready')).toBe(false);
     });
@@ -618,7 +618,7 @@ describe('C2: adapter-authenticated shells', () => {
     };
 
     const openAdapterShell = async (h: Harness) => {
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await adapterTicket(h.cli.app)}`, { Cookie: 'sid=ok' });
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await adapterTicket(h.cli.app)}`, { Cookie: 'sid=ok' });
         await c.ready;
         return c;
     };
@@ -690,12 +690,12 @@ describe('C2: the whole process tree dies with the shell', () => {
         return undefined;
     };
 
-    /** PIDs of live node processes started by this suite with `qcli-escape-<n>` as their last argument. */
+    /** PIDs of live node processes started by this suite with `qd-escape-<n>` as their last argument. */
     const escapePids = (n: number): number[] =>
         execFileSync('ps', ['-A', '-o', 'pid=,stat=,args='], { encoding: 'utf8' })
             .split('\n')
             .map((l) => /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l))
-            .filter((m): m is RegExpExecArray => !!m && !m[2].startsWith('Z') && m[3].trim().endsWith(` qcli-escape-${n}`))
+            .filter((m): m is RegExpExecArray => !!m && !m[2].startsWith('Z') && m[3].trim().endsWith(` qd-escape-${n}`))
             .map((m) => Number(m[1]));
 
     /**
@@ -712,7 +712,7 @@ describe('C2: the whole process tree dies with the shell', () => {
         }
         if (fs.existsSync('/usr/bin/perl')) {
             const perl = `/usr/bin/perl -MPOSIX -e 'if (getpgrp() == $$) { exit 0 if fork() } POSIX::setsid(); exec @ARGV'`;
-            return { cmd: `${perl} '${process.execPath}' -e 'setInterval(() => {}, 1e9)' qcli-escape-${n}`, pids: () => escapePids(n) };
+            return { cmd: `${perl} '${process.execPath}' -e 'setInterval(() => {}, 1e9)' qd-escape-${n}`, pids: () => escapePids(n) };
         }
         return undefined;
     };
@@ -733,7 +733,7 @@ describe('C2: the whole process tree dies with the shell', () => {
     it('background jobs of an interactive shell (own process group) die when the socket closes', async () => {
         if (os.platform() === 'win32') return;
         const h = await start({ shell: { allowAnonymous: true, shell: interactiveShell } });
-        const c = open(h.port, '/ws/v1/qcli/shell');
+        const c = open(h.port, '/ws/v1/qd/shell');
         await c.ready;
         c.ws.send(JSON.stringify({ type: 'stdin', data: `sleep ${durations[0]} &\n` }));
         await waitFor(() => sleepPids(durations[0]).length === 1);
@@ -742,12 +742,12 @@ describe('C2: the whole process tree dies with the shell', () => {
         await waitFor(() => sleepPids(durations[0]).length === 0, 8000);
     }, 20_000);
 
-    it('a `setsid` job of an interactive shell (re-parented to init, new session) dies via the QCLI_SHELL_ID marker', async () => {
+    it('a `setsid` job of an interactive shell (re-parented to init, new session) dies via the QD_SHELL_ID marker', async () => {
         if (os.platform() === 'win32') return;
         const job = escapingJob(durations[4]);
         if (!job) return;
         const h = await start({ shell: { allowAnonymous: true, shell: interactiveShell } });
-        const c = open(h.port, '/ws/v1/qcli/shell');
+        const c = open(h.port, '/ws/v1/qd/shell');
         await c.ready;
         c.ws.send(JSON.stringify({ type: 'stdin', data: `${job.cmd} &\n` }));
         await waitFor(() => job.pids().length === 1);
@@ -765,7 +765,7 @@ describe('C2: the whole process tree dies with the shell', () => {
             prefix ? `${prefix} sleep ${durations[2]} &` : '',
             'echo STARTED; wait',
         ].join(' ');
-        const c = open(h.port, `/ws/v1/qcli/shell?cmd=${encodeURIComponent(cmd)}`);
+        const c = open(h.port, `/ws/v1/qd/shell?cmd=${encodeURIComponent(cmd)}`);
         await waitFor(() => /STARTED/.test(c.output()));
         await waitFor(() => sleepPids(durations[1]).length === 1 && (!prefix || sleepPids(durations[2]).length === 1));
         h.cli.eventSocketManager.dispose();
@@ -782,62 +782,62 @@ describe('C3: limits', () => {
     it('maxSessionsPerUser (users mode) => 4429; other users unaffected', async () => {
         const h = await start({ users: true, shell: { maxSessionsPerUser: 2 } });
         const root = await login(h.cli.app, 'root', ROOT_PASS);
-        const a = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, root.token)}`);
-        const b = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, root.token)}`);
+        const a = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, root.token)}`);
+        const b = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, root.token)}`);
         await Promise.all([a.ready, b.ready]);
-        expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, root.token)}`)).toEqual({
+        expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, root.token)}`)).toEqual({
             code: 4429,
             reason: 'too many shell sessions',
         });
 
         await request(h.cli.app).post(`${V1}/users`).set(bearer(root.token)).send({ name: 'admin2', email: 'a2@x.io', password: 'admin2pass', groups: ['admin'] }).expect(201);
         const other = await login(h.cli.app, 'admin2', 'admin2pass');
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, other.token)}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, other.token)}`);
         await c.ready;
 
         // A slot frees up when a shell closes
         a.ws.close();
         await a.closed;
         await waitFor(() => h.cli.eventSocketManager.shellManager.getSessions().length === 2);
-        const d = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, root.token)}`);
+        const d = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, root.token)}`);
         await d.ready;
         expect(h.cli.eventSocketManager.shellManager.getSessions().map((s) => s.userName).sort()).toEqual(['admin2', 'root', 'root']);
     });
 
     it('per remote address in token mode, and the global maxSessions cap', async () => {
         const h = await start({ shell: { token: TOKEN, maxSessionsPerUser: 1, maxSessions: 5 } });
-        const a = open(h.port, '/ws/v1/qcli/shell', bearer(TOKEN));
+        const a = open(h.port, '/ws/v1/qd/shell', bearer(TOKEN));
         await a.ready;
-        expect(await closeOf(h.port, '/ws/v1/qcli/shell', bearer(TOKEN))).toEqual({ code: 4429, reason: 'too many shell sessions' });
+        expect(await closeOf(h.port, '/ws/v1/qd/shell', bearer(TOKEN))).toEqual({ code: 4429, reason: 'too many shell sessions' });
 
         const g = await start({ shell: { allowAnonymous: true, maxSessionsPerUser: 10, maxSessions: 2 } });
-        const x = open(g.port, '/ws/v1/qcli/shell');
-        const y = open(g.port, '/ws/v1/qcli/shell');
+        const x = open(g.port, '/ws/v1/qd/shell');
+        const y = open(g.port, '/ws/v1/qd/shell');
         await Promise.all([x.ready, y.ready]);
-        expect(await closeOf(g.port, '/ws/v1/qcli/shell')).toEqual({ code: 4429, reason: 'too many shell sessions' });
+        expect(await closeOf(g.port, '/ws/v1/qd/shell')).toEqual({ code: 4429, reason: 'too many shell sessions' });
     });
 
     it('per-address limits use X-Forwarded-For only with trustProxy', async () => {
         const plain = await start({ shell: { token: TOKEN, maxSessionsPerUser: 1 } });
-        const a = open(plain.port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.1' });
+        const a = open(plain.port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.1' });
         await a.ready;
-        expect((await closeOf(plain.port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.2' })).code).toBe(4429);
+        expect((await closeOf(plain.port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.2' })).code).toBe(4429);
 
-        const cli = createCliServer({ enableShell: true, trustProxy: true, shell: { token: TOKEN, maxSessionsPerUser: 1 } });
+        const cli = createQdServer({ enableShell: true, trustProxy: true, shell: { token: TOKEN, maxSessionsPerUser: 1 } });
         const server = http.createServer(cli.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(server);
         const port = (server.address() as AddressInfo).port;
         harnesses.push({ cli, server, port });
         // the trusted proxy appends the real address; a client-chosen leftmost entry does not bypass the limit
-        const x = open(port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '172.16.0.1, 10.0.0.1' });
-        const y = open(port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.2' });
+        const x = open(port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '172.16.0.1, 10.0.0.1' });
+        const y = open(port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.2' });
         await Promise.all([x.ready, y.ready]);
-        expect(await closeOf(port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.1' })).toEqual({
+        expect(await closeOf(port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '10.0.0.1' })).toEqual({
             code: 4429,
             reason: 'too many shell sessions',
         });
-        expect(await closeOf(port, '/ws/v1/qcli/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '6.6.6.6, 10.0.0.1' })).toEqual({
+        expect(await closeOf(port, '/ws/v1/qd/shell', { ...bearer(TOKEN), 'X-Forwarded-For': '6.6.6.6, 10.0.0.1' })).toEqual({
             code: 4429,
             reason: 'too many shell sessions',
         });
@@ -847,9 +847,9 @@ describe('C3: limits', () => {
     it('defaults: 3 per user, 20 total, re-check every 30 s (max 60 s)', async () => {
         expect(SHELL_DEFAULTS).toMatchObject({ maxSessionsPerUser: 3, maxSessions: 20, idleTimeoutMs: 15 * 60 * 1000, sessionCheckIntervalMs: 30_000, maxSessionCheckIntervalMs: 60_000 });
         const h = await start({ shell: { allowAnonymous: true } });
-        const conns = [open(h.port, '/ws/v1/qcli/shell'), open(h.port, '/ws/v1/qcli/shell'), open(h.port, '/ws/v1/qcli/shell')];
+        const conns = [open(h.port, '/ws/v1/qd/shell'), open(h.port, '/ws/v1/qd/shell'), open(h.port, '/ws/v1/qd/shell')];
         await Promise.all(conns.map((c) => c.ready));
-        expect((await closeOf(h.port, '/ws/v1/qcli/shell')).code).toBe(4429);
+        expect((await closeOf(h.port, '/ws/v1/qd/shell')).code).toBe(4429);
     });
 });
 
@@ -858,7 +858,7 @@ describe('C3: timeouts', () => {
         const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 300 } });
         // the idle timer starts with the session, i.e. after this moment: the close can only come later than the timeout (load delays it, never hastens it)
         const t0 = Date.now();
-        const c = open(h.port, '/ws/v1/qcli/shell');
+        const c = open(h.port, '/ws/v1/qd/shell');
         await c.ready;
         expect(await c.closed).toEqual({ code: 4408, reason: 'shell timed out' });
         expect(Date.now() - t0).toBeGreaterThanOrEqual(290);
@@ -867,7 +867,7 @@ describe('C3: timeouts', () => {
     it('stdin keeps the shell alive', async () => {
         // 40 inputs 100 ms apart (4 s) against a 3 s idle timeout: without the inputs the shell would have closed at 3 s; a loaded machine can delay a loop turn by far more than 300 ms
         const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 3000 } });
-        const c = open(h.port, '/ws/v1/qcli/shell');
+        const c = open(h.port, '/ws/v1/qd/shell');
         await c.ready;
         for (let i = 0; i < 40; i++) {
             c.ws.send(JSON.stringify({ type: 'stdin', data: ' ' }));
@@ -879,7 +879,7 @@ describe('C3: timeouts', () => {
 
     it('maxDuration closes even an active shell', async () => {
         const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 10_000, maxDurationMs: 400 } });
-        const c = open(h.port, '/ws/v1/qcli/shell');
+        const c = open(h.port, '/ws/v1/qd/shell');
         await c.ready;
         const keepAlive = setInterval(() => c.ws.readyState === WebSocket.OPEN && c.ws.send(JSON.stringify({ type: 'stdin', data: ' ' })), 50);
         try {
@@ -893,7 +893,7 @@ describe('C3: timeouts', () => {
 describe('C3: environment, cwd, shell', () => {
     const saved = { ...process.env };
     afterAll(() => {
-        for (const k of ['SECRET_X', 'ALLOWED_X', 'QCLI_SHELL_ID']) {
+        for (const k of ['SECRET_X', 'ALLOWED_X', 'QD_SHELL_ID']) {
             if (saved[k] === undefined) delete process.env[k];
             else process.env[k] = saved[k];
         }
@@ -902,7 +902,7 @@ describe('C3: environment, cwd, shell', () => {
     it('the shell gets a minimal environment: server secrets do not leak', async () => {
         process.env.SECRET_X = 'super-secret-value';
         process.env.ALLOWED_X = 'allowed-value';
-        process.env.QCLI_SHELL_ID = 'from-server-env';
+        process.env.QD_SHELL_ID = 'from-server-env';
         // The shell is the user's own (zsh reads ~/.zshenv in every run, bash ~/.bashrc), so a developer's profile adds its own
         // variables (ANDROID_HOME, ...). The server's secrets are what must not leak: the shell gets an empty home to keep the
         // list of names a fact of the server and not of the machine the test runs on.
@@ -910,18 +910,18 @@ describe('C3: environment, cwd, shell', () => {
         const h = await start({
             shell: {
                 allowAnonymous: true,
-                env: { allow: ['ALLOWED_X', 'QCLI_SHELL_ID'], set: { FOO_SET: 'bar', QCLI_SHELL_ID: 'from-config', HOME: home } },
+                env: { allow: ['ALLOWED_X', 'QD_SHELL_ID'], set: { FOO_SET: 'bar', QD_SHELL_ID: 'from-config', HOME: home } },
             },
         });
         const out = await run(h.port, 'env');
         fs.rmSync(home, { recursive: true, force: true });
         expect(out).toContain(`HOME=${home}`);
         // the cleanup marker is always the server's own, unique per shell
-        const marker = /^QCLI_SHELL_ID=(.*?)\r?$/m.exec(out)?.[1];
+        const marker = /^QD_SHELL_ID=(.*?)\r?$/m.exec(out)?.[1];
         expect(marker).toMatch(/^[0-9a-f]{32}$/);
         expect(out).not.toContain('from-server-env');
         expect(out).not.toContain('from-config');
-        expect(/^QCLI_SHELL_ID=(.*?)\r?$/m.exec(await run(h.port, 'env'))?.[1]).not.toBe(marker);
+        expect(/^QD_SHELL_ID=(.*?)\r?$/m.exec(await run(h.port, 'env'))?.[1]).not.toBe(marker);
         expect(out).not.toContain('SECRET_X');
         expect(out).not.toContain('super-secret-value');
         expect(out).toContain('ALLOWED_X=allowed-value');
@@ -934,7 +934,7 @@ describe('C3: environment, cwd, shell', () => {
             .split(/\r?\n/)
             .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
             .filter(Boolean) as string[];
-        const allowed = new Set(['PATH', 'HOME', 'USER', 'LANG', 'TERM', 'COLUMNS', 'LINES', 'SHELL', 'ALLOWED_X', 'FOO_SET', 'QCLI_SHELL_ID',
+        const allowed = new Set(['PATH', 'HOME', 'USER', 'LANG', 'TERM', 'COLUMNS', 'LINES', 'SHELL', 'ALLOWED_X', 'FOO_SET', 'QD_SHELL_ID',
             // set by the shell itself (zsh also sets LOGNAME)
             'PWD', 'SHLVL', '_', 'OLDPWD', 'LOGNAME']);
         expect(names.filter((n) => !allowed.has(n))).toEqual([]);
@@ -954,7 +954,7 @@ describe('C3: environment, cwd, shell', () => {
     it('cwd and shell options', async () => {
         const dir = fs.realpathSync(os.tmpdir());
         const h = await start({ shell: { allowAnonymous: true, cwd: dir, shell: '/bin/sh' } });
-        const c = open(h.port, `/ws/v1/qcli/shell?cmd=${encodeURIComponent('pwd; echo SH:$0')}`);
+        const c = open(h.port, `/ws/v1/qd/shell?cmd=${encodeURIComponent('pwd; echo SH:$0')}`);
         await c.ready;
         expect(c.messages.find((m) => m.type === 'ready')).toMatchObject({ shell: 'sh' });
         expect((await c.closed).code).toBe(1000);
@@ -974,7 +974,7 @@ describe('C4: audit', () => {
 
         await run(h.port, 'echo CMD_MARKER_42; exit 3', {}, `&ticket=${await ticket(h.cli.app, root.token)}`).catch(() => undefined);
 
-        const c = open(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(h.cli.app, root.token)}`);
+        const c = open(h.port, `/ws/v1/qd/shell?ticket=${await ticket(h.cli.app, root.token)}`);
         await c.ready;
         c.ws.send(JSON.stringify({ type: 'stdin', data: 'echo STDIN_MARKER_77\n' }));
         await waitFor(() => c.output().includes('STDIN_MARKER_77'));
@@ -1030,14 +1030,14 @@ describe('C4: audit', () => {
 
 describe('C5: origin', () => {
     it('rejects a foreign Origin with HTTP 403 before accepting', async () => {
-        const cli = createCliServer({ enableShell: true, allowedOrigins: ['http://localhost:4300'], shell: { allowAnonymous: true } });
+        const cli = createQdServer({ enableShell: true, allowedOrigins: ['http://localhost:4300'], shell: { allowAnonymous: true } });
         const server = http.createServer(cli.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(server);
         harnesses.push({ cli, server, port: (server.address() as AddressInfo).port });
         const port = (server.address() as AddressInfo).port;
-        expect(await closeOf(port, '/ws/v1/qcli/shell', { Origin: 'https://evil.example' })).toEqual({ code: -403, reason: '' });
-        const ok = open(port, '/ws/v1/qcli/shell', { Origin: 'http://localhost:4300' });
+        expect(await closeOf(port, '/ws/v1/qd/shell', { Origin: 'https://evil.example' })).toEqual({ code: -403, reason: '' });
+        const ok = open(port, '/ws/v1/qd/shell', { Origin: 'http://localhost:4300' });
         await ok.ready;
     });
 });

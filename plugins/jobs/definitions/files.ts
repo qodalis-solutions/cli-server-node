@@ -11,14 +11,14 @@ import {
     directorySource,
     filesSource,
     packageSource,
-    type CliAttentionItemInput,
-    type CliPluginLogger,
+    type QdAttentionItemInput,
+    type QdPluginLogger,
     type DefinitionSource,
     type FileItem,
-    type ICliEventBus,
-    type ICliNotifications,
+    type IQdEventBus,
+    type IQdNotifications,
     type ResolvedDefinition,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type { JobDefinition } from './model';
 import { readJobYaml } from './yaml';
 import type { JobDefinitionsService } from './service';
@@ -55,9 +55,9 @@ const stable = (value: unknown): string => {
 
 export interface JobFileSourcesOptions {
     service: JobDefinitionsService;
-    notifications?(): ICliNotifications | undefined;
-    eventBus?(): ICliEventBus | undefined;
-    logger?: CliPluginLogger;
+    notifications?(): IQdNotifications | undefined;
+    eventBus?(): IQdEventBus | undefined;
+    logger?: QdPluginLogger;
     clock?(): Date;
     watchDebounceMs?: number;
 }
@@ -142,7 +142,7 @@ export class JobFileSources {
         return this.sync.reload(id);
     }
 
-    attention(): CliAttentionItemInput[] {
+    attention(): QdAttentionItemInput[] {
         return this.sync.errors().map((e) => ({ id: `${JOB_SOURCE_ATTENTION_KIND}:${e.source}`, level: 'error' as const, title: `Job source "${e.title}" failed to load`, detail: e.message, time: e.at, source: JOB_SOURCE_ATTENTION_KIND }));
     }
 

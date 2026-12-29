@@ -2,8 +2,8 @@ import type { IncomingMessage } from 'http';
 import { WebSocket } from 'ws';
 import { createLogger } from '../utils/logger';
 import { hasServerAccess } from '../auth/server-access';
-import { CliServerAuthContext, CliServerSessionEvent, ICliServerAuth } from '../auth/cli-server-auth';
-import { effectiveSessionCheckIntervalMs } from './cli-shell-options';
+import { QdServerAuthContext, QdServerSessionEvent, IQdServerAuth } from '../auth/qd-server-auth';
+import { effectiveSessionCheckIntervalMs } from './qd-shell-options';
 
 const logger = createLogger('SessionBoundSockets');
 
@@ -37,7 +37,7 @@ export interface SessionBoundSocketsOptions {
 }
 
 interface Bound {
-    ctx: CliServerAuthContext;
+    ctx: QdServerAuthContext;
     /** The socket's upgrade request (identities re-authenticated from a request). */
     request?: IncomingMessage;
     /** No stored session or API token: re-authenticated by the auth provider (external adapter). */
@@ -62,14 +62,14 @@ interface Bound {
  */
 export class SessionBoundSockets {
     private readonly _bound = new Map<WebSocket, Bound>();
-    private _auth?: ICliServerAuth;
+    private _auth?: IQdServerAuth;
     private _unsubscribe?: () => void;
     private _externalTimer?: ReturnType<typeof setInterval>;
 
     constructor(private readonly _options: SessionBoundSocketsOptions = {}) {}
 
     /** Installs the auth provider and subscribes to its session events. */
-    setAuth(auth: ICliServerAuth | undefined): void {
+    setAuth(auth: IQdServerAuth | undefined): void {
         this._unsubscribe?.();
         this._unsubscribe = undefined;
         this._auth = auth;
@@ -83,7 +83,7 @@ export class SessionBoundSockets {
      * when the provider can re-validate it — from an external auth adapter.
      * `request` is the socket's upgrade request.
      */
-    bind(ws: WebSocket, ctx: CliServerAuthContext | undefined, request?: IncomingMessage): void {
+    bind(ws: WebSocket, ctx: QdServerAuthContext | undefined, request?: IncomingMessage): void {
         if (!ctx) return;
         if (ctx.sessionId || ctx.tokenId) {
             this._bound.set(ws, { ctx, request, external: false });
@@ -159,7 +159,7 @@ export class SessionBoundSockets {
         this._bound.clear();
     }
 
-    private onSessionEvent(event: CliServerSessionEvent): void {
+    private onSessionEvent(event: QdServerSessionEvent): void {
         if (event.type === 'session-ended') {
             for (const [ws, entry] of [...this._bound]) {
                 if (entry.ctx.sessionId === event.sessionId) this.ended(ws, entry, !!event.revoked);

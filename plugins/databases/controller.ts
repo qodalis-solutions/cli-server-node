@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction, json } from 'express';
-import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
-import { CliMigrationError, type CliMigrationRunOptions } from './runner';
-import type { CliDatabases } from './databases';
+import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/server-abstractions';
+import { QdMigrationError, type QdMigrationRunOptions } from './runner';
+import type { QdDatabases } from './databases';
 
 /** Permissions of the databases API (declared as route permissions; a protected server enforces them). */
 export const DatabasesPermissions = {
@@ -11,7 +11,7 @@ export const DatabasesPermissions = {
 } as const;
 
 function callerName(req: Request): string | undefined {
-    return (req as Request & { qcliServerAuth?: { userName?: string } }).qcliServerAuth?.userName;
+    return (req as Request & { qdServerAuth?: { userName?: string } }).qdServerAuth?.userName;
 }
 
 /**
@@ -19,18 +19,18 @@ function callerName(req: Request): string | undefined {
  * `GET /:db/migrations/sql` (dry run), `POST /:db/migrations/up`, `POST /:db/migrations/down`. Errors answer
  * `{ error }`: 404 unknown database or migration, 409 busy or blocked.
  */
-export function createDatabasesController(databases: CliDatabases): Router {
+export function createDatabasesController(databases: QdDatabases): Router {
     const router = Router();
     router.use(json({ limit: '16kb' }));
     const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
     const runner = (req: Request) => {
         const db = databases.database(req.params.db);
-        if (!db) throw new CliMigrationError(`unknown database: ${req.params.db}`, 404);
+        if (!db) throw new QdMigrationError(`unknown database: ${req.params.db}`, 404);
         return db;
     };
     const text = (value: unknown, name: string): string | undefined => {
         if (value === undefined || value === null || value === '') return undefined;
-        if (typeof value !== 'string' || value.length > 200) throw new CliMigrationError(`${name} must be a migration id`, 400);
+        if (typeof value !== 'string' || value.length > 200) throw new QdMigrationError(`${name} must be a migration id`, 400);
         return value;
     };
 
@@ -56,7 +56,7 @@ export function createDatabasesController(databases: CliDatabases): Router {
         }
         // Paged: `status` (applied, pending, changed, missing, failed) and `q` over id and name, by migration id
         const status = text(req.query.status, 'status');
-        if (status && !['applied', 'pending', 'changed', 'missing', 'failed'].includes(status)) throw new CliMigrationError('status must be applied, pending, changed, missing or failed', 400);
+        if (status && !['applied', 'pending', 'changed', 'missing', 'failed'].includes(status)) throw new QdMigrationError('status must be applied, pending, changed, missing or failed', 400);
         const found = migrations
             .filter((m) => (!status || m.status === status) && matchesText(req.query.q, m.id, m.name))
             .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -73,7 +73,7 @@ export function createDatabasesController(databases: CliDatabases): Router {
         const db = runner(req);
         const direction = req.query.direction === 'down' ? 'down' : 'up';
         const to = text(req.query.to, 'to');
-        if (direction === 'down' && !to) throw new CliMigrationError('to is required to roll back (an id, or base for everything)', 400);
+        if (direction === 'down' && !to) throw new QdMigrationError('to is required to roll back (an id, or base for everything)', 400);
         const result = direction === 'up' ? await db.up({ to, dryRun: true }) : await db.down({ to: to!, dryRun: true });
         res.json(result);
     }));
@@ -81,13 +81,13 @@ export function createDatabasesController(databases: CliDatabases): Router {
     const run = (direction: 'up' | 'down') =>
         wrap(async (req, res) => {
             const body = (req.body ?? {}) as { to?: unknown; force?: unknown };
-            const options: CliMigrationRunOptions = {
+            const options: QdMigrationRunOptions = {
                 to: text(body.to, 'to'),
                 force: body.force === true,
                 actor: callerName(req),
                 trigger: 'api',
             };
-            if (direction === 'down' && !options.to) throw new CliMigrationError('to is required to roll back (an id, or base for everything)', 400);
+            if (direction === 'down' && !options.to) throw new QdMigrationError('to is required to roll back (an id, or base for everything)', 400);
             res.json(await databases.run(req.params.db, direction, options));
         });
     router.post('/:db/migrations/up', run('up'));
@@ -95,7 +95,7 @@ export function createDatabasesController(databases: CliDatabases): Router {
 
     router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
         if (sendPagingError(err, res)) return;
-        if (err instanceof CliMigrationError) {
+        if (err instanceof QdMigrationError) {
             res.status(err.status).json({ error: err.message });
             return;
         }

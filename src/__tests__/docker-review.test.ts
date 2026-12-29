@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { containerName, UNPROTECTED_TEXT } from '@qodalis/cli-server-plugin-docker';
+import { containerName, UNPROTECTED_TEXT } from '@qodalis/server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand } from './command-test-helpers';
 
@@ -68,7 +68,7 @@ describe('the sign-in rule', () => {
         harnesses.push(h);
         const rpc = (name: string, args: object) =>
             request(h.cli.app)
-                .post('/api/qcli/mcp')
+                .post('/api/qd/mcp')
                 .set('Content-Type', 'application/json')
                 .set('Accept', 'application/json, text/event-stream')
                 .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });

@@ -105,8 +105,6 @@ export {
 export {
     DATA_EXPLORER_CONSOLE_MODULE,
     dataExplorerConsolePage,
-    DATA_EXPLORER_DASHBOARD_MODULE,
-    dataExplorerDashboardPage,
 } from './console-page';
 /** The plugin's entry point (`builder.addPlugin(dataExplorerPluginEntry, options)`; what the marketplace loads). */
 export * as dataExplorerPluginEntry from './plugin';

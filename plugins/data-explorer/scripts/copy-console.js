@@ -1,14 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 
-// The Data explorer page of the Qodalis Console (@qodalis/console-module-data-explorer, formerly @qodalis/cli-dashboard-module-data-explorer), served at /qcli/modules/data-explorer
+// The Data explorer page of the Qodalis Console (@qodalis/console-module-data-explorer), served at /qd/modules/data-explorer
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept
 fs.rmSync(dest, { recursive: true, force: true });
 
-// Source 1: sibling repo (development): qodalis-console, else its old name cli-server-dashboard
-for (const repo of ['qodalis-console', 'cli-server-dashboard']) {
+// Source 1: sibling repo (development): qodalis-console
+for (const repo of ['qodalis-console']) {
     const devSrc = path.resolve(__dirname, '..', '..', '..', '..', repo, 'modules', 'data-explorer', 'dist');
     if (fs.existsSync(path.join(devSrc, 'extension.js'))) {
         fs.cpSync(devSrc, dest, { recursive: true });
@@ -18,7 +18,7 @@ for (const repo of ['qodalis-console', 'cli-server-dashboard']) {
 }
 
 // Source 2: npm package, the new name first
-for (const pkg of ['@qodalis/console-module-data-explorer', '@qodalis/cli-dashboard-module-data-explorer']) {
+for (const pkg of ['@qodalis/console-module-data-explorer']) {
     try {
         const npmSrc = path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'dist');
         if (fs.existsSync(path.join(npmSrc, 'extension.js'))) {

@@ -1,13 +1,13 @@
-import type { CliSqlConnection, CliSqlDialect, CliSqlSession } from './connection';
+import type { QdSqlConnection, QdSqlDialect, QdSqlSession } from './connection';
 
 /**
- * A database's size, connections, load counters and largest tables (`GET /api/v1/qcli/databases/:db/stats`).
+ * A database's size, connections, load counters and largest tables (`GET /api/v1/qd/databases/:db/stats`).
  * Counters are cumulative since the server started: the Console turns two samples into rates. A metric the
  * database would not give (no permission, unsupported) is left out and listed in `unavailable`.
  */
-export interface CliDatabaseStats {
+export interface QdDatabaseStats {
     name: string;
-    dialect: CliSqlDialect;
+    dialect: QdSqlDialect;
     collectedAt: string;
     server?: { version?: string; startedAt?: string; uptimeSeconds?: number };
     size?: { bytes?: number; dataBytes?: number; indexBytes?: number; logBytes?: number };
@@ -18,19 +18,19 @@ export interface CliDatabaseStats {
     /** Share of page reads served from memory, 0..1. */
     cacheHitRatio?: number;
     /** The largest tables (by size, else rows), at most 10. */
-    tables?: CliDatabaseTableStats[];
+    tables?: QdDatabaseTableStats[];
     unavailable: Array<{ metric: string; error: string }>;
 }
 
-export interface CliDatabaseTableStats {
+export interface QdDatabaseTableStats {
     schema?: string;
     name: string;
     rows?: number;
     bytes?: number;
 }
 
-type Stats = Omit<CliDatabaseStats, 'name' | 'dialect' | 'collectedAt' | 'unavailable'>;
-type Collector = (db: CliSqlSession, stats: Stats) => Promise<void>;
+type Stats = Omit<QdDatabaseStats, 'name' | 'dialect' | 'collectedAt' | 'unavailable'>;
+type Collector = (db: QdSqlSession, stats: Stats) => Promise<void>;
 
 const TOP_TABLES = 10;
 
@@ -55,12 +55,12 @@ function ratio(hits: number | undefined, total: number | undefined): number | un
     return hits !== undefined && total ? Math.min(1, Math.max(0, hits / total)) : undefined;
 }
 
-function topTables(tables: CliDatabaseTableStats[]): CliDatabaseTableStats[] {
+function topTables(tables: QdDatabaseTableStats[]): QdDatabaseTableStats[] {
     const bySize = tables.some((t) => t.bytes !== undefined);
     return [...tables].sort((a, b) => (bySize ? (b.bytes ?? 0) - (a.bytes ?? 0) : (b.rows ?? 0) - (a.rows ?? 0))).slice(0, TOP_TABLES);
 }
 
-const first = async (db: CliSqlSession, sql: string): Promise<Record<string, unknown>> => (await db.query<Record<string, unknown>>(sql))[0] ?? {};
+const first = async (db: QdSqlSession, sql: string): Promise<Record<string, unknown>> => (await db.query<Record<string, unknown>>(sql))[0] ?? {};
 
 const postgres: Record<string, Collector> = {
     server: async (db, s) => {
@@ -179,7 +179,7 @@ const mysql: Record<string, Collector> = {
 };
 
 /** information_schema.tables caches InnoDB sizes (a day by default on MySQL 8): read them fresh. MariaDB has no such cache. */
-async function mysqlFreshTableStats(db: CliSqlSession): Promise<void> {
+async function mysqlFreshTableStats(db: QdSqlSession): Promise<void> {
     try {
         await db.exec('SET SESSION information_schema_stats_expiry = 0');
     } catch {
@@ -187,7 +187,7 @@ async function mysqlFreshTableStats(db: CliSqlSession): Promise<void> {
     }
 }
 
-async function mysqlStatus(db: CliSqlSession, names: string[]): Promise<Record<string, number | undefined>> {
+async function mysqlStatus(db: QdSqlSession, names: string[]): Promise<Record<string, number | undefined>> {
     const rows = await db.query<Record<string, unknown>>(`SHOW GLOBAL STATUS WHERE Variable_name IN (${names.map(() => '?').join(', ')})`, names);
     const values: Record<string, number | undefined> = {};
     for (const row of rows) values[String(row.Variable_name)] = num(row.Value);
@@ -297,7 +297,7 @@ const sqlite: Record<string, Collector> = {
         const ranked = bytes.size
             ? topTables(tables.map((t) => ({ name: t.name, bytes: bytes.get(t.name) }))).slice(0, TOP_TABLES)
             : tables
-                  .map((t): CliDatabaseTableStats => ({ name: t.name }))
+                  .map((t): QdDatabaseTableStats => ({ name: t.name }))
                   .sort((a, b) => (estimate.get(b.name) ?? 0) - (estimate.get(a.name) ?? 0))
                   .slice(0, TOP_TABLES);
         for (const table of ranked) {
@@ -307,12 +307,12 @@ const sqlite: Record<string, Collector> = {
     },
 };
 
-const COLLECTORS: Record<CliSqlDialect, Record<string, Collector>> = { postgres, mysql, mssql, sqlite };
+const COLLECTORS: Record<QdSqlDialect, Record<string, Collector>> = { postgres, mysql, mssql, sqlite };
 
 /** Collects the stats of a database; each metric group on its own, so one refused query leaves the rest. */
-export async function collectDatabaseStats(name: string, connection: CliSqlConnection): Promise<CliDatabaseStats> {
+export async function collectDatabaseStats(name: string, connection: QdSqlConnection): Promise<QdDatabaseStats> {
     const stats: Stats = {};
-    const unavailable: CliDatabaseStats['unavailable'] = [];
+    const unavailable: QdDatabaseStats['unavailable'] = [];
     await connection.session(async (db) => {
         for (const [metric, collect] of Object.entries(COLLECTORS[connection.dialect])) {
             try {
@@ -326,7 +326,7 @@ export async function collectDatabaseStats(name: string, connection: CliSqlConne
 }
 
 /** Only the size in bytes (the databases list); undefined when it cannot be read. */
-export async function databaseSize(connection: CliSqlConnection): Promise<number | undefined> {
+export async function databaseSize(connection: QdSqlConnection): Promise<number | undefined> {
     try {
         return await connection.session((db) => databaseSizeOn(db));
     } catch {
@@ -335,7 +335,7 @@ export async function databaseSize(connection: CliSqlConnection): Promise<number
 }
 
 /** {@link databaseSize} in an open session; undefined when the database refuses it. */
-export async function databaseSizeOn(db: CliSqlSession): Promise<number | undefined> {
+export async function databaseSizeOn(db: QdSqlSession): Promise<number | undefined> {
     const stats: Stats = {};
     try {
         await COLLECTORS[db.dialect].size(db, stats);

@@ -1,14 +1,14 @@
 /** Contract 40: a failing store is pinged every 5 seconds until it answers, so an idle server's `cache` health recovers; no timer is left after stop. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MemoryCacheStore, type ICliCacheStore } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import { MemoryCacheStore, type IQdCacheStore } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 import { RecoveryPing } from '../health-recovery';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 
 afterEach(() => vi.useRealTimers());
 
 /** A memory store that fails every call while `down` and counts its pings. */
-function flaky(): ICliCacheStore & { down: boolean; pings: number } {
+function flaky(): IQdCacheStore & { down: boolean; pings: number } {
     const inner = new MemoryCacheStore();
     const store = Object.assign(Object.create(inner), {
         name: 'flaky',
@@ -31,7 +31,7 @@ describe('a failing cache store is pinged every 5 seconds until it answers (cont
         vi.useFakeTimers();
         const events: string[] = [];
         const store = flaky();
-        const cache = new CliCache({ store, health: { ok: () => events.push('ok'), failing: () => events.push('failing') } });
+        const cache = new QdCache({ store, health: { ok: () => events.push('ok'), failing: () => events.push('failing') } });
         expect(await cache.get('a')).toBeUndefined();
         expect(events).toEqual(['failing']);
         expect(store.pings).toBe(0);
@@ -56,15 +56,15 @@ describe('a failing cache store is pinged every 5 seconds until it answers (cont
     it('stop() leaves no timer, and a store without a ping is not polled', async () => {
         vi.useFakeTimers();
         const store = flaky();
-        const cache = new CliCache({ store, health: { ok() {}, failing() {} } });
+        const cache = new QdCache({ store, health: { ok() {}, failing() {} } });
         await cache.get('a');
         expect(vi.getTimerCount()).toBe(1);
         await cache.stop();
         expect(vi.getTimerCount()).toBe(0);
 
-        const plain: ICliCacheStore = Object.assign(Object.create(new MemoryCacheStore()), { get: async () => { throw new Error('boom'); } });
+        const plain: IQdCacheStore = Object.assign(Object.create(new MemoryCacheStore()), { get: async () => { throw new Error('boom'); } });
         (plain as { ping?: unknown }).ping = undefined;
-        const noPing = new CliCache({ store: plain, health: { ok() {}, failing() {} } });
+        const noPing = new QdCache({ store: plain, health: { ok() {}, failing() {} } });
         await noPing.get('a');
         expect(vi.getTimerCount()).toBe(0);
     });
@@ -72,7 +72,7 @@ describe('a failing cache store is pinged every 5 seconds until it answers (cont
     it('a server whose store did not answer at start is ok again after the first ping that does', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const store = flaky();
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         cli.builder.setCacheStore(store);
         await cli.startEvents();
         expect(cli.serviceHealth.get('cache')?.state).toBe('failing');

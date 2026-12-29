@@ -3,7 +3,7 @@
  * Commands) and enforced through POST /execute on a protected server.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliHttpCommandProcessor } from '../processors';
 import { protect, runCommand } from './command-test-helpers';
 
@@ -12,8 +12,8 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function start(): CliServerResult {
-    const cli = createCliServer({ configure: (b) => b.addProcessor(new CliHttpCommandProcessor()) });
+function start(): QdServerResult {
+    const cli = createQdServer({ configure: (b) => b.addProcessor(new CliHttpCommandProcessor()) });
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();

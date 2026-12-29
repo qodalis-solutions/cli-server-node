@@ -4,7 +4,7 @@
  */
 import fs from 'fs';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import { ReportError } from '@qodalis/cli-server-plugin-reports';
+import { ReportError } from '@qodalis/server-plugin-reports';
 
 export interface PdfSettings {
     chromiumPath: string;

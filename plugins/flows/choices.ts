@@ -1,4 +1,4 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { allowedCacheNamespaces } from './steps/cache-invalidate';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
 
@@ -6,7 +6,7 @@ import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service
  * The lists forms and flow steps pick from: `flows` (a flow by name, for `flows:read`) and `flows.cache-namespaces` (the namespaces the
  * `cache.invalidate` step may name: `flows.steps` and the option `cacheNamespaces`; for who edits flows).
  */
-export function createFlowsChoices(service: () => FlowsService, cacheNamespaces: () => string[]): CliChoiceRegistration[] {
+export function createFlowsChoices(service: () => FlowsService, cacheNamespaces: () => string[]): QdChoiceRegistration[] {
     return [
         {
             id: 'flows',

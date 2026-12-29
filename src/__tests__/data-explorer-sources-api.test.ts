@@ -1,16 +1,16 @@
-/** The sources admin API (`/api/qcli/data-explorer/admin/sources`, `/source-types`) with real SQLite files: contract, permissions, paging, errors, no secret in any body. */
+/** The sources admin API (`/api/qd/data-explorer/admin/sources`, `/source-types`) with real SQLite files: contract, permissions, paging, errors, no secret in any body. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { protect } from './command-test-helpers';
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -31,12 +31,12 @@ const sqliteType = (): DataExplorerSourceType => ({
 });
 
 async function rig(options: { protectedServer?: boolean; withType?: boolean } = {}) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-api-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-api-'));
     const file = path.join(dir, 'app.db');
     const db = new Database(file);
     db.exec("create table t(a integer, b text); insert into t values (1,'x'),(2,'y')");
     db.close();
-    const cli = createCliServer({ dataDir: dir, ...(options.protectedServer ? {} : { allowAnonymousAdmin: true }), configure: (b) => void (options.withType === false ? b.enableDataExplorer() : b.addDataExplorerSourceType(sqliteType())) });
+    const cli = createQdServer({ dataDir: dir, ...(options.protectedServer ? {} : { allowAnonymousAdmin: true }), configure: (b) => void (options.withType === false ? b.enableDataExplorer() : b.addDataExplorerSourceType(sqliteType())) });
     let tokens: Record<string, string> = {};
     if (options.protectedServer) {
         const p = await protect(cli, { querier: ['data:query'], admin: ['data:query', 'data:admin'], onlyadmin: ['data:admin'], conn: ['connections:read', 'config:read'] });

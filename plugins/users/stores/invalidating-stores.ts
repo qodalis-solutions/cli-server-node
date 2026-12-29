@@ -3,7 +3,7 @@
  * (by the plugin's services, or by host code using `users.groupStore`) takes effect at once on this copy, with no event to wait for.
  * Calls to the raw store the host kept a reference to bypass this; the cache time (`principalCacheSeconds`) bounds those.
  */
-import type { ICliApiTokenStore, ICliGroupStore, ICliSessionStore, ICliUserStore } from './interfaces';
+import type { IQdApiTokenStore, IQdGroupStore, IQdSessionStore, IQdUserStore } from './interfaces';
 
 export interface PrincipalInvalidation {
     (target: { tokenHash?: string; sessionId?: string; userId?: string; tokenId?: string; all?: boolean }): Promise<void>;
@@ -43,16 +43,16 @@ function invalidating<T extends object>(store: T, rules: Record<string, (args: u
     return store;
 }
 
-export function invalidatingUserStore(store: ICliUserStore, drop: () => PrincipalInvalidation | undefined): ICliUserStore {
+export function invalidatingUserStore(store: IQdUserStore, drop: () => PrincipalInvalidation | undefined): IQdUserStore {
     return invalidating(store, { updateUser: ([id]) => ({ userId: String(id) }), deleteUser: ([id]) => ({ userId: String(id) }) }, drop);
 }
 
-export function invalidatingGroupStore(store: ICliGroupStore, drop: () => PrincipalInvalidation | undefined): ICliGroupStore {
+export function invalidatingGroupStore(store: IQdGroupStore, drop: () => PrincipalInvalidation | undefined): IQdGroupStore {
     // A group's permissions or members are in everyone's principal
     return invalidating(store, { createGroup: () => ({ all: true }), updateGroup: () => ({ all: true }), deleteGroup: () => ({ all: true }) }, drop);
 }
 
-export function invalidatingSessionStore(store: ICliSessionStore, drop: () => PrincipalInvalidation | undefined): ICliSessionStore {
+export function invalidatingSessionStore(store: IQdSessionStore, drop: () => PrincipalInvalidation | undefined): IQdSessionStore {
     return invalidating(
         store,
         {
@@ -65,6 +65,6 @@ export function invalidatingSessionStore(store: ICliSessionStore, drop: () => Pr
     );
 }
 
-export function invalidatingApiTokenStore(store: ICliApiTokenStore, drop: () => PrincipalInvalidation | undefined): ICliApiTokenStore {
+export function invalidatingApiTokenStore(store: IQdApiTokenStore, drop: () => PrincipalInvalidation | undefined): IQdApiTokenStore {
     return invalidating(store, { deleteToken: ([id]) => ({ tokenId: String(id) }), deleteUserTokens: ([id]) => ({ userId: String(id) }) }, drop);
 }

@@ -6,15 +6,15 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'http';
 import { Router } from 'express';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import {
-    CliPublicApiBuilder,
+    QdPublicApiBuilder,
     InMemoryPublicApiUsageStore,
     PublicApiPluginResult,
     PublicApiQuota,
-    QcliCaller,
-} from '@qodalis/cli-server-plugin-public-api';
+    QdUserCaller,
+} from '@qodalis/server-plugin-public-api';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const START = '2026-11-19T23:59:30Z';
@@ -24,7 +24,7 @@ const RATES = [
 ];
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     server: http.Server;
     users: UsersPluginResult;
     api: PublicApiPluginResult;
@@ -41,10 +41,10 @@ afterEach(async () => {
     while (disposables.length) await disposables.pop()!();
 });
 
-async function start(configure: (b: CliPublicApiBuilder) => void = () => undefined): Promise<Harness> {
-    const cli = createCliServer();
+async function start(configure: (b: QdPublicApiBuilder) => void = () => undefined): Promise<Harness> {
+    const cli = createQdServer();
     cli.builder.addPermissions(RATES);
-    const users = new CliUsersBuilder()
+    const users = new QdUsersBuilder()
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000 })
         .build();
     await users.ready;
@@ -53,12 +53,12 @@ async function start(configure: (b: CliPublicApiBuilder) => void = () => undefin
 
     const clock = { now: new Date(START) };
     const store = new InMemoryPublicApiUsageStore();
-    const builder = new CliPublicApiBuilder().setUsers(users).setUsageStore(store).setClock(() => clock.now);
+    const builder = new QdPublicApiBuilder().setUsers(users).setUsageStore(store).setClock(() => clock.now);
     configure(builder);
     const api = builder.build();
     cli.mountPlugin(api);
     cli.app.get('/v1/rates', api.guard('rates:read'), (req, res) => {
-        res.json({ tokenId: req.qcliCaller!.tokenId });
+        res.json({ tokenId: req.qdCaller!.tokenId });
     });
     let ratesBuilt = 0;
     cli.app.get('/v1/cached', api.guard('rates:read', { cache: { ttl: 60, tags: ['rates'] } }), (_req, res) => {
@@ -147,7 +147,7 @@ describe('public-api guard', () => {
         expect(none.status).toBe(401);
         expect(none.body).toEqual({ error: 'unauthorized' });
 
-        const unknown = await request(app).get('/v1/rates').set(auth('qcli_pat_unknown'));
+        const unknown = await request(app).get('/v1/rates').set(auth('qd_pat_unknown'));
         expect(unknown.status).toBe(401);
         expect(unknown.body).toEqual({ error: 'invalid or expired token' });
 
@@ -438,7 +438,7 @@ describe('public-api guard', () => {
         h.cli.app.get(
             '/v1/captured',
             (req, res, next) => {
-                res.on('finish', () => seen.push({ status: res.statusCode, caller: req.qcliCaller }));
+                res.on('finish', () => seen.push({ status: res.statusCode, caller: req.qdCaller }));
                 next();
             },
             h.api.guard('rates:read'),
@@ -464,7 +464,7 @@ describe('public-api guard', () => {
         h.cli.app.get(
             '/v1/mixed',
             (req, res, next) => {
-                res.on('finish', () => seen.push(req.qcliCaller));
+                res.on('finish', () => seen.push(req.qdCaller));
                 next();
             },
             h.api.guard('rates:read'),
@@ -494,7 +494,7 @@ describe('public-api guard', () => {
         h.cli.app.get(
             '/v1/mixed',
             (req, res, next) => {
-                res.on('finish', () => seen.push({ status: res.statusCode, caller: req.qcliCaller }));
+                res.on('finish', () => seen.push({ status: res.statusCode, caller: req.qdCaller }));
                 next();
             },
             h.users.requirePermission('rates:read'),
@@ -512,7 +512,7 @@ describe('public-api guard', () => {
     });
 
     it('resolver gets the caller', async () => {
-        const seen: QcliCaller[] = [];
+        const seen: QdUserCaller[] = [];
         const h = await start((b) =>
             b.setQuota((caller) => {
                 seen.push(caller);
@@ -594,15 +594,15 @@ describe('public-api guard', () => {
     });
 
     it('setUsers is required', () => {
-        expect(() => new CliPublicApiBuilder().build()).toThrow('public-api: setUsers(usersPlugin) is required');
+        expect(() => new QdPublicApiBuilder().build()).toThrow('public-api: setUsers(usersPlugin) is required');
     });
 
     it('the plugin result', async () => {
         const h = await start();
-        expect(h.api.prefix).toBe('/qcli/api');
-        expect(h.api.cliRoutes).toBe(false);
-        expect(h.api.portalSection).toEqual({ kind: 'api', title: 'API reference', basePath: '/qcli/api' });
-        expect(h.cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-public-api');
+        expect(h.api.prefix).toBe('/qd/api');
+        expect(h.api.qdRoutes).toBe(false);
+        expect(h.api.portalSection).toEqual({ kind: 'api', title: 'API reference', basePath: '/qd/api' });
+        expect(h.cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/server-plugin-public-api');
     });
 });
 
@@ -644,7 +644,7 @@ describe('public-api guard with the response cache', () => {
         expect(await h.store.accountCount(alice.userId, day(h))).toBe(2);
         // the guard still refuses before the cache is looked at
         expect((await request(h.server).get('/v1/cached')).status).toBe(401);
-        expect((await request(h.server).get('/v1/cached').set(auth('qcli_pat_wrong'))).status).toBe(401);
+        expect((await request(h.server).get('/v1/cached').set(auth('qd_pat_wrong'))).status).toBe(401);
         // a cookie bypasses the cache
         expect((await request(h.server).get('/v1/cached').set(auth(alice.token)).set('Cookie', 'a=b')).headers['x-cache']).toBeUndefined();
         expect(await h.cli.cache.deleteByTag('public-api:rates')).toBe(2);

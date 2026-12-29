@@ -1,13 +1,13 @@
-import type { CliConfigEntry, CliConfigProviderStorage, CliConfigSection, CliConfigValue, ICliConfigProvider } from '@qodalis/cli-server-abstractions';
+import type { QdConfigEntry, QdConfigProviderStorage, QdConfigSection, QdConfigValue, IQdConfigProvider } from '@qodalis/server-abstractions';
 
 /**
- * The environment variables the `host` provider shows by default: the server's own (`QCLI_*`) and a few harmless
+ * The environment variables the `host` provider shows by default: the server's own (`QD_*`) and a few harmless
  * ones. Everything else (PATH, session ids, socket paths, cloud credentials, ...) stays out unless allowed.
  */
-export const DEFAULT_ENVIRONMENT_ALLOW: readonly string[] = ['QCLI_*', 'NODE_ENV', 'PORT', 'HOST', 'TZ', 'LANG'];
+export const DEFAULT_ENVIRONMENT_ALLOW: readonly string[] = ['QD_*', 'NODE_ENV', 'PORT', 'HOST', 'TZ', 'LANG'];
 
-/** Which environment variables the `host` provider shows (`createCliServer({ config: { environment } })`). */
-export interface CliHostEnvironmentOptions {
+/** Which environment variables the `host` provider shows (`createQdServer({ config: { environment } })`). */
+export interface QdHostEnvironmentOptions {
     /** Further names to show, besides {@link DEFAULT_ENVIRONMENT_ALLOW}; `*` matches any run of characters. */
     allow?: string[];
     /**
@@ -22,11 +22,11 @@ export interface CliHostEnvironmentOptions {
 }
 
 /** A server option the `host` provider lists. */
-export interface CliHostOption {
+export interface QdHostOption {
     key: string;
     label?: string;
     description?: string;
-    value: CliConfigValue;
+    value: QdConfigValue;
 }
 
 /**
@@ -57,12 +57,12 @@ export function isSecretEnvironmentVariable(name: string, value: string | undefi
  * `allow`, or `include`), secrets masked
  * (`value: null`, `isSet: true`; see {@link isSecretEnvironmentVariable}).
  */
-export class CliHostConfigProvider implements ICliConfigProvider {
+export class QdHostConfigProvider implements IQdConfigProvider {
     readonly id = 'host';
     readonly title = 'Host';
     readonly description = 'Server options and environment variables (read-only, secrets masked)';
     readonly order = 20;
-    readonly storage: CliConfigProviderStorage = {
+    readonly storage: QdConfigProviderStorage = {
         kind: 'options',
         description: 'Server options and environment variables',
         sources: ['Server options', 'Environment variables'],
@@ -72,8 +72,8 @@ export class CliHostConfigProvider implements ICliConfigProvider {
     private readonly secrets: string[];
 
     constructor(
-        private readonly options: () => CliHostOption[],
-        environment: CliHostEnvironmentOptions = {},
+        private readonly options: () => QdHostOption[],
+        environment: QdHostEnvironmentOptions = {},
         private readonly env: NodeJS.ProcessEnv = process.env,
     ) {
         this.include = (environment.include ?? [...DEFAULT_ENVIRONMENT_ALLOW, ...(environment.allow ?? [])]).map(globToRegExp);
@@ -81,8 +81,8 @@ export class CliHostConfigProvider implements ICliConfigProvider {
         this.secrets = environment.secrets ?? [];
     }
 
-    getSections(): CliConfigSection[] {
-        const environment: CliConfigEntry[] = Object.keys(this.env)
+    getSections(): QdConfigSection[] {
+        const environment: QdConfigEntry[] = Object.keys(this.env)
             .filter((name) => this.include.some((r) => r.test(name)) && !this.exclude.some((r) => r.test(name)))
             .sort((a, b) => a.localeCompare(b))
             .map((name) => {

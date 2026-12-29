@@ -10,7 +10,7 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
 const ROOT = resolve(__dirname, '..', '..');
-const dir = mkdtempSync(join(tmpdir(), 'qcli-demo-proc-'));
+const dir = mkdtempSync(join(tmpdir(), 'qd-demo-proc-'));
 let child: ChildProcess | undefined;
 afterAll(() => {
     // The whole process group, by pid (tsx starts a child of its own)
@@ -39,13 +39,13 @@ describe('the demo process', () => {
         const log: string[] = [];
         child = spawn(join(ROOT, 'node_modules/.bin/tsx'), ['src/index.ts'], {
             cwd: join(ROOT, 'demo'),
-            env: { ...process.env, PORT: String(port), QCLI_DEMO_DB: join(dir, 'demo.sqlite'), QCLI_DEMO_CONFIG: join(dir, 'config.json') },
+            env: { ...process.env, PORT: String(port), QD_DEMO_DB: join(dir, 'demo.sqlite'), QD_DEMO_CONFIG: join(dir, 'config.json') },
             detached: true,
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         child.stdout?.on('data', (d) => log.push(String(d)));
         child.stderr?.on('data', (d) => log.push(String(d)));
-        const base = `http://localhost:${port}/api/v1/qcli`;
+        const base = `http://localhost:${port}/api/v1/qd`;
         const call = async (path: string, init: RequestInit & { token?: string } = {}) => {
             const res = await fetch(`${base}${path}`, { ...init, headers: { 'content-type': 'application/json', ...(init.token ? { authorization: `Bearer ${init.token}` } : {}) } });
             return { status: res.status, body: (await res.json().catch(() => undefined)) as any };

@@ -1,4 +1,4 @@
-# @qodalis/cli-server-plugin-cache-redis
+# @qodalis/server-plugin-cache-redis
 
 The server's cache in Redis, so every copy of the server shares one cache: the entries, the tags, the single-flight lock of `getOrCreate`.
 Two modes:
@@ -17,14 +17,14 @@ Without a Redis connection the plugin reports `needs-configuration` and the cach
 
 ```ts
 builder.addPlugin(cacheRedisPluginEntry, { url: 'redis://localhost:6379' });
-// QCLI_CACHE_BACKEND=redis|hybrid makes the server fail the start without the plugin and sets the mode
+// QD_CACHE_BACKEND=redis|hybrid makes the server fail the start without the plugin and sets the mode
 ```
 
 | Setting | Default | |
 |---|---|---|
-| `connection` | `QCLI_CACHE_REDIS_URL` | a Redis connection (kind `redis`). Order: the connection named here; else the environment variable (`redis://[:password@]host:6379/0`, `rediss://` for TLS); else the default Redis connection. The old setting `url` is moved into a connection named `cache-redis` the first time the plugin starts (nothing else changes); a server without the connections service keeps reading `url`. The plugin registers the tester of Redis connections (PING and the server version) |
-| `keyPrefix` | `qcli:cache:<id>:` (the deployment id is `default` when not set) | prepended to every key |
-| `mode` | `hybrid` | `hybrid` or `redis` (`QCLI_CACHE_BACKEND` overrides it) |
+| `connection` | `QD_CACHE_REDIS_URL` | a Redis connection (kind `redis`). Order: the connection named here; else the environment variable (`redis://[:password@]host:6379/0`, `rediss://` for TLS); else the default Redis connection. The old setting `url` is moved into a connection named `cache-redis` the first time the plugin starts (nothing else changes); a server without the connections service keeps reading `url`. The plugin registers the tester of Redis connections (PING and the server version) |
+| `keyPrefix` | `qd:cache:<id>:` (the deployment id is `default` when not set) | prepended to every key |
+| `mode` | `hybrid` | `hybrid` or `redis` (`QD_CACHE_BACKEND` overrides it) |
 
 From code, `client` (an ioredis client) replaces `url`; the plugin never closes a client it did not create.
 
@@ -39,7 +39,7 @@ From code, `client` (an ioredis client) replaces `url`; the plugin never closes 
 - `deleteByPrefix`, `keys` and the sizes use `SCAN` (the Console's Cache page and `cache keys` are for people, not for hot paths). Keys
   starting with `~` are refused by every operation (a write throws, a read or delete finds nothing): they would collide with the plugin's own keys.
 
-Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QCLI_TEST_REDIS=redis://localhost:56379 npm test`.
+Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QD_TEST_REDIS=redis://localhost:56379 npm test`.
 
 ## Redis: what happens when it is down or slow
 
@@ -47,7 +47,7 @@ Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QCLI_TEST_RE
 - **Fail fast.** After a command was not answered or the connection was refused, the store answers "unavailable" **at once for 1 second** (nothing reaches Redis), then the next call asks Redis again. A `getOrCreate` on an unavailable store runs the factory and returns its value without storing it: one timeout at most, never one per step (read, lock, write). Reads miss, writes and deletes do nothing, and no request fails because of the cache.
 - **A timeout of the client library is a failed store**, never the caller's cancellation: the request is answered (a miss, the factory's value), not failed.
 - **Health.** `cache` (and `config`) is `failing` while Redis does not answer and turns `ok` only when Redis answered a ping: a hit answered from the hybrid's memory does not count. While failing, the server **pings every 5 seconds** until Redis answers, so an idle server recovers by itself. The timer stops with the server.
-- **Settings while the store cannot be reached**: the config routes (`GET`/`PATCH /api/v1/qcli/config/...`) answer **503** `{ "error": "the settings store (Redis) cannot be reached: ...", "code": "store_unavailable" }`, not 500; reads the copy answers from its own state keep working, and other copies catch up when Redis is back (the 5-minute version comparison or the next `config:changed`).
+- **Settings while the store cannot be reached**: the config routes (`GET`/`PATCH /api/v1/qd/config/...`) answer **503** `{ "error": "the settings store (Redis) cannot be reached: ...", "code": "store_unavailable" }`, not 500; reads the copy answers from its own state keep working, and other copies catch up when Redis is back (the 5-minute version comparison or the next `config:changed`).
 - **One call per cached flow step.** A flow step with the `cache` option takes the cache's lock for its entry key: concurrent first runs of one key (on one copy or on several copies of one Redis) make **one** call and the others answer its stored result (`cached: true`). A call that fails is not stored: the next waiter calls. The wait is bounded by the step's own timeout; with the store unavailable the step calls without the lock.
 - **Limits to know**:
   - An evicted tag set (`maxmemory` with `allkeys-lru`) leaves its entries until they expire, so a delete by tag finds nothing more. Use `noeviction`, or `volatile-*` (every cache key has a TTL), and size `maxmemory` for the entries plus the tag sets. A step result is never hit again after its key is evicted (a new key is made).
@@ -57,8 +57,8 @@ Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QCLI_TEST_RE
 
 ## Security and sharing a Redis
 
-- **Every deployment that shares a Redis with another needs its own `deploymentId`** (option `deploymentId` of `createCliServer` or
-  `QCLI_DEPLOYMENT_ID`: letters, digits, `-` and `_`, at most 32), which becomes part of the default key prefix: staging and production on one
+- **Every deployment that shares a Redis with another needs its own `deploymentId`** (option `deploymentId` of `createQdServer` or
+  `QD_DEPLOYMENT_ID`: letters, digits, `-` and `_`, at most 32), which becomes part of the default key prefix: staging and production on one
   Redis would otherwise read each other's entries (answers, schemas, Plugin store lists).
 - **Whoever can write to the Redis can change what the server answers from it** (public answers, schemas, store lists). Give the Redis a
   password, keep it on a private network, and do not share it with a less trusted deployment.

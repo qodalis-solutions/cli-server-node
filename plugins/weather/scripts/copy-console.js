@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The Weather page of the Qodalis Console (@qodalis/console-module-weather), served at /qcli/modules/weather
+// The Weather page of the Qodalis Console (@qodalis/console-module-weather), served at /qd/modules/weather
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept

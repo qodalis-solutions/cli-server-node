@@ -1,24 +1,24 @@
 /** Form hints on setting definitions: visibleWhen and required, rows (items), the connection type's syntax, and entries without hints. */
 import { describe, expect, it } from 'vitest';
-import { CliConfigError, CliStoredConfigProvider, InMemoryConfigStore, cliConfigContext, validateCliConfigValue, type CliConfigSettingDefinition } from '@qodalis/cli-server-abstractions';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService } from '../config/cli-config-service';
+import { QdConfigError, QdStoredConfigProvider, InMemoryConfigStore, qdConfigContext, validateQdConfigValue, type QdConfigSettingDefinition } from '@qodalis/server-abstractions';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService } from '../config/qd-config-service';
 
-const ctx = cliConfigContext(undefined, 'api');
-const hosts: CliConfigSettingDefinition[] = [
+const ctx = qdConfigContext(undefined, 'api');
+const hosts: QdConfigSettingDefinition[] = [
     { key: 'name', type: 'string', required: true, validation: { min: 2, pattern: '^[a-z]+$' } },
     { key: 'endpoint', type: 'url' },
     { key: 'tlsVerify', type: 'boolean', default: true },
 ];
 
-async function rig(settings: CliConfigSettingDefinition[]) {
-    const registry = new CliConfigRegistry();
+async function rig(settings: QdConfigSettingDefinition[]) {
+    const registry = new QdConfigRegistry();
     registry.setStore(new InMemoryConfigStore());
-    const provider = new CliStoredConfigProvider({ id: 'hints', title: 'Hints', sections: [{ id: 'main', settings }] });
+    const provider = new QdStoredConfigProvider({ id: 'hints', title: 'Hints', sections: [{ id: 'main', settings }] });
     registry.add(provider);
     registry.start();
     await registry.ready();
-    const service = new CliConfigService(registry);
+    const service = new QdConfigService(registry);
     const update = (changes: Record<string, unknown>) => service.update('hints', 'main', { changes: changes as never }, ctx);
     const entries = async () => Object.fromEntries((await service.get('hints', ctx)).sections[0].entries.map((e) => [e.key, e]));
     return { provider, service, update, entries };
@@ -59,14 +59,14 @@ describe('items (rows)', () => {
 
     it('an array whose row breaks a field is refused with the row index and key; a valid one is stored unchanged', async () => {
         const r = await rig([list]);
-        const err = (await r.update({ hosts: [{ name: 'main', endpoint: 'https://a.example' }, { name: 'B' }] }).catch((e) => e)) as CliConfigError;
+        const err = (await r.update({ hosts: [{ name: 'main', endpoint: 'https://a.example' }, { name: 'B' }] }).catch((e) => e)) as QdConfigError;
         expect(err.status).toBe(400);
         expect(err.errors!.hosts).toMatch(/^\[1\]\.name: /);
-        const missing = (await r.update({ hosts: [{ endpoint: 'https://a.example' }] }).catch((e) => e)) as CliConfigError;
+        const missing = (await r.update({ hosts: [{ endpoint: 'https://a.example' }] }).catch((e) => e)) as QdConfigError;
         expect(missing.errors!.hosts).toBe('[0].name: is required');
-        const unknown = (await r.update({ hosts: [{ name: 'ab', nope: 1 }] }).catch((e) => e)) as CliConfigError;
+        const unknown = (await r.update({ hosts: [{ name: 'ab', nope: 1 }] }).catch((e) => e)) as QdConfigError;
         expect(unknown.errors!.hosts).toBe('[0].nope: unknown field');
-        expect(((await r.update({ hosts: 'x' }).catch((e) => e)) as CliConfigError).errors!.hosts).toBe('must be a list of rows');
+        expect(((await r.update({ hosts: 'x' }).catch((e) => e)) as QdConfigError).errors!.hosts).toBe('must be a list of rows');
         const rows = [{ name: 'main', endpoint: 'https://a.example', tlsVerify: false }, { name: 'other' }];
         await r.update({ hosts: rows });
         expect(r.provider.value('main', 'hosts')).toEqual(rows);
@@ -77,11 +77,11 @@ describe('items (rows)', () => {
         const ok = { main: { endpoint: 'https://a.example' }, other: { name: 'other', tlsVerify: false } };
         await r.update({ byName: ok });
         expect(r.provider.value('main', 'byName')).toEqual(ok);
-        const differs = (await r.update({ byName: { main: { name: 'other' } } }).catch((e) => e)) as CliConfigError;
+        const differs = (await r.update({ byName: { main: { name: 'other' } } }).catch((e) => e)) as QdConfigError;
         expect(differs.errors!.byName).toBe("[main].name: must equal the key 'main'");
-        const badKey = (await r.update({ byName: { 'X!': {} } }).catch((e) => e)) as CliConfigError;
+        const badKey = (await r.update({ byName: { 'X!': {} } }).catch((e) => e)) as QdConfigError;
         expect(badKey.errors!.byName).toMatch(/^\[X!\]\.name: /);
-        expect(((await r.update({ byName: [] }).catch((e) => e)) as CliConfigError).errors!.byName).toBe('must be an object keyed by name');
+        expect(((await r.update({ byName: [] }).catch((e) => e)) as QdConfigError).errors!.byName).toBe('must be an object keyed by name');
     });
 
     it('the entry carries the fields as data (no functions)', async () => {
@@ -110,27 +110,27 @@ describe('type connection (syntax only)', () => {
     const required = { type: 'connection' as const, connection: { kind: 'sql' } };
 
     it("accepts '' and a name, and 'none' whether the setting is optional or not", () => {
-        for (const value of ['', 'main', 'db-1.prod_a']) expect(validateCliConfigValue(required, value)).toBeUndefined();
-        expect(validateCliConfigValue(optional, 'none')).toBeUndefined();
-        expect(validateCliConfigValue(required, 'none')).toBeUndefined();
-        expect(validateCliConfigValue(required, 'default')).toMatch(/connection name/);
-        for (const bad of ['-x', 'has space', 'x'.repeat(65), 'a/b']) expect(validateCliConfigValue(required, bad)).toMatch(/connection name/);
-        expect(validateCliConfigValue(required, 5)).toBe('must be a connection name');
+        for (const value of ['', 'main', 'db-1.prod_a']) expect(validateQdConfigValue(required, value)).toBeUndefined();
+        expect(validateQdConfigValue(optional, 'none')).toBeUndefined();
+        expect(validateQdConfigValue(required, 'none')).toBeUndefined();
+        expect(validateQdConfigValue(required, 'default')).toMatch(/connection name/);
+        for (const bad of ['-x', 'has space', 'x'.repeat(65), 'a/b']) expect(validateQdConfigValue(required, bad)).toMatch(/connection name/);
+        expect(validateQdConfigValue(required, 5)).toBe('must be a connection name');
     });
 
     it('is checked by the connections hook when one is set, and gets resolved in the entry', async () => {
-        const registry = new CliConfigRegistry();
+        const registry = new QdConfigRegistry();
         registry.setStore(new InMemoryConfigStore());
-        registry.add(new CliStoredConfigProvider({ id: 'conn', title: 'Conn', sections: [{ id: 'main', settings: [{ key: 'db', type: 'connection', connection: { kind: 'sql' } }] }] }));
+        registry.add(new QdStoredConfigProvider({ id: 'conn', title: 'Conn', sections: [{ id: 'main', settings: [{ key: 'db', type: 'connection', connection: { kind: 'sql' } }] }] }));
         registry.start();
         await registry.ready();
-        const service = new CliConfigService(registry, {
+        const service = new QdConfigService(registry, {
             connections: () => ({
                 check: (_d, value) => (value === 'main' ? undefined : `no connection ${value}`),
                 resolve: (_d, value) => (value === 'main' ? { name: 'main', type: 'postgres', isDefault: false } : null),
             }),
         });
-        const err = (await service.update('conn', 'main', { changes: { db: 'ghost' } }, ctx).catch((e) => e)) as CliConfigError;
+        const err = (await service.update('conn', 'main', { changes: { db: 'ghost' } }, ctx).catch((e) => e)) as QdConfigError;
         expect(err.errors).toEqual({ db: 'no connection ghost' });
         await service.update('conn', 'main', { changes: { db: 'main' } }, ctx);
         const entry = (await service.get('conn', ctx)).sections[0].entries[0];

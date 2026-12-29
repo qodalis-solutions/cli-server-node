@@ -8,8 +8,8 @@ import {
     ICliCommandProcessor,
     ICliCommandParameterDescriptor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-abstractions';
 import { weatherInstalledPlugin } from './package-info';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
 import { fetchWeatherAnswer, mapCurrentWeather, mapWeatherForecast, type WeatherFetch } from './weather-data';
@@ -164,7 +164,7 @@ class CliWeatherCommandProcessor extends CliCommandProcessor {
 /** CLI module providing weather information commands (current conditions and forecast). */
 export class WeatherModule extends CliModule {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = weatherInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = weatherInstalledPlugin;
 
     name = 'weather';
     version = '1.0.0';

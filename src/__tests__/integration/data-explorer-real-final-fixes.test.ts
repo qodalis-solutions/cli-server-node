@@ -10,7 +10,7 @@ import pg from 'pg';
 import mysql from 'mysql2/promise';
 import Redis from 'ioredis';
 import { MongoClient } from 'mongodb';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
 import { MysqlDataExplorerProvider } from '../../../plugins/data-explorer-mysql/mysql-data-explorer-provider';
 import { MongoDataExplorerProvider } from '../../../plugins/data-explorer-mongo/mongo-data-explorer-provider';

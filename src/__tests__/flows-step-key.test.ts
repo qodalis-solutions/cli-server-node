@@ -1,6 +1,6 @@
 /** The key of the step cache (contract 39): one random key in the private namespace flows.steps-key, read once per process, dropped by a cache:invalidated that covers it. */
 import { describe, expect, it } from 'vitest';
-import { CliCache } from '../cache/cli-cache';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { STEP_KEY_ENTRY, STEP_KEY_NAMESPACE, StepCacheKey, invalidationCoversStepKey } from '../../plugins/flows/steps/step-cache-key';
 
@@ -16,12 +16,12 @@ class SharedStore extends MemoryCacheStore {
 }
 
 const FULL = `${STEP_KEY_NAMESPACE}:${STEP_KEY_ENTRY}`;
-const holderOn = (cache: CliCache) => new StepCacheKey(() => cache.namespace(STEP_KEY_NAMESPACE, { private: true }));
+const holderOn = (cache: QdCache) => new StepCacheKey(() => cache.namespace(STEP_KEY_NAMESPACE, { private: true }));
 
 describe('the key of the step cache is made once and kept', () => {
     it('32 random bytes as base64 under flows.steps-key:key, with no expiry in practice, read once per process', async () => {
         const store = new MemoryCacheStore();
-        const cache = new CliCache({ store });
+        const cache = new QdCache({ store });
         const holder = holderOn(cache);
         const key = (await holder.get())!;
         expect(key.length).toBe(32);
@@ -37,10 +37,10 @@ describe('the key of the step cache is made once and kept', () => {
     });
 
     it('two keys are never the same, and concurrent first uses make one key', async () => {
-        const one = holderOn(new CliCache({ store: new MemoryCacheStore() }));
-        const other = holderOn(new CliCache({ store: new MemoryCacheStore() }));
+        const one = holderOn(new QdCache({ store: new MemoryCacheStore() }));
+        const other = holderOn(new QdCache({ store: new MemoryCacheStore() }));
         expect((await one.get())!.equals((await other.get())!)).toBe(false);
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         const holder = holderOn(cache);
         const [a, b, c] = await Promise.all([holder.get(), holder.get(), holder.get()]);
         expect(a!.equals(b!) && b!.equals(c!)).toBe(true);
@@ -52,19 +52,19 @@ describe('the key of the step cache is made once and kept', () => {
 
     it('two flows services on one shared store get the same key; on stores that are not shared each has its own', async () => {
         const shared = new SharedStore();
-        const a = holderOn(new CliCache({ store: shared }));
-        const b = holderOn(new CliCache({ store: shared }));
+        const a = holderOn(new QdCache({ store: shared }));
+        const b = holderOn(new QdCache({ store: shared }));
         const [ka, kb] = await Promise.all([a.get(), b.get()]);
         expect(ka!.equals(kb!)).toBe(true);
-        const c = holderOn(new CliCache({ store: shared }));
+        const c = holderOn(new QdCache({ store: shared }));
         expect((await c.get())!.equals(ka!)).toBe(true);
-        const x = holderOn(new CliCache({ store: new MemoryCacheStore() }));
-        const y = holderOn(new CliCache({ store: new MemoryCacheStore() }));
+        const x = holderOn(new QdCache({ store: new MemoryCacheStore() }));
+        const y = holderOn(new QdCache({ store: new MemoryCacheStore() }));
         expect((await x.get())!.equals((await y.get())!)).toBe(false);
     });
 
     it('an entry that is not 32 bytes of base64 is replaced, not used', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         await cache.set(FULL, 'short', { ttl: 60 });
         const key = (await holderOn(cache).get())!;
         expect(key.length).toBe(32);
@@ -94,7 +94,7 @@ describe('a cache:invalidated that covers the key drops the kept copy', () => {
     for (const [name, data] of covering) {
         it(`covered by ${name}: the next use reads the store again and gets the new key`, async () => {
             expect(invalidationCoversStepKey(data)).toBe(true);
-            const cache = new CliCache({ store: new MemoryCacheStore() });
+            const cache = new QdCache({ store: new MemoryCacheStore() });
             const holder = holderOn(cache);
             const first = (await holder.get())!;
             await cache.delete(FULL);
@@ -108,7 +108,7 @@ describe('a cache:invalidated that covers the key drops the kept copy', () => {
     for (const [name, data] of other) {
         it(`not covered by ${name}: the kept copy stays`, async () => {
             expect(invalidationCoversStepKey(data)).toBe(false);
-            const cache = new CliCache({ store: new MemoryCacheStore() });
+            const cache = new QdCache({ store: new MemoryCacheStore() });
             const holder = holderOn(cache);
             const first = (await holder.get())!;
             await cache.delete(FULL);
@@ -119,8 +119,8 @@ describe('a cache:invalidated that covers the key drops the kept copy', () => {
 
     it('a copy that picks up the key another copy made reads it from the shared store', async () => {
         const shared = new SharedStore();
-        const a = holderOn(new CliCache({ store: shared }));
-        const b = holderOn(new CliCache({ store: shared }));
+        const a = holderOn(new QdCache({ store: shared }));
+        const b = holderOn(new QdCache({ store: shared }));
         const first = (await a.get())!;
         expect((await b.get())!.equals(first)).toBe(true);
         // the key is lost and made again by b; a drops its copy on the event and reads b's
@@ -133,7 +133,7 @@ describe('a cache:invalidated that covers the key drops the kept copy', () => {
     });
 
     it('a drop while the key is being read is not undone by the late answer', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         const holder = holderOn(cache);
         const pending = holder.get();
         holder.invalidated({ origin: 'b', all: true });

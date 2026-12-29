@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import * as sqlEntry from '../../plugins/data-explorer-sql/plugin';
 import * as postgresEntry from '../../plugins/data-explorer-postgres/plugin';
@@ -19,11 +19,11 @@ import * as mongoEntry from '../../plugins/data-explorer-mongo/plugin';
 import * as redisEntry from '../../plugins/data-explorer-redis/plugin';
 import * as elasticEntry from '../../plugins/data-explorer-elasticsearch/plugin';
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 let dir: string;
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-plugins-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-plugins-'));
 });
 afterEach(async () => {
     vi.restoreAllMocks();
@@ -40,8 +40,8 @@ afterEach(async () => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const boot = async (configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void): Promise<CliServerResult> => {
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never) });
+const boot = async (configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void): Promise<QdServerResult> => {
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never) });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;

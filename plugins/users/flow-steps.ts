@@ -1,5 +1,5 @@
-import { FlowStepError, actorsEmpty, hasCliPermission, validateActors, type FlowActors, type FlowStepType, type ICliNotifications } from '@qodalis/cli-server-abstractions';
-import type { ICliGroupStore, ICliUserStore } from './stores/interfaces';
+import { FlowStepError, actorsEmpty, hasQdPermission, validateActors, type FlowActors, type FlowStepType, type IQdNotifications } from '@qodalis/server-abstractions';
+import type { IQdGroupStore, IQdUserStore } from './stores/interfaces';
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -8,7 +8,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
  * notifications. The people are the actors of section 7c: named users (id or name), the members of groups (as of now) and, for a
  * permission, everyone who holds it through a group. One notification per flow step: a second run updates it for the people it names.
  */
-export function createUsersFlowSteps(userStore: () => ICliUserStore, groupStore: () => ICliGroupStore, notifications: () => ICliNotifications | undefined): FlowStepType[] {
+export function createUsersFlowSteps(userStore: () => IQdUserStore, groupStore: () => IQdGroupStore, notifications: () => IQdNotifications | undefined): FlowStepType[] {
     return [
         {
             type: 'users.notify',
@@ -39,7 +39,7 @@ export function createUsersFlowSteps(userStore: () => ICliUserStore, groupStore:
             },
             outputSchema: { type: 'object', properties: { count: { type: 'integer' } } },
             async execute(ctx) {
-                if (!hasCliPermission(ctx.caller.permissions, 'users:read')) throw new FlowStepError('permission_denied', 'needs users:read');
+                if (!hasQdPermission(ctx.caller.permissions, 'users:read')) throw new FlowStepError('permission_denied', 'needs users:read');
                 const service = notifications();
                 if (!service) throw new FlowStepError('step_unavailable', 'the server has no notifications service');
                 const given = ctx.config.actors;
@@ -55,7 +55,7 @@ export function createUsersFlowSteps(userStore: () => ICliUserStore, groupStore:
                 const groups = new Set((actors.groups ?? []).map((g) => g.toLowerCase()));
                 if (groups.size) for (const u of users) if ((u.groups ?? []).some((g) => groups.has(g.toLowerCase()))) wanted.add(u.id);
                 if (actors.permission) {
-                    const holding = new Set((await groupStore().getGroups()).filter((g) => hasCliPermission(g.permissions, actors.permission!)).map((g) => g.name.toLowerCase()));
+                    const holding = new Set((await groupStore().getGroups()).filter((g) => hasQdPermission(g.permissions, actors.permission!)).map((g) => g.name.toLowerCase()));
                     for (const u of users) if ((u.groups ?? []).some((g) => holding.has(g.toLowerCase()))) wanted.add(u.id);
                 }
                 const title = String(ctx.config.title ?? '');

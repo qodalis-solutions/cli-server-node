@@ -1,7 +1,7 @@
-import type { CliChoiceRegistration, CliConfigChoiceRequest } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration, QdConfigChoiceRequest } from '@qodalis/server-abstractions';
 import type { TasksCaller, TasksService } from './service';
 
-const callerOf = ({ caller }: CliConfigChoiceRequest): TasksCaller => ({ userId: caller?.caller?.userId, userName: caller?.caller?.userName, can: (p) => caller?.hasPermission(p) ?? true });
+const callerOf = ({ caller }: QdConfigChoiceRequest): TasksCaller => ({ userId: caller?.caller?.userId, userName: caller?.caller?.userName, can: (p) => caller?.hasPermission(p) ?? true });
 
 /** A list for the caller: what the service refuses them (no `tasks:use`, a project they cannot see, no such project) is an empty list, so a picker degrades to text. */
 async function safely<T>(list: () => Promise<T[]>): Promise<T[]> {
@@ -16,9 +16,9 @@ async function safely<T>(list: () => Promise<T[]>): Promise<T[]> {
  * The lists the tasks steps and filters pick from, each limited to what the caller may see (the service's own access rules): `tasks.projects` (the key),
  * `tasks.statuses`, `tasks.people` (the account id), `tasks.labels` and `tasks.tasks` (the ref, `RB-42`) take the project's key as the param `project`.
  */
-export function createTasksChoices(service: () => TasksService): CliChoiceRegistration[] {
+export function createTasksChoices(service: () => TasksService): QdChoiceRegistration[] {
     const permission = ['tasks:use', 'tasks:admin'];
-    const project = (r: CliConfigChoiceRequest) => r.params.project?.trim().toUpperCase();
+    const project = (r: QdConfigChoiceRequest) => r.params.project?.trim().toUpperCase();
     return [
         {
             id: 'tasks.projects',

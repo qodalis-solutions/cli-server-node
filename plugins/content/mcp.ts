@@ -1,9 +1,9 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { ARTICLE_STATUSES, ContentError, ContentPermissions } from './model';
 import * as v from './validation';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 // (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
@@ -25,7 +25,7 @@ const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ t
 function callerOf(context: ToolContext): ContentCaller {
     const auth = context.auth;
     if (!auth) return SYSTEM_CALLER;
-    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasCliPermission(auth.permissions, p) };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasQdPermission(auth.permissions, p) };
 }
 
 /**

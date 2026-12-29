@@ -4,7 +4,7 @@
  * broadcast on the log/event sockets) never sees it.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { LogRingBuffer, redactSecrets } from '../../plugins/admin/services/log-ring-buffer';
 
 describe('generated root password', () => {
@@ -31,7 +31,7 @@ describe('generated root password', () => {
         buffer.setBroadcastFn((msg) => broadcasts.push(msg));
         buffer.interceptConsole();
 
-        const plugin = new CliUsersBuilder().build();
+        const plugin = new QdUsersBuilder().build();
         await plugin.ready;
         buffer.restoreConsole();
 

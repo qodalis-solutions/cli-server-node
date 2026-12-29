@@ -3,13 +3,13 @@ import {
     CliCommandProcessor,
     PagingError,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { TasksActions, normalizeRef, type ListOptions } from './actions';
 import { callerFromAuth } from './controller';
 import { TasksError } from './errors';
@@ -18,7 +18,7 @@ import type { TasksCaller, TasksService, TaskView } from './service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
 export function terminalCaller(): TasksCaller {
-    return callerFromAuth(getCliCaller());
+    return callerFromAuth(getQdCaller());
 }
 
 const errorText = (err: unknown): string => {

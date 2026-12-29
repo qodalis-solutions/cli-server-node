@@ -1,23 +1,23 @@
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import {
-    CLI_SECRET_MAX_LARGE_BYTES,
-    CLI_SECRET_MAX_VALUE_BYTES,
+    QD_SECRET_MAX_LARGE_BYTES,
+    QD_SECRET_MAX_VALUE_BYTES,
     SecretFieldsError,
     SecretTooLargeError,
-    type CliSecretCertificateInfo,
-    type CliSecretType,
-} from '@qodalis/cli-server-abstractions';
+    type QdSecretCertificateInfo,
+    type QdSecretType,
+} from '@qodalis/server-abstractions';
 
 /** What a typed secret holds once checked: the fields in their stored order, the string that is sealed and what a record keeps in the clear. */
 export interface SecretContent {
-    type: CliSecretType;
+    type: QdSecretType;
     /** `{ value }` for text, `{ $: document }` for json, else the fields. */
     fields: Record<string, unknown>;
     /** The string the envelope seals: the text, the canonical JSON of the document (json) or of the fields. */
     sealed: string;
     /** The names a list shows (`text` none; `json` the top-level keys of an object). */
     fieldNames: string[];
-    certificate?: CliSecretCertificateInfo;
+    certificate?: QdSecretCertificateInfo;
     file?: { fileName: string; contentType: string; size: number };
 }
 
@@ -33,8 +33,8 @@ const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 /** The most the sealed string of a type may hold, in UTF-8 bytes. */
-export function secretSealedLimit(type: CliSecretType): number {
-    return type === 'certificate' || type === 'file' ? CLI_SECRET_MAX_LARGE_BYTES : CLI_SECRET_MAX_VALUE_BYTES;
+export function secretSealedLimit(type: QdSecretType): number {
+    return type === 'certificate' || type === 'file' ? QD_SECRET_MAX_LARGE_BYTES : QD_SECRET_MAX_VALUE_BYTES;
 }
 
 /** The canonical JSON of a value: keys in insertion order, no whitespace, non-ASCII kept (what every server seals). */
@@ -48,7 +48,7 @@ const has = (o: object, key: string): boolean => Object.prototype.hasOwnProperty
 /** The names of the top-level keys of a document that is an object, else none. */
 const keysOfDocument = (doc: unknown): string[] => (isRecord(doc) ? Object.keys(doc) : []);
 
-function certificateInfo(cert: X509Certificate): CliSecretCertificateInfo {
+function certificateInfo(cert: X509Certificate): QdSecretCertificateInfo {
     const name = (dn: string): string => dn.split('\n').join(', ');
     return {
         subject: name(cert.subject),
@@ -60,7 +60,7 @@ function certificateInfo(cert: X509Certificate): CliSecretCertificateInfo {
 }
 
 /** Checks a certificate secret: the certificate, its key (which must match, and open with the passphrase), the chain. */
-function checkCertificate(f: Record<string, unknown>, errors: Record<string, string>): CliSecretCertificateInfo | undefined {
+function checkCertificate(f: Record<string, unknown>, errors: Record<string, string>): QdSecretCertificateInfo | undefined {
     let cert: X509Certificate | undefined;
     if (typeof f.certificate !== 'string' || f.certificate === '') errors.certificate = 'a PEM certificate is required';
     else {
@@ -106,7 +106,7 @@ function checkCertificate(f: Record<string, unknown>, errors: Record<string, str
  * ones), `null` removes one, a field left out keeps its value; a json document is replaced whole by `{ $: document }`.
  * Throws {@link SecretFieldsError} (the names of the fields, never a value) or {@link SecretTooLargeError}.
  */
-export function buildSecretContent(type: CliSecretType, patch: Record<string, unknown>, current?: Record<string, unknown>): SecretContent {
+export function buildSecretContent(type: QdSecretType, patch: Record<string, unknown>, current?: Record<string, unknown>): SecretContent {
     const errors: Record<string, string> = {};
     if (!isRecord(patch)) throw new SecretFieldsError({ fields: 'must be an object' });
     const allowed = type === 'login' ? LOGIN_FIELDS : type === 'certificate' ? CERTIFICATE_FIELDS : type === 'file' ? FILE_FIELDS : type === 'json' ? ['$'] : type === 'text' ? ['value'] : undefined;
@@ -125,7 +125,7 @@ export function buildSecretContent(type: CliSecretType, patch: Record<string, un
         else merged[key] = value;
     }
     let fieldNames: string[] = [];
-    let certificate: CliSecretCertificateInfo | undefined;
+    let certificate: QdSecretCertificateInfo | undefined;
     let file: SecretContent['file'];
     let sealed = '';
 
@@ -178,7 +178,7 @@ export function buildSecretContent(type: CliSecretType, patch: Record<string, un
 }
 
 /** The fields object of a sealed string (`{ value }` for text, `{ $: document }` for json), or undefined when it does not parse. */
-export function fieldsOfSealed(type: CliSecretType, sealed: string): Record<string, unknown> | undefined {
+export function fieldsOfSealed(type: QdSecretType, sealed: string): Record<string, unknown> | undefined {
     if (type === 'text') return { value: sealed };
     try {
         const parsed: unknown = JSON.parse(sealed);
@@ -198,7 +198,7 @@ const textOf = (value: unknown): string => (typeof value === 'string' ? value : 
  * The text a reference gives: without a field the text, a login's password, else the sealed JSON; with a field, that field of a typed
  * secret (a json secret follows a dot path). Undefined when there is no such field.
  */
-export function readSecretField(type: CliSecretType, sealed: string, field?: string): string | undefined {
+export function readSecretField(type: QdSecretType, sealed: string, field?: string): string | undefined {
     if (field === undefined) {
         if (type === 'login') {
             const f = fieldsOfSealed(type, sealed);

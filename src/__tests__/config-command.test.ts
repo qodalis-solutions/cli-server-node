@@ -1,23 +1,23 @@
 /**
- * The `config` terminal command through POST /api/v1/qcli/execute: list, get, set, reset;
+ * The `config` terminal command through POST /api/v1/qd/execute: list, get, set, reset;
  * values parsed by type, per-key errors, --version conflicts, secrets never printed,
  * config:read / config:write on a protected server.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CliStoredConfigProvider, InMemoryConfigStore, JsonFileConfigStore, renderOutputText, splitShellWords } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider, InMemoryConfigStore, JsonFileConfigStore, renderOutputText, splitShellWords } from '@qodalis/server-abstractions';
 import { formatConfigValue } from '../config/config-command';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 
 function app() {
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'app',
         title: 'App',
         description: 'The app',
@@ -42,7 +42,7 @@ function app() {
 }
 
 /** Runs a command line the way the browser sends it (sub-commands, positionals, --flags). */
-async function run(cli: CliServerResult, line: string, token?: string): Promise<{ status: number; text: string; body: any }> {
+async function run(cli: QdServerResult, line: string, token?: string): Promise<{ status: number; text: string; body: any }> {
     const words = splitShellWords(line);
     const [command, sub, ...rest] = words;
     const positionals: string[] = [];
@@ -67,9 +67,9 @@ async function run(cli: CliServerResult, line: string, token?: string): Promise<
 }
 
 describe('config command (open server)', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     beforeAll(() => {
-        cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
+        cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
     });
 
     it('is registered with its sub-commands and permissions', () => {
@@ -190,21 +190,21 @@ describe('config command (open server)', () => {
     });
 
     it('can be left out: config.command false', () => {
-        expect(createCliServer({ config: { command: false } }).registry.findProcessor('config')).toBeUndefined();
+        expect(createQdServer({ config: { command: false } }).registry.findProcessor('config')).toBeUndefined();
     });
 });
 
 describe('config list: where changes are saved', () => {
     let dir: string;
     beforeAll(() => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-config-cmd-'));
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-config-cmd-'));
     });
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
     it('a JSON file outside the app: its name only, kept across restarts', async () => {
-        const cli = createCliServer({ config: { store: new JsonFileConfigStore(path.join(dir, 'qcli-demo-config.json')) } });
+        const cli = createQdServer({ config: { store: new JsonFileConfigStore(path.join(dir, 'qd-demo-config.json')) } });
         const { text } = await run(cli, 'config list');
-        expect(text.split('\n')[0]).toBe('Default store: JSON file (qcli-demo-config.json), kept across restarts');
+        expect(text.split('\n')[0]).toBe('Default store: JSON file (qd-demo-config.json), kept across restarts');
         expect(text).not.toContain(dir);
     });
 
@@ -214,19 +214,19 @@ describe('config list: where changes are saved', () => {
         }
         const store = new VaultStore();
         (store as { describe?: unknown }).describe = undefined;
-        const cli = createCliServer({ config: { store } });
+        const cli = createQdServer({ config: { store } });
         expect((await run(cli, 'config list')).text.split('\n')[0]).toBe('Default store: Custom store (VaultStore), kept across restarts');
     });
 });
 
 describe('config command (protected server)', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
     const tokens: Record<string, string> = {};
 
     beforeAll(async () => {
-        cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
-        users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
+        users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await users.ready;
         cli.mountPlugin(users);
         const login = async (username: string, password: string) => (await request(cli.app).post(`${V1}/sessions`).send({ username, password })).body.token as string;

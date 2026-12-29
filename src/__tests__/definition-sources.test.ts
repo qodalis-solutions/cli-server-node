@@ -16,13 +16,13 @@ import {
     type DefinitionDiff,
     type DefinitionSource,
     type FileItem,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 const dirs: string[] = [];
 function temp(): string {
     const base = join(resolve(__dirname, '..', '..'), 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-defsrc-'));
+    const dir = mkdtempSync(join(base, 'qd-defsrc-'));
     dirs.push(dir);
     return dir;
 }

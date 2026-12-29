@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { ModuleRegistry } from '../services/module-registry';
-import type { CliInstalledPlugin } from '../services/package-info';
+import type { QdInstalledPlugin } from '../services/package-info';
 import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 
 /**
@@ -16,7 +16,7 @@ import type { PluginDependencyGraph } from '../services/plugin-dependency-graph'
  */
 export function createPluginsController(
     moduleRegistry: ModuleRegistry,
-    installedPlugins: () => ReadonlyArray<CliInstalledPlugin> = () => [],
+    installedPlugins: () => ReadonlyArray<QdInstalledPlugin> = () => [],
     dependencyGraph: () => PluginDependencyGraph = () => ({ nodes: [], edges: [] }),
 ): Router {
     const router = Router();

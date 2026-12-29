@@ -9,16 +9,16 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliShellOptions } from '../services/cli-shell-options';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdShellOptions } from '../services/qd-shell-options';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users?: UsersPluginResult;
     server: http.Server;
     port: number;
@@ -26,11 +26,11 @@ interface Harness {
 
 const harnesses: Harness[] = [];
 
-async function start(opts: { shell?: CliShellOptions; users?: boolean } = {}): Promise<Harness> {
-    const cli = createCliServer({ enableShell: true, shell: opts.shell });
+async function start(opts: { shell?: QdShellOptions; users?: boolean } = {}): Promise<Harness> {
+    const cli = createQdServer({ enableShell: true, shell: opts.shell });
     let users: UsersPluginResult | undefined;
     if (opts.users) {
-        users = new CliUsersBuilder()
+        users = new QdUsersBuilder()
             .setDefaultAdminPassword(ROOT_PASS)
             .setIpRateLimit(10_000)
             .build((msg) => cli.eventSocketManager.broadcastMessage(msg));
@@ -96,7 +96,7 @@ describe('POST /execute with a malformed command', () => {
         ['missing command', {}],
         ['non-string command', { command: 42 }],
     ])('answers 400 instead of an unhandled rejection (%s)', async (_name, body) => {
-        const cli = createCliServer({
+        const cli = createQdServer({
             configure: (b) =>
                 b.addProcessor({ command: 'echo', description: 'echo', author: DefaultLibraryAuthor, version: '1.0.0', handleAsync: async () => 'ok' }),
         });
@@ -110,7 +110,7 @@ describe('shell timers longer than the setTimeout limit (~24.8 days)', () => {
     it('a long maxDurationMs / idleTimeoutMs does not close the shell immediately', async () => {
         const day = 24 * 60 * 60 * 1000;
         const h = await start({ shell: { allowAnonymous: true, maxDurationMs: 30 * day, idleTimeoutMs: 30 * day } });
-        const c = openShell(h.port, '/ws/v1/qcli/shell');
+        const c = openShell(h.port, '/ws/v1/qd/shell');
         await c.ready;
         await sleep(300);
         expect(c.ws.readyState).toBe(WebSocket.OPEN);
@@ -132,7 +132,7 @@ describe('group permission changes re-check open shells immediately', () => {
             .expect(201);
         const ops = await login(app, 'ops', 'opspass1');
         const t = await request(app).post(`${V1}/sessions/ws-ticket`).set(bearer(ops)).expect(201);
-        const c = openShell(h.port, `/ws/v1/qcli/shell?ticket=${t.body.ticket}`);
+        const c = openShell(h.port, `/ws/v1/qd/shell?ticket=${t.body.ticket}`);
         await c.ready;
         return { app, root, c };
     };
@@ -159,7 +159,7 @@ describe('stdin in the same millisecond as a session re-check', () => {
         const app = h.cli.app;
         const root = await login(app, 'root', ROOT_PASS);
         const t = await request(app).post(`${V1}/sessions/ws-ticket`).set(bearer(root)).expect(201);
-        const c = openShell(h.port, `/ws/v1/qcli/shell?ticket=${t.body.ticket}`);
+        const c = openShell(h.port, `/ws/v1/qd/shell?ticket=${t.body.ticket}`);
         await c.ready;
         const touch = vi.spyOn(h.users!.serverAuth, 'touch');
         const manager = h.cli.eventSocketManager.shellManager;

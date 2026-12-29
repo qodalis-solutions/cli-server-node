@@ -1,5 +1,5 @@
 /** Where a sign-in returns to when the caller says nothing: the Console. */
-export const DEFAULT_RETURN_TO = '/qcli/admin/';
+export const DEFAULT_RETURN_TO = '/qd/admin/';
 const MAX_LENGTH = 2048;
 // eslint-disable-next-line no-control-regex
 const UNSAFE = /[\u0000- \u007f\\]/;

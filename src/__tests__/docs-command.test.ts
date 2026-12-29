@@ -4,8 +4,8 @@
  * (no permission beyond commands:execute, like the public pages).
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliDocsBuilder } from '@qodalis/cli-server-plugin-docs';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdDocsBuilder } from '@qodalis/server-plugin-docs';
 import { protect, runCommand, subPermissions } from './command-test-helpers';
 
 const disposables: Array<() => void> = [];
@@ -13,10 +13,10 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function start(configure: (b: CliDocsBuilder) => void = (b) => withPages(b)): CliServerResult {
-    const builder = new CliDocsBuilder().setName('RateBell API').setVariable('support', 'help@ratebell.app');
+function start(configure: (b: QdDocsBuilder) => void = (b) => withPages(b)): QdServerResult {
+    const builder = new QdDocsBuilder().setName('RateBell API').setVariable('support', 'help@ratebell.app');
     configure(builder);
-    const cli = createCliServer();
+    const cli = createQdServer();
     cli.mountPlugin(builder.build());
     disposables.push(() => {
         cli.eventSocketManager.dispose();
@@ -25,7 +25,7 @@ function start(configure: (b: CliDocsBuilder) => void = (b) => withPages(b)): Cl
     return cli;
 }
 
-function withPages(b: CliDocsBuilder): CliDocsBuilder {
+function withPages(b: QdDocsBuilder): QdDocsBuilder {
     return b
         .addPage('intro', '---\ntitle: Welcome to {{name}}\norder: 1\n---\nWrite to {{support}}. API at {{baseUrl}}/api.')
         .addPage('auth', '---\ntitle: Authentication\norder: 2\n---\n# Sign in\n\nUse a token.')

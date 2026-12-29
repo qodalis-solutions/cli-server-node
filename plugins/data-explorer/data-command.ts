@@ -1,6 +1,6 @@
 /**
  * The `data` server command: the data explorer's operations for anything that runs server commands (the web terminal
- * through `/api/v1/qcli/execute`, scripts, an agent), without the browser-side `data-explorer` plugin. Every
+ * through `/api/v1/qd/execute`, scripts, an agent), without the browser-side `data-explorer` plugin. Every
  * sub-command calls the one function of the {@link DataExplorerFacade} that the matching `data_*` MCP tool calls, as
  * the calling user, so permissions, rate limit, allowed objects, masking, read-only rules and audit are the REST routes'.
  *
@@ -19,11 +19,11 @@ import {
     getPositionals,
     scrubSecrets,
     splitShellWords,
-} from '@qodalis/cli-server-abstractions';
-import { DATA_EXPLORER_PARAMETER_TYPES, isParameterType } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
+import { DATA_EXPLORER_PARAMETER_TYPES, isParameterType } from '@qodalis/server-abstractions';
 import type { DataAnswer, DataCall, DataExplorerFacade } from './data-explorer-facade';
 import { wire } from './data-explorer-facade';
-import { DataExplorerSourceError } from '@qodalis/cli-server-abstractions';
+import { DataExplorerSourceError } from '@qodalis/server-abstractions';
 import type { DataExplorerSourceInput, DataExplorerSourceManager } from './sources/manager';
 import { DATA_ADMIN_PERMISSION } from './sources/controller';
 
@@ -887,7 +887,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
         description: 'Export the rows of a query or an object as csv, json or ndjson text',
         usage: '<source> (<text...> | --object <name>) [--format csv|json|ndjson] [--max-rows <n>] [--param name[:type]=value ...] [--request-id <id>] [--json]',
         documentation:
-            'Writes the content as the command\'s output, at most --max-rows rows (default 1000, at most 10000; the source\'s own export limit and export permission apply) and says when it was cut. Large exports belong to the HTTP export route (POST /api/qcli/data-explorer/export), which streams a file. With --json the answer is { source, format, rows, truncated, maxRows, content }.',
+            'Writes the content as the command\'s output, at most --max-rows rows (default 1000, at most 10000; the source\'s own export limit and export permission apply) and says when it was cut. Large exports belong to the HTTP export route (POST /api/qd/data-explorer/export), which streams a file. With --json the answer is { source, format, rows, truncated, maxRows, content }.',
         parameters: [
             new CliCommandParameterDescriptor('object', 'Export all rows of this object instead of a query', false, 'string'),
             new CliCommandParameterDescriptor('format', 'csv (default), json or ndjson', false, 'string', undefined, 'csv', ['csv', 'json', 'ndjson']),

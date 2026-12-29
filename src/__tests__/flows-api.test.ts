@@ -1,14 +1,14 @@
-/** The flows API (`/api/v1/qcli/flows`) through `createCliServer`: every route once for success and once for its permission, errors, ETag, events, shutdown. */
+/** The flows API (`/api/v1/qd/flows`) through `createQdServer`: every route once for success and once for its permission, errors, ETag, events, shutdown. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const F = `${V1}/flows`;
 const ALL = ['flows:read', 'flows:edit', 'flows:publish', 'flows:run', 'flows:admin'];
 
@@ -25,7 +25,7 @@ const hello = {
     ],
 };
 
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -34,9 +34,9 @@ afterEach(async () => {
     }
 });
 
-async function start(users?: Record<string, string[]>, configure?: (b: CliFlowsBuilder) => void) {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const b = new CliFlowsBuilder().useMemory().setConsoleDir(false);
+async function start(users?: Record<string, string[]>, configure?: (b: QdFlowsBuilder) => void) {
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const b = new QdFlowsBuilder().useMemory().setConsoleDir(false);
     configure?.(b);
     const flows = b.build();
     cli.mountPlugin(flows);
@@ -225,7 +225,7 @@ describe('flows API', () => {
     });
 
     it('the Console page is registered with its Overview card and palette widgets and search (what GET /console/extensions lists)', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-flows-console-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-flows-console-'));
         try {
             writeFileSync(join(dir, 'extension.js'), 'export default {};');
             const { cli } = await start(undefined, (b) => b.setConsoleDir(dir));

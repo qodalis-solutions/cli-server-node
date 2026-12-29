@@ -1,20 +1,20 @@
 /** A server with the flows plugin, a command executor and a local HTTP server, for the custom action tests. */
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { guardedFetch, type GuardedFetchFn } from '@qodalis/cli-server-abstractions';
+import { guardedFetch, type GuardedFetchFn } from '@qodalis/server-abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import type { ICliCommandProcessor } from '../abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 
-export const F = '/api/v1/qcli/flows';
+export const F = '/api/v1/qd/flows';
 export const SECRET = 'desk-token-4711';
 
 const proc = (command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCommandProcessor => ({ command, description: command, author: DefaultLibraryAuthor, version: '1.0.0', handleAsync: async () => `${command} ok`, ...opts });
 
 export interface ActionsRig {
-    cli: CliServerResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    flows: QdFlowsPluginResult;
     /** What the local server received. */
     requests: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string }>;
     /** The next answers of the local server (status, body); the last one repeats. */
@@ -24,9 +24,9 @@ export interface ActionsRig {
     close(): Promise<void>;
 }
 
-export async function startActionsRig(options: { configure?: (b: CliFlowsBuilder) => void; users?: boolean; refreshMs?: number; dataDir?: string } = {}): Promise<ActionsRig> {
+export async function startActionsRig(options: { configure?: (b: QdFlowsBuilder) => void; users?: boolean; refreshMs?: number; dataDir?: string } = {}): Promise<ActionsRig> {
     const ran: string[] = [];
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowAnonymousAdmin: true,
         configure: (b) => {
             b.addProcessor(proc('echo', { acceptsValue: true, handleAsync: async (c) => (ran.push(`echo ${c.value ?? ''}`), String(c.value ?? '')) }));
@@ -47,7 +47,7 @@ export async function startActionsRig(options: { configure?: (b: CliFlowsBuilder
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const local: GuardedFetchFn = (url, init) => guardedFetch(url, { ...init, allowPrivate: true });
-    const b = new CliFlowsBuilder()
+    const b = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setHttpClient(local)

@@ -396,7 +396,7 @@ export const SQL_STATISTICS_CATALOGS: ReadonlySet<string> = new Set([
 ]);
 
 // Read by the lexer, which lives in the abstractions package (the provider plugins read SQL with it too)
-export { SQL_ROUTINE_WORDS, SQL_NOT_ROUTINE_WORDS, SQL_BEGIN_TRANSACTION_WORDS } from '@qodalis/cli-server-abstractions';
+export { SQL_ROUTINE_WORDS, SQL_NOT_ROUTINE_WORDS, SQL_BEGIN_TRANSACTION_WORDS } from '@qodalis/server-abstractions';
 
 /** Tokens read at the start of a statement to tell a routine (a modifier list is short). */
 export const ROUTINE_HEAD_TOKENS = 16;

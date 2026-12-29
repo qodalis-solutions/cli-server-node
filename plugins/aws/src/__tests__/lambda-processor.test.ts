@@ -13,7 +13,7 @@ import {
 import { AwsLambdaProcessor } from '../processors/lambda-processor';
 import { AwsConfigService } from '../services/aws-config-service';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import { CliProcessCommand } from '@qodalis/cli-server-abstractions';
+import { CliProcessCommand } from '@qodalis/server-abstractions';
 
 const lambdaMock = mockClient(LambdaClient);
 const cwlMock = mockClient(CloudWatchLogsClient);

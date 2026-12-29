@@ -1,20 +1,20 @@
 /** A choice value is checked against the whole list of its provider, not against the first 50 of an answer filtered by the value. */
 import { describe, expect, it } from 'vitest';
-import { CliStoredConfigProvider, cliConfigContext, type CliConfigChoice } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import { QdStoredConfigProvider, qdConfigContext, type QdConfigChoice } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 
 // 120 values; the 100th is `item`, which every other value contains, so q=item matches all 120 and a cap of 50 would hide it
-const ITEMS: CliConfigChoice[] = Array.from({ length: 120 }, (_, i) => ({ value: i === 99 ? 'item' : `item-${i}` }));
+const ITEMS: QdConfigChoice[] = Array.from({ length: 120 }, (_, i) => ({ value: i === 99 ? 'item' : `item-${i}` }));
 
 function rig(withHas: boolean, permission?: string) {
     const asked: string[] = [];
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => {
             b.addChoiceProvider('many', ({ q }) => (asked.push(`list:${q ?? ''}`), ITEMS.filter((c) => !q || c.value.includes(q))), { ...(withHas ? { has: (value: string) => (asked.push(`has:${value}`), ITEMS.some((c) => c.value === value)) } : {}), ...(permission ? { permission } : {}) });
-            b.addConfigProvider(new CliStoredConfigProvider({ id: 'pick', title: 'Pick', sections: [{ id: 'main', settings: [{ key: 'one', type: 'string' as const, choices: { provider: 'many' } }, { key: 'some', type: 'string[]' as const, choices: { provider: 'many' } }] }] }));
+            b.addConfigProvider(new QdStoredConfigProvider({ id: 'pick', title: 'Pick', sections: [{ id: 'main', settings: [{ key: 'one', type: 'string' as const, choices: { provider: 'many' } }, { key: 'some', type: 'string[]' as const, choices: { provider: 'many' } }] }] }));
         },
     });
-    const update = (changes: Record<string, unknown>) => cli.builder.config.update('pick', 'main', { changes: changes as never }, cliConfigContext(undefined, 'api'));
+    const update = (changes: Record<string, unknown>) => cli.builder.config.update('pick', 'main', { changes: changes as never }, qdConfigContext(undefined, 'api'));
     return { update, asked, cli };
 }
 
@@ -40,10 +40,10 @@ describe('validating a choice value beyond the 50 a list shows', () => {
     it('a caller without the provider\'s permission is refused, with and without has(), and one with it is accepted', async () => {
         for (const withHas of [false, true]) {
             const { cli, update } = rig(withHas, 'choices:read');
-            const lacking = cliConfigContext({ userName: 'u', permissions: ['config:write'] });
+            const lacking = qdConfigContext({ userName: 'u', permissions: ['config:write'] });
             const err = (await cli.builder.config.update('pick', 'main', { changes: { one: 'item' } as never }, lacking).catch((e) => e)) as { status: number };
             expect(err.status).toBe(400);
-            const holder = cliConfigContext({ userName: 'u', permissions: ['config:write', 'choices:read'] });
+            const holder = qdConfigContext({ userName: 'u', permissions: ['config:write', 'choices:read'] });
             expect((await cli.builder.config.update('pick', 'main', { changes: { one: 'item' } as never }, holder)).applied).toEqual(['one']);
             expect(update).toBeTypeOf('function');
         }

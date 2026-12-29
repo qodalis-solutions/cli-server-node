@@ -1,11 +1,11 @@
 import type { Request } from 'express';
-import type { CliAuditPluginResult, ICliAuditStore } from '@qodalis/cli-server-plugin-audit';
+import type { QdAuditPluginResult, IQdAuditStore } from '@qodalis/server-plugin-audit';
 import type {
-    ICliUserStore,
-    ICliSessionStore,
-    ICliCredentialStore,
-    ICliGroupStore,
-    ICliApiTokenStore,
+    IQdUserStore,
+    IQdSessionStore,
+    IQdCredentialStore,
+    IQdGroupStore,
+    IQdApiTokenStore,
 } from './stores/interfaces';
 
 /** A CLI user. All timestamps are epoch milliseconds. */
@@ -128,7 +128,7 @@ export interface LoginResult {
 }
 
 /**
- * A long-lived API token (`qcli_pat_…`). Stores keep only `SHA-256(token)`
+ * A long-lived API token (`qd_pat_…`). Stores keep only `SHA-256(token)`
  * (hex), never the token itself.
  */
 export interface ApiToken {
@@ -198,10 +198,10 @@ export interface ApiTokenUsage {
 export type TokenUsageProvider = (tokenIds: string[]) => Promise<Record<string, ApiTokenUsage>>;
 
 /**
- * The caller of a guarded host route (`req.qcliCaller`, set by `requireAuth`,
+ * The caller of a guarded host route (`req.qdCaller`, set by `requireAuth`,
  * `requirePermission` and `requireHostToken`).
  */
-export interface QcliCaller {
+export interface QdUserCaller {
     userId: string;
     userName: string;
     /** The API token's id; null for a session or an auth-adapter sign-in. */
@@ -239,9 +239,9 @@ export type CreatedApiToken = CreateApiTokenResult;
 
 /**
  * A permission catalog entry (`GET /permissions`), the same shape as core's
- * `CliPermission` in `@qodalis/cli-server-node`.
+ * `QdPermission` in `@qodalis/server-node`.
  */
-export interface CliPermission {
+export interface QdPermission {
     name: string;
     description: string;
     group: string;
@@ -251,16 +251,16 @@ export interface CliPermission {
 /**
  * The permission catalog the plugin serves: the server's (`builder.permissions`,
  * handed over by `attachToServer`), or the plugin's own entries when the router is
- * mounted without a CLI server. Structurally satisfied by core's `CliPermissionCatalog`.
+ * mounted without a CLI server. Structurally satisfied by core's `QdPermissionCatalog`.
  */
 export interface UsersPermissionCatalog {
-    add(entries: readonly Omit<CliPermission, 'surface'>[], surface: 'cli' | 'host'): void;
-    all(): CliPermission[];
-    find(name: string): CliPermission | undefined;
+    add(entries: readonly Omit<QdPermission, 'surface'>[], surface: 'cli' | 'host'): void;
+    all(): QdPermission[];
+    find(name: string): QdPermission | undefined;
 }
 
-/** The audit log contract lives in `@qodalis/cli-server-abstractions` (re-exported by the audit plugin). */
-export type { AuditEntry, AuditQueryOptions } from '@qodalis/cli-server-plugin-audit';
+/** The audit log contract lives in `@qodalis/server-abstractions` (re-exported by the audit plugin). */
+export type { AuditEntry, AuditQueryOptions } from '@qodalis/server-plugin-audit';
 
 /** The counts of the users page (`GET /users/stats`). */
 export interface UserCounts {
@@ -332,24 +332,24 @@ export type AuthAdapter = (
 export type UsersBroadcastFn = (msg: Record<string, unknown>) => void;
 
 export interface UsersModuleOptions {
-    userStore?: ICliUserStore;
-    sessionStore?: ICliSessionStore;
-    credentialStore?: ICliCredentialStore;
+    userStore?: IQdUserStore;
+    sessionStore?: IQdSessionStore;
+    credentialStore?: IQdCredentialStore;
     /** Where the audit log is kept: the same as setting the audit plugin's store. */
-    auditStore?: ICliAuditStore;
+    auditStore?: IQdAuditStore;
     /**
      * The audit plugin to record events in and serve at `/audit` (default: one built
      * with `auditStore`, or in memory). Pass the host's own when it builds one.
      */
-    auditPlugin?: CliAuditPluginResult;
-    groupStore?: ICliGroupStore;
+    auditPlugin?: QdAuditPluginResult;
+    groupStore?: IQdGroupStore;
     /** API token storage (default in-memory). */
-    apiTokenStore?: ICliApiTokenStore;
+    apiTokenStore?: IQdApiTokenStore;
     /** Allow API tokens that never expire (`expiresInDays: null`; default false). */
     allowNonExpiringTokens?: boolean;
     /**
      * With an auth adapter (`authAdapter`), also accept the plugin's API tokens
-     * (`qcli_pat_…` bearer tokens, checked before the adapter), so users signed in
+     * (`qd_pat_…` bearer tokens, checked before the adapter), so users signed in
      * by the host can create tokens (`POST /tokens`) and approve terminal links
      * (`POST /link/code/{code}/approve`, `server add` in the web CLI). Default false:
      * the host owns sign-in. The token's user is read from the user store by id on
@@ -359,7 +359,7 @@ export interface UsersModuleOptions {
      * always on).
      */
     apiTokensWithExternalAuth?: boolean;
-    /** The page where users approve a terminal's link request (default the Console's `/qcli/admin/link`). */
+    /** The page where users approve a terminal's link request (default the Console's `/qd/admin/link`). */
     linkApprovalUrl?: string;
     /** Idle timeout in ms (default 30 minutes). */
     sessionTimeoutMs?: number;
@@ -384,7 +384,7 @@ export interface UsersModuleOptions {
     /**
      * Protect every CLI server route and socket with users sessions (default true).
      * Takes effect when the plugin is mounted with `mountPlugin` or passed to
-     * `createCliServer({ auth })`.
+     * `createQdServer({ auth })`.
      */
     protectServer?: boolean;
     /** Origins allowed for CORS, WebSocket upgrades and cookie/adapter-mode state changes (CSRF). */

@@ -6,8 +6,8 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'http';
 import express from 'express';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult, InMemoryAuditStore, InMemoryApiTokenStore } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult, InMemoryAuditStore, InMemoryApiTokenStore } from '../../plugins/users/index';
 import {
     LinkService,
     linkTokenName,
@@ -17,7 +17,7 @@ import {
 } from '../../plugins/users/services/link-service';
 
 const ROOT_PASS = 'rootpass1';
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 describe('link helpers', () => {
     it('names tokens from the client name', () => {
@@ -28,7 +28,7 @@ describe('link helpers', () => {
     });
 
     it('builds the verification URL', () => {
-        expect(linkVerificationUrl('/qcli/admin/link', 'ABCD-2345')).toBe('/qcli/admin/link?code=ABCD-2345');
+        expect(linkVerificationUrl('/qd/admin/link', 'ABCD-2345')).toBe('/qd/admin/link?code=ABCD-2345');
         expect(linkVerificationUrl('https://app.example.com/link/{code}', 'ABCD-2345')).toBe('https://app.example.com/link/ABCD-2345');
         expect(linkVerificationUrl('/approve?x=1', 'ABCD-2345')).toBe('/approve?x=1&code=ABCD-2345');
     });
@@ -39,7 +39,7 @@ describe('link helpers', () => {
 
     it('expires requests after 10 minutes', () => {
         let now = 1_000_000;
-        const links = new LinkService({} as any, '/qcli/admin/link', () => now);
+        const links = new LinkService({} as any, '/qd/admin/link', () => now);
         const { linkId, userCode } = links.create({ client: 'term' });
         expect(links.poll(linkId)).toEqual({ status: 'pending' });
         now += LINK_EXPIRES_IN_SECONDS * 1000;
@@ -53,11 +53,11 @@ describe('link helpers', () => {
             createApiToken: async (_ctx: unknown, { name }: { name: string }) => {
                 names.push(name);
                 await new Promise((resolve) => setTimeout(resolve, 10));
-                return { token: 'qcli_pat_x', apiToken: { id: `t${names.length}`, name, expiresAt: null } };
+                return { token: 'qd_pat_x', apiToken: { id: `t${names.length}`, name, expiresAt: null } };
             },
             audit: async () => undefined,
         };
-        const links = new LinkService(authService as any, '/qcli/admin/link');
+        const links = new LinkService(authService as any, '/qd/admin/link');
         const { linkId, userCode } = links.create({ client: 'term' });
         const ctx = { user: { id: 'u1', name: 'root' } } as any;
         const results = await Promise.allSettled([links.approve(ctx, userCode), links.approve(ctx, userCode)]);
@@ -68,7 +68,7 @@ describe('link helpers', () => {
 
     it('a failed approval leaves the request pending', async () => {
         const authService = { createApiToken: async () => { throw new Error('token limit reached'); } };
-        const links = new LinkService(authService as any, '/qcli/admin/link');
+        const links = new LinkService(authService as any, '/qd/admin/link');
         const { userCode } = links.create({ client: 'term' });
         await expect(links.approve({ user: { id: 'u1', name: 'root' } } as any, userCode)).rejects.toThrow(/limit/);
         expect(links.view(userCode)).toMatchObject({ client: 'term' });
@@ -81,7 +81,7 @@ describe('link helpers', () => {
         const authService = {
             createApiToken: async (_ctx: unknown, { name }: { name: string }) => {
                 now += LINK_EXPIRES_IN_SECONDS * 1000;
-                return { token: 'qcli_pat_x', apiToken: { id: 't1', name, expiresAt: null } };
+                return { token: 'qd_pat_x', apiToken: { id: 't1', name, expiresAt: null } };
             },
             revokeApiToken: async (_ctx: unknown, id: string) => {
                 revoked.push(id);
@@ -90,7 +90,7 @@ describe('link helpers', () => {
                 events.push(entry.event);
             },
         };
-        const links = new LinkService(authService as any, '/qcli/admin/link', () => now);
+        const links = new LinkService(authService as any, '/qd/admin/link', () => now);
         const { linkId, userCode } = links.create({ client: 'term' });
         await expect(links.approve({ user: { id: 'u1', name: 'root' } } as any, userCode)).rejects.toThrow(/not found/);
         expect(revoked).toEqual(['t1']);
@@ -100,7 +100,7 @@ describe('link helpers', () => {
 });
 
 describe('link routes on a protected server', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
     let server: http.Server;
     let app: express.Express;
@@ -117,9 +117,9 @@ describe('link routes on a protected server', () => {
         request(app).post(`${V1}/link`).set('Origin', 'https://cli.qodalis.com').set('X-Forwarded-For', `10.0.0.${Math.floor(Math.random() * 250)}`).send(body);
 
     beforeAll(async () => {
-        cli = createCliServer({});
+        cli = createQdServer({});
         audit = new InMemoryAuditStore();
-        users = new CliUsersBuilder()
+        users = new QdUsersBuilder()
             .setDefaultAdminPassword(ROOT_PASS)
             .setIpRateLimit(10_000)
             .setProtectServer(true)
@@ -149,7 +149,7 @@ describe('link routes on a protected server', () => {
         expect(res.body).toMatchObject({ expiresIn: 600, interval: 2 });
         expect(res.body.linkId).toMatch(/^[A-Za-z0-9_-]{43}$/);
         expect(res.body.userCode).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
-        expect(res.body.verificationUrl).toBe(`/qcli/admin/link?code=${res.body.userCode}`);
+        expect(res.body.verificationUrl).toBe(`/qd/admin/link?code=${res.body.userCode}`);
         expect((await request(app).get(`${V1}/link/${res.body.linkId}`)).body).toEqual({ status: 'pending' });
     });
 
@@ -181,7 +181,7 @@ describe('link routes on a protected server', () => {
 
         const poll = await request(app).get(`${V1}/link/${linkId}`);
         expect(poll.body).toMatchObject({ status: 'approved', userName: 'ann' });
-        expect(poll.body.token).toMatch(/^qcli_pat_/);
+        expect(poll.body.token).toMatch(/^qd_pat_/);
         expect(poll.headers['cache-control']).toBe('no-store');
         expect((await request(app).get(`${V1}/link/${linkId}`)).status).toBe(404);
 
@@ -252,8 +252,8 @@ describe('link routes on a protected server', () => {
 
 describe('custom approval page', () => {
     it('uses the host page', async () => {
-        const cli = createCliServer({});
-        const users = new CliUsersBuilder()
+        const cli = createQdServer({});
+        const users = new QdUsersBuilder()
             .setDefaultAdminPassword(ROOT_PASS)
             .setLinkApprovalUrl('https://app.example.com/cli/link/{code}')
             .build(() => {});
@@ -264,8 +264,8 @@ describe('custom approval page', () => {
         users.dispose();
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
-        expect(() => new CliUsersBuilder().setLinkApprovalUrl('javascript:alert(1)')).toThrow();
-        expect(() => new CliUsersBuilder().setLinkApprovalUrl('//evil.example.com')).toThrow();
+        expect(() => new QdUsersBuilder().setLinkApprovalUrl('javascript:alert(1)')).toThrow();
+        expect(() => new QdUsersBuilder().setLinkApprovalUrl('//evil.example.com')).toThrow();
     });
 });
 
@@ -282,8 +282,8 @@ describe('a link request that expires during the approval', () => {
             return createToken(token);
         };
         const audit = new InMemoryAuditStore();
-        const cli = createCliServer({});
-        const users = new CliUsersBuilder()
+        const cli = createQdServer({});
+        const users = new QdUsersBuilder()
             .setDefaultAdminPassword(ROOT_PASS)
             .setProtectServer(true)
             .setAuditStore(audit)

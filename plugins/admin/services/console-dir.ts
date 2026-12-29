@@ -15,9 +15,9 @@ function findPackageRoot(moduleDir: string): string {
 }
 
 /** The npm packages of the Console, the new name first. */
-const CONSOLE_PACKAGES = ['@qodalis/console', '@qodalis/cli-server-dashboard'];
+const CONSOLE_PACKAGES = ['@qodalis/console'];
 /** The Console repo's folder names (development), the new name first. */
-const CONSOLE_REPOS = ['qodalis-console', 'cli-server-dashboard'];
+const CONSOLE_REPOS = ['qodalis-console'];
 
 function resolveNpmConsole(name: string): string | null {
     try {
@@ -31,11 +31,11 @@ function resolveNpmConsole(name: string): string | null {
 /**
  * Resolve the Console's build directory (the one with its `index.html`). Looks for:
  * 1. The explicitly set path
- * 2. The sibling Console repo (development: `qodalis-console`, else its old name `cli-server-dashboard`), so a fresh
+ * 2. The sibling Console repo (development: `qodalis-console`), so a fresh
  *    build is served
  * 3. The Console bundled into this package (`console/`, by `npm run copy-console`)
- * 4. `../qodalis-console/dist`, else `../cli-server-dashboard/dist`, relative to the working directory
- * 5. The npm package `@qodalis/console`, else its old name `@qodalis/cli-server-dashboard` (`dist/`)
+ * 4. `../qodalis-console/dist`, relative to the working directory
+ * 5. The npm package `@qodalis/console` (`dist/`)
  */
 export function resolveConsoleDir(
     explicitDir?: string,
@@ -58,4 +58,3 @@ export function resolveConsoleDir(
 }
 
 /** @deprecated Use {@link resolveConsoleDir}. */
-export const resolveDashboardDir = resolveConsoleDir;

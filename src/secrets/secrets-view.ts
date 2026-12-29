@@ -2,16 +2,16 @@ import {
     SecretForbiddenError,
     SecretNotFoundError,
     splitSecretKey,
-    type CliSecretAction,
-    type CliSecretFilter,
-    type CliSecretInfo,
-    type CliSecretMountInfo,
-    type CliSecretPut,
-    type CliSecretRecord,
-    type CliSecretSetOptions,
-    type CliSecretVersionInfo,
-} from '@qodalis/cli-server-abstractions';
-import { SECRET_ROOT_FOLDER, type CliSecretChange, type CliSecretExportItem, type CliSecretPutPreview, type CliSecretRotate, type CliSecrets } from './cli-secrets';
+    type QdSecretAction,
+    type QdSecretFilter,
+    type QdSecretInfo,
+    type QdSecretMountInfo,
+    type QdSecretPut,
+    type QdSecretRecord,
+    type QdSecretSetOptions,
+    type QdSecretVersionInfo,
+} from '@qodalis/server-abstractions';
+import { SECRET_ROOT_FOLDER, type QdSecretChange, type QdSecretExportItem, type QdSecretPutPreview, type QdSecretRotate, type QdSecrets } from './qd-secrets';
 import type { SecretPerson } from './secret-access';
 
 /**
@@ -19,9 +19,9 @@ import type { SecretPerson } from './secret-access';
  * is not there (not found) and is absent from lists, counts and folders; one it may read but not change or reveal is refused (forbidden).
  * `secrets:admin` passes everywhere; a server with no rules is not slowed down by the checks.
  */
-export class CliSecretsView {
+export class QdSecretsView {
     constructor(
-        private readonly vault: CliSecrets,
+        private readonly vault: QdSecrets,
         readonly person: SecretPerson,
     ) {}
 
@@ -43,7 +43,7 @@ export class CliSecretsView {
      * The check of one subject (`kind:id`) against a secret. Not found unless the secret is there and the caller may read it; an administrator may also
      * check a name that is not there yet. The explanation holds only the folders the caller may read.
      */
-    checkAccess(name: string, subject: string, action: CliSecretAction) {
+    checkAccess(name: string, subject: string, action: QdSecretAction) {
         if (!this.person.admin && (this.vault.describeSync(splitSecretKey(name).name) === undefined || !this.sees(name))) return undefined;
         const checked = this.vault.checkSubject(name, subject, action);
         return this.readableAccess(name, checked);
@@ -81,7 +81,7 @@ export class CliSecretsView {
      * A mount as this caller may see it: none under a folder they may not read; what they may read is counted from their own view, and the address and
      * credential names (`settings`, `secretRef`) and the last error stay with `secrets:admin`.
      */
-    async mountSeen(info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> {
+    async mountSeen(info: QdSecretMountInfo): Promise<QdSecretMountInfo | undefined> {
         if (this.person.admin) return info;
         if (!this.vault.permitFolder(info.path, this.person, 'read').allowed) return undefined;
         const { lastError: _error, lastTest, settings: _settings, secrets: credentials, ...rest } = info;
@@ -94,9 +94,9 @@ export class CliSecretsView {
         };
     }
 
-    private visible = (record: CliSecretRecord): boolean => this.vault.permit(record.name, this.person, 'read').allowed;
+    private visible = (record: QdSecretRecord): boolean => this.vault.permit(record.name, this.person, 'read').allowed;
 
-    private require(name: string, action: CliSecretAction): void {
+    private require(name: string, action: QdSecretAction): void {
         const base = splitSecretKey(name).name;
         const exists = this.vault.describeSync(base) !== undefined;
         // A secret the caller may not read is judged like a name that is not there: only the folders above it speak. The one difference left is for someone
@@ -125,7 +125,7 @@ export class CliSecretsView {
     }
 
     /** May the caller do the action (for the routes that decide before they act). */
-    can(name: string, action: CliSecretAction): boolean {
+    can(name: string, action: QdSecretAction): boolean {
         return this.vault.permit(name, this.person, action).allowed;
     }
 
@@ -141,40 +141,40 @@ export class CliSecretsView {
         return this.vault.getSync(name, field);
     }
 
-    async describe(name: string): Promise<CliSecretInfo | undefined> {
+    async describe(name: string): Promise<QdSecretInfo | undefined> {
         return this.sees(name) ? this.vault.describe(name) : undefined;
     }
 
-    async list(filter: CliSecretFilter = {}): Promise<{ items: CliSecretInfo[]; total: number }> {
+    async list(filter: QdSecretFilter = {}): Promise<{ items: QdSecretInfo[]; total: number }> {
         return this.vault.listVisible(filter, this.visible);
     }
 
-    folders(): ReturnType<CliSecrets['folders']> {
+    folders(): ReturnType<QdSecrets['folders']> {
         return this.vault.folders(this.visible, (path) => this.vault.permitFolder(path, this.person, 'read').allowed);
     }
 
-    overview(): ReturnType<CliSecrets['overview']> {
+    overview(): ReturnType<QdSecrets['overview']> {
         return this.vault.overview(this.visible);
     }
 
-    status(): ReturnType<CliSecrets['status']> {
+    status(): ReturnType<QdSecrets['status']> {
         return this.vault.status(this.visible);
     }
 
-    async put(name: string, input: CliSecretPut): Promise<CliSecretInfo> {
+    async put(name: string, input: QdSecretPut): Promise<QdSecretInfo> {
         this.require(name, 'write');
         this.requireOwnerChange(name, input as { owner?: string | null });
         return this.vault.put(name, input);
     }
 
     /** {@link put} with what it did (created, value, metadata, both, none). */
-    async putWithChange(name: string, input: CliSecretPut): Promise<{ info: CliSecretInfo; change: CliSecretChange }> {
+    async putWithChange(name: string, input: QdSecretPut): Promise<{ info: QdSecretInfo; change: QdSecretChange }> {
         this.require(name, 'write');
         this.requireOwnerChange(name, input as { owner?: string | null });
         return this.vault.putWithChange(name, input);
     }
 
-    async set(name: string, value: string, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
+    async set(name: string, value: string, options: QdSecretSetOptions = {}): Promise<QdSecretInfo> {
         this.require(name, 'write');
         this.requireOwnerChange(name, options as { owner?: string | null });
         return this.vault.set(name, value, options);
@@ -189,12 +189,12 @@ export class CliSecretsView {
         return this.vault.delete(name);
     }
 
-    async rotate(name: string, input: CliSecretRotate): Promise<CliSecretInfo> {
+    async rotate(name: string, input: QdSecretRotate): Promise<QdSecretInfo> {
         this.require(name, 'write');
         return this.vault.rotate(name, input);
     }
 
-    async versions(name: string, paging: { page?: number; size?: number } = {}): Promise<{ items: CliSecretVersionInfo[]; total: number }> {
+    async versions(name: string, paging: { page?: number; size?: number } = {}): Promise<{ items: QdSecretVersionInfo[]; total: number }> {
         this.require(name, 'read');
         return this.vault.versions(name, paging);
     }
@@ -204,7 +204,7 @@ export class CliSecretsView {
         return this.vault.revealVersion(name, version, field);
     }
 
-    async restore(name: string, version: number, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
+    async restore(name: string, version: number, options: QdSecretSetOptions = {}): Promise<QdSecretInfo> {
         this.require(name, 'write');
         return this.vault.restore(name, version, options);
     }
@@ -218,14 +218,14 @@ export class CliSecretsView {
      * What a write would do: the same decision as the write itself (`require`), so a row the preview calls create or update is one the apply step writes. A secret
      * the caller may not read is refused here and there alike; a holder of `write` on the folder above learns that the name is taken (accepted, see the PUT route).
      */
-    async previewPut(name: string, input: CliSecretPut): Promise<CliSecretPutPreview> {
+    async previewPut(name: string, input: QdSecretPut): Promise<QdSecretPutPreview> {
         this.require(name, 'write');
         this.requireOwnerChange(name, input);
         return this.vault.previewPut(name, input);
     }
 
     /** Several writes as one (all or nothing); every one needs the right to write there, checked before the first is written. */
-    async putMany(items: ReadonlyArray<{ key: string; input: CliSecretPut }>): Promise<CliSecretInfo[]> {
+    async putMany(items: ReadonlyArray<{ key: string; input: QdSecretPut }>): Promise<QdSecretInfo[]> {
         for (const item of items) {
             this.require(item.key, 'write');
             this.requireOwnerChange(item.key, item.input);
@@ -234,7 +234,7 @@ export class CliSecretsView {
     }
 
     /** The records an export holds: the ones this caller may read. */
-    exportItems(options: { paths?: string[]; history?: boolean } = {}): { items: CliSecretExportItem[]; skipped: number } {
+    exportItems(options: { paths?: string[]; history?: boolean } = {}): { items: QdSecretExportItem[]; skipped: number } {
         return this.vault.exportItems({ ...options, visible: this.visible });
     }
 }

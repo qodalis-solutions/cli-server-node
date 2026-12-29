@@ -2,7 +2,7 @@
 export interface FlowSecretSources {
     /** A map of name to value, or a function `name => value`. */
     host?: Record<string, string> | ((name: string) => string | null | undefined);
-    /** The environment (default: `process.env`): the variable is `QCLI_FLOW_SECRET_<NAME>`. */
+    /** The environment (default: `process.env`): the variable is `QD_FLOW_SECRET_<NAME>`. */
     env?: Record<string, string | undefined>;
     /** The plugin service `flows.secrets` another plugin provides (the secrets plugin), when there is one. */
     service?: { get(name: string, flow?: FlowSecretReader): string | null | undefined } | ((name: string, flow?: FlowSecretReader) => string | null | undefined);
@@ -23,7 +23,7 @@ export function createSecretResolver(sources: FlowSecretSources = {}): FlowSecre
         const host = typeof sources.host === 'function' ? sources.host(name) : sources.host && Object.prototype.hasOwnProperty.call(sources.host, name) ? sources.host[name] : undefined;
         const fromHost = text(host);
         if (fromHost !== null) return fromHost;
-        const env = text((sources.env ?? process.env)[`QCLI_FLOW_SECRET_${name.toUpperCase()}`]);
+        const env = text((sources.env ?? process.env)[`QD_FLOW_SECRET_${name.toUpperCase()}`]);
         if (env !== null) return env;
         const service = sources.service;
         return text(typeof service === 'function' ? service(name, flow) : service?.get(name, flow));

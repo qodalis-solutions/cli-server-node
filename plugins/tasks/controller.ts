@@ -1,4 +1,4 @@
-import { PagingError, hasCliPermission, isFlowCaller } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasQdPermission, isFlowCaller } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { TasksError } from './errors';
 import { SYSTEM_CALLER, type TasksCaller, type TasksService } from './service';
@@ -8,15 +8,15 @@ type AuthLike = { userId?: string; userName?: string; permissions?: string[]; fl
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
 export function callerOf(req: Request): TasksCaller {
-    return callerFromAuth((req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth);
+    return callerFromAuth((req as Request & { qdServerAuth?: AuthLike }).qdServerAuth);
 }
 
 /** The caller of an auth context (a request's, a terminal command's, an MCP call's): the user, or without one the system. */
 export function callerFromAuth(auth: AuthLike | undefined): TasksCaller {
     if (!auth) return SYSTEM_CALLER;
     // A command or a tool that a step of a flow runs: the flow is the caller (its memberships, "Flow: <name>", one level deeper), not an account
-    if (auth.flow && isFlowCaller(auth)) return { userName: `flow:${auth.flow.name}`, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions, flow: { ...auth.flow } };
-    return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
+    if (auth.flow && isFlowCaller(auth)) return { userName: `flow:${auth.flow.name}`, can: (permission) => hasQdPermission(auth.permissions, permission), permissions: auth.permissions, flow: { ...auth.flow } };
+    return { userId: auth.userId, userName: auth.userName, can: (permission) => hasQdPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 
 /** Answers a {@link TasksError} as `{ error, message, field?, ...details }`, a paging error and a bad body as 400; the rest goes on to the server's handler. */

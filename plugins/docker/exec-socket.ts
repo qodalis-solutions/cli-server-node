@@ -1,11 +1,11 @@
 import type { IncomingMessage } from 'http';
 import { StringDecoder } from 'string_decoder';
 import type { WebSocket } from 'ws';
-import { hasCliPermission, splitShellWords, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission, splitShellWords, type QdPluginSocket } from '@qodalis/server-abstractions';
 import { CROSS_SITE_TEXT, DockerPermissions, isCrossSite } from './controller';
 import type { DockerService } from './service';
 
-export const EXEC_SOCKET_PATH = '/ws/v1/qcli/docker/exec';
+export const EXEC_SOCKET_PATH = '/ws/v1/qd/docker/exec';
 
 type Prepared = Awaited<ReturnType<DockerService['prepareExecSession']>>;
 
@@ -15,8 +15,8 @@ const dimension = (value: string | null, fallback: number): number => {
 };
 
 /**
- * The exec WebSocket (`/ws/v1/qcli/docker/exec?host=&container=&cmd=&user=&cols=&rows=&ticket=`, also
- * `/ws/qcli/docker/exec`): an interactive session with a TTY. The messages are those of `/ws/v1/qcli/shell`:
+ * The exec WebSocket (`/ws/v1/qd/docker/exec?host=&container=&cmd=&user=&cols=&rows=&ticket=`, also
+ * `/ws/qd/docker/exec`): an interactive session with a TTY. The messages are those of `/ws/v1/qd/shell`:
  * the client sends `{ type: 'stdin', data }` and `{ type: 'resize', cols, rows }`; the server `{ type: 'ready', shell, os }`,
  * `{ type: 'stdout', data }`, `{ type: 'exit', code }` and `{ type: 'error', message }`. A browser cannot read the status of
  * a refused upgrade, so once the caller is signed in and has `docker:exec` (the server closes the socket with 4401 / 4403
@@ -24,7 +24,7 @@ const dimension = (value: string | null, fallback: number): number => {
  * read-only mode, a container that is not running, an unreachable engine) is one `{ type: 'error', message }` with the
  * REST error's text, then a normal close (1000). Closing the socket ends the session.
  */
-export function createExecSocket(service: DockerService): CliPluginSocket {
+export function createExecSocket(service: DockerService): QdPluginSocket {
     return {
         path: EXEC_SOCKET_PATH,
         permission: DockerPermissions.Exec,
@@ -49,7 +49,7 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
             ws.on('error', () => exec?.socket.destroy());
             const caller = { name: (auth as { userName?: string } | undefined)?.userName, signedIn: !!auth };
             // A principal needs docker:exec whatever the server's protection (the socket hook checks it too)
-            if (auth && !hasCliPermission((auth as { permissions?: string[] }).permissions, DockerPermissions.Exec)) {
+            if (auth && !hasQdPermission((auth as { permissions?: string[] }).permissions, DockerPermissions.Exec)) {
                 ws.close(4403, 'forbidden');
                 return;
             }

@@ -5,12 +5,12 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { AwsModule } from '@qodalis/cli-server-plugin-aws';
-import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { AwsModule } from '@qodalis/server-plugin-aws';
+import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliServerCommandDescriptor } from '../models';
 import { CliHttpCommandProcessor } from '../processors';
-import { CliAdminBuilder } from '../../plugins/admin/index';
+import { QdAdminBuilder } from '../../plugins/admin/index';
 import { DemoModule } from '../../demo/src/demo-module';
 
 const disposables: Array<() => void> = [];
@@ -18,13 +18,13 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function start(): CliServerResult {
+function start(): QdServerResult {
     const db = new Database(':memory:');
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => b.addModule(new AwsModule()).addModule(new DemoModule()).addProcessor(new CliHttpCommandProcessor()),
     });
-    cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
-    const admin = new CliAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret').build({
+    cli.mountPlugin(new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+    const admin = new QdAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret').build({
         registry: cli.registry,
         eventSocketManager: cli.eventSocketManager,
         builder: cli.builder,
@@ -42,8 +42,8 @@ function start(): CliServerResult {
     return cli;
 }
 
-async function commands(cli: CliServerResult): Promise<CliServerCommandDescriptor[]> {
-    const res = await request(cli.app).get('/api/v1/qcli/commands');
+async function commands(cli: QdServerResult): Promise<CliServerCommandDescriptor[]> {
+    const res = await request(cli.app).get('/api/v1/qd/commands');
     expect(res.status).toBe(200);
     return res.body;
 }

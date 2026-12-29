@@ -2,8 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import express from 'express';
-import { CliJobScheduler, isValidTimeZone, nextCronOccurrence } from '../../plugins/jobs/cli-job-scheduler';
-import { createCliJobsController } from '../../plugins/jobs/cli-jobs-controller';
+import { QdJobScheduler, isValidTimeZone, nextCronOccurrence } from '../../plugins/jobs/qd-job-scheduler';
+import { createQdJobsController } from '../../plugins/jobs/qd-jobs-controller';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
 
 const iso = (d: Date) => d.toISOString();
@@ -37,7 +37,7 @@ describe('nextCronOccurrence with a time zone', () => {
 
 describe('job timeZone in the scheduler', () => {
     const job = { executeAsync: async () => undefined };
-    const make = () => new CliJobScheduler(new InMemoryJobStorageProvider());
+    const make = () => new QdJobScheduler(new InMemoryJobStorageProvider());
 
     it('register validates it; job info shows it for a cron job; next run uses it', async () => {
         const s = make();
@@ -80,7 +80,7 @@ describe('job timeZone in the scheduler', () => {
         s.register(job, { id: 'j', schedule: '0 9 * * *' });
         const app = express();
         app.use(express.json());
-        app.use('/jobs', createCliJobsController(s, new InMemoryJobStorageProvider()));
+        app.use('/jobs', createQdJobsController(s, new InMemoryJobStorageProvider()));
         const ok = await request(app).put('/jobs/j').send({ timeZone: 'Europe/Chisinau', schedule: '30 8 * * *' });
         expect([ok.status, ok.body.timeZone, ok.body.schedule]).toEqual([200, 'Europe/Chisinau', '30 8 * * *']);
         const bad = await request(app).put('/jobs/j').send({ timeZone: 'Nope/Zone' });

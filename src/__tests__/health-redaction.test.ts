@@ -2,13 +2,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { redactUrl, redactUrlsInText } from '@qodalis/cli-server-abstractions';
-import { CliServiceHealth } from '../health/service-health';
+import { redactUrl, redactUrlsInText } from '@qodalis/server-abstractions';
+import { QdServiceHealth } from '../health/service-health';
 import { UpdateChecker, type UpdateCheckerDeps } from '../../plugins/admin/index';
 import { parseEndpoint } from '../../plugins/docker/engine';
 import { rmSync } from 'fs';
-import { createCliServer } from '../create-cli-server';
-import { CliAdminBuilder } from '../../plugins/admin/index';
+import { createQdServer } from '../create-qd-server';
+import { QdAdminBuilder } from '../../plugins/admin/index';
 import { response, tempDir } from './console-marketplace-test-helpers';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-health-redaction-vectors.json'), 'utf8')) as Array<{ name: string; input: string; shown: string }>;
@@ -44,7 +44,7 @@ describe('the descriptions the plugins build from a configured target', () => {
         } catch (e) {
             message = (e as Error).message;
         }
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.reportFailure('docker:x', new Error(`${message} (was https://user:hunter2@host/?token=s3cr3t)`));
         expect(leaks(health.get('docker:x')?.lastError)).toBe(false);
     });
@@ -52,7 +52,7 @@ describe('the descriptions the plugins build from a configured target', () => {
 
 describe('the health list', () => {
     it('shows no credentials in a description or a lastError, whoever registered or reported them', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.register('x', 'X', `reads ${SECRET_URL}`);
         health.reportFailure('x', new Error(`GET ${SECRET_URL} failed with 500`));
         const entry = health.get('x')!;
@@ -62,9 +62,9 @@ describe('the health list', () => {
     });
 
     it('the admin plugin lists the Plugin store and the npm registry without the credentials of the configured URLs', () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         const dir = tempDir();
-        const admin = new CliAdminBuilder()
+        const admin = new QdAdminBuilder()
             .setCredentials('admin', 'pass')
             .setJwtSecret('redaction-test')
             .setMarketplace({ url: SECRET_URL, dir, fetch: (async () => response(200, {})) as never })
@@ -85,13 +85,13 @@ describe('the health list', () => {
     });
 
     it('an update check that fails on a URL with credentials reports an error without them', async () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.register('npm-registry', 'npm registry', 'https://registry.test');
         const checker = new UpdateChecker({
             serverVersion: () => '1.0.0',
             npmRegistry: 'https://user:hunter2@registry.test/?token=s3cr3t',
             fetch: vi.fn(async () => {
-                throw new TypeError(`fetch failed for https://user:hunter2@registry.test/@qodalis%2fcli-server-node?token=s3cr3t`);
+                throw new TypeError(`fetch failed for https://user:hunter2@registry.test/@qodalis%2fserver-node?token=s3cr3t`);
             }),
             server: { npmRegistry: 'https://registry.test', search: async () => ({ items: [], total: 0, page: 1, pageSize: 100 }), installedRecords: () => [] } as never,
             health: () => health,

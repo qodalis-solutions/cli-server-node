@@ -11,15 +11,15 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult, User, AuthAdapter } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult, User, AuthAdapter } from '../../plugins/users/index';
 
 const ORIGIN = 'http://localhost:4300';
 const ROOT_PASS = 'rootpass1';
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
     server: http.Server;
     port: number;
@@ -27,9 +27,9 @@ interface Harness {
 
 let current: Harness | undefined;
 
-async function start(configure: (b: CliUsersBuilder) => CliUsersBuilder = (b) => b): Promise<Harness> {
-    const cli = createCliServer({ allowedOrigins: [ORIGIN] });
-    const users = configure(new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000)).build((msg) =>
+async function start(configure: (b: QdUsersBuilder) => QdUsersBuilder = (b) => b): Promise<Harness> {
+    const cli = createQdServer({ allowedOrigins: [ORIGIN] });
+    const users = configure(new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000)).build((msg) =>
         cli.eventSocketManager.broadcastMessage(msg),
     );
     await users.ready;
@@ -93,8 +93,8 @@ const within = <T>(p: Promise<T>, ms = 2000): Promise<T | 'open'> =>
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function sockets(h: Harness, token: string) {
-    const events = await open(h.port, `/ws/v1/qcli/events?ticket=${await ticket(h.cli.app, token)}`);
-    const logs = await open(h.port, `/ws/v1/qcli/logs?ticket=${await ticket(h.cli.app, token)}`);
+    const events = await open(h.port, `/ws/v1/qd/events?ticket=${await ticket(h.cli.app, token)}`);
+    const logs = await open(h.port, `/ws/v1/qd/logs?ticket=${await ticket(h.cli.app, token)}`);
     return { events, logs };
 }
 
@@ -187,8 +187,8 @@ describe('events/logs sockets are bound to their session', () => {
             expect(res.status).toBe(201);
             return res.body.ticket as string;
         };
-        const events = await open(h.port, `/ws/v1/qcli/events?ticket=${await adapterTicket()}`, { Cookie: 'sid=ok' });
-        const logs = await open(h.port, `/ws/v1/qcli/logs?ticket=${await adapterTicket()}`, { Cookie: 'sid=ok' });
+        const events = await open(h.port, `/ws/v1/qd/events?ticket=${await adapterTicket()}`, { Cookie: 'sid=ok' });
+        const logs = await open(h.port, `/ws/v1/qd/logs?ticket=${await adapterTicket()}`, { Cookie: 'sid=ok' });
 
         // A users change notification while the host still authenticates the ticket request
         await h.users.authService.audit({ event: 'group_updated', username: 'root' });

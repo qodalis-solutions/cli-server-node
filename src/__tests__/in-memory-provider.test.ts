@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import {
     FileNotFoundError,
     IsADirectoryError,
     NotADirectoryError,
     FileExistsError,
-} from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
 
 describe('InMemoryFileStorageProvider', () => {
     let provider: InMemoryFileStorageProvider;

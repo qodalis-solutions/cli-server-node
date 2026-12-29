@@ -1,4 +1,4 @@
-import { CliStoredConfigProvider, formatCliConfigDuration, parseCliConfigDuration, type CliConfigValue } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider, formatQdConfigDuration, parseQdConfigDuration, type QdConfigValue } from '@qodalis/server-abstractions';
 import type { AuthService } from './services/auth-service';
 
 /** The read-only facts the `users` provider shows. */
@@ -18,18 +18,18 @@ const DAY = 86_400_000;
  * `users`: sessions, lockout and passwords, changeable at runtime (read on every sign-in,
  * request and password change); how the plugin protects the server is read-only.
  */
-export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigFacts): CliStoredConfigProvider {
+export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigFacts): QdStoredConfigProvider {
     const initial = {
-        sessionTimeout: formatCliConfigDuration(auth.sessionTimeoutMs),
-        maxSessionLifetime: formatCliConfigDuration(auth.maxSessionLifetimeMs),
+        sessionTimeout: formatQdConfigDuration(auth.sessionTimeoutMs),
+        maxSessionLifetime: formatQdConfigDuration(auth.maxSessionLifetimeMs),
         maxLoginAttempts: auth.maxLoginAttempts,
-        lockout: formatCliConfigDuration(auth.lockoutMs),
+        lockout: formatQdConfigDuration(auth.lockoutMs),
         minPasswordLength: auth.minPasswordLength,
         principalCacheSeconds: auth.principalCacheSeconds,
         serverAccessPermission: auth.serverAccessPermission ?? '',
     };
-    const ms = (value: CliConfigValue, fallback: string) => parseCliConfigDuration(typeof value === 'string' ? value : fallback) ?? parseCliConfigDuration(fallback)!;
-    const whole = (value: CliConfigValue) => (Number.isInteger(value) ? undefined : 'must be a whole number');
+    const ms = (value: QdConfigValue, fallback: string) => parseQdConfigDuration(typeof value === 'string' ? value : fallback) ?? parseQdConfigDuration(fallback)!;
+    const whole = (value: QdConfigValue) => (Number.isInteger(value) ? undefined : 'must be a whole number');
     const readOnly = (key: string, label: string, description: string, value: boolean | string) => ({
         key,
         label,
@@ -39,7 +39,7 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
         requiresRestart: true,
         default: value,
     });
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'users',
         title: 'Users',
         description: 'Sign-in sessions, lockout and passwords of the users plugin',

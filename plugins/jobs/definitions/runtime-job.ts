@@ -1,18 +1,18 @@
 import {
-    CliActionError,
+    QdActionError,
     FlowStepError,
-    hasCliPermission,
+    hasQdPermission,
     renderConfig,
     type ParameterDefinition,
     runCommandAction,
     runHttpAction,
-    type CliCaller,
+    type QdCaller,
     type CliPluginCommandExecutor,
     type GuardedFetchFn,
-    type ICliJob,
-    type ICliJobExecutionContext,
-    type ICliNotifications,
-} from '@qodalis/cli-server-abstractions';
+    type IQdJob,
+    type IQdJobExecutionContext,
+    type IQdNotifications,
+} from '@qodalis/server-abstractions';
 import type { JobDefinition } from './model';
 
 /** The part of the flows service a runtime job uses (the plugin shares the whole service as `flows`). */
@@ -43,7 +43,7 @@ export interface FlowsCallerLike {
 export interface RuntimeJobDeps {
     executor(): CliPluginCommandExecutor | undefined;
     flows(): JobsFlowsService | undefined;
-    notifications(): ICliNotifications | undefined;
+    notifications(): IQdNotifications | undefined;
     httpAllowedHosts(): string[];
     fetch?: GuardedFetchFn;
     /** The retry attempt of the execution that is running now (0 for the first), to tell the last attempt. */
@@ -54,7 +54,7 @@ export interface RuntimeJobDeps {
 export const failedKey = (name: string): string => `jobs:failed:${name}`;
 
 /** The caller a runtime job runs as: `job:<name>` with the definition's permissions. */
-export function jobCaller(name: string, permissions: string[]): CliCaller {
+export function jobCaller(name: string, permissions: string[]): QdCaller {
     return { userId: `job:${name}`, userName: `job:${name}`, permissions: [...permissions] };
 }
 
@@ -65,7 +65,7 @@ const brief = (value: unknown, max = 500): string => {
 };
 
 /** A job built from a definition (contract section 17), run by the scheduler as `def:<name>`. */
-export class RuntimeJob implements ICliJob {
+export class RuntimeJob implements IQdJob {
     /** The event that started the current run (an `on_event` job). */
     lastEvent?: { type: string; id?: string; data?: Record<string, unknown>; timestamp?: string | number; source?: string };
 
@@ -81,7 +81,7 @@ export class RuntimeJob implements ICliJob {
         return this.definition.params?.length ? this.definition.params : undefined;
     }
 
-    async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+    async executeAsync(context: IQdJobExecutionContext, signal: AbortSignal): Promise<void> {
         const def = this.definition;
         context.properties.kind = def.run.type;
         if (this.definitionVersion !== undefined) context.properties.definitionVersion = this.definitionVersion;
@@ -110,7 +110,7 @@ export class RuntimeJob implements ICliJob {
         notifyFailure(this.deps.notifications(), def, text(err));
     }
 
-    private async run(context: ICliJobExecutionContext, signal: AbortSignal, event?: RuntimeJob['lastEvent']): Promise<void> {
+    private async run(context: IQdJobExecutionContext, signal: AbortSignal, event?: RuntimeJob['lastEvent']): Promise<void> {
         const def = this.definition;
         const flows0 = this.deps.flows();
         const scope = flows0?.secretScope?.();
@@ -144,7 +144,7 @@ export class RuntimeJob implements ICliJob {
 
     private async runKind(
         run: JobDefinition['run'],
-        context: ICliJobExecutionContext,
+        context: IQdJobExecutionContext,
         signal: AbortSignal,
         log: { info(m: string): void; error(m: string): void; warning(m: string): void },
         mask: (t: string) => string,
@@ -182,7 +182,7 @@ export class RuntimeJob implements ICliJob {
                 );
                 log.info(`HTTP ${answer.status}`);
             } catch (err) {
-                if (err instanceof CliActionError && err.code === 'http_status') log.error(err.message);
+                if (err instanceof QdActionError && err.code === 'http_status') log.error(err.message);
                 throw err;
             }
             return;
@@ -190,7 +190,7 @@ export class RuntimeJob implements ICliJob {
         if (!flows) throw new Error(`the flows plugin is not installed, so this ${run.type === 'flow' ? 'flow' : run.type} job cannot run`);
         if (run.type === 'flow') {
             // The job may follow the run it started: reading it is part of that
-            const flowsCaller: FlowsCallerLike = { userId: caller.userId, userName: caller.userName, permissions: [...(caller.permissions ?? []), 'flows:read'], can: (p) => p === 'flows:read' || hasCliPermission(caller.permissions, p) };
+            const flowsCaller: FlowsCallerLike = { userId: caller.userId, userName: caller.userName, permissions: [...(caller.permissions ?? []), 'flows:read'], can: (p) => p === 'flows:read' || hasQdPermission(caller.permissions, p) };
             const started = await flows.startRun(run.flow!, run.input === undefined ? {} : { input: run.input }, flowsCaller, { kind: 'manual', checkedAtSave: true, ...(typeof def.run.flow === 'string' && def.run.flow.includes('{{') ? { templatedName: true as const } : {}) });
             log.info(`Started flow run ${started.runId}`);
             context.properties.flowRunId = started.runId;
@@ -217,7 +217,7 @@ export class RuntimeJob implements ICliJob {
 }
 
 /** Raises the failure notification of a job (key `jobs:failed:<name>`). */
-export function notifyFailure(notifications: ICliNotifications | undefined, def: JobDefinition, message: string): void {
+export function notifyFailure(notifications: IQdNotifications | undefined, def: JobDefinition, message: string): void {
     notifications?.notify({
         key: failedKey(def.name),
         kind: 'jobs.failed',

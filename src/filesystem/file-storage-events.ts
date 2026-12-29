@@ -1,5 +1,5 @@
-import type { IFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliEventPermissions, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { IFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdEventPermissions, IQdEventBus } from '@qodalis/server-abstractions';
 
 /** `fs:changed` actions, by the provider method that performs them. */
 const ACTIONS: Partial<Record<keyof IFileStorageProvider, string>> = {
@@ -17,7 +17,7 @@ const ACTIONS: Partial<Record<keyof IFileStorageProvider, string>> = {
  * The filesystem API and the MCP `fs_*` tools share the wrapped provider, so both
  * publish; other members pass through unchanged.
  */
-export function withFileStorageEvents<T extends IFileStorageProvider>(provider: T, eventBus: ICliEventBus): T {
+export function withFileStorageEvents<T extends IFileStorageProvider>(provider: T, eventBus: IQdEventBus): T {
     return new Proxy(provider, {
         get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver);
@@ -30,7 +30,7 @@ export function withFileStorageEvents<T extends IFileStorageProvider>(provider: 
                 await eventBus.publish(
                     'fs:changed',
                     { action, path, ...(action === 'move' || action === 'copy' ? { newPath } : {}) },
-                    { permission: CliEventPermissions.FilesRead },
+                    { permission: QdEventPermissions.FilesRead },
                 );
                 return result;
             };

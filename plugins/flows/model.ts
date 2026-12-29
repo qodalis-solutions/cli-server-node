@@ -1,4 +1,4 @@
-import { actorsEmpty, validateActors, type FlowActors, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { actorsEmpty, validateActors, type FlowActors, type FlowStepType } from '@qodalis/server-abstractions';
 import type { FlowStepRegistry } from './steps/registry';
 
 export type FlowRetryStrategy = 'fixed' | 'linear' | 'exponential';

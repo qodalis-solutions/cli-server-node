@@ -1,15 +1,15 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliPaging,
+    QdPaging,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { callerFromAuth } from './controller';
 import { FlowsError } from './errors';
 import { parseDuration } from './model';
@@ -21,7 +21,7 @@ import type { FlowTasksService } from './tasks/service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
 export function terminalCaller(): FlowsCaller {
-    return callerFromAuth(getCliCaller());
+    return callerFromAuth(getQdCaller());
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -33,7 +33,7 @@ function fail(out: ICliOutput, err: unknown): number {
 const RUN_TONES: Record<string, CliOutputTone> = { queued: 'info', running: 'info', waiting: 'warning', completed: 'success', failed: 'error', timed_out: 'error', cancelled: 'muted', skipped: 'muted' };
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
 const yesParam = new CliCommandParameterDescriptor('yes', 'Confirm the action', false, 'boolean');
-const pagingParams = () => [...CliPaging.parameters()];
+const pagingParams = () => [...QdPaging.parameters()];
 
 const arg = (command: CliProcessCommand, name: string): string | undefined => {
     const v = command.args?.[name];
@@ -123,7 +123,7 @@ class ListProcessor extends FlowsProcessor {
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const result = await this.service.list(terminalCaller(), { q: arg(command, 'q'), enabled: arg(command, 'enabled'), ...pageQuery(page) });
             if (command.args?.json) {
                 json(out, result);
@@ -670,7 +670,7 @@ class RunsListProcessor extends FlowsProcessor {
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const result = await this.service.runs(terminalCaller(), { flow: arg(command, 'flow'), status: arg(command, 'status'), waitingFor: arg(command, 'waiting-for') ?? arg(command, 'waitingFor'), waitingOver: arg(command, 'waiting-over') ?? arg(command, 'waitingOver'), ...(flag(command, 'debug') ? { debug: true } : {}), ...pageQuery(page) });
             if (command.args?.json) {
                 json(out, result);

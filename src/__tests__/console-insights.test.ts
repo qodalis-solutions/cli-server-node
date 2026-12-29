@@ -6,27 +6,27 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import {
-    ICliJob,
-    ICliJobExecutionContext,
-    ICliJobStorageProvider,
+    IQdJob,
+    IQdJobExecutionContext,
+    IQdJobStorageProvider,
     JobExecution,
     JobExecutionStatus,
-} from '@qodalis/cli-server-abstractions';
-import { CliAuditBuilder, InMemoryAuditStore } from '@qodalis/cli-server-plugin-audit';
-import { CliJobsBuilder } from '../../plugins/jobs/cli-jobs-builder';
+} from '@qodalis/server-abstractions';
+import { QdAuditBuilder, InMemoryAuditStore } from '@qodalis/server-plugin-audit';
+import { QdJobsBuilder } from '../../plugins/jobs/qd-jobs-builder';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { jobRunOutcome, summarize, resolveStatsRange } from '../../plugins/jobs/cli-jobs-stats';
-import { CliAdminBuilder, CliAdminPluginResult, LogRingBuffer, StatusSampler } from '../../plugins/admin';
+import { jobRunOutcome, summarize, resolveStatsRange } from '../../plugins/jobs/qd-jobs-stats';
+import { QdAdminBuilder, QdAdminPluginResult, LogRingBuffer, StatusSampler } from '../../plugins/admin';
 import { CliCommandRegistry } from '../services/cli-command-registry';
-import { CliEventSocketManager } from '../services/cli-event-socket-manager';
+import { QdEventSocketManager } from '../services/qd-event-socket-manager';
 import { CliCommandExecutorService } from '../services/cli-command-executor-service';
 import { CliCommandUsageStats } from '../services/cli-command-usage-stats';
-import { CliBuilder } from '../extensions/cli-builder';
-import { createCliController } from '../controllers/cli-controller';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { QdBuilder } from '../extensions/qd-builder';
+import { createQdController } from '../controllers/qd-controller';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { ICliCommandProcessor } from '../abstractions/cli-command-processor';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { auth, login } from './users-test-helpers';
 
 const disposables: Array<() => void> = [];
@@ -39,8 +39,8 @@ afterEach(() => {
 // 1. Jobs statistics
 // ---------------------------------------------------------------------------
 
-class NoopJob implements ICliJob {
-    async executeAsync(_context: ICliJobExecutionContext): Promise<void> {}
+class NoopJob implements IQdJob {
+    async executeAsync(_context: IQdJobExecutionContext): Promise<void> {}
 }
 
 const SINCE = '2026-11-04T00:00:00.000Z';
@@ -66,7 +66,7 @@ function at(hours: number, minutes = 0): string {
 }
 
 /** A store with only per-job listings (no `queryExecutions`): the merged path. */
-class PerJobOnlyStorage implements ICliJobStorageProvider {
+class PerJobOnlyStorage implements IQdJobStorageProvider {
     readonly inner = new InMemoryJobStorageProvider();
     saveExecution(e: JobExecution) { return this.inner.saveExecution(e); }
     getExecutions(jobId: string, options?: { limit?: number; offset?: number; status?: JobExecutionStatus }) {
@@ -87,8 +87,8 @@ class CappedQueryStorage extends InMemoryJobStorageProvider {
     }
 }
 
-function jobsApp(storage: ICliJobStorageProvider = new InMemoryJobStorageProvider()) {
-    const plugin = new CliJobsBuilder()
+function jobsApp(storage: IQdJobStorageProvider = new InMemoryJobStorageProvider()) {
+    const plugin = new QdJobsBuilder()
         .setStorageProvider(storage)
         .addJob(new NoopJob(), { name: 'fetch-rates', group: 'Rates', interval: '999s' })
         .addJob(new NoopJob(), { name: 'cleanup', interval: '999s' })
@@ -145,7 +145,7 @@ describe('jobs stats: outcome and summary', () => {
     });
 });
 
-describe('GET /api/v1/qcli/jobs/stats', () => {
+describe('GET /api/v1/qd/jobs/stats', () => {
     it('buckets runs, totals them and lists jobs with runs, sorted by id', async () => {
         const { app, storage, ids } = jobsApp();
         const fetch = ids['fetch-rates'];
@@ -160,7 +160,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
         await storage.saveExecution(run(fetch, '2026-11-03T23:59:59.000Z', 'completed', 10));
         await storage.saveExecution(run(fetch, UNTIL, 'completed', 10));
 
-        const res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}&buckets=24`).expect(200);
+        const res = await request(app).get(`/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}&buckets=24`).expect(200);
         expect(res.body.since).toBe(SINCE);
         expect(res.body.until).toBe(UNTIL);
         expect(res.body.bucketMs).toBe(HOUR);
@@ -190,7 +190,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
     it('keeps at most 12 recent runs per job, newest first', async () => {
         const { app, storage, ids } = jobsApp();
         for (let i = 0; i < 20; i++) await storage.saveExecution(run(ids.cleanup, at(i), 'completed', i));
-        const res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
+        const res = await request(app).get(`/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
         const recent = res.body.jobs[0].recent;
         expect(recent).toHaveLength(12);
         expect(recent[0].startedAt).toBe(at(19));
@@ -199,7 +199,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
 
     it('answers an empty range with zero buckets, null rates and no jobs', async () => {
         const { app } = jobsApp();
-        const res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}&buckets=4`).expect(200);
+        const res = await request(app).get(`/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}&buckets=4`).expect(200);
         expect(res.body.bucketMs).toBe(6 * HOUR);
         expect(res.body.buckets).toHaveLength(4);
         expect(res.body.buckets.every((b: any) => b.succeeded + b.failed + b.cancelled + b.running === 0)).toBe(true);
@@ -212,7 +212,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
         await storage.saveExecution(run(ids['fetch-rates'], at(1), 'completed', 10));
         await storage.saveExecution(run(ids.cleanup, at(1), 'completed', 10));
         await storage.saveExecution(run(ids.stats, at(1), 'completed', 10));
-        const base = `/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}`;
+        const base = `/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}`;
 
         let res = await request(app).get(`${base}&job=${ids.cleanup},${ids.stats}`).expect(200);
         expect(res.body.totals.total).toBe(2);
@@ -227,23 +227,23 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
 
     it('answers 400 for a bad time or an empty range', async () => {
         const { app } = jobsApp();
-        let res = await request(app).get('/api/v1/qcli/jobs/stats?since=yesterday').expect(400);
+        let res = await request(app).get('/api/v1/qd/jobs/stats?since=yesterday').expect(400);
         expect(res.body.error).toMatch(/since/);
-        await request(app).get('/api/v1/qcli/jobs/stats?until=2026-13-45T00:00:00Z').expect(400);
-        res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${UNTIL}&until=${SINCE}`).expect(400);
+        await request(app).get('/api/v1/qd/jobs/stats?until=2026-13-45T00:00:00Z').expect(400);
+        res = await request(app).get(`/api/v1/qd/jobs/stats?since=${UNTIL}&until=${SINCE}`).expect(400);
         expect(res.body.error).toBeDefined();
     });
 
     it('reads a time without an offset as UTC', async () => {
         const { app } = jobsApp();
-        const res = await request(app).get('/api/v1/qcli/jobs/stats?since=2026-11-04T00:00:00&until=2026-11-05T00:00').expect(200);
+        const res = await request(app).get('/api/v1/qd/jobs/stats?since=2026-11-04T00:00:00&until=2026-11-05T00:00').expect(200);
         expect(res.body.since).toBe(SINCE);
         expect(res.body.until).toBe(UNTIL);
     });
 
     it('is not shadowed by /:id (a job named "stats" stays reachable by its own id elsewhere)', async () => {
         const { app, ids } = jobsApp();
-        const res = await request(app).get('/api/v1/qcli/jobs/stats').expect(200);
+        const res = await request(app).get('/api/v1/qd/jobs/stats').expect(200);
         expect(res.body).toHaveProperty('buckets');
         expect(res.body).toHaveProperty('totals');
         expect(ids.stats).toBeDefined();
@@ -253,7 +253,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
         const storage = new CappedQueryStorage();
         const { app, ids } = jobsApp(storage);
         for (let i = 0; i < 1234; i++) await storage.saveExecution(run(ids.cleanup, at(i % 24, i % 60), 'completed', 5));
-        const res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
+        const res = await request(app).get(`/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
         expect(res.body.totals.total).toBe(1234);
         expect(storage.calls).toBeGreaterThan(12);
     });
@@ -263,7 +263,7 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
         const { app, ids } = jobsApp(storage);
         for (let i = 0; i < 700; i++) await storage.saveExecution(run(ids['fetch-rates'], at(i % 24), i % 7 === 0 ? 'failed' : 'completed', 5));
         await storage.saveExecution(run(ids.cleanup, at(3), 'completed', 5));
-        const res = await request(app).get(`/api/v1/qcli/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
+        const res = await request(app).get(`/api/v1/qd/jobs/stats?since=${SINCE}&until=${UNTIL}`).expect(200);
         expect(res.body.totals.total).toBe(701);
         expect(res.body.totals.failed).toBe(100);
         expect(res.body.jobs).toHaveLength(2);
@@ -274,11 +274,11 @@ describe('GET /api/v1/qcli/jobs/stats', () => {
 // 2 + 3. Admin plugin: log histogram and status history
 // ---------------------------------------------------------------------------
 
-function adminApp(): { app: express.Express; admin: CliAdminPluginResult; token: () => Promise<string> } {
+function adminApp(): { app: express.Express; admin: QdAdminPluginResult; token: () => Promise<string> } {
     const registry = new CliCommandRegistry();
-    const builder = new CliBuilder(registry);
-    const eventSocketManager = new CliEventSocketManager();
-    const admin = new CliAdminBuilder()
+    const builder = new QdBuilder(registry);
+    const eventSocketManager = new QdEventSocketManager();
+    const admin = new QdAdminBuilder()
         .setCredentials('admin', 'pass')
         .setJwtSecret('insights-secret')
         .build({ registry, eventSocketManager, builder, broadcastFn: () => {} });
@@ -290,11 +290,11 @@ function adminApp(): { app: express.Express; admin: CliAdminPluginResult; token:
     app.use(express.json());
     app.use(admin.prefix, admin.router);
     const token = async () =>
-        (await request(app).post('/api/v1/qcli/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
+        (await request(app).post('/api/v1/qd/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
     return { app, admin, token };
 }
 
-describe('GET /api/v1/qcli/logs/histogram', () => {
+describe('GET /api/v1/qd/logs/histogram', () => {
     function seed(buffer: LogRingBuffer) {
         const e = (timestamp: string, level: any, message: string, source = 'app') => buffer.push({ timestamp, level, message, source });
         e(at(0, 1), 'INFO', 'started');
@@ -310,7 +310,7 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         const { app, admin, token } = adminApp();
         seed(admin.logBuffer);
         const res = await request(app)
-            .get(`/api/v1/qcli/logs/histogram?from=${SINCE}&to=${UNTIL}&buckets=24`)
+            .get(`/api/v1/qd/logs/histogram?from=${SINCE}&to=${UNTIL}&buckets=24`)
             .set('Authorization', `Bearer ${await token()}`)
             .expect(200);
         expect(res.body).toMatchObject({ from: SINCE, to: UNTIL, bucketMs: HOUR, store: 'memory' });
@@ -325,7 +325,7 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         const { app, admin, token } = adminApp();
         seed(admin.logBuffer);
         const auth = `Bearer ${await token()}`;
-        const base = `/api/v1/qcli/logs/histogram?from=${SINCE}&to=${UNTIL}`;
+        const base = `/api/v1/qd/logs/histogram?from=${SINCE}&to=${UNTIL}`;
         let res = await request(app).get(`${base}&level=warn,ERROR`).set('Authorization', auth).expect(200);
         expect(res.body.totals).toEqual({ DEBUG: 0, INFO: 0, WARN: 1, ERROR: 1 });
         res = await request(app).get(`${base}&search=REQUEST`).set('Authorization', auth).expect(200);
@@ -335,7 +335,7 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         res = await request(app).get(`${base}&service=JOBS`).set('Authorization', auth).expect(200);
         expect(res.body.totals).toEqual({ DEBUG: 1, INFO: 0, WARN: 0, ERROR: 1 });
         // The logs endpoint takes the same filters
-        res = await request(app).get('/api/v1/qcli/logs?level=WARN,ERROR&service=app').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/logs?level=WARN,ERROR&service=app').set('Authorization', auth).expect(200);
         expect(res.body.entries.map((e: any) => e.message)).toEqual(['slow request', 'outside (to is exclusive)', 'outside (before from)']);
     });
 
@@ -343,17 +343,17 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         const { app, admin, token } = adminApp();
         const auth = `Bearer ${await token()}`;
         admin.logBuffer.push({ timestamp: new Date(Date.now() - 1000).toISOString(), level: 'INFO', message: 'now', source: 'x' });
-        let res = await request(app).get('/api/v1/qcli/logs/histogram').set('Authorization', auth).expect(200);
+        let res = await request(app).get('/api/v1/qd/logs/histogram').set('Authorization', auth).expect(200);
         expect(res.body.buckets).toHaveLength(24);
         expect(Date.parse(res.body.to) - Date.parse(res.body.from)).toBe(24 * HOUR);
         expect(res.body.totals.INFO).toBeGreaterThanOrEqual(1);
-        res = await request(app).get('/api/v1/qcli/logs/histogram?buckets=999').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/logs/histogram?buckets=999').set('Authorization', auth).expect(200);
         expect(res.body.buckets).toHaveLength(200);
-        res = await request(app).get('/api/v1/qcli/logs/histogram?buckets=0').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/logs/histogram?buckets=0').set('Authorization', auth).expect(200);
         expect(res.body.buckets).toHaveLength(1);
-        res = await request(app).get('/api/v1/qcli/logs/histogram?from=garbage').set('Authorization', auth).expect(400);
+        res = await request(app).get('/api/v1/qd/logs/histogram?from=garbage').set('Authorization', auth).expect(400);
         expect(res.body.error).toMatch(/from/);
-        await request(app).get(`/api/v1/qcli/logs/histogram?from=${UNTIL}&to=${SINCE}`).set('Authorization', auth).expect(400);
+        await request(app).get(`/api/v1/qd/logs/histogram?from=${UNTIL}&to=${SINCE}`).set('Authorization', auth).expect(400);
     });
 
     it('GET /logs answers the store, paging and services, and filters by from/to', async () => {
@@ -361,7 +361,7 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         seed(admin.logBuffer);
         const auth = `Bearer ${await token()}`;
         let res = await request(app)
-            .get(`/api/v1/qcli/logs?from=${SINCE}&to=${UNTIL}&limit=2&offset=1`)
+            .get(`/api/v1/qd/logs?from=${SINCE}&to=${UNTIL}&limit=2&offset=1`)
             .set('Authorization', auth)
             .expect(200);
         expect(res.body).toMatchObject({ total: 5, store: 'memory', persistent: false, limit: 2, offset: 1, hasMore: true });
@@ -369,28 +369,28 @@ describe('GET /api/v1/qcli/logs/histogram', () => {
         expect(res.body.services).toEqual(expect.arrayContaining(['app', 'jobs']));
         expect([...res.body.services].sort()).toEqual(res.body.services);
 
-        res = await request(app).get(`/api/v1/qcli/logs?from=${SINCE}&to=${UNTIL}&offset=3`).set('Authorization', auth).expect(200);
+        res = await request(app).get(`/api/v1/qd/logs?from=${SINCE}&to=${UNTIL}&offset=3`).set('Authorization', auth).expect(200);
         expect(res.body).toMatchObject({ total: 5, offset: 3, limit: 100, hasMore: false });
         expect(res.body.entries.map((e: any) => e.message)).toEqual(['boom', 'tick']);
 
         // No offset = UTC; to is exclusive; combined with service
         res = await request(app)
-            .get('/api/v1/qcli/logs?from=2026-11-04T01:00:00&to=2026-11-04T23:59:00.000Z&service=jobs')
+            .get('/api/v1/qd/logs?from=2026-11-04T01:00:00&to=2026-11-04T23:59:00.000Z&service=jobs')
             .set('Authorization', auth)
             .expect(200);
         expect(res.body.entries.map((e: any) => e.message)).toEqual(['boom']);
 
-        res = await request(app).get('/api/v1/qcli/logs?to=2026-11-04T00:02:00Z').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/logs?to=2026-11-04T00:02:00Z').set('Authorization', auth).expect(200);
         expect(res.body.entries.map((e: any) => e.message)).toEqual(['started', 'outside (before from)']);
 
-        res = await request(app).get('/api/v1/qcli/logs?from=soon').set('Authorization', auth).expect(400);
+        res = await request(app).get('/api/v1/qd/logs?from=soon').set('Authorization', auth).expect(400);
         expect(res.body.error).toMatch(/from/);
-        await request(app).get('/api/v1/qcli/logs?to=nope').set('Authorization', auth).expect(400);
+        await request(app).get('/api/v1/qd/logs?to=nope').set('Authorization', auth).expect(400);
     });
 
     it('requires the admin auth like GET /logs', async () => {
         const { app } = adminApp();
-        await request(app).get('/api/v1/qcli/logs/histogram').expect(401);
+        await request(app).get('/api/v1/qd/logs/histogram').expect(401);
     });
 });
 
@@ -442,7 +442,7 @@ describe('status history', () => {
     it('GET /status/history answers the samples, clamps minutes, and dispose stops the sampler', async () => {
         const { app, admin, token } = adminApp();
         const auth = `Bearer ${await token()}`;
-        let res = await request(app).get('/api/v1/qcli/status/history').set('Authorization', auth).expect(200);
+        let res = await request(app).get('/api/v1/qd/status/history').set('Authorization', auth).expect(200);
         expect(res.body.intervalSeconds).toBe(15);
         expect(res.body.samples).toHaveLength(1);
         expect(res.body.samples[0]).toEqual({
@@ -462,13 +462,13 @@ describe('status history', () => {
             activeWsConnections: 0,
             activeShellSessions: 0,
         });
-        res = await request(app).get('/api/v1/qcli/status/history').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/status/history').set('Authorization', auth).expect(200);
         expect(res.body.samples.some((s: any) => s.memoryMb === 1)).toBe(false);
-        res = await request(app).get('/api/v1/qcli/status/history?minutes=99999').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/status/history?minutes=99999').set('Authorization', auth).expect(200);
         expect(res.body.samples.some((s: any) => s.memoryMb === 1)).toBe(true);
-        res = await request(app).get('/api/v1/qcli/status/history?minutes=0').set('Authorization', auth).expect(200);
+        res = await request(app).get('/api/v1/qd/status/history?minutes=0').set('Authorization', auth).expect(200);
         expect(Array.isArray(res.body.samples)).toBe(true);
-        await request(app).get('/api/v1/qcli/status/history').expect(401);
+        await request(app).get('/api/v1/qd/status/history').expect(401);
 
         const stop = vi.spyOn(admin.statusSampler, 'stop');
         admin.dispose();
@@ -497,7 +497,7 @@ function usageApp() {
     const executor = new CliCommandExecutorService(registry);
     const app = express();
     app.use(express.json());
-    app.use('/api/v1/qcli', createCliController(registry, executor));
+    app.use('/api/v1/qd', createQdController(registry, executor));
     return { app, executor };
 }
 
@@ -511,16 +511,16 @@ describe('command usage counters', () => {
     it('counts /execute and /execute/stream runs, failures, unknown commands, sorted by executions', async () => {
         const { app } = usageApp();
         const before = Date.now();
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'echo', value: 'a' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'ECHO' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute/stream').send({ command: 'echo' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'boom' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute/stream').send({ command: 'boom' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'exit2' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'nosuch' }).expect(200);
-        await request(app).post('/api/v1/qcli/execute/stream').send({ command: 'nosuch' }).expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'echo', value: 'a' }).expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'ECHO' }).expect(200);
+        await request(app).post('/api/v1/qd/execute/stream').send({ command: 'echo' }).expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'boom' }).expect(200);
+        await request(app).post('/api/v1/qd/execute/stream').send({ command: 'boom' }).expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'exit2' }).expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'nosuch' }).expect(200);
+        await request(app).post('/api/v1/qd/execute/stream').send({ command: 'nosuch' }).expect(200);
 
-        const res = await request(app).get('/api/v1/qcli/commands/stats').expect(200);
+        const res = await request(app).get('/api/v1/qd/commands/stats').expect(200);
         expect(Date.parse(res.body.since)).toBeLessThanOrEqual(before);
         expect(res.body.commands.map((c: any) => c.command)).toEqual(['echo', 'boom', 'nosuch', 'exit2']);
         const by = Object.fromEntries(res.body.commands.map((c: any) => [c.command, c]));
@@ -535,17 +535,17 @@ describe('command usage counters', () => {
 
     it('is not taken by a command named "stats"', async () => {
         const { app } = usageApp();
-        await request(app).post('/api/v1/qcli/execute').send({ command: 'stats' }).expect(200);
-        const res = await request(app).get('/api/v1/qcli/commands/stats').expect(200);
+        await request(app).post('/api/v1/qd/execute').send({ command: 'stats' }).expect(200);
+        const res = await request(app).get('/api/v1/qd/commands/stats').expect(200);
         expect(res.body).toHaveProperty('since');
         expect(res.body.commands).toEqual([expect.objectContaining({ command: 'stats', known: true, executions: 1 })]);
         // GET /commands still lists the processors
-        const list = await request(app).get('/api/v1/qcli/commands').expect(200);
+        const list = await request(app).get('/api/v1/qd/commands').expect(200);
         expect(Array.isArray(list.body)).toBe(true);
     });
 
     it('counts MCP tool calls (same executor) and follows the auth of GET /commands on a full server', async () => {
-        const cli: CliServerResult = createCliServer({
+        const cli: QdServerResult = createQdServer({
             mcp: true,
             configure: (b) => b.addProcessor(processor('echo', async () => 'hi')),
         });
@@ -554,15 +554,15 @@ describe('command usage counters', () => {
             cli.logSocketManager.dispose();
         });
         await cli.executor.executeAsync({ command: 'echo' } as any);
-        const res = await request(cli.app).get('/api/v1/qcli/commands/stats').expect(200);
+        const res = await request(cli.app).get('/api/v1/qd/commands/stats').expect(200);
         expect(res.body.commands[0]).toMatchObject({ command: 'echo', executions: 1 });
     });
 });
 
 describe('auth on a protected server', () => {
     it('commands/stats and jobs/stats follow their neighbours (authenticated, jobs:read)', async () => {
-        const cli = createCliServer();
-        const users = new CliUsersBuilder()
+        const cli = createQdServer();
+        const users = new QdUsersBuilder()
             .setDefaultAdminPassword('admin123')
             .setMinPasswordLength(4)
             .setIpRateLimit(10_000)
@@ -574,16 +574,16 @@ describe('auth on a protected server', () => {
         });
         await users.ready;
         cli.mountPlugin(users);
-        const jobs = new CliJobsBuilder().addJob(new NoopJob(), { name: 'one', interval: '999s' }).build();
+        const jobs = new QdJobsBuilder().addJob(new NoopJob(), { name: 'one', interval: '999s' }).build();
         cli.app.use(jobs.prefix, jobs.router);
         const app = cli.app as express.Express;
 
-        await request(app).get('/api/v1/qcli/commands').expect(401);
-        await request(app).get('/api/v1/qcli/commands/stats').expect(401);
-        await request(app).get('/api/v1/qcli/jobs/stats').expect(401);
+        await request(app).get('/api/v1/qd/commands').expect(401);
+        await request(app).get('/api/v1/qd/commands/stats').expect(401);
+        await request(app).get('/api/v1/qd/jobs/stats').expect(401);
         const root = await login(app, 'root', 'admin123');
-        await request(app).get('/api/v1/qcli/commands/stats').set(auth(root.token)).expect(200);
-        await request(app).get('/api/v1/qcli/jobs/stats').set(auth(root.token)).expect(200);
+        await request(app).get('/api/v1/qd/commands/stats').set(auth(root.token)).expect(200);
+        await request(app).get('/api/v1/qd/jobs/stats').set(auth(root.token)).expect(200);
     });
 });
 
@@ -591,10 +591,10 @@ describe('auth on a protected server', () => {
 // 5. Audit time filter
 // ---------------------------------------------------------------------------
 
-describe('GET /api/v1/qcli/audit from/to', () => {
+describe('GET /api/v1/qd/audit from/to', () => {
     async function auditApp() {
         const store = new InMemoryAuditStore();
-        const plugin = new CliAuditBuilder().setStore(store).build();
+        const plugin = new QdAuditBuilder().setStore(store).build();
         const app = express();
         app.use(express.json());
         app.use(plugin.prefix, plugin.router);
@@ -608,34 +608,34 @@ describe('GET /api/v1/qcli/audit from/to', () => {
 
     it('keeps from <= timestamp < to, with ISO 8601 or epoch milliseconds', async () => {
         const { app } = await auditApp();
-        let res = await request(app).get('/api/v1/qcli/audit?from=2026-11-04T12:00:00Z&to=2026-11-05T00:00:00Z').expect(200);
+        let res = await request(app).get('/api/v1/qd/audit?from=2026-11-04T12:00:00Z&to=2026-11-05T00:00:00Z').expect(200);
         expect(res.body.map((e: any) => e.username)).toEqual(['b', 'b']);
-        res = await request(app).get(`/api/v1/qcli/audit?from=${Date.parse('2026-11-04T11:00:00Z')}`).expect(200);
+        res = await request(app).get(`/api/v1/qd/audit?from=${Date.parse('2026-11-04T11:00:00Z')}`).expect(200);
         expect(res.body.map((e: any) => e.username)).toEqual(['c', 'b', 'b']);
-        res = await request(app).get('/api/v1/qcli/audit?to=2026-11-04T12:00:00').expect(200); // no offset = UTC
+        res = await request(app).get('/api/v1/qd/audit?to=2026-11-04T12:00:00').expect(200); // no offset = UTC
         expect(res.body.map((e: any) => e.username)).toEqual(['a']);
     });
 
     it('combines with the other filters and paging', async () => {
         const { app } = await auditApp();
-        let res = await request(app).get('/api/v1/qcli/audit?event=login&from=2026-11-04T11:00:00Z').expect(200);
+        let res = await request(app).get('/api/v1/qd/audit?event=login&from=2026-11-04T11:00:00Z').expect(200);
         expect(res.body.map((e: any) => e.username)).toEqual(['c', 'b']);
-        res = await request(app).get('/api/v1/qcli/audit?from=2026-11-04T00:00:00Z&to=2026-11-05T00:00:00Z&limit=1&offset=1').expect(200);
+        res = await request(app).get('/api/v1/qd/audit?from=2026-11-04T00:00:00Z&to=2026-11-05T00:00:00Z&limit=1&offset=1').expect(200);
         expect(res.body.map((e: any) => e.event)).toEqual(['login']);
         expect(res.body[0].username).toBe('b');
     });
 
     it('answers 400 for a bad time', async () => {
         const { app } = await auditApp();
-        const res = await request(app).get('/api/v1/qcli/audit?from=last-week').expect(400);
+        const res = await request(app).get('/api/v1/qd/audit?from=last-week').expect(400);
         expect(res.body.error).toMatch(/from/);
-        await request(app).get('/api/v1/qcli/audit?to=2026-02-31Tx').expect(400);
+        await request(app).get('/api/v1/qd/audit?to=2026-02-31Tx').expect(400);
     });
 
     it('passes From/To to the store query', async () => {
         const { app, store } = await auditApp();
         const spy = vi.spyOn(store, 'getEntries');
-        await request(app).get('/api/v1/qcli/audit?from=2026-11-04T00:00:00Z&to=1762300800000').expect(200);
+        await request(app).get('/api/v1/qd/audit?from=2026-11-04T00:00:00Z&to=1762300800000').expect(200);
         expect(spy).toHaveBeenCalledWith(expect.objectContaining({
             from: new Date('2026-11-04T00:00:00Z'),
             to: new Date(1762300800000),

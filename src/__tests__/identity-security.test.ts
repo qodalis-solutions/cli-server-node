@@ -16,8 +16,8 @@ afterEach(async () => {
 });
 
 const key = deriveCookieKey(SECRET);
-const attempt = (extra: Partial<AttemptCookie> = {}): AttemptCookie => ({ state: 'known-state', verifier: 'v', provider: 'github', returnTo: '/qcli/admin/', mode: 'signin', exp: Date.now() + 60_000, ...extra });
-const cookieFor = (a: AttemptCookie) => `qcli_identity=${sealCookie(key, a)}`;
+const attempt = (extra: Partial<AttemptCookie> = {}): AttemptCookie => ({ state: 'known-state', verifier: 'v', provider: 'github', returnTo: '/qd/admin/', mode: 'signin', exp: Date.now() + 60_000, ...extra });
+const cookieFor = (a: AttemptCookie) => `qd_identity=${sealCookie(key, a)}`;
 const where = (res: request.Response) => new URL(res.headers.location as string, 'http://server.test');
 
 describe('identity: state and cookie', () => {
@@ -26,7 +26,7 @@ describe('identity: state and cookie', () => {
         const noCookie = await h.callback(undefined, '?code=x&state=y');
         expect(noCookie.status).toBe(302);
         expect(where(noCookie).searchParams.get('identityError')).toBe('invalid_state');
-        expect(String(noCookie.headers['set-cookie'])).toMatch(/qcli_identity=; Max-Age=0/);
+        expect(String(noCookie.headers['set-cookie'])).toMatch(/qd_identity=; Max-Age=0/);
 
         const started = await h.begin();
         const wrong = await h.callback(started.cookie, '?code=x&state=not-the-state');
@@ -48,7 +48,7 @@ describe('identity: state and cookie', () => {
         expect(where(await h.callback(tampered, '?error=access_denied&state=known-state')).searchParams.get('identityError')).toBe('invalid_state');
 
         const otherKey = deriveCookieKey('another-secret');
-        const forged = `qcli_identity=${sealCookie(otherKey, attempt())}`;
+        const forged = `qd_identity=${sealCookie(otherKey, attempt())}`;
         expect(where(await h.callback(forged, '?error=access_denied&state=known-state')).searchParams.get('identityError')).toBe('invalid_state');
         // sanity: the same cookie sealed with the right key is accepted
         expect(where(await h.callback(sealed, '?error=access_denied&state=known-state')).searchParams.get('identityError')).toBe('access_denied');
@@ -75,9 +75,9 @@ describe('identity: state and cookie', () => {
         h = await startHarness();
         const started = await h.begin();
         const header = String(started.res.headers['set-cookie']);
-        expect(header).toMatch(/^qcli_identity=v1\.[A-Za-z0-9_-]+; Max-Age=600; Path=\/api\/v1\/qcli\/identity; HttpOnly; SameSite=Lax$/);
+        expect(header).toMatch(/^qd_identity=v1\.[A-Za-z0-9_-]+; Max-Age=600; Path=\/api\/v1\/qd\/identity; HttpOnly; SameSite=Lax$/);
         const opened = openCookie(key, started.cookie.split('=').slice(1).join('='))!;
-        expect(opened).toMatchObject({ state: started.state, provider: 'github', returnTo: '/qcli/admin/', mode: 'signin' });
+        expect(opened).toMatchObject({ state: started.state, provider: 'github', returnTo: '/qd/admin/', mode: 'signin' });
         expect(opened.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
         expect(started.cookie).not.toContain(started.state!);
         expect(started.res.headers['cache-control']).toBe('no-store');
@@ -87,7 +87,7 @@ describe('identity: state and cookie', () => {
         h = await startHarness({ trustProxy: true });
         const res = await request(h.cli.app).get(`${IDENTITY}/github/start`).set('X-Forwarded-Proto', 'https').set('X-Forwarded-Host', 'cli.example.com');
         expect(String(res.headers['set-cookie'])).toMatch(/; HttpOnly; SameSite=Lax; Secure$/);
-        expect(new URL(res.headers.location).searchParams.get('redirect_uri')).toBe('https://cli.example.com/api/v1/qcli/identity/github/callback');
+        expect(new URL(res.headers.location).searchParams.get('redirect_uri')).toBe('https://cli.example.com/api/v1/qd/identity/github/callback');
         const done = await request(h.cli.app).get(`${IDENTITY}/github/callback?state=x`).set('X-Forwarded-Proto', 'https').set('X-Forwarded-Host', 'cli.example.com');
         expect(String(done.headers['set-cookie'])).toMatch(/Max-Age=0.*; Secure$/);
         await h.close();
@@ -95,14 +95,14 @@ describe('identity: state and cookie', () => {
         h = await startHarness({ publicUrl: 'https://plugins.example.com/' });
         const pub = await h.begin();
         expect(String(pub.res.headers['set-cookie'])).toMatch(/; Secure$/);
-        expect(pub.authorize!.searchParams.get('redirect_uri')).toBe('https://plugins.example.com/api/v1/qcli/identity/github/callback');
+        expect(pub.authorize!.searchParams.get('redirect_uri')).toBe('https://plugins.example.com/api/v1/qd/identity/github/callback');
     });
 });
 
 describe('identity: returnTo', () => {
     it('accepts root-relative paths and refuses everything that could leave the server', async () => {
         h = await startHarness();
-        for (const ok of ['/', '/x', '/qcli/admin/account?tab=1#f', '/a/b%20c']) {
+        for (const ok of ['/', '/x', '/qd/admin/account?tab=1#f', '/a/b%20c']) {
             const { res, cookie } = await h.begin(`?returnTo=${encodeURIComponent(ok)}`);
             expect(res.status, ok).toBe(302);
             expect(openCookie(key, cookie.split('=').slice(1).join('='))!.returnTo).toBe(ok);
@@ -133,9 +133,9 @@ describe('identity: returnTo', () => {
 
         // a cookie sealed with the right key but a returnTo the server would never have accepted
         const forged = await h.callback(cookieFor(attempt({ returnTo: '//evil.com/x' })), '?error=access_denied&state=known-state');
-        expect(forged.headers.location).toBe('/qcli/admin/?identityError=access_denied&provider=github');
+        expect(forged.headers.location).toBe('/qd/admin/?identityError=access_denied&provider=github');
         const absolute = await h.callback(cookieFor(attempt({ returnTo: 'https://evil.com/' })), '?error=access_denied&state=known-state');
-        expect(absolute.headers.location).toBe('/qcli/admin/?identityError=access_denied&provider=github');
+        expect(absolute.headers.location).toBe('/qd/admin/?identityError=access_denied&provider=github');
 
         const failed = await h.callback(cookieFor(attempt({ returnTo: '/x?a=1&identityError=old#frag' })), '?error=access_denied&state=known-state');
         expect(failed.headers.location).toBe('/x?a=1&identityError=access_denied&provider=github#frag');
@@ -231,7 +231,7 @@ describe('identity: the provider’s access token', () => {
         expect(new URLSearchParams(exchange.body).get('client_secret')).toBe('client-secret');
         expect(new URLSearchParams(exchange.body).get('code_verifier')).toMatch(/^[A-Za-z0-9_-]{43}$/);
         expect(exchange.headers.accept).toBe('application/json');
-        expect(h.fake.requests.find((r) => r.url === '/user')!.headers['user-agent']).toBe('qodalis-cli-server');
+        expect(h.fake.requests.find((r) => r.url === '/user')!.headers['user-agent']).toBe('qodalis-server');
         expect(`${seen.join('')}${logged.join('')}`).not.toContain('client-secret');
     });
 });

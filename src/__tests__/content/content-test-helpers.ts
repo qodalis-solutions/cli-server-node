@@ -1,13 +1,13 @@
 import Database from 'better-sqlite3';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CliDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { QdDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/server-plugin-databases';
 import { CONTENT_TABLES } from '../../../plugins/content/index';
-import { CliContentBuilder, type CliContentPluginResult, type ContentJobScheduler } from '../../../plugins/content/index';
-import { createCliServer, type CliServerResult } from '../../create-cli-server';
+import { QdContentBuilder, type QdContentPluginResult, type ContentJobScheduler } from '../../../plugins/content/index';
+import { createQdServer, type QdServerResult } from '../../create-qd-server';
 
-export const ADMIN = '/api/v1/qcli/content';
-export const PUBLIC = '/api/qcli/content/public';
+export const ADMIN = '/api/v1/qd/content';
+export const PUBLIC = '/api/qd/content/public';
 /**
  * The stores the content tests run on: memory and SQLite always; PostgreSQL and MySQL when `CONTENT_TEST_PG` /
  * `CONTENT_TEST_MYSQL` hold a connection string (`postgres://postgres:pw@localhost:55432/content`,
@@ -32,8 +32,8 @@ export function recordedFeeds(feeds: Record<string, string | number>) {
 }
 
 export interface Harness {
-    cli: CliServerResult;
-    plugin: CliContentPluginResult;
+    cli: QdServerResult;
+    plugin: QdContentPluginResult;
     db?: Database.Database;
     clock: { now: Date };
     audit: Array<Record<string, any>>;
@@ -42,19 +42,19 @@ export interface Harness {
 }
 
 export interface HarnessOptions {
-    configure?: (builder: CliContentBuilder, h: { db?: Database.Database }) => void;
+    configure?: (builder: QdContentBuilder, h: { db?: Database.Database }) => void;
     jobs?: ContentJobScheduler;
-    server?: Parameters<typeof createCliServer>[0];
+    server?: Parameters<typeof createQdServer>[0];
     noNotifications?: boolean;
 }
 
 /** A server with the content plugin on the store of `kind`, a controllable clock, a recording audit and notifications. */
 export async function startContent(kind: StoreKind, options: HarnessOptions = {}): Promise<Harness> {
-    const cli = createCliServer(options.server ?? {});
+    const cli = createQdServer(options.server ?? {});
     const clock = { now: new Date() };
     const audit: Array<Record<string, any>> = [];
     const notes = { notify: [] as any[], resolve: [] as string[] };
-    const builder = new CliContentBuilder()
+    const builder = new QdContentBuilder()
         .setClock(() => clock.now)
         .setAudit(async (entry) => {
             audit.push(entry);
@@ -92,7 +92,7 @@ export async function startContent(kind: StoreKind, options: HarnessOptions = {}
     }
     if (kind === 'sqlite') {
         db = new Database(':memory:');
-        const databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+        const databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
         builder.useDatabase(databases, 'main');
     }
     if (options.jobs) builder.useJobs(options.jobs);

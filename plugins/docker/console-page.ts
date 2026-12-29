@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's Docker page (with its Overview card): `@qodalis/console-module-docker`, served at `/qcli/modules/docker`. */
-export const DOCKER_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Docker page (with its Overview card): `@qodalis/console-module-docker`, served at `/qd/modules/docker`. */
+export const DOCKER_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'docker',
     title: 'Docker',
     icon: '🐳',
@@ -15,6 +15,6 @@ export const DOCKER_CONSOLE_MODULE: CliConsoleModuleInfo = {
  * The page from its build: `dir`, else the copy next to the package (`npm run copy-console`), else the installed
  * `@qodalis/console-module-docker`. `false` or no build leaves it out.
  */
-export function dockerConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function dockerConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-docker', require), DOCKER_CONSOLE_MODULE);
 }

@@ -1,0 +1,117 @@
+{
+  "_comment": "Rename rules of the codemod (scripts/rename-qd/codemod.mjs): ordered [pattern, replacement] pairs applied to text; identifier tokens are rewritten word by word (Cli->Qd, ICli->IQd, Qcli->Qd) except the kept command model; see rules.mjs",
+  "keepWords": [
+    "Command",
+    "Processor",
+    "Output",
+    "Prompt"
+  ],
+  "keepExact": [
+    "CliModule",
+    "ICliModule",
+    "CliResponseBuilder",
+    "ICliResponseBuilder",
+    "CliStructuredResponse",
+    "cliModule"
+  ],
+  "overrides": {
+    "QcliCaller": "QdUserCaller",
+    "toQcliCaller": "toQdUserCaller"
+  },
+  "nameRules": [
+    [
+      "/@qodalis\\/cli-server-node/g",
+      "@qodalis/server-node"
+    ],
+    [
+      "/@qodalis\\/cli-server-abstractions/g",
+      "@qodalis/server-abstractions"
+    ],
+    [
+      "/@qodalis\\/cli-server-plugin-/g",
+      "@qodalis/server-plugin-"
+    ],
+    [
+      "/@qodalis\\/cli-server-portal/g",
+      "@qodalis/server-portal"
+    ],
+    [
+      "/qodalis-cli-server-plugin-/g",
+      "qodalis-server-plugin-"
+    ],
+    [
+      "/qodalis-cli-server-abstractions/g",
+      "qodalis-server-abstractions"
+    ],
+    [
+      "/qodalis-cli-server/g",
+      "qodalis-server"
+    ],
+    [
+      "/qodalis_cli_server_abstractions/g",
+      "qodalis_server_abstractions"
+    ],
+    [
+      "/qodalis_cli_server/g",
+      "qodalis_server"
+    ],
+    [
+      "/qodalis_cli_/g",
+      "qodalis_server_"
+    ],
+    [
+      "/qodalis_cli\\b/g",
+      "qodalis_server"
+    ],
+    [
+      "/Qodalis\\.Cli\\.Server/g",
+      "Qodalis.Server.Demo"
+    ],
+    [
+      "/Qodalis\\.Cli\\b/g",
+      "Qodalis.Server"
+    ],
+    [
+      "/(\\.|\\b)Cli\\.Plugin\\./g",
+      "$1Server.Plugin."
+    ],
+    [
+      "/(?<![\\w.-])cli-server-(node|python|dotnet)\\b/g",
+      "server-$1"
+    ],
+    [
+      "/cli-server-plugin-/g",
+      "server-plugin-"
+    ],
+    [
+      "/cli-server-abstractions/g",
+      "server-abstractions"
+    ],
+    [
+      "/\"cli-server\"/g",
+      "\"server\""
+    ],
+    [
+      "/Qodalis CLI [Ss]erver/g",
+      "Qodalis server"
+    ],
+    [
+      "/qodalis\\.cli-server\\./g",
+      "qodalis.server."
+    ]
+  ],
+  "qcliRules": [
+    [
+      "/QCLI/g",
+      "QD"
+    ],
+    [
+      "/Qcli/g",
+      "Qd"
+    ],
+    [
+      "/qcli/g",
+      "qd"
+    ]
+  ]
+}

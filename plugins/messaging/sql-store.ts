@@ -1,31 +1,31 @@
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     columnExists,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import { isUniqueViolation } from './db-errors';
 import { DuplicateIdempotencyKeyError } from './store';
 import { newId, toIso, type AttachmentInfo, type CaptureRecord, type MessageAttachment, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type MessageStatus, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
 import type { MessageStats, MessagingStore } from './store';
 
-/** The migration source of the messaging tables (`qcli-messaging`). */
-export const MESSAGING_MIGRATION_SOURCE = 'qcli-messaging';
+/** The migration source of the messaging tables (`qd-messaging`). */
+export const MESSAGING_MIGRATION_SOURCE = 'qd-messaging';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Messages`, `MessageEvents`, ... */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Messages`, `MessageEvents`, ... */
 export const MESSAGING_TABLES = ['Messages', 'MessageEvents', 'MessageRecipients', 'MessageTemplates', 'MessageSuppressions', 'MessageProviders', 'MessageCapture', 'MessageAttachments'] as const;
 type TableBase = (typeof MESSAGING_TABLES)[number];
 
-export interface MessagingTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface MessagingTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; addr: string; title: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; addr: string; title: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', addr: 'varchar(320)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', addr: 'varchar(320)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', addr: 'nvarchar(320)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
@@ -33,15 +33,15 @@ const TYPES: Record<CliSqlDialect, { key: string; short: string; addr: string; t
 };
 
 /** Case-sensitive where the database's default is not: template keys, device tokens and chat ids differ by case. */
-const caseSensitive = (dialect: CliSqlDialect, type: string): string =>
+const caseSensitive = (dialect: QdSqlDialect, type: string): string =>
     dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_CS_AS` : type;
 
 function tableNames(options: MessagingTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(MESSAGING_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(MESSAGING_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
 
-/** The messaging tables as migrations (source `qcli-messaging`). */
-export function messagingMigrations(options: MessagingTableOptions = {}): CliMigrationSource {
+/** The messaging tables as migrations (source `qd-messaging`). */
+export function messagingMigrations(options: MessagingTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(MESSAGING_MIGRATION_SOURCE, [
@@ -147,7 +147,7 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
     ]);
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -168,20 +168,20 @@ const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 const NON_COUNTING = ['suppressed', 'rate_limited', 'cancelled'];
 
 export interface SqlMessagingStoreOptions extends MessagingTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the messaging tables: the databases plugin's. */
     history?: MessagingTableOptions;
 }
 
 /**
- * The messaging plugin's tables in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QcliMessages` and its siblings,
- * created by the migration source `qcli-messaging` when the store is created. Dates are ISO 8601 UTC text.
+ * The messaging plugin's tables in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QdMessages` and its siblings,
+ * created by the migration source `qd-messaging` when the store is created. Dates are ISO 8601 UTC text.
  */
 export class SqlMessagingStore implements MessagingStore {
     readonly kind = 'database' as const;
     readonly ready: Promise<void>;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
 
@@ -191,19 +191,19 @@ export class SqlMessagingStore implements MessagingStore {
         this.names = tableNames(options);
         this.migrationSource = messagingMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('messaging', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('messaging', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`messaging schema: ${run.error}`);
         });
         this.ready.catch(() => undefined);
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         await this.ready;
         return this.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);
@@ -218,7 +218,7 @@ export class SqlMessagingStore implements MessagingStore {
         });
     }
 
-    private static page(dialect: CliSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
+    private static page(dialect: QdSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, take] };
         return { sql: ' LIMIT ? OFFSET ?', params: [take, skip] };
     }
@@ -269,7 +269,7 @@ export class SqlMessagingStore implements MessagingStore {
         };
     }
 
-    private static async event(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, e: MessageEvent, id: string) {
+    private static async event(db: QdSqlSession, t: (b: TableBase) => string, q: (n: string) => string, e: MessageEvent, id: string) {
         await db.query(`INSERT INTO ${t('MessageEvents')} (${q('Id')}, ${q('MessageId')}, ${q('Status')}, ${q('At')}, ${q('Detail')}) VALUES (?, ?, ?, ?, ?)`, [id, e.messageId, e.status, e.at, e.detail]);
     }
 
@@ -309,7 +309,7 @@ export class SqlMessagingStore implements MessagingStore {
         await this.tx(async (db, t, q) => this.insertInto(db, t, q, m, event, attachments));
     }
 
-    private static async putAttachments(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, ownerId: string, attachments?: MessageAttachment[]) {
+    private static async putAttachments(db: QdSqlSession, t: (b: TableBase) => string, q: (n: string) => string, ownerId: string, attachments?: MessageAttachment[]) {
         for (const [position, a] of (attachments ?? []).entries()) {
             await db.query(`INSERT INTO ${t('MessageAttachments')} (${q('OwnerId')}, ${q('Position')}, ${q('Name')}, ${q('ContentType')}, ${q('Size')}, ${q('Content')}) VALUES (?, ?, ?, ?, ?, ?)`, [ownerId, position, a.name, a.contentType, a.size, a.content]);
         }
@@ -321,7 +321,7 @@ export class SqlMessagingStore implements MessagingStore {
         );
     }
 
-    private async insertInto(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, m: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
+    private async insertInto(db: QdSqlSession, t: (b: TableBase) => string, q: (n: string) => string, m: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
         const fields = SqlMessagingStore.fields(m);
         await db.query(`INSERT INTO ${t('Messages')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (?, ${marks(fields.length)})`, [m.id, ...fields.map(([, v]) => v)]);
         for (const address of new Set(m.to.map((a) => a.toLowerCase()))) {

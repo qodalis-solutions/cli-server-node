@@ -5,10 +5,10 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { databasesPluginEntry, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { eventsDatabasePluginEntry } from '@qodalis/cli-server-plugin-events-database';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
+import { databasesPluginEntry, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { eventsDatabasePluginEntry } from '@qodalis/server-plugin-events-database';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { V1 } from './command-test-helpers';
 import { DOCKER, startDocker, type DockerHarness } from './docker/docker-test-helpers';
 
@@ -23,8 +23,8 @@ const hello = { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', conf
 
 describe('flows registers its local caches', () => {
     it('compiled graphs and expressions are listed, count what they hold, clear and are gone when the plugin stops', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
         cli.mountPlugin(flows);
         expect(await registeredIds(cli)).toEqual(['flows.compiled-graphs', 'flows.expressions']);
         await flows.service.create({ userId: 'root', userName: 'root', can: () => true, permissions: ['*'] } as never, { name: 'hello', definition: hello });
@@ -47,10 +47,10 @@ describe('flows registers its local caches', () => {
 
 describe('the events database transport registers its group rows', () => {
     it('stats only: the plugin passes a function, the transport never calls the cache', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-reg-events-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-reg-events-'));
         const db = new Database(':memory:');
         closers.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
-        const cli = createCliServer({ dataDir: dir, events: { transport: 'database' }, instanceId: 'copy-1' });
+        const cli = createQdServer({ dataDir: dir, events: { transport: 'database' }, instanceId: 'copy-1' });
         cli.builder.addPlugin(databasesPluginEntry, { configure: (b: { addDatabase(name: string, o: object): unknown }) => b.addDatabase('main', { connection: sqliteConnection(db) }) });
         cli.builder.addPlugin(eventsDatabasePluginEntry, { database: 'main', pollMs: 25 });
         await cli.serverPlugins.ready();
@@ -64,7 +64,7 @@ describe('the events database transport registers its group rows', () => {
         expect(row!.entries).toBeGreaterThan(0);
         // the transport's own file does not call the cache
         const { readFileSync } = await import('fs');
-        expect(readFileSync(join(__dirname, '../../plugins/events-database/database-event-transport.ts'), 'utf8')).not.toMatch(/ICliCache|registerLocal|\.cache\.(get|set|local)/);
+        expect(readFileSync(join(__dirname, '../../plugins/events-database/database-event-transport.ts'), 'utf8')).not.toMatch(/IQdCache|registerLocal|\.cache\.(get|set|local)/);
     });
 });
 

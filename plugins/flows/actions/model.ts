@@ -1,10 +1,10 @@
-import { validateRunKind, expressionRoots, isBareSecretReference, readsSecrets, SECRET_EXPRESSION_MESSAGE, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { validateRunKind, expressionRoots, isBareSecretReference, readsSecrets, SECRET_EXPRESSION_MESSAGE, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/server-abstractions';
 import { checkTemplate, checkExpression, parseExpression, parseTemplate, type FlowExpressionNode } from '../expression';
 import type { FlowIssue } from '../model';
 
 /** A custom action: a stored definition that becomes the step type `custom.<name>` (contract section 7a). */
 export const ACTION_NAME_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
-export { PARAMETER_NAME_PATTERN as INPUT_NAME_PATTERN, MAX_PARAMETERS as MAX_ACTION_INPUTS } from '@qodalis/cli-server-abstractions';
+export { PARAMETER_NAME_PATTERN as INPUT_NAME_PATTERN, MAX_PARAMETERS as MAX_ACTION_INPUTS } from '@qodalis/server-abstractions';
 export const DEFAULT_ACTION_GROUP = 'Custom';
 export const ACTION_PREFIX = 'custom.';
 const MAX_ACTION_PERMISSIONS = 50;

@@ -1,4 +1,4 @@
-import { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller } from '@qodalis/server-abstractions';
 
 /** A request the executor started: its abort signal and the call that ends it. */
 export interface DataExplorerRunningTicket {

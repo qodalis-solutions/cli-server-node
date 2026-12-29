@@ -1,24 +1,24 @@
 /**
  * The entry point of the content plugin (`qodalis.entry`, `builder.addPlugin`): articles and news links, feed importer
  * sources and comment moderation, with the Console's Content page, the `content` terminal commands, MCP tools, the admin
- * API (`/api/v1/qcli/content`) and the public read API (`/api/qcli/content/public`). With a `database` setting it keeps
- * the content in that database of the databases plugin (`QcliContent*` tables); without one, in memory. The jobs plugin,
+ * API (`/api/v1/qd/content`) and the public read API (`/api/qd/content/public`). With a `database` setting it keeps
+ * the content in that database of the databases plugin (`QdContent*` tables); without one, in memory. The jobs plugin,
  * when present, runs the scheduled publishing and the importers; the server's notifications and audit log are used when
  * the server has them. In code, `configure(builder)` adds sources and more to the same plugin.
  */
-import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import type { ContentAuthorAvatarsHook, ContentCommenterHook, ContentImportHook } from './model';
-import { CliContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
+import { QdContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'content', package: '@qodalis/cli-server-plugin-content', title: 'Content', icon: '📰' };
+export const plugin: QdPluginEntryInfo = { id: 'content', package: '@qodalis/server-plugin-content', title: 'Content', icon: '📰' };
 
-/** After the databases plugin (`CLI_PLUGIN_LOAD_ORDER.CORE`) and the jobs plugin (default order) whose database and scheduler it uses. */
+/** After the databases plugin (`QD_PLUGIN_LOAD_ORDER.CORE`) and the jobs plugin (default order) whose database and scheduler it uses. */
 export const order = 60;
 
 /** Its settings (code options of the same keys are their defaults; `configure` and `sources` are read from code only). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -41,16 +41,16 @@ addConfigHints(settings, {
     cacheSeconds: { unit: 'seconds' },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Content', description: 'Articles, news links, feed importers and comments', settings: context.connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
-    const builder = new CliContentBuilder();
+    const builder = new QdContentBuilder();
     // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
     const named = text('database');
     const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
-    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    const databases = chosen ? context.services.get<QdDatabases>('databases') : undefined;
     if (chosen && !databases) {
         if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before content, or empty the database setting');
         context.logger.warn('content: the databases plugin is not loaded: the content stays in memory');
@@ -77,7 +77,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setNotifications(() => context.notifications)
         .setLogger(context.logger)
         .useJobs(context.services.get<ContentJobScheduler>('jobs.scheduler'));
-    const configure = context.options.configure as ((builder: CliContentBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdContentBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;

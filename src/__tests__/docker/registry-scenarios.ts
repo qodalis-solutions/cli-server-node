@@ -61,7 +61,7 @@ const holder = (h: DockerHarness) => {
     symlinkSync(h.dataDir, join(h.composeRoot, 'holder', 'data'));
 };
 const NEW_FILE = 'services:\n  web:\n    image: nginx:1.27\n';
-const PRIVATE_LABEL = join(tmpdir(), 'qcli-docker-fixture', 'compose.json');
+const PRIVATE_LABEL = join(tmpdir(), 'qd-docker-fixture', 'compose.json');
 
 export const REGISTRY_COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker registries' },
@@ -179,7 +179,7 @@ export const REGISTRY_REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-logs-bad-since', method: 'GET', path: '/stacks/shop/logs?since=yesterday' },
     { name: 'stack-logs-hidden-member', method: 'GET', path: '/stacks/shop/logs', settings: { hide: ['cache'] } },
     { name: 'stack-logs-unknown-host', method: 'GET', path: '/stacks/shop/logs?host=nope' },
-    // a label that points into the plugin's private folder (here `<system tmp>/qcli-docker-fixture/compose.json`, where an `up` without a data folder ran)
+    // a label that points into the plugin's private folder (here `<system tmp>/qd-docker-fixture/compose.json`, where an `up` without a data folder ran)
     { name: 'stack-shop-private-label', method: 'GET', path: '/stacks/shop', engine: { configFilesLabel: PRIVATE_LABEL } },
     { name: 'stack-jobs-private-label', method: 'GET', path: '/stacks/jobs', engine: { configFilesLabel: PRIVATE_LABEL } },
     { name: 'container-web-private-label', method: 'GET', path: '/containers/web', engine: { configFilesLabel: PRIVATE_LABEL } },

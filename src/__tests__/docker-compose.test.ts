@@ -8,7 +8,7 @@ import request from 'supertest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { readDockerSettings } from '@qodalis/cli-server-plugin-docker';
+import { readDockerSettings } from '@qodalis/server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand } from './command-test-helpers';
 
@@ -180,7 +180,7 @@ describe('PUT /admin/stacks/:name/compose', () => {
         const config = h.composeCalls().find((c) => c.args.includes('config'))!;
         expect(config.cwd).toBe(join(root, 'newapp'));
         expect(own(config)[0]).toBe('--project-name=newapp');
-        expect(own(config)[1]).toMatch(new RegExp(`^--file=${join(root, 'newapp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.qcli-newapp-`));
+        expect(own(config)[1]).toMatch(new RegExp(`^--file=${join(root, 'newapp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.qd-newapp-`));
         expect(own(config).slice(2)).toEqual(['config', '--quiet']);
         expect(readdirSync(join(root, 'newapp'))).toEqual(['compose.yaml']); // no temp file left
         expect((await get('/stacks/newapp')).body.composeFile.content).toBe(content);

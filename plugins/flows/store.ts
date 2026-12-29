@@ -1,6 +1,6 @@
-import type { FlowSignalResult, PageRequest } from '@qodalis/cli-server-abstractions';
+import type { FlowSignalResult, PageRequest } from '@qodalis/server-abstractions';
 import type { ActionDefinition } from './actions/model';
-import type { FlowActors } from '@qodalis/cli-server-abstractions';
+import type { FlowActors } from '@qodalis/server-abstractions';
 import type { FlowTaskRecord, FlowTaskStatus } from './tasks/model';
 import type { FlowDefinition } from './model';
 

@@ -3,21 +3,21 @@ import { AddressInfo } from 'net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     FlowStepError,
-    cliEventBusFromBroadcast,
-    getCliCaller,
+    qdEventBusFromBroadcast,
+    getQdCaller,
     guardedFetch,
     COMMANDS_EXECUTOR_SERVICE,
-    type CliCaller,
-    type CliEvent,
-    type CliNotificationInput,
+    type QdCaller,
+    type QdEvent,
+    type QdNotificationInput,
     type CliPluginCommandExecutor,
     type FlowStepContext,
     type GuardedFetchFn,
-    type ICliNotifications,
-} from '@qodalis/cli-server-abstractions';
+    type IQdNotifications,
+} from '@qodalis/server-abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import { ICliCommandProcessor } from '../abstractions';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { CompiledCache } from '../../plugins/flows/compile';
 import { FlowEngine } from '../../plugins/flows/engine';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
@@ -35,10 +35,10 @@ const proc = (command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCo
 
 function commandServer() {
     const ran: string[] = [];
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => {
             b.addProcessor(proc('echo', { acceptsValue: true, handleAsync: async (c) => (ran.push(`echo ${c.value ?? ''}`), String(c.value ?? '')) }));
-            b.addProcessor(proc('who', { handleAsync: async () => (ran.push('who'), getCliCaller()?.userId ?? 'nobody') }));
+            b.addProcessor(proc('who', { handleAsync: async () => (ran.push('who'), getQdCaller()?.userId ?? 'nobody') }));
             b.addProcessor(proc('secret', { requiredPermissions: ['secret:read'], handleAsync: async () => (ran.push('secret'), 'the secret') }));
             b.addProcessor(
                 proc('boom', {
@@ -226,8 +226,8 @@ describe('action.http', () => {
 
 describe('action.publishEvent', () => {
     function setup(declared: Record<string, { permission?: string; publishable?: boolean }> = {}) {
-        const bus = cliEventBusFromBroadcast(() => undefined);
-        const seen: CliEvent[] = [];
+        const bus = qdEventBusFromBroadcast(() => undefined);
+        const seen: QdEvent[] = [];
         bus.subscribe('*', (e) => void seen.push(e));
         return { seen, step: createPublishEventStep({ eventBus: bus, catalog: { find: (type) => declared[type] } }) };
     }
@@ -279,15 +279,15 @@ describe('action.publishEvent', () => {
 
 describe('action.notify', () => {
     function fakeNotifications() {
-        const byKey = new Map<string, CliNotificationInput>();
-        const calls: CliNotificationInput[] = [];
+        const byKey = new Map<string, QdNotificationInput>();
+        const calls: QdNotificationInput[] = [];
         const notifications = {
-            notify: (input: CliNotificationInput) => {
+            notify: (input: QdNotificationInput) => {
                 calls.push(input);
                 byKey.set(input.key, input);
                 return input as never;
             },
-        } as unknown as ICliNotifications;
+        } as unknown as IQdNotifications;
         return { byKey, calls, notifications };
     }
 
@@ -304,7 +304,7 @@ describe('action.notify', () => {
     });
 
     it('a refusal of the notifications service is step_error; without a service it is step_unavailable', async () => {
-        const bad = { notify: () => { throw new Error('title is too long'); } } as unknown as ICliNotifications;
+        const bad = { notify: () => { throw new Error('title is too long'); } } as unknown as IQdNotifications;
         expect(await fails(createNotifyStep({ notifications: () => bad })(stepCtx({ title: 'T', message: 'M' })))).toMatchObject({ code: 'step_error', message: 'title is too long' });
         expect(await fails(createNotifyStep({ notifications: () => undefined })(stepCtx({ title: 'T', message: 'M' })))).toMatchObject({ code: 'step_unavailable' });
     });
@@ -330,12 +330,12 @@ describe('registerBuiltInSteps with dependencies', () => {
     });
 
     it('the notify type follows the notifications service as it comes and goes', () => {
-        let service: ICliNotifications | undefined;
+        let service: IQdNotifications | undefined;
         const registry = new FlowStepRegistry();
         registerBuiltInSteps(registry, { deps: { notifications: () => service } });
         expect(registry.isAvailable('action.notify')).toBe(false);
         expect(registry.catalog().find((e) => e.type === 'action.notify')?.unavailableReason).toContain('notifications');
-        service = { notify: () => ({}) as never } as unknown as ICliNotifications;
+        service = { notify: () => ({}) as never } as unknown as IQdNotifications;
         expect(registry.isAvailable('action.notify')).toBe(true);
     });
 
@@ -349,7 +349,7 @@ describe('registerBuiltInSteps with dependencies', () => {
     it('publishing a flow that uses an unavailable type answers invalid_definition (unknown_type)', async () => {
         const registry = new FlowStepRegistry();
         registerBuiltInSteps(registry, { deps: {} });
-        const service = new FlowsService({ store: new MemoryFlowsStore(), registry, eventBus: cliEventBusFromBroadcast(() => undefined), permissions: { has: () => true } });
+        const service = new FlowsService({ store: new MemoryFlowsStore(), registry, eventBus: qdEventBusFromBroadcast(() => undefined), permissions: { has: () => true } });
         const def: FlowDefinition = { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'n', type: 'action.notify', config: { title: 'T', message: 'M' } }], edges: [{ id: 'e1', from: 'trigger', to: 'n', port: 'out' }] };
         const flow = await service.create(SYSTEM_CALLER, { name: 'x', definition: def });
         await expect(service.publish(SYSTEM_CALLER, flow.id)).rejects.toMatchObject({ code: 'invalid_definition' });
@@ -380,11 +380,11 @@ class FakeScheduler {
 async function e2e(extra: { local?: GuardedFetchFn } = {}) {
     const { executor, ran } = commandServer();
     const store = new MemoryFlowsStore();
-    const bus = cliEventBusFromBroadcast(() => undefined);
-    const events: CliEvent[] = [];
+    const bus = qdEventBusFromBroadcast(() => undefined);
+    const events: QdEvent[] = [];
     bus.subscribe('*', (e) => void events.push(e));
-    const byKey = new Map<string, CliNotificationInput>();
-    const notifications = { notify: (i: CliNotificationInput) => (byKey.set(i.key, i), i as never) } as unknown as ICliNotifications;
+    const byKey = new Map<string, QdNotificationInput>();
+    const notifications = { notify: (i: QdNotificationInput) => (byKey.set(i.key, i), i as never) } as unknown as IQdNotifications;
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry, { deps: { executor, http: { fetch: extra.local, allowedHosts: () => [] }, eventBus: bus, catalog: { find: () => undefined }, notifications: () => notifications } });
     const compiled = new CompiledCache(registry);
@@ -629,4 +629,4 @@ describe('flows end to end (memory store, real worker, triggers, service and ste
     });
 });
 
-export type _Unused = CliCaller | FlowsService | FlowEngine;
+export type _Unused = QdCaller | FlowsService | FlowEngine;

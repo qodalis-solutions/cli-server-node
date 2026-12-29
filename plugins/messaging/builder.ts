@@ -1,49 +1,49 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { createMessagingChoices } from './choices';
 import type { Router } from 'express';
-import type { AuditEntry, FlowStepType, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliJob, ICliModule, CliJobOptions } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import type { AuditEntry, FlowStepType, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, IQdJob, ICliModule, QdJobOptions } from '@qodalis/server-abstractions';
+import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CliMessagingCommandProcessor } from './commands';
 import { MESSAGING_PERMISSION_ENTRIES, MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, createMessagingController } from './controller';
 import { createMessagingFlowSteps } from './flow-steps';
 import { messagingConsolePage } from './console-page';
 import { MemoryMessagingStore } from './memory-store';
 import { MessagingMcpToolProvider } from './mcp';
-import type { ICliMessageProvider, ProviderType } from './model';
+import type { IQdMessageProvider, ProviderType } from './model';
 import { messagingInstalledPlugin } from './package-info';
 import { createPublicMessagingController } from './public-controller';
 import { MessagingService, type MessagingServiceOptions, type RecipientResolver, type TemplateDefault } from './service';
 import { SqlMessagingStore, type MessagingTableOptions } from './sql-store';
 import type { MessagingStore } from './store';
 import { MESSAGING_EVENTS } from './events';
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { QdEventDeclaration } from '@qodalis/server-abstractions';
 
 export { MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, MESSAGING_PERMISSION_ENTRIES };
 
-/** The job scheduler the plugin registers its cleanup job on (the jobs plugin's `CliJobScheduler`, structurally). */
+/** The job scheduler the plugin registers its cleanup job on (the jobs plugin's `QdJobScheduler`, structurally). */
 export interface MessagingJobScheduler {
-    register(job: ICliJob, options: CliJobOptions): string;
+    register(job: IQdJob, options: QdJobOptions): string;
 }
 
 export const CLEANUP_JOB_ID = 'messaging-cleanup';
 
-export interface CliMessagingPluginResult {
+export interface QdMessagingPluginResult {
     /** The choice providers of the plugin, registered by `mountPlugin`. */
-    choices: CliChoiceRegistration[];
-    /** The admin API (`/api/v1/qcli/messaging`). */
+    choices: QdChoiceRegistration[];
+    /** The admin API (`/api/v1/qd/messaging`). */
     prefix: typeof MESSAGING_PREFIX;
     router: Router;
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The anonymous endpoints (`/api/qcli/messaging`): provider webhooks and the unsubscribe link. */
+    /** The anonymous endpoints (`/api/qd/messaging`): provider webhooks and the unsubscribe link. */
     assetRoutes: Array<{ prefix: string; handler: Router }>;
     publicRoutes: string[];
     /** The `messaging` terminal commands. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
-    events: CliEventDeclaration[];
-    consolePages: CliConsoleModulePage[];
+    installedPlugin: QdInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qd/events/catalog`) when mounted. */
+    events: QdEventDeclaration[];
+    consolePages: QdConsoleModulePage[];
     mcpProviders: MessagingMcpToolProvider[];
     /** The step `messaging.send`, for the flows plugin (the server shares it as `flows.steps:messaging`). */
     flowSteps: { plugin: 'messaging'; steps: FlowStepType[] };
@@ -51,7 +51,7 @@ export interface CliMessagingPluginResult {
     store: MessagingStore;
     /** Resolves once the store is ready and the providers are started; rejects when the schema fails. */
     ready: Promise<void>;
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** Receives the server's plugin services when mounted: the providers are listed in the health list (`messaging:<provider id>`). */
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** Stops claiming, waits for the sends in flight (up to 30 s; they are not cancelled) and stops the cleanup timer. */
@@ -59,15 +59,15 @@ export interface CliMessagingPluginResult {
 }
 
 /**
- * The messaging plugin: `ICliMessaging.send` with queued, retried delivery and provider failover, templates, a delivery
+ * The messaging plugin: `IQdMessaging.send` with queued, retried delivery and provider failover, templates, a delivery
  * log, suppressions, provider webhooks, the built-in `console`, `capture` and `webhook` providers, the `messaging`
  * commands, MCP tools and the Console's Messaging page. In memory by default; `useDatabase` keeps it in the tables of a
  * database of the databases plugin. Provider packages (`smtp`, `resend`, `fcm`, `telegram`) add provider types.
  */
-export class CliMessagingBuilder {
+export class QdMessagingBuilder {
     private store?: MessagingStore;
     private readonly options: Partial<MessagingServiceOptions> = {};
-    private readonly providers: Array<{ provider: ICliMessageProvider; priority: number }> = [];
+    private readonly providers: Array<{ provider: IQdMessageProvider; priority: number }> = [];
     private readonly types: ProviderType[] = [];
     private readonly templates: TemplateDefault[] = [];
     private scheduler?: MessagingJobScheduler;
@@ -78,9 +78,9 @@ export class CliMessagingBuilder {
         return this;
     }
 
-    /** Keeps the data in the tables of a database of the databases plugin (`QcliMessage*`, migration source `qcli-messaging`). */
-    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: MessagingTableOptions = {}): this {
-        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+    /** Keeps the data in the tables of a database of the databases plugin (`QdMessage*`, migration source `qd-messaging`). */
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: MessagingTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
@@ -94,7 +94,7 @@ export class CliMessagingBuilder {
         return this;
     }
 
-    useConnection(connection: CliSqlConnection, options: MessagingTableOptions = {}): this {
+    useConnection(connection: QdSqlConnection, options: MessagingTableOptions = {}): this {
         this.store = new SqlMessagingStore({ connection, ...options });
         return this;
     }
@@ -105,7 +105,7 @@ export class CliMessagingBuilder {
     }
 
     /** A provider made in code (read-only in the Console); `priority` orders the failover, lower first (default 100). */
-    addProvider(provider: ICliMessageProvider, priority = 100): this {
+    addProvider(provider: IQdMessageProvider, priority = 100): this {
         this.providers.push({ provider, priority });
         return this;
     }
@@ -218,7 +218,7 @@ export class CliMessagingBuilder {
         return this;
     }
 
-    build(): CliMessagingPluginResult {
+    build(): QdMessagingPluginResult {
         const store = this.store ?? new MemoryMessagingStore();
         const service = new MessagingService({ version: messagingInstalledPlugin.version ?? '1.0.0', ...this.options, store });
         for (const type of this.types) service.registerProviderType(type);

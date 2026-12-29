@@ -1,5 +1,5 @@
 import * as net from 'node:net';
-import { describeConnectionError, redactSecretValues, scrubSecrets, type CliConnectionTestResult, type CliConnectionTypeDescriptor, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
+import { describeConnectionError, redactSecretValues, scrubSecrets, type QdConnectionTestResult, type QdConnectionTypeDescriptor, type QdResolvedConnection } from '@qodalis/server-abstractions';
 
 /** The message with every credential gone: the connection's own secret values (as typed and percent-encoded), then what `scrubSecrets` finds. */
 export function scrubMessage(message: string, secretValues: string[]): string {
@@ -13,7 +13,7 @@ export function scrubMessage(message: string, secretValues: string[]): string {
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
 /** The host and port a connection points at: its `host` and `port`, else the URL in its connection string or `node`. */
-function address(connection: CliResolvedConnection, descriptor?: CliConnectionTypeDescriptor): { host: string; port: number } | undefined {
+function address(connection: QdResolvedConnection, descriptor?: QdConnectionTypeDescriptor): { host: string; port: number } | undefined {
     const s = connection.settings;
     const host = text(s.host);
     if (host) return { host: host.replace(/^\[|\]$/g, ''), port: Number(s.port) || descriptor?.defaultPort || 0 };
@@ -35,7 +35,7 @@ function address(connection: CliResolvedConnection, descriptor?: CliConnectionTy
  * What the core does for a type no installed plugin can test: opens a TCP connection to the host and port and closes it. Sign-in is not checked,
  * which the result says (`level: 'reachable'`). A `sqlite` file is not opened either.
  */
-export function testReachable(connection: CliResolvedConnection, descriptor: CliConnectionTypeDescriptor | undefined, timeoutMs: number): Promise<Omit<CliConnectionTestResult, 'latencyMs'>> {
+export function testReachable(connection: QdResolvedConnection, descriptor: QdConnectionTypeDescriptor | undefined, timeoutMs: number): Promise<Omit<QdConnectionTestResult, 'latencyMs'>> {
     const note = 'The host answers; sign-in was not checked: no installed plugin can test this type';
     if (connection.type === 'sqlite') {
         return Promise.resolve({ ok: true, level: 'reachable', message: 'The file path is set; the file was not opened: no installed plugin can test this type' });
@@ -45,7 +45,7 @@ export function testReachable(connection: CliResolvedConnection, descriptor: Cli
     return new Promise((resolve) => {
         const socket = net.connect({ host: target.host, port: target.port });
         let done = false;
-        const finish = (result: Omit<CliConnectionTestResult, 'latencyMs'>): void => {
+        const finish = (result: Omit<QdConnectionTestResult, 'latencyMs'>): void => {
             if (done) return;
             done = true;
             socket.destroy();

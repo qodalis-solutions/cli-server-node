@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -15,9 +15,9 @@ describe('the shapes the Console reads', () => {
         for (const c of closers.splice(0).reverse()) c();
     });
     async function rig() {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-shapes-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-shapes-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir, environment: 'dev' } as never);
+        const cli = createQdServer({ dataDir, environment: 'dev' } as never);
         const { plugin, tokens } = await protect(cli, {
             writer: ['secrets:read', 'secrets:write', 'commands:execute'],
             admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'users:read', 'commands:execute'],
@@ -88,7 +88,7 @@ describe('the shapes the Console reads', () => {
         expect(made.status).toBeLessThan(300);
         const t = await choices('tokens', tokens.admin);
         expect(t.status).toBe(200);
-        expect(JSON.stringify(t.body)).not.toMatch(/qcli_pat_/);
+        expect(JSON.stringify(t.body)).not.toMatch(/qd_pat_/);
         expect(t.body.items).toMatchObject([{ label: 'ci' }]);
     });
 

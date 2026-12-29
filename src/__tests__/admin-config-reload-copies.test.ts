@@ -1,7 +1,7 @@
 /** The Console plugins' settings reach every copy (contract 35.2): the admin plugin reads a section again on `config:changed` from another copy. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { InMemoryConfigStore } from '@qodalis/cli-server-abstractions';
+import { InMemoryConfigStore } from '@qodalis/server-abstractions';
 import { Hub, HubTransport } from './copies-test-helpers';
 import { BASE, FakeNet, TICKETS, auth, cleanupMarketplaceHosts, start, type Host } from './console-marketplace-test-helpers';
 

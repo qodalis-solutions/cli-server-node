@@ -1,4 +1,4 @@
-import type { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerCaller } from '@qodalis/server-abstractions';
 import { visibleTo } from './store';
 import type { DataExplorerSavedQueryStore, SavedQuery, SavedQueryFilter, SavedQueryInput, SavedQueryScope, SavedQueryVisibility } from './store';
 

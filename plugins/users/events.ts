@@ -1,7 +1,7 @@
-import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type QdEventDeclaration } from '@qodalis/server-abstractions';
 
 /** The events the users plugin publishes (its event catalog entries). */
-export const USERS_EVENTS: CliEventDeclaration[] = [
+export const USERS_EVENTS: QdEventDeclaration[] = [
     { type: 'user:created', description: 'A user was created', group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields({ userId: 'string', username: 'string', actor: 'string' }) },
     { type: 'user:updated', description: "A user's profile, password, state or groups changed", group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields({ userId: 'string', username: 'string', actor: 'string' }) },
     { type: 'user:deleted', description: 'A user was deleted', group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields({ userId: 'string', username: 'string', actor: 'string' }) },

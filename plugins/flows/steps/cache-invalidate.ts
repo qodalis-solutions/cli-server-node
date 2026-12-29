@@ -1,4 +1,4 @@
-import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type FlowStepContext, type FlowStepResult, type IQdCache } from '@qodalis/server-abstractions';
 import { STEP_CACHE_NAMESPACE } from './step-cache';
 
 /** At most this many tags and this many keys in one step. */
@@ -6,7 +6,7 @@ export const CACHE_INVALIDATE_MAX = 50;
 
 export interface CacheInvalidateDeps {
     /** The server's cache as plugins get it (the plugin service); undefined: the step is unavailable. */
-    cache: () => ICliCache | undefined;
+    cache: () => IQdCache | undefined;
     /** The plugin option `cacheNamespaces`: namespaces besides `flows.steps` a flow may invalidate (default none). */
     namespaces: () => string[];
 }
@@ -28,7 +28,7 @@ export function createCacheInvalidateStep(deps: CacheInvalidateDeps): (ctx: Flow
         if (!tags.length && !keys.length) throw new FlowStepError('config_error', 'give tags or keys');
         const cache = deps.cache();
         if (!cache) throw new FlowStepError('step_unavailable', 'the server has no cache service');
-        let view: ICliCache;
+        let view: IQdCache;
         let deleted = 0;
         try {
             view = cache.namespace(namespace);

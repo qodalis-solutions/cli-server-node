@@ -1,17 +1,17 @@
-# @qodalis/cli-server-plugin-secrets-aws
+# @qodalis/server-plugin-secrets-aws
 
-[AWS Secrets Manager](https://aws.amazon.com/secrets-manager/) as an external backend of the secrets vault of the [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). A **mount** attaches the secrets of a region (optionally under a name prefix) to a folder of the vault: they appear in lists, folders, the overview, choices and `secret://` references under the same access rules, expiry and usage counting as any other secret.
+[AWS Secrets Manager](https://aws.amazon.com/secrets-manager/) as an external backend of the secrets vault of the [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). A **mount** attaches the secrets of a region (optionally under a name prefix) to a folder of the vault: they appear in lists, folders, the overview, choices and `secret://` references under the same access rules, expiry and usage counting as any other secret.
 
 No SDK and no dependency: the calls are HTTPS requests with the built-in `fetch`, signed with AWS Signature Version 4 by `node:crypto` (`signV4`, with test vectors shared with the Python and .NET servers). The values are read through an in-memory cache (never written to `secrets.json`, an export, a log, an audit entry or an event), refreshed on the mount's interval and on demand; when AWS cannot be reached the last values are served as `stale` until the mount's maximum age.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-secrets-aws
+npm install @qodalis/server-plugin-secrets-aws
 ```
 
 ```typescript
-import { awsSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-aws';
+import { awsSecretsPluginEntry } from '@qodalis/server-plugin-secrets-aws';
 
 builder.addPlugin(awsSecretsPluginEntry);   // registers the backend `aws-secrets-manager`; it mounts nothing by itself
 ```

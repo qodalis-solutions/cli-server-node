@@ -1,11 +1,11 @@
 import { createHmac, timingSafeEqual } from 'crypto';
-import { cloudEventToEvent, type CliEvent } from '@qodalis/cli-server-abstractions';
+import { cloudEventToEvent, type QdEvent } from '@qodalis/server-abstractions';
 
 /** The header that carries the signature: hex HMAC-SHA256 of the message body (contract 3A.5). */
-export const SIGNATURE_HEADER = 'x-qcli-signature';
-export const ATTEMPTS_HEADER = 'x-qcli-attempts';
-export const ERROR_HEADER = 'x-qcli-error';
-export const FAILED_AT_HEADER = 'x-qcli-failed-at';
+export const SIGNATURE_HEADER = 'x-qd-signature';
+export const ATTEMPTS_HEADER = 'x-qd-attempts';
+export const ERROR_HEADER = 'x-qd-error';
+export const FAILED_AT_HEADER = 'x-qd-failed-at';
 export const CLOUDEVENTS_CONTENT_TYPE = 'application/cloudevents+json';
 
 /** `job:completed` becomes `job.completed`. */
@@ -27,30 +27,30 @@ export function validSignature(secret: string, body: Buffer, signature: unknown)
     return timingSafeEqual(Buffer.from(sign(secret, body), 'hex'), Buffer.from(signature, 'hex'));
 }
 
-/** The CloudEvents 1.0 structured JSON of an event, with the qcli extension attributes. */
-export function encodeEvent(event: CliEvent): Buffer {
+/** The CloudEvents 1.0 structured JSON of an event, with the qd extension attributes. */
+export function encodeEvent(event: QdEvent): Buffer {
     const body: Record<string, unknown> = {
         specversion: '1.0',
         id: event.id,
         type: event.type,
-        source: `qcli/${event.source}`,
+        source: `qd/${event.source}`,
         time: event.timestamp,
         datacontenttype: 'application/json',
         data: event.data,
-        qcliaudience: event.audience,
-        qclihops: event.hops,
+        qdaudience: event.audience,
+        qdhops: event.hops,
     };
-    if (event.correlationId) body.qclicorrelationid = event.correlationId;
-    if (event.causationId) body.qclicausationid = event.causationId;
-    if (event.requestedAt) body.qclirequestedat = event.requestedAt;
+    if (event.correlationId) body.qdcorrelationid = event.correlationId;
+    if (event.causationId) body.qdcausationid = event.causationId;
+    if (event.requestedAt) body.qdrequestedat = event.requestedAt;
     return Buffer.from(JSON.stringify(body), 'utf8');
 }
 
 /**
  * The event of a message body; undefined when it is not a CloudEvents document of ours. Strict, as the contract's section 6 says (the same
- * rules as `cloudEventToEvent`): a `time`, a source that starts with `qcli/`, a whole `qclihops` of 0 or more.
+ * rules as `cloudEventToEvent`): a `time`, a source that starts with `qd/`, a whole `qdhops` of 0 or more.
  */
-export function decodeEvent(body: Buffer): CliEvent | undefined {
+export function decodeEvent(body: Buffer): QdEvent | undefined {
     let doc: unknown;
     try {
         doc = JSON.parse(body.toString('utf8'));

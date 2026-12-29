@@ -7,10 +7,10 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliFlowsBuilder, SYSTEM_CALLER } from '../../plugins/flows/index';
-import { CliMessagingBuilder } from '../../plugins/messaging/index';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdFlowsBuilder, SYSTEM_CALLER } from '../../plugins/flows/index';
+import { QdMessagingBuilder } from '../../plugins/messaging/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { Hub, HubTransport } from './copies-test-helpers';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 function sharedDb() {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-registry-events-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-registry-events-'));
     const file = join(dir, 'x.db');
     const handles = [new Database(file), new Database(file)];
     handles[0].pragma('journal_mode = WAL');
@@ -39,8 +39,8 @@ function sharedDb() {
     return handles;
 }
 
-function server(hub: Hub): CliServerResult {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+function server(hub: Hub): QdServerResult {
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     cli.eventBus.useTransport(new HubTransport(hub));
     cleanups.push(async () => {
         cli.copies.stop();
@@ -58,17 +58,17 @@ describe('flows custom actions on two copies', () => {
     it('an action created, changed and deleted on A reaches B at once, with the refresh timer off; the subscription is a system one with its title', async () => {
         const hub = new Hub();
         const [dbA, dbB] = sharedDb();
-        const cliA = server(hub);
-        const cliB = server(hub);
+        const qdA = server(hub);
+        const qdB = server(hub);
         // refresh 0: no poll; background off keeps the worker out of it
-        const a = new CliFlowsBuilder().useConnection(sqliteConnection(dbA)).setConsoleDir(false).setActionRefresh(0).build();
-        cliA.mountPlugin(a);
+        const a = new QdFlowsBuilder().useConnection(sqliteConnection(dbA)).setConsoleDir(false).setActionRefresh(0).build();
+        qdA.mountPlugin(a);
         await a.ready;
-        await cliA.startEvents();
-        const b = new CliFlowsBuilder().useConnection(sqliteConnection(dbB)).setConsoleDir(false).setActionRefresh(0).build();
-        cliB.mountPlugin(b);
+        await qdA.startEvents();
+        const b = new QdFlowsBuilder().useConnection(sqliteConnection(dbB)).setConsoleDir(false).setActionRefresh(0).build();
+        qdB.mountPlugin(b);
         await b.ready;
-        await cliB.startEvents();
+        await qdB.startEvents();
         cleanups.push(async () => {
             await a.dispose();
             await b.dispose();
@@ -80,7 +80,7 @@ describe('flows custom actions on two copies', () => {
         await until(() => b.registry.get('custom.greet')?.title === 'Greeter');
         await a.actions.remove(SYSTEM_CALLER, 'greet');
         await until(() => !b.registry.has('custom.greet'));
-        const subs = cliB.eventBus.subscriptions().filter((s) => s.pattern === 'flows:actions-changed');
+        const subs = qdB.eventBus.subscriptions().filter((s) => s.pattern === 'flows:actions-changed');
         expect(subs).toEqual([expect.objectContaining({ title: 'Reloads the custom actions', system: true })]);
     });
 });
@@ -91,8 +91,8 @@ describe('messaging stored providers on two copies', () => {
         const [dbA, dbB] = sharedDb();
         const make = async (db: Database.Database) => {
             const cli = server(hub);
-            const databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
-            const plugin = new CliMessagingBuilder().tickMs(0).concurrency(1).secret('test-secret').publicUrl('https://api.example.com').setConsoleDir(false).useDatabase(databases, 'main').build();
+            const databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+            const plugin = new QdMessagingBuilder().tickMs(0).concurrency(1).secret('test-secret').publicUrl('https://api.example.com').setConsoleDir(false).useDatabase(databases, 'main').build();
             await plugin.ready;
             cli.mountPlugin(plugin);
             await cli.startEvents();

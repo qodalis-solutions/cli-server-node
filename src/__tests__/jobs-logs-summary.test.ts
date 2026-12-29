@@ -1,26 +1,26 @@
 /**
- * Job history on large stores (cli-server-dotnet#96): lists may leave the logs out (with
+ * Job history on large stores (server-dotnet#96): lists may leave the logs out (with
  * `logCount`), one run keeps them, and `summarizeExecutions` counts runs per job and status.
  */
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import {
-    ICliJob,
-    ICliJobExecutionContext,
-    ICliJobStorageProvider,
+    IQdJob,
+    IQdJobExecutionContext,
+    IQdJobStorageProvider,
     JobExecution,
     JobExecutionQuery,
     JobExecutionStatus,
     JobExecutionSummary,
     summarizeJobExecutions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler, INTERRUPTED_RUN_ERROR } from '../../plugins/jobs/cli-job-scheduler';
-import { createCliJobsController } from '../../plugins/jobs/cli-jobs-controller';
+import { QdJobScheduler, INTERRUPTED_RUN_ERROR } from '../../plugins/jobs/qd-job-scheduler';
+import { createQdJobsController } from '../../plugins/jobs/qd-jobs-controller';
 
-class IdleJob implements ICliJob {
-    async executeAsync(_context: ICliJobExecutionContext, _signal: AbortSignal): Promise<void> {}
+class IdleJob implements IQdJob {
+    async executeAsync(_context: IQdJobExecutionContext, _signal: AbortSignal): Promise<void> {}
 }
 
 const withoutLogs = (e: JobExecution): JobExecution => ({ ...e, logs: [], logCount: e.logs.length });
@@ -54,7 +54,7 @@ const run = (id: string, jobId: string, status: JobExecutionStatus, startedAt: D
 
 const hoursAgo = (now: Date, hours: number) => new Date(now.getTime() - hours * 3_600_000);
 
-async function seed(storage: ICliJobStorageProvider, now: Date): Promise<void> {
+async function seed(storage: IQdJobStorageProvider, now: Date): Promise<void> {
     const cases: [string, JobExecutionStatus, number][] = [
         ['a', 'completed', 1], ['a', 'completed', 3], ['a', 'failed', 2],
         ['b', 'failed', 5], ['a', 'completed', 30], ['c', 'completed', 48],
@@ -83,7 +83,7 @@ describe('job run summary', () => {
 
     it('defaults to the per-job listings of a store without a summary or query of its own', async () => {
         const inner = new InMemoryJobStorageProvider();
-        const store: ICliJobStorageProvider = {
+        const store: IQdJobStorageProvider = {
             saveExecution: (e) => inner.saveExecution(e),
             getExecutions: (jobId, options) => inner.getExecutions(jobId, options),
             getExecution: (id) => inner.getExecution(id),
@@ -111,11 +111,11 @@ describe('logs in job lists', () => {
 
     it('the API lists the store\'s log count and reads the logs from the single run', async () => {
         const storage = new LogLessListStore();
-        const scheduler = new CliJobScheduler(storage);
+        const scheduler = new QdJobScheduler(storage);
         scheduler.register(new IdleJob(), { id: 'j', interval: '999s' });
         await storage.saveExecution(run('r1', 'j', 'completed', new Date(), 2));
         const app = express();
-        app.use('/jobs', createCliJobsController(scheduler, storage));
+        app.use('/jobs', createQdJobsController(scheduler, storage));
 
         const history = await request(app).get('/jobs/j/history');
         expect(history.body.items[0]).toMatchObject({ id: 'r1', logCount: 2 });
@@ -133,7 +133,7 @@ describe('logs in job lists', () => {
         const storage = new LogLessListStore();
         await storage.saveExecution(run('left', 'j', 'running', new Date('2026-11-06T09:00:00.000Z'), 3));
 
-        const scheduler = new CliJobScheduler(storage);
+        const scheduler = new QdJobScheduler(storage);
         scheduler.register(new IdleJob(), { id: 'j', interval: '999s' });
         await scheduler.start();
 

@@ -1,14 +1,14 @@
 /** The forms of the secret backends: the rarely needed fields sit in the group `advanced`, a field that depends on another shows only when it applies; keys and their order do not change. */
 import { describe, expect, it } from 'vitest';
-import { cliConfigConditionHolds, type CliConfigSettingDefinition, type CliConfigValue } from '@qodalis/cli-server-abstractions';
-import { awsSettingDefinitions } from '@qodalis/cli-server-plugin-secrets-aws';
-import { azureSettingDefinitions } from '@qodalis/cli-server-plugin-secrets-azure';
-import { hashicorpSettingDefinitions } from '@qodalis/cli-server-plugin-secrets-hashicorp';
+import { qdConfigConditionHolds, type QdConfigSettingDefinition, type QdConfigValue } from '@qodalis/server-abstractions';
+import { awsSettingDefinitions } from '@qodalis/server-plugin-secrets-aws';
+import { azureSettingDefinitions } from '@qodalis/server-plugin-secrets-azure';
+import { hashicorpSettingDefinitions } from '@qodalis/server-plugin-secrets-hashicorp';
 
-const advancedOf = (settings: CliConfigSettingDefinition[]) => settings.filter((s) => s.group === 'advanced').map((s) => s.key);
-const shows = (settings: CliConfigSettingDefinition[], key: string, values: Record<string, CliConfigValue>): boolean => {
+const advancedOf = (settings: QdConfigSettingDefinition[]) => settings.filter((s) => s.group === 'advanced').map((s) => s.key);
+const shows = (settings: QdConfigSettingDefinition[], key: string, values: Record<string, QdConfigValue>): boolean => {
     const when = settings.find((s) => s.key === key)!.visibleWhen;
-    return when ? cliConfigConditionHolds(when, (k) => values[k]) : true;
+    return when ? qdConfigConditionHolds(when, (k) => values[k]) : true;
 };
 
 describe('the field groups of the secret backends', () => {

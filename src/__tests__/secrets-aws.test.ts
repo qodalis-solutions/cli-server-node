@@ -5,9 +5,9 @@ import * as http from 'node:http';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { CliSecretBackendClient, CliSecretBackendContext } from '@qodalis/cli-server-abstractions';
-import { awsSecretsPluginEntry, awsSecretsBackend, awsSettingDefinitions, signV4, AWS_BACKEND_ID } from '@qodalis/cli-server-plugin-secrets-aws';
-import { createCliServer } from '../create-cli-server';
+import type { QdSecretBackendClient, QdSecretBackendContext } from '@qodalis/server-abstractions';
+import { awsSecretsPluginEntry, awsSecretsBackend, awsSettingDefinitions, signV4, AWS_BACKEND_ID } from '@qodalis/server-plugin-secrets-aws';
+import { createQdServer } from '../create-qd-server';
 
 const ACCESS = 'AKIAQODALISEXAMPLE';
 const SECRET = 'qodalis/Example+SecretAccessKey0123456789';
@@ -108,9 +108,9 @@ async function fakeAws(): Promise<Fake> {
     return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, secrets, state, close };
 }
 
-const context = (over: Partial<CliSecretBackendContext> = {}): CliSecretBackendContext => ({ mount: 'aws', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
+const context = (over: Partial<QdSecretBackendContext> = {}): QdSecretBackendContext => ({ mount: 'aws', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
 const sleeps: number[] = [];
-const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<CliSecretBackendContext> = {}, env: Record<string, string> = {}): CliSecretBackendClient =>
+const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<QdSecretBackendContext> = {}, env: Record<string, string> = {}): QdSecretBackendClient =>
     awsSecretsBackend({ now: () => NOW, sleep: async (ms) => void sleeps.push(ms), env }).connect({ region: 'eu-north-1', endpoint: fake.url, accessKeyId: ACCESS, secretAccessKey: SECRET, ...settings } as never, context(ctx));
 const add = (fake: Fake, name: string, body: { string?: string; binary?: string }, versions = 1) => {
     const list: Stored['versions'] = [];
@@ -261,8 +261,8 @@ describe('the aws-secrets-manager backend', () => {
 
 describe('the plugin entry', () => {
     it('registers the backend aws-secrets-manager on the server', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-aws-plugin-'));
-        const cli = createCliServer({ dataDir });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-aws-plugin-'));
+        const cli = createQdServer({ dataDir });
         try {
             cli.builder.addPlugin(awsSecretsPluginEntry);
             await cli.serverPlugins.ready();

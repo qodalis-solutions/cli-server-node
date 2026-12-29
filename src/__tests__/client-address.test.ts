@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { Request } from 'express';
-import { clientAddress } from '../auth/cli-server-auth';
+import { clientAddress } from '../auth/qd-server-auth';
 import { clientIp } from '../../plugins/users/security';
 
 function fakeReq(xff?: string | string[], remoteAddress = '127.0.0.1') {

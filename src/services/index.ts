@@ -7,17 +7,17 @@ export {
 } from './cli-command-executor-service';
 export { CliCommandUsageStats, CliCommandUsage, CliCommandUsageStatsResponse } from './cli-command-usage-stats';
 export { CliOutputLimits, DEFAULT_MAX_TABLE_ROWS } from './cli-output-limits';
-export { CliEventSocketManager, CliWebSocketClientInfo } from './cli-event-socket-manager';
-export { CliShellSessionManager, CliShellSessionInfo } from './cli-shell-session-manager';
+export { QdEventSocketManager, QdWebSocketClientInfo } from './qd-event-socket-manager';
+export { QdShellSessionManager, QdShellSessionInfo } from './qd-shell-session-manager';
 export {
-    CliShellOptions,
-    CliShellEnvOptions,
-    CliShellAuthMode,
-    CliShellAuthorizeContext,
+    QdShellOptions,
+    QdShellEnvOptions,
+    QdShellAuthMode,
+    QdShellAuthorizeContext,
     ShellCloseCodes,
     resolveShellAuthMode,
     buildShellEnv,
-} from './cli-shell-options';
-export { CliLogSocketManager, CliLogWebSocketClientInfo } from './cli-log-socket-manager';
-export { CliEventBus } from './cli-event-bus';
+} from './qd-shell-options';
+export { QdLogSocketManager, QdLogWebSocketClientInfo } from './qd-log-socket-manager';
+export { QdEventBus } from './qd-event-bus';
 export { publishCommandExecuted } from './cli-command-events';

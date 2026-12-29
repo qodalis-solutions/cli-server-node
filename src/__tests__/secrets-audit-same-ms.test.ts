@@ -4,8 +4,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { V1, protect } from './command-test-helpers';
@@ -14,9 +14,9 @@ const logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 describe('putWithChange with a fixed clock', () => {
     it('says created, value, metadata, both and none from what happened', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-ms-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-ms-'));
         try {
-            const s = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }), logger, now: () => 1_800_000_000_000 } as never);
+            const s = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }), logger, now: () => 1_800_000_000_000 } as never);
             await s.start();
             const change = async (input: object) => (await s.putWithChange('a', input as never)).change;
             expect(await change({ value: 'first-value-123' })).toBe('created');
@@ -40,9 +40,9 @@ describe('the PUT route', () => {
         for (const c of closers.splice(0).reverse()) c();
     });
     it('audits every update although the clock does not move', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-ms-api-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-ms-api-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const audit: Array<Record<string, any>> = [];
         cli.builder.setConfigAuditStore({ log: async (e: unknown) => void audit.push(e as never) } as never);
         const { plugin, tokens } = await protect(cli, { writer: ['secrets:read', 'secrets:write', 'commands:execute'] });

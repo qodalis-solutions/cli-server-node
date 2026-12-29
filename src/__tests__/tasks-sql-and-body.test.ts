@@ -1,16 +1,16 @@
 /** SQL Server column widths, LIKE escaping, indexes of a re-run migration, and unknown body fields that are ignored. */
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sqliteConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection, type QdSqlDialect, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import { likeEscape, tasksMigrations } from '../../plugins/tasks/sql-store';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
 
 afterEach(disposeWorlds);
 
 /** A session that records the DDL it is given and finds no table or index. */
-function recorder(dialect: CliSqlDialect): { db: CliSqlSession; ddl: string[] } {
+function recorder(dialect: QdSqlDialect): { db: QdSqlSession; ddl: string[] } {
     const ddl: string[] = [];
-    const db: CliSqlSession = { dialect, query: async () => [], exec: async (sql: string) => void ddl.push(sql) } as unknown as CliSqlSession;
+    const db: QdSqlSession = { dialect, query: async () => [], exec: async (sql: string) => void ddl.push(sql) } as unknown as QdSqlSession;
     return { db, ddl };
 }
 
@@ -19,7 +19,7 @@ describe('SQL Server column widths', () => {
         const [migration] = await tasksMigrations().load();
         const { db, ddl } = recorder('mssql');
         await migration.up(db);
-        const tasks = ddl.find((s) => s.startsWith('CREATE TABLE') && s.includes('QcliTasksTasks'))!;
+        const tasks = ddl.find((s) => s.startsWith('CREATE TABLE') && s.includes('QdTasksTasks'))!;
         expect(tasks).toMatch(/\[Source\] nvarchar\((\d+)\)/);
         expect(tasks).toMatch(/\[SourceRef\] nvarchar\((\d+)\)/);
         expect(Number(/\[Source\] nvarchar\((\d+)\)/.exec(tasks)![1])).toBeGreaterThanOrEqual(128);
@@ -48,12 +48,12 @@ describe('indexes of a migration that runs again', () => {
         const connection = sqliteConnection(raw);
         const [migration] = await tasksMigrations().load();
         await connection.session((db) => migration.up(db));
-        const names = () => (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%QcliTasks%'").all() as Array<{ name: string }>).map((r) => r.name).sort();
+        const names = () => (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%QdTasks%'").all() as Array<{ name: string }>).map((r) => r.name).sort();
         const all = names();
-        expect(all).toContain('UX_QcliTasksTasks_ProjectId_Number');
-        raw.exec('DROP INDEX UX_QcliTasksTasks_ProjectId_Number');
-        raw.exec('DROP INDEX IX_QcliTasksMentions_TaskId');
-        expect(names()).not.toContain('UX_QcliTasksTasks_ProjectId_Number');
+        expect(all).toContain('UX_QdTasksTasks_ProjectId_Number');
+        raw.exec('DROP INDEX UX_QdTasksTasks_ProjectId_Number');
+        raw.exec('DROP INDEX IX_QdTasksMentions_TaskId');
+        expect(names()).not.toContain('UX_QdTasksTasks_ProjectId_Number');
         await connection.session((db) => migration.up(db));
         expect(names()).toEqual(all);
         raw.close();

@@ -7,13 +7,13 @@ import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as flowsEntry from '../../plugins/flows/plugin';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
-import type { CliFlowsBuilder } from '../../plugins/flows/builder';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import type { QdFlowsBuilder } from '../../plugins/flows/builder';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 
 const ROOT = resolve(__dirname, '..', '..');
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -25,13 +25,13 @@ afterEach(() => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-flows-entry-'));
+    const dir = mkdtempSync(join(base, 'qd-flows-entry-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(configure: (b: any) => void, options: CliServerOptions = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure, ...options });
+async function start(configure: (b: any) => void, options: QdServerOptions = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure, ...options });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
@@ -46,7 +46,7 @@ const hello = {
     edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }],
 };
 
-async function runHello(cli: CliServerResult): Promise<string> {
+async function runHello(cli: QdServerResult): Promise<string> {
     const made = await request(cli.app).post(`${V1}/flows`).send({ name: 'hello', definition: hello });
     expect(made.status).toBe(201);
     await request(cli.app).post(`${V1}/flows/hello/publish`).send({});
@@ -62,7 +62,7 @@ async function runHello(cli: CliServerResult): Promise<string> {
 describe('flows plugin entry', () => {
     it('default settings: loaded, in memory, the shared service, the attention notice, the manifest equals the settings', async () => {
         const cli = await start((b) => b.addPlugin(flowsEntry));
-        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'flows', status: 'loaded', package: '@qodalis/cli-server-plugin-flows' });
+        expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'flows', status: 'loaded', package: '@qodalis/server-plugin-flows' });
         expect(cli.builder.pluginServices.has('flows')).toBe(true);
         expect(await runHello(cli)).toBe('completed');
         const attention = await cli.attention.collectAsync(true);
@@ -82,7 +82,7 @@ describe('flows plugin entry', () => {
         });
         expect(cli.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['databases', 'loaded'], ['jobs', 'loaded'], ['flows', 'loaded']]);
         const migrations = (await request(cli.app).get(`${V1}/databases/local/migrations`)).body;
-        expect(migrations.sources).toContain('qcli-flows');
+        expect(migrations.sources).toContain('qd-flows');
         expect(await runHello(cli)).toBe('completed');
         const attention = await cli.attention.collectAsync(true);
         expect(attention.items.some((i) => i.source === 'flows' && i.title.includes('memory'))).toBe(false);
@@ -106,7 +106,7 @@ describe('flows plugin entry', () => {
                 return super.close();
             }
         }
-        const cli = await start((b) => b.addPlugin(flowsEntry, { configure: (flows: CliFlowsBuilder) => flows.useStore(new SpyStore()) }));
+        const cli = await start((b) => b.addPlugin(flowsEntry, { configure: (flows: QdFlowsBuilder) => flows.useStore(new SpyStore()) }));
         expect(await runHello(cli)).toBe('completed');
         expect(closed).toBe(0);
         await cli.restart.shutdown();

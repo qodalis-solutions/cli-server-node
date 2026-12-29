@@ -6,29 +6,29 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { InMemoryConfigStore, SecretNoKeyError, SecretScopeError, SecretValueError, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
-import { generateSecretKey, loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
+import { InMemoryConfigStore, SecretNoKeyError, SecretScopeError, SecretValueError, type QdPluginLogger } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
+import { generateSecretKey, loadSecretKeys, type QdSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
 
-const logger = (): CliPluginLogger & { warnings: string[] } => {
+const logger = (): QdPluginLogger & { warnings: string[] } => {
     const warnings: string[] = [];
     return { debug() {}, info() {}, warn: (m: string) => void warnings.push(m), error: (m: string) => void warnings.push(m), warnings };
 };
-const keysOf = (byte: number): CliSecretKeys => loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
+const keysOf = (byte: number): QdSecretKeys => loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
 
 let dir: string;
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-'));
 });
 afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const make = (opts: Partial<ConstructorParameters<typeof CliSecrets>[0]> = {}) =>
-    new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger(), ...opts });
+const make = (opts: Partial<ConstructorParameters<typeof QdSecrets>[0]> = {}) =>
+    new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger(), ...opts });
 
-describe('CliSecrets', () => {
+describe('QdSecrets', () => {
     it('set then getSync and get return the value; list never carries a value field', async () => {
         const s = make();
         await s.start();
@@ -128,8 +128,8 @@ describe('CliSecrets', () => {
     it('a second service on the same ConfigStoreSecretStore sees a write after refresh()', async () => {
         const settings = new InMemoryConfigStore();
         const keys = keysOf(1);
-        const one = new CliSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
-        const two = new CliSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
+        const one = new QdSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
+        const two = new QdSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
         await one.start();
         await two.start();
         const seen: string[] = [];
@@ -145,9 +145,9 @@ describe('CliSecrets', () => {
         await one.delete('shared:key');
         await two.refresh();
         expect(two.getSync('shared:key')).toBeUndefined();
-        // the stored record is one JSON string per name under qcli.secrets / items
+        // the stored record is one JSON string per name under qd.secrets / items
         await one.set('k2', 'v');
-        expect(Object.keys((await settings.read('qcli.secrets', 'items')).values)).toEqual(['k2']);
+        expect(Object.keys((await settings.read('qd.secrets', 'items')).values)).toEqual(['k2']);
         one.stop();
         two.stop();
     });
@@ -155,8 +155,8 @@ describe('CliSecrets', () => {
     it('two copies writing the same secret at once do not lose a version silently', async () => {
         const settings = new InMemoryConfigStore();
         const keys = keysOf(1);
-        const one = new CliSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
-        const two = new CliSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
+        const one = new QdSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
+        const two = new QdSecrets({ store: new ConfigStoreSecretStore(settings), keys, logger: logger() });
         await one.start();
         await two.start();
         await one.set('k', 'v1');
@@ -164,7 +164,7 @@ describe('CliSecrets', () => {
         await expect(two.set('k', 'v2')).rejects.toMatchObject({ code: 'conflict' });
         await two.refresh();
         await two.set('k', 'v2');
-        expect((await settings.read('qcli.secrets', 'items')).values.k).toBeDefined();
+        expect((await settings.read('qd.secrets', 'items')).values.k).toBeDefined();
         one.stop();
         two.stop();
     });
@@ -173,10 +173,10 @@ describe('CliSecrets', () => {
         const keys = loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: true });
         expect(keys.source).toBe('generated');
         const log = logger();
-        const s = new CliSecrets({ store: new ConfigStoreSecretStore(new InMemoryConfigStore()), keys, logger: log });
+        const s = new QdSecrets({ store: new ConfigStoreSecretStore(new InMemoryConfigStore()), keys, logger: log });
         await s.start();
         expect(s.status().writable).toBe(false);
-        expect(log.warnings.join('\n')).toContain('QCLI_SECRETS_KEY');
+        expect(log.warnings.join('\n')).toContain('QD_SECRETS_KEY');
         await expect(s.set('a', 'b')).rejects.toBeInstanceOf(SecretNoKeyError);
         await expect(s.set('a', 'b')).rejects.toMatchObject({ code: 'no_key' });
         // the same key with a file store is writable
@@ -276,7 +276,7 @@ describe('CliSecrets', () => {
         first.stop();
         const before = fs.readFileSync(file, 'utf8');
         const log = logger();
-        const second = new CliSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(2), logger: log });
+        const second = new QdSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(2), logger: log });
         await second.start();
         expect(second.getSync('db:password')).toBeUndefined();
         expect(await second.get('db:password')).toBeUndefined();
@@ -306,10 +306,10 @@ describe('CliSecrets', () => {
         await old.start();
         await old.set('k', 'value');
         old.stop();
-        const rotated = new CliSecrets({
+        const rotated = new QdSecrets({
             store: new JsonFileSecretStore(file),
             keys: loadSecretKeys({
-                env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 9).toString('hex'), QCLI_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, 1).toString('hex') },
+                env: { QD_SECRETS_KEY: Buffer.alloc(32, 9).toString('hex'), QD_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, 1).toString('hex') },
                 dataDir: dir, allowGenerated: false,
             }),
             logger: logger(),
@@ -332,7 +332,7 @@ describe('CliSecrets', () => {
         const file = path.join(dir, 'secrets.json');
         fs.writeFileSync(file, '{ not json');
         const log = logger();
-        const s = new CliSecrets({ store: new JsonFileSecretStore(file, log), keys: keysOf(1), logger: log });
+        const s = new QdSecrets({ store: new JsonFileSecretStore(file, log), keys: keysOf(1), logger: log });
         await s.start();
         expect((await s.list()).total).toBe(0);
         const moved = fs.readdirSync(dir).filter((f) => f.startsWith('secrets.json.corrupt'));
@@ -376,7 +376,7 @@ describe('CliSecrets', () => {
     it('the refresh timer of a shared store is unref\'d and stop() clears it', async () => {
         vi.useFakeTimers();
         try {
-            const s = new CliSecrets({ store: new ConfigStoreSecretStore(new InMemoryConfigStore()), keys: keysOf(1), logger: logger(), refreshMs: 1000 });
+            const s = new QdSecrets({ store: new ConfigStoreSecretStore(new InMemoryConfigStore()), keys: keysOf(1), logger: logger(), refreshMs: 1000 });
             const spy = vi.spyOn(s, 'refresh');
             await s.start();
             await vi.advanceTimersByTimeAsync(3100);

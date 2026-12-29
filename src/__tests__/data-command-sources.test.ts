@@ -4,9 +4,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { protect, runCommand } from './command-test-helpers';
 
@@ -28,12 +28,12 @@ const sqliteType = (): DataExplorerSourceType => ({
 });
 
 async function rig() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-cmd-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-cmd-'));
     const file = path.join(dir, 'app.db');
     const db = new Database(file);
     db.exec("create table t(a integer); insert into t values (1),(2)");
     db.close();
-    const cli = createCliServer({ dataDir: dir, configure: (b) => {
+    const cli = createQdServer({ dataDir: dir, configure: (b) => {
             b.addPlugin(dataExplorerEntry);
             b.addDataExplorerSourceType(sqliteType());
         },

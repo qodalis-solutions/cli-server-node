@@ -1,36 +1,36 @@
-import { qcliTableName, type CliTableNameOptions, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type QdTableNameOptions, type PageRequest } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import type { JobDefinition } from './model';
-import type { ICliJobDefinitionStore, JobDefinitionRecord, JobDefinitionVersionRecord, JobDefinitionVersionRow } from './store';
+import type { IQdJobDefinitionStore, JobDefinitionRecord, JobDefinitionVersionRecord, JobDefinitionVersionRow } from './store';
 
-/** The migration source of the job definition tables (`qcli-jobs`). */
-export const JOBS_MIGRATION_SOURCE = 'qcli-jobs';
+/** The migration source of the job definition tables (`qd-jobs`). */
+export const JOBS_MIGRATION_SOURCE = 'qd-jobs';
 export const JOBS_TABLES = ['JobDefinitions', 'JobDefinitionVersions'] as const;
 type TableBase = (typeof JOBS_TABLES)[number];
 
-export interface JobsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface JobsTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', short: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
-const tableNames = (options: JobsTableOptions): Record<TableBase, string> => Object.fromEntries(JOBS_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+const tableNames = (options: JobsTableOptions): Record<TableBase, string> => Object.fromEntries(JOBS_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 
-/** The tables `QcliJobDefinitions` and `QcliJobDefinitionVersions` as migrations (source `qcli-jobs`, migration `1`). */
-export function jobsMigrations(options: JobsTableOptions = {}): CliMigrationSource {
+/** The tables `QdJobDefinitions` and `QdJobDefinitionVersions` as migrations (source `qd-jobs`, migration `1`). */
+export function jobsMigrations(options: JobsTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(JOBS_MIGRATION_SOURCE, [
@@ -67,7 +67,7 @@ export function jobsMigrations(options: JobsTableOptions = {}): CliMigrationSour
     ]);
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -91,15 +91,15 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 export interface SqlJobDefinitionStoreOptions extends JobsTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the job tables: the databases plugin's. */
     history?: JobsTableOptions;
 }
 
-/** Definitions in a database (PostgreSQL, MySQL, SQL Server, SQLite), created by the migration source `qcli-jobs`. */
-export class SqlJobDefinitionStore implements ICliJobDefinitionStore {
+/** Definitions in a database (PostgreSQL, MySQL, SQL Server, SQLite), created by the migration source `qd-jobs`. */
+export class SqlJobDefinitionStore implements IQdJobDefinitionStore {
     readonly kind = 'sql' as const;
-    readonly migrationSource: CliMigrationSource;
+    readonly migrationSource: QdMigrationSource;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
     private readonly _ready: Promise<void>;
@@ -109,7 +109,7 @@ export class SqlJobDefinitionStore implements ICliJobDefinitionStore {
         this.names = tableNames(options);
         this.migrationSource = jobsMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('jobs', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('jobs', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this._ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`jobs schema: ${run.error}`);
         });
@@ -122,12 +122,12 @@ export class SqlJobDefinitionStore implements ICliJobDefinitionStore {
 
     async close(): Promise<void> {}
 
-    private async session<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         await this._ready;
         return this.options.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);
@@ -157,7 +157,7 @@ export class SqlJobDefinitionStore implements ICliJobDefinitionStore {
         });
     }
 
-    private static async insertVersion(db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string, v: JobDefinitionVersionRecord): Promise<void> {
+    private static async insertVersion(db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string, v: JobDefinitionVersionRecord): Promise<void> {
         await db.query(`INSERT INTO ${t('JobDefinitionVersions')} (${['Name', 'Version', 'DefinitionJson', 'SavedAt', 'SavedBy', 'Note'].map(q).join(', ')}) VALUES (?, ?, ?, ?, ?, ?)`, [v.name, v.version, JSON.stringify(v.definition), v.savedAt, v.savedBy, v.note]);
     }
 

@@ -5,9 +5,9 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import type { ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersModuleOptions, UsersPluginResult, hashToken } from '../../plugins/users/index';
+import type { IQdEventBus } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersModuleOptions, UsersPluginResult, hashToken } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     plugin: UsersPluginResult;
     publish: ReturnType<typeof vi.fn>;
     /** Creates a user in the given groups (created with these permissions) and returns its id. */
@@ -28,14 +28,14 @@ interface Harness {
 }
 
 async function start(options: UsersModuleOptions = {}): Promise<Harness> {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     cli.builder.addPermissions([
         { name: 'rates:read', description: 'Official exchange rates', group: 'Rates' },
         { name: 'banks:read', description: 'Banks and their buy and sell rates', group: 'Rates' },
     ]);
     const publish = vi.fn(async () => undefined);
-    const bus: ICliEventBus = { publish, subscribe: () => () => undefined };
-    const plugin = new CliUsersBuilder()
+    const bus: IQdEventBus = { publish, subscribe: () => () => undefined };
+    const plugin = new QdUsersBuilder()
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000, ...options })
         .build(bus);
     plugins.push(plugin);
@@ -61,7 +61,7 @@ describe('ApiTokenManager: create', () => {
         const id = await h.addUser('alice', ['commands:execute', 'files:read']);
         const before = Date.now();
         const created = await h.plugin.apiTokens.create(id, { name: 'ci', permissions: ['files:read'] });
-        expect(created.token).toMatch(/^qcli_pat_[A-Za-z0-9_-]{43}$/);
+        expect(created.token).toMatch(/^qd_pat_[A-Za-z0-9_-]{43}$/);
         expect(created.apiToken).toMatchObject({ name: 'ci', userId: id, userName: 'alice', lastUsedAt: null, audience: 'cli', permissions: ['files:read'] });
         expect(Object.keys(created.apiToken)).toEqual(['id', 'name', 'userId', 'userName', 'createdAt', 'expiresAt', 'lastUsedAt', 'audience', 'permissions']);
         expect(created.apiToken.expiresAt).toBeGreaterThanOrEqual(before + 90 * DAY);

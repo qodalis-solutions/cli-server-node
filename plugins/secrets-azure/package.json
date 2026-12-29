@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-secrets-azure",
-    "version": "3.0.0",
-    "description": "Azure Key Vault as an external backend of the Qodalis CLI server's secrets vault: mount a vault and its secrets appear in the vault, read with an app registration (no SDK)",
+    "name": "@qodalis/server-plugin-secrets-azure",
+    "version": "3.1.0",
+    "description": "Azure Key Vault as an external backend of the Qodalis server's secrets vault: mount a vault and its secrets appear in the vault, read with an app registration (no SDK)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,18 +18,18 @@
         "secrets",
         "azure",
         "key-vault",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/secrets-azure"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

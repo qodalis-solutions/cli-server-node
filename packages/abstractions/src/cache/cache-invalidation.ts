@@ -1,4 +1,4 @@
-import { cacheNamespaceOf } from './cli-cache';
+import { cacheNamespaceOf } from './qd-cache';
 
 /** At most this many keys in one `cache:invalidated` event; more keys of a namespace become `all` for that namespace (contract 35.3). */
 export const CACHE_INVALIDATION_MAX_KEYS = 100;

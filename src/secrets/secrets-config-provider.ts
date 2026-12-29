@@ -1,4 +1,4 @@
-import { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider } from '@qodalis/server-abstractions';
 
 /** The live values the vault reads (`secrets.keepVersions`, `secrets.dueSoonDays`); the provider's `apply` updates them. */
 export interface SecretSettings {
@@ -11,8 +11,8 @@ export interface SecretSettings {
 export const DEFAULT_SECRET_SETTINGS: Readonly<SecretSettings> = { keepVersions: 10, dueSoonDays: 14, environments: 'dev, staging, prod' };
 
 /** `secrets`: how many replaced versions a secret keeps and how early a secret counts as due soon (spec 1b.2, 1b.3). */
-export function createSecretsConfigProvider(live: SecretSettings): CliStoredConfigProvider {
-    return new CliStoredConfigProvider({
+export function createSecretsConfigProvider(live: SecretSettings): QdStoredConfigProvider {
+    return new QdStoredConfigProvider({
         id: 'secrets',
         title: 'Secrets',
         description: 'The secrets vault: version history and the expiry warning',
@@ -53,7 +53,7 @@ export function createSecretsConfigProvider(live: SecretSettings): CliStoredConf
                     {
                         key: 'environments',
                         label: 'Environments',
-                        description: 'The environments a secret can have its own value for (comma separated, lower case). The server runs in one of them (QCLI_ENVIRONMENT) and reads its value, else the base value',
+                        description: 'The environments a secret can have its own value for (comma separated, lower case). The server runs in one of them (QD_ENVIRONMENT) and reads its value, else the base value',
                         type: 'string',
                         default: DEFAULT_SECRET_SETTINGS.environments,
                         placeholder: 'dev, staging, prod',

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
+import type { QdPluginLogger } from '@qodalis/server-abstractions';
 import { LEASE_MS, REAL_TIMER, type FlowEngine, type FlowTimer } from './engine';
 import type { FlowsStore } from './store';
 
@@ -12,7 +12,7 @@ export interface FlowWorkerOptions {
     settings: { workerIntervalMs: number; maxParallelRuns: number };
     /** `maxConcurrentRuns` of a flow (from the compiled cache). */
     limits: (flowId: string) => number;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     timer?: FlowTimer;
 }
 

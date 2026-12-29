@@ -1,14 +1,14 @@
-# @qodalis/cli-server-plugin-messaging-telegram
+# @qodalis/server-plugin-messaging-telegram
 
-Telegram bot chat messages provider for the [messaging plugin](../messaging/README.md) of the Qodalis CLI server.
+Telegram bot chat messages provider for the [messaging plugin](../messaging/README.md) of the Qodalis server.
 
 ```bash
-npm install @qodalis/cli-server-plugin-messaging @qodalis/cli-server-plugin-messaging-telegram
+npm install @qodalis/server-plugin-messaging @qodalis/server-plugin-messaging-telegram
 ```
 
 ```ts
-import { telegramProviderType } from '@qodalis/cli-server-plugin-messaging-telegram';
-new CliMessagingBuilder().registerProviderType(telegramProviderType); // then create a provider of type `telegram` in the Console
+import { telegramProviderType } from '@qodalis/server-plugin-messaging-telegram';
+new QdMessagingBuilder().registerProviderType(telegramProviderType); // then create a provider of type `telegram` in the Console
 ```
 
 | Setting | Meaning |

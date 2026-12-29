@@ -1,27 +1,27 @@
 import {
-    CLI_SECRET_SEGMENT_PATTERN,
-    CliSecretError,
-    CliSecretMountError,
-    isCliConfigSecretRef,
+    QD_SECRET_SEGMENT_PATTERN,
+    QdSecretError,
+    QdSecretMountError,
+    isQdConfigSecretRef,
     isValidSecretName,
-    validateCliConfigValue,
-    type CliConfigSettingDefinition,
-    type CliConfigValue,
-    type CliPluginLogger,
-    type CliSecretBackendClient,
-    type CliSecretBackendItem,
-    type CliSecretBackendVersion,
-    type CliSecretMountInfo,
-    type CliSecretMountMeta,
-    type CliSecretMountOrigin,
-    type CliSecretMountRecord,
-    type CliSecretMountState,
-    type CliSecretType,
-    type ICliSecretBackend,
-    type ICliSecretMountStore,
-} from '@qodalis/cli-server-abstractions';
+    validateQdConfigValue,
+    type QdConfigSettingDefinition,
+    type QdConfigValue,
+    type QdPluginLogger,
+    type QdSecretBackendClient,
+    type QdSecretBackendItem,
+    type QdSecretBackendVersion,
+    type QdSecretMountInfo,
+    type QdSecretMountMeta,
+    type QdSecretMountOrigin,
+    type QdSecretMountRecord,
+    type QdSecretMountState,
+    type QdSecretType,
+    type IQdSecretBackend,
+    type IQdSecretMountStore,
+} from '@qodalis/server-abstractions';
 import { scrubMessage } from '../connections/connection-test';
-import type { CliSecretUse, CliSecrets, SecretMountedEntry } from './cli-secrets';
+import type { QdSecretUse, QdSecrets, SecretMountedEntry } from './qd-secrets';
 import { buildSecretContent, type SecretContent } from './secret-types';
 import { ENDPOINT_CHANGED, secretsToEnterAgain } from './secret-references';
 
@@ -78,15 +78,15 @@ export function mountPathProblem(path: unknown): string | undefined {
     const message = 'a mount path is a folder of 1 to 7 segments of letters, digits and _ . - (at most 64 characters each)';
     if (typeof path !== 'string' || path === '' || path.length > 150) return message;
     const parts = path.split('/');
-    if (parts.length > 7 || !parts.every((p) => CLI_SECRET_SEGMENT_PATTERN.test(p) && p !== '-' && p !== '.' && p !== '..')) return message;
+    if (parts.length > 7 || !parts.every((p) => QD_SECRET_SEGMENT_PATTERN.test(p) && p !== '-' && p !== '.' && p !== '..')) return message;
     return undefined;
 }
 
-type SettingValue = CliConfigValue | { secretRef: string } | null;
+type SettingValue = QdConfigValue | { secretRef: string } | null;
 type SecretOp = { key: string; op: 'set'; value: string } | { key: string; op: 'ref'; ref: string } | { key: string; op: 'clear' };
 
 /** What `create` takes. */
-export interface CliSecretMountInput {
+export interface QdSecretMountInput {
     id?: string;
     path: string;
     backend: string;
@@ -99,35 +99,35 @@ export interface CliSecretMountInput {
     deferFirstRefresh?: boolean;
 }
 
-export interface CliSecretMountsOptions {
-    secrets: CliSecrets;
-    store: ICliSecretMountStore;
+export interface QdSecretMountsOptions {
+    secrets: QdSecrets;
+    store: IQdSecretMountStore;
     /** The backends installed now (plugins add theirs as they start). */
-    backends: () => ICliSecretBackend[];
-    logger: CliPluginLogger;
+    backends: () => IQdSecretBackend[];
+    logger: QdPluginLogger;
     now?: () => number;
     /** A call to a backend that takes longer fails (default 10000). */
     timeoutMs?: number;
     /** Tells the other copies a mount's configuration changed (`secrets:changed`, kind `mount`). */
     publish?: (id: string, change: 'created' | 'updated' | 'deleted') => void;
     /** Called when a mount's state changed (the health list and the notification). */
-    onState?: (info: CliSecretMountInfo, previous: CliSecretMountState | undefined) => void;
+    onState?: (info: QdSecretMountInfo, previous: QdSecretMountState | undefined) => void;
 }
 
 interface Cached {
     from: string;
-    item: CliSecretBackendItem;
+    item: QdSecretBackendItem;
     content: SecretContent;
     firstSeen: number;
     changedAt: number;
 }
 
 interface Runtime {
-    record: CliSecretMountRecord;
-    origin: CliSecretMountOrigin;
+    record: QdSecretMountRecord;
+    origin: QdSecretMountOrigin;
     /** Code and plugin mounts: the settings as given (a secret field as text or a `{ secretRef }`), kept in memory only. */
     external?: Record<string, SettingValue>;
-    client?: CliSecretBackendClient;
+    client?: QdSecretBackendClient;
     timer?: ReturnType<typeof setInterval>;
     refreshing?: Promise<void>;
     attemptAt?: number;
@@ -136,7 +136,7 @@ interface Runtime {
     error?: string;
     cache: Map<string, Cached>;
     skipped: number;
-    reported?: CliSecretMountState;
+    reported?: QdSecretMountState;
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
@@ -150,12 +150,12 @@ const isEmpty = (v: unknown): boolean => v === undefined || v === null || (typeo
  */
 export class SecretMounts {
     private readonly runtimes = new Map<string, Runtime>();
-    private meta: Record<string, CliSecretMountMeta> = {};
+    private meta: Record<string, QdSecretMountMeta> = {};
     private queue: Promise<unknown> = Promise.resolve();
     private lastStamp = 0;
     private started = false;
 
-    constructor(private readonly options: CliSecretMountsOptions) {
+    constructor(private readonly options: QdSecretMountsOptions) {
         options.secrets.attachMounts(this);
         options.secrets.addUsageProvider((name) => this.secretUsage(name));
         options.secrets.addRenameRewriter(async (renames) => ({ kind: 'mounts' as const, ...(await this.rewriteSecretRefs(renames)) }));
@@ -229,7 +229,7 @@ export class SecretMounts {
         await Promise.allSettled([...this.runtimes.values()].filter((r) => r.attemptOk === false || r.attemptAt === undefined).map((r) => this.refreshRuntime(r)));
     }
 
-    private add(record: CliSecretMountRecord, origin: CliSecretMountOrigin, external?: Record<string, SettingValue>): Runtime {
+    private add(record: QdSecretMountRecord, origin: QdSecretMountOrigin, external?: Record<string, SettingValue>): Runtime {
         const rt: Runtime = { record, origin, ...(external ? { external } : {}), cache: new Map(), skipped: 0 };
         this.runtimes.set(record.id, rt);
         this.schedule(rt);
@@ -258,20 +258,20 @@ export class SecretMounts {
 
     // Reading the backend
 
-    private backend(id: string): ICliSecretBackend | undefined {
+    private backend(id: string): IQdSecretBackend | undefined {
         return this.options.backends().find((b) => b.id === id);
     }
 
     /** The settings of a mount as the backend takes them: defaults filled, the secret fields resolved from their managed secrets or references. */
-    private settingsOf(rt: Runtime, backend: ICliSecretBackend): { settings: Record<string, CliConfigValue>; secretValues: string[] } {
-        const settings: Record<string, CliConfigValue> = {};
+    private settingsOf(rt: Runtime, backend: IQdSecretBackend): { settings: Record<string, QdConfigValue>; secretValues: string[] } {
+        const settings: Record<string, QdConfigValue> = {};
         const secretValues: string[] = [];
         for (const f of backend.settings) {
             if (f.type === 'secret') {
                 let value: string | undefined;
                 if (rt.external) {
                     const raw = rt.external[f.key];
-                    value = isCliConfigSecretRef(raw) ? this.options.secrets.getSync(raw.secretRef) : typeof raw === 'string' ? raw : undefined;
+                    value = isQdConfigSecretRef(raw) ? this.options.secrets.getSync(raw.secretRef) : typeof raw === 'string' ? raw : undefined;
                 } else {
                     const own = rt.record.secrets[f.key];
                     if (own) value = this.options.secrets.getSync(own.secretRef ?? mountSecretName(rt.record.id, f.key));
@@ -282,14 +282,14 @@ export class SecretMounts {
                 }
                 continue;
             }
-            const given = rt.external ? (rt.external[f.key] as CliConfigValue | undefined) : rt.record.settings[f.key];
-            const value = given !== undefined && given !== null && !isCliConfigSecretRef(given) ? given : f.default;
-            if (value !== undefined && value !== null) settings[f.key] = value as CliConfigValue;
+            const given = rt.external ? (rt.external[f.key] as QdConfigValue | undefined) : rt.record.settings[f.key];
+            const value = given !== undefined && given !== null && !isQdConfigSecretRef(given) ? given : f.default;
+            if (value !== undefined && value !== null) settings[f.key] = value as QdConfigValue;
         }
         return { settings, secretValues };
     }
 
-    private clientOf(rt: Runtime, backend: ICliSecretBackend): { client: CliSecretBackendClient; secretValues: string[] } {
+    private clientOf(rt: Runtime, backend: IQdSecretBackend): { client: QdSecretBackendClient; secretValues: string[] } {
         const { settings, secretValues } = this.settingsOf(rt, backend);
         if (!rt.client) {
             rt.client = backend.connect(settings, { mount: rt.record.id, readOnly: rt.record.readOnly, timeoutMs: this.timeoutMs(), logger: this.options.logger });
@@ -308,8 +308,8 @@ export class SecretMounts {
     }
 
     /** Checks and builds what the vault holds of an item; undefined when it cannot be one. */
-    private contentOf(item: CliSecretBackendItem): SecretContent | undefined {
-        const type: CliSecretType = item.type ?? (item.fields ? 'keyvalue' : 'text');
+    private contentOf(item: QdSecretBackendItem): SecretContent | undefined {
+        const type: QdSecretType = item.type ?? (item.fields ? 'keyvalue' : 'text');
         try {
             return buildSecretContent(type, type === 'text' ? { value: item.value ?? '' } : (item.fields ?? {}));
         } catch {
@@ -418,7 +418,7 @@ export class SecretMounts {
 
     // State
 
-    private stateOf(rt: Runtime): { state: CliSecretMountState; serving: boolean; stale: boolean } {
+    private stateOf(rt: Runtime): { state: QdSecretMountState; serving: boolean; stale: boolean } {
         if (rt.successAt === undefined) return { state: rt.attemptAt === undefined ? 'pending' : 'error', serving: false, stale: false };
         const tooOld = this.now() - rt.successAt > rt.record.maxStaleSeconds * 1000;
         if (tooOld) return { state: 'error', serving: false, stale: true };
@@ -430,7 +430,7 @@ export class SecretMounts {
         return !rt.record.readOnly && this.backend(rt.record.backend)?.capabilities.write === true;
     }
 
-    // The vault's side (CliSecretMountHost)
+    // The vault's side (QdSecretMountHost)
 
     /** The mount a name sits in (or is the path of). */
     mountAt(name: string): string | undefined {
@@ -458,45 +458,45 @@ export class SecretMounts {
 
     private runtimeOf(id: string): Runtime {
         const rt = this.runtimes.get(id);
-        if (!rt) throw new CliSecretMountError('not_found', `there is no mount ${id}`);
+        if (!rt) throw new QdSecretMountError('not_found', `there is no mount ${id}`);
         return rt;
     }
 
-    private clientForWrite(rt: Runtime): CliSecretBackendClient {
+    private clientForWrite(rt: Runtime): QdSecretBackendClient {
         const backend = this.backend(rt.record.backend);
-        if (!backend) throw new CliSecretError('backend', `the backend ${rt.record.backend} is not installed`);
+        if (!backend) throw new QdSecretError('backend', `the backend ${rt.record.backend} is not installed`);
         return this.clientOf(rt, backend).client;
     }
 
-    private refusal(rt: Runtime, what: string): CliSecretError {
+    private refusal(rt: Runtime, what: string): QdSecretError {
         const backend = this.backend(rt.record.backend);
         const why = rt.record.readOnly ? `the mount ${rt.record.id} is read-only` : !backend ? `the backend ${rt.record.backend} is not installed` : `${backend.title} cannot ${what} here`;
-        return new CliSecretError('mounted', `${why}: change it in the backend`);
+        return new QdSecretError('mounted', `${why}: change it in the backend`);
     }
 
-    private backendError(rt: Runtime, err: unknown): CliSecretError {
-        return new CliSecretError('backend', this.scrub(rt, err));
+    private backendError(rt: Runtime, err: unknown): QdSecretError {
+        return new QdSecretError('backend', this.scrub(rt, err));
     }
 
     /** Writes a secret to the backend (a new one or a new value) and takes the answer into the cache. */
-    async putSecret(id: string, name: string, content: { type: CliSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
+    async putSecret(id: string, name: string, content: { type: QdSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
         const rt = this.runtimeOf(id);
         if (!this.writableOf(rt)) throw this.refusal(rt, 'write');
         const from = rt.cache.get(name)?.from ?? name.slice(rt.record.path.length + 1);
-        if (!from || name === rt.record.path) throw new CliSecretError('invalid', `${name} is the mount itself: a secret has a name below it`);
+        if (!from || name === rt.record.path) throw new QdSecretError('invalid', `${name} is the mount itself: a secret has a name below it`);
         try {
             const client = this.clientForWrite(rt);
             if (!client.put) throw this.refusal(rt, 'write');
             await this.timed(client.put(from, content), `writing ${from}`);
             const written = await this.timed(client.get(from), `reading ${from}`).catch(() => undefined);
-            const item: CliSecretBackendItem = written ?? { name: from, type: content.type, ...(content.value !== undefined ? { value: content.value } : {}), ...(content.fields ? { fields: content.fields } : {}), version: (rt.cache.get(name)?.item.version ?? 0) + 1 };
+            const item: QdSecretBackendItem = written ?? { name: from, type: content.type, ...(content.value !== undefined ? { value: content.value } : {}), ...(content.fields ? { fields: content.fields } : {}), version: (rt.cache.get(name)?.item.version ?? 0) + 1 };
             const built = this.contentOf(item);
             if (!built) throw new Error('the backend answered with a secret the vault cannot hold');
             const prev = rt.cache.get(name);
             const now = this.now();
             rt.cache.set(name, { from, item, content: built, firstSeen: prev?.firstSeen ?? now, changedAt: now });
         } catch (err) {
-            if (err instanceof CliSecretError) throw err;
+            if (err instanceof QdSecretError) throw err;
             throw this.backendError(rt, err);
         }
         this.sync(rt);
@@ -513,7 +513,7 @@ export class SecretMounts {
                 if (!client.delete) throw this.refusal(rt, 'delete');
                 await this.timed(client.delete(cached.from), `deleting ${cached.from}`);
             } catch (err) {
-                if (err instanceof CliSecretError) throw err;
+                if (err instanceof QdSecretError) throw err;
                 throw this.backendError(rt, err);
             }
             rt.cache.delete(name);
@@ -524,22 +524,22 @@ export class SecretMounts {
     }
 
     /** Keeps the dates and the description of a mounted secret here (never in the backend). `null` removes them all. */
-    async setMeta(name: string, meta: CliSecretMountMeta | null): Promise<void> {
+    async setMeta(name: string, meta: QdSecretMountMeta | null): Promise<void> {
         const clean = meta ? Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)) : null;
-        await this.options.store.putMeta(name, clean && Object.keys(clean).length ? (clean as CliSecretMountMeta) : null);
-        if (clean && Object.keys(clean).length) this.meta[name] = clean as CliSecretMountMeta;
+        await this.options.store.putMeta(name, clean && Object.keys(clean).length ? (clean as QdSecretMountMeta) : null);
+        if (clean && Object.keys(clean).length) this.meta[name] = clean as QdSecretMountMeta;
         else delete this.meta[name];
         const id = this.mountAt(name);
         const rt = id ? this.runtimes.get(id) : undefined;
         if (rt) this.sync(rt);
     }
 
-    metaOf(name: string): CliSecretMountMeta | undefined {
+    metaOf(name: string): QdSecretMountMeta | undefined {
         return this.meta[name];
     }
 
     /** The versions the backend keeps (empty items when it keeps none is a 409 for the caller: see {@link status}). */
-    async versionsOf(id: string, name: string): Promise<CliSecretBackendVersion[]> {
+    async versionsOf(id: string, name: string): Promise<QdSecretBackendVersion[]> {
         const rt = this.runtimeOf(id);
         const cached = rt.cache.get(name);
         const client = this.clientForWrite(rt);
@@ -551,7 +551,7 @@ export class SecretMounts {
         }
     }
 
-    async versionContent(id: string, name: string, version: number): Promise<CliSecretBackendItem | undefined> {
+    async versionContent(id: string, name: string, version: number): Promise<QdSecretBackendItem | undefined> {
         const rt = this.runtimeOf(id);
         const cached = rt.cache.get(name);
         const client = this.clientForWrite(rt);
@@ -565,18 +565,18 @@ export class SecretMounts {
 
     // Configuration
 
-    backends(): Array<{ id: string; title: string; description?: string; capabilities: ICliSecretBackend['capabilities']; settings: CliConfigSettingDefinition[] }> {
+    backends(): Array<{ id: string; title: string; description?: string; capabilities: IQdSecretBackend['capabilities']; settings: QdConfigSettingDefinition[] }> {
         return this.options.backends().map((b) => ({ id: b.id, title: b.title, ...(b.description ? { description: b.description } : {}), capabilities: { ...b.capabilities }, settings: b.settings }));
     }
 
-    private infoOf(rt: Runtime): CliSecretMountInfo {
+    private infoOf(rt: Runtime): QdSecretMountInfo {
         const backend = this.backend(rt.record.backend);
         const s = this.stateOf(rt);
         const r = rt.record;
-        const secrets: CliSecretMountInfo['secrets'] = {};
-        for (const f of backend?.settings ?? []) if (f.type === 'secret') secrets[f.key] = rt.external ? { isSet: !isEmpty(rt.external[f.key]), ...(isCliConfigSecretRef(rt.external[f.key]) ? { secretRef: (rt.external[f.key] as { secretRef: string }).secretRef } : {}) } : { isSet: !!r.secrets[f.key], ...(r.secrets[f.key]?.secretRef ? { secretRef: r.secrets[f.key].secretRef } : {}) };
-        const settings: Record<string, CliConfigValue> = {};
-        for (const f of backend?.settings ?? []) if (f.type !== 'secret') settings[f.key] = (rt.external ? (rt.external[f.key] as CliConfigValue) : r.settings[f.key]) ?? (f.default as CliConfigValue) ?? null;
+        const secrets: QdSecretMountInfo['secrets'] = {};
+        for (const f of backend?.settings ?? []) if (f.type === 'secret') secrets[f.key] = rt.external ? { isSet: !isEmpty(rt.external[f.key]), ...(isQdConfigSecretRef(rt.external[f.key]) ? { secretRef: (rt.external[f.key] as { secretRef: string }).secretRef } : {}) } : { isSet: !!r.secrets[f.key], ...(r.secrets[f.key]?.secretRef ? { secretRef: r.secrets[f.key].secretRef } : {}) };
+        const settings: Record<string, QdConfigValue> = {};
+        for (const f of backend?.settings ?? []) if (f.type !== 'secret') settings[f.key] = (rt.external ? (rt.external[f.key] as QdConfigValue) : r.settings[f.key]) ?? (f.default as QdConfigValue) ?? null;
         return {
             id: r.id,
             path: r.path,
@@ -604,12 +604,12 @@ export class SecretMounts {
         };
     }
 
-    get(id: string): CliSecretMountInfo | undefined {
+    get(id: string): QdSecretMountInfo | undefined {
         const rt = this.runtimes.get(id);
         return rt ? this.infoOf(rt) : undefined;
     }
 
-    list(filter: { page?: number; size?: number; q?: string } = {}): { items: CliSecretMountInfo[]; total: number } {
+    list(filter: { page?: number; size?: number; q?: string } = {}): { items: QdSecretMountInfo[]; total: number } {
         const q = filter.q?.toLowerCase();
         const all = [...this.runtimes.values()]
             .map((rt) => this.infoOf(rt))
@@ -622,7 +622,7 @@ export class SecretMounts {
     }
 
     /** The page header's view: id, path, backend, state and count. */
-    summaries(): Array<{ id: string; path: string; backend: string; state: CliSecretMountState; count: number; stale?: true; lastRefreshAt?: string }> {
+    summaries(): Array<{ id: string; path: string; backend: string; state: QdSecretMountState; count: number; stale?: true; lastRefreshAt?: string }> {
         return [...this.runtimes.values()].map((rt) => {
             const i = this.infoOf(rt);
             return { id: i.id, path: i.path, backend: i.backend, state: i.state, count: i.count, ...(this.stateOf(rt).stale ? { stale: true as const } : {}), ...(i.lastRefreshAt ? { lastRefreshAt: i.lastRefreshAt } : {}) };
@@ -630,18 +630,18 @@ export class SecretMounts {
     }
 
     /** The mounts that point at a shared secret (the vault's usage of it). */
-    secretUsage(secretName: string): CliSecretUse[] {
-        const uses: CliSecretUse[] = [];
+    secretUsage(secretName: string): QdSecretUse[] {
+        const uses: QdSecretUse[] = [];
         for (const rt of this.runtimes.values()) {
-            const holds = Object.values(rt.record.secrets).some((own) => own.secretRef === secretName) || Object.values(rt.external ?? {}).some((v) => isCliConfigSecretRef(v) && v.secretRef === secretName);
+            const holds = Object.values(rt.record.secrets).some((own) => own.secretRef === secretName) || Object.values(rt.external ?? {}).some((v) => isQdConfigSecretRef(v) && v.secretRef === secretName);
             if (holds) uses.push({ kind: 'mount', mount: rt.record.id });
         }
         return uses;
     }
 
-    private invalid(fields: Record<string, string>): CliSecretMountError {
+    private invalid(fields: Record<string, string>): QdSecretMountError {
         const message = Object.entries(fields).map(([k, p]) => `${k} ${p}`).join('; ');
-        return new CliSecretMountError('invalid', message || 'invalid mount', fields);
+        return new QdSecretMountError('invalid', message || 'invalid mount', fields);
     }
 
     private refProblem(name: string): string | undefined {
@@ -656,9 +656,9 @@ export class SecretMounts {
     }
 
     /** Applies a patch to the settings of a mount and checks the result. */
-    private plan(backend: ICliSecretBackend, existing: { settings: Record<string, CliConfigValue>; secrets: Record<string, { secretRef?: string }> } | undefined, patch: Record<string, SettingValue>): { settings: Record<string, CliConfigValue>; secrets: Record<string, { secretRef?: string }>; ops: SecretOp[] } {
+    private plan(backend: IQdSecretBackend, existing: { settings: Record<string, QdConfigValue>; secrets: Record<string, { secretRef?: string }> } | undefined, patch: Record<string, SettingValue>): { settings: Record<string, QdConfigValue>; secrets: Record<string, { secretRef?: string }>; ops: SecretOp[] } {
         const errors: Record<string, string> = {};
-        const settings: Record<string, CliConfigValue> = { ...existing?.settings };
+        const settings: Record<string, QdConfigValue> = { ...existing?.settings };
         const secrets: Record<string, { secretRef?: string }> = { ...existing?.secrets };
         const ops: SecretOp[] = [];
         for (const [key, raw] of Object.entries(patch ?? {})) {
@@ -672,13 +672,13 @@ export class SecretMounts {
                     delete secrets[key];
                     ops.push({ key, op: 'clear' });
                 } else if (typeof raw === 'string') {
-                    const problem = validateCliConfigValue(f, raw);
+                    const problem = validateQdConfigValue(f, raw);
                     if (problem) errors[key] = problem;
                     else {
                         secrets[key] = {};
                         ops.push({ key, op: 'set', value: raw });
                     }
-                } else if (isCliConfigSecretRef(raw)) {
+                } else if (isQdConfigSecretRef(raw)) {
                     const problem = this.refProblem(raw.secretRef);
                     if (problem) errors[key] = problem;
                     else {
@@ -692,13 +692,13 @@ export class SecretMounts {
                 delete settings[key];
                 continue;
             }
-            if (isCliConfigSecretRef(raw)) {
+            if (isQdConfigSecretRef(raw)) {
                 errors[key] = 'is not a secret field';
                 continue;
             }
-            const problem = validateCliConfigValue(f, raw);
+            const problem = validateQdConfigValue(f, raw);
             if (problem) errors[key] = problem;
-            else settings[key] = raw as CliConfigValue;
+            else settings[key] = raw as QdConfigValue;
         }
         // Credentials go where the address says: a changed address does not take the stored credentials along
         if (existing) for (const key of secretsToEnterAgain(backend.settings, existing, settings, patch ?? {})) errors[key] = ENDPOINT_CHANGED;
@@ -732,7 +732,7 @@ export class SecretMounts {
         return undo;
     }
 
-    private limits(input: { refreshSeconds?: unknown; maxStaleSeconds?: unknown }, existing?: CliSecretMountRecord): { refreshSeconds: number; maxStaleSeconds: number } {
+    private limits(input: { refreshSeconds?: unknown; maxStaleSeconds?: unknown }, existing?: QdSecretMountRecord): { refreshSeconds: number; maxStaleSeconds: number } {
         const errors: Record<string, string> = {};
         const whole = (v: unknown, min: number, max: number, key: string, fallback: number): number => {
             if (v === undefined) return fallback;
@@ -755,25 +755,25 @@ export class SecretMounts {
         for (const rt of this.runtimes.values()) {
             if (rt.record.id === ownId) continue;
             const other = rt.record.path;
-            if (other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`)) throw new CliSecretMountError('overlaps', `the path ${path} overlaps the mount ${rt.record.id} (${other}): mounts do not nest`);
+            if (other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`)) throw new QdSecretMountError('overlaps', `the path ${path} overlaps the mount ${rt.record.id} (${other}): mounts do not nest`);
         }
         const builtin = this.options.secrets.keysSync().some((k) => !k.includes('@') && !this.options.secrets.describeSync(k)?.mount && (k === path || k.startsWith(`${path}/`)));
-        if (builtin) throw new CliSecretMountError('not_empty', `the folder ${path} already holds secrets of the vault: move them away first`);
+        if (builtin) throw new QdSecretMountError('not_empty', `the folder ${path} already holds secrets of the vault: move them away first`);
     }
 
-    private idOf(input: CliSecretMountInput): string {
+    private idOf(input: QdSecretMountInput): string {
         const id = input.id ?? String(input.path ?? '').replace(/\//g, '-');
         if (id === 'test' || !MOUNT_ID_PATTERN.test(id)) throw this.invalid({ id: id === 'test' ? 'is reserved (a route)' : 'is letters, digits and _ . - (1 to 64 characters, starting with a letter or digit)' });
         return id;
     }
 
-    async create(input: CliSecretMountInput): Promise<CliSecretMountInfo> {
+    async create(input: QdSecretMountInput): Promise<QdSecretMountInfo> {
         const created = await this.write(async () => {
             if (!input || typeof input !== 'object') throw this.invalid({ body: 'must be an object' });
             const pathProblem = mountPathProblem(input.path);
             if (pathProblem) throw this.invalid({ path: pathProblem });
             const id = this.idOf(input);
-            if (this.runtimes.has(id)) throw new CliSecretMountError('exists', `there is already a mount ${id}`);
+            if (this.runtimes.has(id)) throw new QdSecretMountError('exists', `there is already a mount ${id}`);
             const backend = this.backend(input.backend);
             if (!backend) throw this.invalid({ backend: `unknown backend ${text(input.backend)}` });
             this.checkPath(input.path);
@@ -782,7 +782,7 @@ export class SecretMounts {
             if (input.description !== undefined && typeof input.description !== 'string') throw this.invalid({ description: 'must be text' });
             const plan = this.plan(backend, undefined, input.settings ?? {});
             const now = this.stamp();
-            const record: CliSecretMountRecord = {
+            const record: QdSecretMountRecord = {
                 id,
                 path: input.path,
                 backend: backend.id,
@@ -800,7 +800,7 @@ export class SecretMounts {
                 await this.options.store.putItem(record, 0);
             } catch (err) {
                 await undo();
-                if (err instanceof CliSecretMountError && err.code === 'version_conflict') throw new CliSecretMountError('exists', `there is already a mount ${id}`);
+                if (err instanceof QdSecretMountError && err.code === 'version_conflict') throw new QdSecretMountError('exists', `there is already a mount ${id}`);
                 throw err;
             }
             const rt = this.add(record, 'stored');
@@ -820,24 +820,24 @@ export class SecretMounts {
         this.checkPath(input.path);
         const limits = this.limits(input);
         const now = this.stamp();
-        const record: CliSecretMountRecord = { id: input.id, path: input.path, backend: input.backend, ...(input.description ? { description: input.description } : {}), settings: {}, secrets: {}, ...limits, readOnly: input.readOnly === true, version: 1, createdAt: now, updatedAt: now };
+        const record: QdSecretMountRecord = { id: input.id, path: input.path, backend: input.backend, ...(input.description ? { description: input.description } : {}), settings: {}, secrets: {}, ...limits, readOnly: input.readOnly === true, version: 1, createdAt: now, updatedAt: now };
         const rt = this.add(record, input.origin, input.settings ?? {});
         if (this.started) void this.refreshRuntime(rt).catch(() => undefined);
     }
 
-    async update(id: string, patch: { description?: string; settings?: Record<string, SettingValue>; refreshSeconds?: number; maxStaleSeconds?: number; readOnly?: boolean }, expectedVersion: number): Promise<CliSecretMountInfo> {
+    async update(id: string, patch: { description?: string; settings?: Record<string, SettingValue>; refreshSeconds?: number; maxStaleSeconds?: number; readOnly?: boolean }, expectedVersion: number): Promise<QdSecretMountInfo> {
         const rt = await this.write(async () => {
             const rt = this.runtimeOf(id);
-            if (rt.origin !== 'stored') throw new CliSecretMountError('read_only_origin', `the mount ${id} is declared in ${rt.origin === 'code' ? 'code' : 'a plugin'} and cannot be changed here`);
-            if (rt.record.version !== expectedVersion) throw new CliSecretMountError('version_conflict', `the mount ${id} was changed meanwhile`);
+            if (rt.origin !== 'stored') throw new QdSecretMountError('read_only_origin', `the mount ${id} is declared in ${rt.origin === 'code' ? 'code' : 'a plugin'} and cannot be changed here`);
+            if (rt.record.version !== expectedVersion) throw new QdSecretMountError('version_conflict', `the mount ${id} was changed meanwhile`);
             const backend = this.backend(rt.record.backend);
-            if (!backend) throw new CliSecretMountError('unavailable', `the backend ${rt.record.backend} is not installed`);
+            if (!backend) throw new QdSecretMountError('unavailable', `the backend ${rt.record.backend} is not installed`);
             const limits = this.limits(patch, rt.record);
             if (patch.readOnly !== undefined && typeof patch.readOnly !== 'boolean') throw this.invalid({ readOnly: 'must be true or false' });
             if (patch.description !== undefined && typeof patch.description !== 'string') throw this.invalid({ description: 'must be text' });
             const plan = this.plan(backend, rt.record, patch.settings ?? {});
             const undo = await this.applyOps(id, plan.ops);
-            const next: CliSecretMountRecord = {
+            const next: QdSecretMountRecord = {
                 ...rt.record,
                 ...(patch.description !== undefined ? (patch.description ? { description: patch.description } : {}) : {}),
                 settings: plan.settings,
@@ -869,7 +869,7 @@ export class SecretMounts {
         return this.write(async () => {
             const rt = this.runtimes.get(id);
             if (!rt) return false;
-            if (rt.origin !== 'stored') throw new CliSecretMountError('read_only_origin', `the mount ${id} is declared in ${rt.origin === 'code' ? 'code' : 'a plugin'} and cannot be removed here`);
+            if (rt.origin !== 'stored') throw new QdSecretMountError('read_only_origin', `the mount ${id} is declared in ${rt.origin === 'code' ? 'code' : 'a plugin'} and cannot be removed here`);
             await this.options.store.deleteItem(id);
             for (const key of Object.keys(rt.record.secrets)) {
                 const name = mountSecretName(id, key);
@@ -888,7 +888,7 @@ export class SecretMounts {
     }
 
     /** Reads the mount's backend now (the "Refresh now" of the Console). */
-    async refresh(id: string): Promise<CliSecretMountInfo> {
+    async refresh(id: string): Promise<QdSecretMountInfo> {
         const rt = this.runtimeOf(id);
         await this.refreshRuntime(rt);
         return this.infoOf(rt);
@@ -956,7 +956,7 @@ export class SecretMounts {
 
     /** Rewrites the references to shared secrets that a folder rename moved. */
     async rewriteSecretRefs(renames: ReadonlyMap<string, string>): Promise<{ updated: number; undo: () => Promise<void> }> {
-        const changed: Array<{ before: CliSecretMountRecord; after: CliSecretMountRecord }> = [];
+        const changed: Array<{ before: QdSecretMountRecord; after: QdSecretMountRecord }> = [];
         const rollback = async (): Promise<void> => {
             for (const { before, after } of changed.reverse()) {
                 const back = { ...before, version: after.version + 1 };

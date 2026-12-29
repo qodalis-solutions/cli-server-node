@@ -1,7 +1,7 @@
-import { DataExplorerDialect, DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerDialect, DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { maskedRefusal, wholeRowMessage } from './limits';
 import { columnPatterns, foldName, isSqlNameAllowed, stripRuleQuotes } from './patterns';
-import { declaredNames } from '@qodalis/cli-server-abstractions';
+import { declaredNames } from '@qodalis/server-abstractions';
 import { GrammarDialect, INTERNAL_REFUSAL, Mention, Recognition, Refusal, recognise, rowKey } from './sql-grammar';
 import { SQL_ROW_FUNCTIONS_POSTGRES } from './sql-lists';
 import { sqlStatementKind } from './sql-statements';

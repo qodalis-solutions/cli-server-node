@@ -1,4 +1,4 @@
-import { FlowStepError, type CliPluginLogger, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type QdPluginLogger, type FlowStepType } from '@qodalis/server-abstractions';
 import type { FlowStepRegistry } from './steps/registry';
 
 /** The prefixes the flows plugin owns. */
@@ -44,7 +44,7 @@ export class PluginSteps {
     constructor(
         private readonly registry: FlowStepRegistry,
         private readonly source: PluginStepSource,
-        private readonly logger?: CliPluginLogger,
+        private readonly logger?: QdPluginLogger,
     ) {}
 
     /** Reads every plugin's steps. With `strict` (the first collection, at mount) a wrong name throws, naming the plugin. */

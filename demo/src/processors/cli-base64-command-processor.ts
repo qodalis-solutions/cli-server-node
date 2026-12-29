@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, ICliCommandProcessor, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliCommandProcessor, ICliOutput, getPositionalText } from '@qodalis/server-node';
 
 /** Sub-processor that encodes text to Base64. */
 class Base64EncodeProcessor extends CliCommandProcessor {

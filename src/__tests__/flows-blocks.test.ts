@@ -1,5 +1,5 @@
 /** The built-in blocks of section 7d: log, check, loop, wait for an event, run a flow, webhook. */
-import { createCliEvent } from '@qodalis/cli-server-abstractions';
+import { createQdEvent } from '@qodalis/server-abstractions';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startFlowsRig, type FlowsRig } from '../../scripts/flows-harness';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
@@ -396,12 +396,12 @@ describe('control.waitForEvent', () => {
         r.reset();
         // one transport call with 50 events is one call of the batch group: the transport hands over what is ready, the waits are read once
         // (published one by one on a fast store each event is its own call: nothing is queued while a call runs)
-        await (r.cli.eventBus as any)._transport.publish(Array.from({ length: 50 }, (_, i) => createCliEvent('acme:noise', { i })));
+        await (r.cli.eventBus as any)._transport.publish(Array.from({ length: 50 }, (_, i) => createQdEvent('acme:noise', { i })));
         await wait(200);
-        const reads = r.statements.filter((s) => /QcliFlowEventWaits/.test(String(s)));
+        const reads = r.statements.filter((s) => /QdFlowEventWaits/.test(String(s)));
         expect(reads.length).toBeLessThanOrEqual(3);
         // (the worker's own poll for due runs is not the events' doing)
-        expect(r.statements.filter((s) => /FlowRunSteps|"QcliFlowRuns"/.test(String(s)) && !/AS "due"/.test(String(s))).length).toBe(0);
+        expect(r.statements.filter((s) => /FlowRunSteps|"QdFlowRuns"/.test(String(s)) && !/AS "due"/.test(String(s))).length).toBe(0);
         await r.cli.eventBus.publish('acme:wake', { n: 1 });
         expect((await finished(r, runId)).status).toBe('completed');
         expect(await store.eventWaitsOfTypes(['acme:wake'])).toHaveLength(0);
@@ -507,11 +507,11 @@ describe('trigger.webhook', () => {
     it('POST /flows/hooks/<token> answers 202 with a runId; the body and lower-case headers reach the run; GET /flows/{id}/webhook gives the token', async () => {
         const { r, request } = await setup();
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`);
+        const hook = await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`);
         expect(hook.status).toBe(200);
         expect(hook.body.token).toMatch(/^[0-9a-f]{64}$/);
-        expect(hook.body.path).toBe(`/api/qcli/flows/hooks/${hook.body.token}`);
-        expect((await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body.token).toBe(hook.body.token);
+        expect(hook.body.path).toBe(`/api/qd/flows/hooks/${hook.body.token}`);
+        expect((await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body.token).toBe(hook.body.token);
         const res = await request(r.cli.app).post(hook.body.path).set('X-Agent', 'curl').set('Authorization', 'Bearer nope').send({ n: 5 });
         expect(res.status).toBe(202);
         const done = await finished(r, res.body.runId);
@@ -519,7 +519,7 @@ describe('trigger.webhook', () => {
         expect(JSON.stringify(done.trigger)).not.toContain('Bearer nope');
         expect((done.trigger as any).kind).toBe('webhook');
         // rotating makes the old token useless
-        const rotated = await request(r.cli.app).post(`/api/v1/qcli/flows/${flow.id}/webhook/rotate`);
+        const rotated = await request(r.cli.app).post(`/api/v1/qd/flows/${flow.id}/webhook/rotate`);
         expect(rotated.body.token).not.toBe(hook.body.token);
         expect((await request(r.cli.app).post(hook.body.path).send({})).status).toBe(404);
         expect((await request(r.cli.app).post(rotated.body.path).send({})).status).toBe(202);
@@ -528,10 +528,10 @@ describe('trigger.webhook', () => {
     it('404 for an unknown token, a disabled flow or a malformed token; the flow keeps working once enabled again', async () => {
         const { r, request } = await setup({}, false);
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         expect((await request(r.cli.app).post(hook.path).send({})).status).toBe(404);
-        expect((await request(r.cli.app).post(`/api/qcli/flows/hooks/${'0'.repeat(64)}`).send({})).status).toBe(404);
-        expect((await request(r.cli.app).post('/api/qcli/flows/hooks/short').send({})).status).toBe(404);
+        expect((await request(r.cli.app).post(`/api/qd/flows/hooks/${'0'.repeat(64)}`).send({})).status).toBe(404);
+        expect((await request(r.cli.app).post('/api/qd/flows/hooks/short').send({})).status).toBe(404);
         await r.flows.service.setEnabled(SYSTEM_CALLER, flow.id, true);
         expect((await request(r.cli.app).post(hook.path).send({})).status).toBe(202);
     });
@@ -539,7 +539,7 @@ describe('trigger.webhook', () => {
     it('with a secret the call needs a matching X-Signature of the raw body: 401 otherwise', async () => {
         const { r, request } = await setup({ secret: '{{ secrets.HOOK }}' }, true, { HOOK: 'hunter2' });
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         expect(hook.signed).toBe(true);
         const body = JSON.stringify({ n: 1 });
         const post = (sig?: string) => {
@@ -555,7 +555,7 @@ describe('trigger.webhook', () => {
     it('the signature is the HMAC of the raw bytes (spacing and key order as sent); the body is JSON whatever the content type; not JSON is 400 invalid_json; empty is no data', async () => {
         const { r, request } = await setup({ secret: '{{ secrets.HOOK }}' }, true, { HOOK: 'hunter2' });
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         const post = async (body: string, type = 'application/json') => request(r.cli.app).post(hook.path).set('Content-Type', type).set('X-Signature', await sign('hunter2', body)).send(body);
         // unusual spacing and key order: the signature covers exactly these bytes
         expect((await post('{ "b" :2,\n  "a": 1 }')).status).toBe(202);
@@ -587,7 +587,7 @@ describe('trigger.webhook', () => {
     it('limits: 60 calls a minute per token (429) and a body over 256 KB (413)', async () => {
         const { r, request } = await setup();
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         const big = await request(r.cli.app).post(hook.path).send({ blob: 'x'.repeat(300 * 1024) });
         expect(big.status).toBe(413);
         let limited = 0;
@@ -600,8 +600,8 @@ describe('trigger.webhook', () => {
         const { r, request } = await setup();
         const hooks = r.flows.webhooks as unknown as { calls: Map<string, unknown>; sweptMinute: number };
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
-        for (let i = 0; i < 20; i++) expect((await request(r.cli.app).post(`/api/qcli/flows/hooks/${String(i).padStart(2, '0').repeat(32)}`).send({ blob: 'x'.repeat(1000) })).status).toBe(404);
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
+        for (let i = 0; i < 20; i++) expect((await request(r.cli.app).post(`/api/qd/flows/hooks/${String(i).padStart(2, '0').repeat(32)}`).send({ blob: 'x'.repeat(1000) })).status).toBe(404);
         expect(hooks.calls.size).toBe(0);
         expect((await request(r.cli.app).post(hook.path).send({})).status).toBe(202);
         expect(hooks.calls.size).toBe(1);
@@ -616,7 +616,7 @@ describe('trigger.webhook', () => {
         logs.length = 0;
         const { r, request } = await setup({ secret: '{{ secrets.NOPE }}' }, true, { OTHER: 'x' });
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
-        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         const res = await request(r.cli.app).post(hook.path).send({ n: 1 });
         expect([res.status, res.body.error]).toEqual([503, 'not_configured']);
         expect(JSON.stringify(res.body)).not.toMatch(/NOPE|secret/i);
@@ -631,8 +631,8 @@ describe('trigger.webhook', () => {
         const r = await rig();
         const def: any = { schema: 1, limits: { overlap: 'skip', maxConcurrentRuns: 1 }, nodes: [{ id: 'trigger', type: 'trigger.webhook', config: {} }, { id: 'nap', type: 'control.wait', config: { duration: '1h' } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'nap', port: 'out' }, { id: 'e2', from: 'nap', to: 'done', port: 'out' }] };
         const flow = await r.publish('busy', def, true);
-        const info = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
-        expect(info.url).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/api\/qcli\/flows\/hooks\/.+/);
+        const info = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
+        expect(info.url).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/api\/qd\/flows\/hooks\/.+/);
         expect(info.url.endsWith(info.path)).toBe(true);
         const path = info.path;
         expect((await request(r.cli.app).post(path).send({})).status).toBe(202);

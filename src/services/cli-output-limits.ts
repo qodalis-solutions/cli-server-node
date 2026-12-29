@@ -1,5 +1,5 @@
-import type { CliOutputBlock } from '@qodalis/cli-server-abstractions';
-import { CliServerOutput, CliServerResponse } from '../models';
+import type { CliOutputBlock } from '@qodalis/server-abstractions';
+import { CliServerOutput, QdServerResponse } from '../models';
 
 /** The default `maxTableRows` server option: the most rows an unpaged table may return. */
 export const DEFAULT_MAX_TABLE_ROWS = 200;
@@ -28,7 +28,7 @@ export const CliOutputLimits = {
     },
 
     /** `response` with {@link CliOutputLimits.apply} applied to every output. */
-    applyResponse(response: CliServerResponse, maxRows: number): CliServerResponse {
+    applyResponse(response: QdServerResponse, maxRows: number): QdServerResponse {
         if (!(maxRows > 0) || !Array.isArray(response?.outputs)) {
             return response;
         }

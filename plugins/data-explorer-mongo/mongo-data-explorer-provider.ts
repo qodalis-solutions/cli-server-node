@@ -23,9 +23,9 @@ import {
     MongoQuery,
     attemptAccess,
     parseMongoQuery,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { Db, Document, MongoClient } from 'mongodb';
-import { CLI_INSTALLED_PLUGIN, dataExplorerMongoInstalledPlugin } from './package-info';
+import { QD_INSTALLED_PLUGIN, dataExplorerMongoInstalledPlugin } from './package-info';
 import { accessOf, describeIndex, inferFields, MongoConnectionStatus, planOf, projectionOf, toDriverValue, toPlainValue } from './mongo-support';
 
 /** Connection configuration for the MongoDB data explorer provider. */
@@ -69,7 +69,7 @@ type Cursorlike = { next(): Promise<unknown>; close(): Promise<void> };
  */
 export class MongoDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerMongoInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerMongoInstalledPlugin;
 
     /** Browse by page and sort; a running operation is stopped on the database (`killOp`); one operation per request. */
     readonly capabilities: Partial<DataExplorerCapabilities> = { browse: 'page', browseSort: true, cancel: 'database', parameters: false };
@@ -412,7 +412,7 @@ export class MongoDataExplorerProvider implements IDataExplorerProvider {
     private async scoped<T>(context: { options: DataExplorerProviderOptions; signal?: AbortSignal }, work: (scope: OperationScope) => Promise<T>): Promise<T> {
         const signal = context.signal;
         if (signal?.aborted) throw abortError(signal);
-        const comment = `qcli-data-explorer-${randomUUID()}`;
+        const comment = `qd-data-explorer-${randomUUID()}`;
         const cursors = new Set<{ close(): Promise<void> }>();
         const client = new MongoClient(this.connectionOptions.connectionString);
         let onAbort: (() => void) | undefined;

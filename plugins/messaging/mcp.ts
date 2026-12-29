@@ -1,8 +1,8 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { MESSAGE_STATUSES, MessagingError, MessagingPermissions } from './model';
 import { SYSTEM_CALLER, type MessagingCaller, type MessagingService } from './service';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
 type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
@@ -22,7 +22,7 @@ const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ t
 function callerOf(context: ToolContext): MessagingCaller {
     const auth = context.auth;
     if (!auth) return SYSTEM_CALLER;
-    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasCliPermission(auth.permissions, p) };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasQdPermission(auth.permissions, p) };
 }
 
 /**

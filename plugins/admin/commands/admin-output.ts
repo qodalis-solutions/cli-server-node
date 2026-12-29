@@ -1,4 +1,4 @@
-import { CliCommandParameterDescriptor, CliProcessCommand, getCliCaller, type CliOutputAction, type CliOutputTone, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliProcessCommand, getQdCaller, type CliOutputAction, type CliOutputTone, type ICliOutput } from '@qodalis/server-abstractions';
 import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 
 /** Shared pieces of the `admin` sub-commands' output (output v2). */
@@ -14,7 +14,7 @@ export const flag = (value: unknown) => value === true || value === 'true';
 
 /** Who runs the command: the signed-in caller, else `anonymous` (a server without sign-in). */
 export function terminalActor(): ConsoleMarketplaceActor {
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     return caller ? { userId: caller.userId, userName: caller.userName } : { userName: 'anonymous' };
 }
 

@@ -1,5 +1,5 @@
 /**
- * System notifications end to end: the API (`/api/v1/qcli/notifications`), permissions filtering and per-user read
+ * System notifications end to end: the API (`/api/v1/qd/notifications`), permissions filtering and per-user read
  * state on a protected server, `notification:changed` on the events socket (with each socket's own unread count), the
  * `notifications` command, the `notifications_list` MCP tool, persistence across a restart and the server's own
  * sources (security warning, restart required, plugins that failed or need configuration).
@@ -12,11 +12,11 @@ import { join } from 'path';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { CliNotificationKeys, type CliPluginEntry } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import { QdNotificationKeys, type QdPluginEntry } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { protect, runCommand } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const NOTIF = `${V1}/notifications`;
 const dirs: string[] = [];
 const cleanups: Array<() => unknown> = [];
@@ -26,13 +26,13 @@ afterEach(async () => {
 });
 
 const temp = () => {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-notif-api-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-notif-api-'));
     dirs.push(d);
     return d;
 };
 
-function server(options: CliServerOptions = {}): CliServerResult {
-    const cli = createCliServer({ dataDir: temp(), ...options });
+function server(options: QdServerOptions = {}): QdServerResult {
+    const cli = createQdServer({ dataDir: temp(), ...options });
     cleanups.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
@@ -167,7 +167,7 @@ function connect(port: number, path: string): Promise<Socket> {
     });
 }
 
-async function listen(cli: CliServerResult): Promise<number> {
+async function listen(cli: QdServerResult): Promise<number> {
     const httpServer = http.createServer(cli.app);
     await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
     cli.eventSocketManager.attach(httpServer);
@@ -181,7 +181,7 @@ async function listen(cli: CliServerResult): Promise<number> {
 describe('notification:changed on the events socket', () => {
     it('open server: carries the action, the item and the unread count', async () => {
         const cli = server();
-        const socket = await connect(await listen(cli), '/ws/v1/qcli/events');
+        const socket = await connect(await listen(cli), '/ws/v1/qd/events');
         cleanups.push(() => socket.ws.close());
         const n = cli.notifications.notify(note('ws', { severity: 'warning' }));
         expect(await socket.next('notification:changed')).toMatchObject({
@@ -203,8 +203,8 @@ describe('notification:changed on the events socket', () => {
         cleanups.push(() => plugin.dispose());
         const port = await listen(cli);
         const ticket = async (token: string) => (await request(cli.app).post(`${V1}/sessions/ws-ticket`).set(bearer(token)).expect(201)).body.ticket;
-        const admin = await connect(port, `/ws/v1/qcli/events?ticket=${await ticket(tokens.admin)}`);
-        const plain = await connect(port, `/ws/v1/qcli/events?ticket=${await ticket(tokens.plain)}`);
+        const admin = await connect(port, `/ws/v1/qd/events?ticket=${await ticket(tokens.admin)}`);
+        const plain = await connect(port, `/ws/v1/qd/events?ticket=${await ticket(tokens.plain)}`);
         cleanups.push(() => admin.ws.close(), () => plain.ws.close());
 
         cli.notifications.notify(note('public'));
@@ -259,7 +259,7 @@ describe('notifications_list MCP tool', () => {
         const cli = server({ mcp: true });
         cli.notifications.notify(note('mcp', { title: 'From MCP' }));
         const res = await request(cli.app)
-            .post('/api/qcli/mcp')
+            .post('/api/qd/mcp')
             .set('Content-Type', 'application/json')
             .set('Accept', 'application/json, text/event-stream')
             .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'notifications_list', arguments: { unread: true } } });
@@ -275,9 +275,9 @@ describe("the server's own notifications", () => {
     it('warns while allowAnonymousAdmin is on and resolves it once off', async () => {
         const dataDir = temp();
         const open = server({ dataDir, allowAnonymousAdmin: true });
-        expect(open.notifications.get(CliNotificationKeys.AnonymousAdmin)).toMatchObject({ kind: 'security', severity: 'warning', requiredPermission: 'admin:access' });
+        expect(open.notifications.get(QdNotificationKeys.AnonymousAdmin)).toMatchObject({ kind: 'security', severity: 'warning', requiredPermission: 'admin:access' });
         const closed = server({ dataDir });
-        expect(closed.notifications.get(CliNotificationKeys.AnonymousAdmin)).toBeUndefined();
+        expect(closed.notifications.get(QdNotificationKeys.AnonymousAdmin)).toBeUndefined();
     });
 
     it('says when a restart is required and resolves it when nothing waits any more', async () => {
@@ -286,7 +286,7 @@ describe("the server's own notifications", () => {
         const settle = () => new Promise((r) => setImmediate(r));
         cli.restart.markRequired({ id: 'config:cors.cors.mode', source: 'config', description: 'CORS: Mode changed' });
         await settle();
-        expect(cli.notifications.get(CliNotificationKeys.RestartRequired)).toMatchObject({
+        expect(cli.notifications.get(QdNotificationKeys.RestartRequired)).toMatchObject({
             kind: 'restart',
             severity: 'warning',
             message: 'CORS: Mode changed',
@@ -294,11 +294,11 @@ describe("the server's own notifications", () => {
         });
         cli.restart.markRequired({ id: 'x', source: 'test', description: 'Another' });
         await settle();
-        expect(cli.notifications.get(CliNotificationKeys.RestartRequired)?.title).toContain('2 changes');
+        expect(cli.notifications.get(QdNotificationKeys.RestartRequired)?.title).toContain('2 changes');
         cli.restart.clearRequired('config:cors.cors.mode');
         cli.restart.clearRequired('x');
         await settle();
-        expect(cli.notifications.get(CliNotificationKeys.RestartRequired)).toBeUndefined();
+        expect(cli.notifications.get(QdNotificationKeys.RestartRequired)).toBeUndefined();
     });
 
     it('a restarted server (nothing pending) resolves the restart notification it kept', async () => {
@@ -306,19 +306,19 @@ describe("the server's own notifications", () => {
         const first = server({ dataDir });
         first.restart.markRequired({ id: 'x', source: 'test', description: 'Pending' });
         await new Promise((r) => setImmediate(r));
-        expect(first.notifications.get(CliNotificationKeys.RestartRequired)).toBeDefined();
-        expect(server({ dataDir }).notifications.get(CliNotificationKeys.RestartRequired)).toBeUndefined();
+        expect(first.notifications.get(QdNotificationKeys.RestartRequired)).toBeDefined();
+        expect(server({ dataDir }).notifications.get(QdNotificationKeys.RestartRequired)).toBeUndefined();
     });
 
     it('reports plugins that failed to load or need configuration, and resolves them once they load', async () => {
         const dataDir = temp();
-        const broken: CliPluginEntry = {
+        const broken: QdPluginEntry = {
             plugin: { id: 'broken', package: '@acme/broken', version: '1.0.0' },
             createPlugin: () => {
                 throw new Error('cannot connect');
             },
         };
-        const unconfigured: CliPluginEntry = {
+        const unconfigured: QdPluginEntry = {
             plugin: { id: 'needy', package: '@acme/needy', version: '2.0.0' },
             createPlugin: (context) => context.needsConfiguration(['settings.apiKey']),
         };
@@ -339,8 +339,8 @@ describe("the server's own notifications", () => {
         });
 
         // next start: both load
-        const fixed: CliPluginEntry = { plugin: broken.plugin, createPlugin: () => undefined };
-        const configured: CliPluginEntry = { plugin: unconfigured.plugin, createPlugin: () => undefined };
+        const fixed: QdPluginEntry = { plugin: broken.plugin, createPlugin: () => undefined };
+        const configured: QdPluginEntry = { plugin: unconfigured.plugin, createPlugin: () => undefined };
         const second = server({ dataDir, configure: (b) => b.addPlugin(fixed).addPlugin(configured) });
         await second.serverPlugins.ready();
         await new Promise((r) => setImmediate(r));
@@ -349,7 +349,7 @@ describe("the server's own notifications", () => {
     });
 
     it("plugins publish through their context and the builder", async () => {
-        const entry: CliPluginEntry = {
+        const entry: QdPluginEntry = {
             plugin: { id: 'talker', package: '@acme/talker', version: '1.0.0' },
             createPlugin: (context) => {
                 context.notifications!.notify({ key: 'talker:hello', kind: 'talker', severity: 'info', title: 'Hello from a plugin', message: '' });

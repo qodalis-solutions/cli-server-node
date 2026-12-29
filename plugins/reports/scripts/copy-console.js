@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The reports page of the Qodalis Console (@qodalis/console-module-reports), served at /qcli/reports
+// The reports page of the Qodalis Console (@qodalis/console-module-reports), served at /qd/reports
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { BrowserPool, createPdfExporter, createPngExporter, DEFAULT_SETTINGS, INSTALL_HELP, pdfPluginEntry, PNG_HEIGHT, PNG_SCALE, PNG_WIDTH, type PdfSettings } from '../../plugins/reports-pdf/index';
-import { runReport, type ICliReports, type IReportExporter, type ReportDefinition, type ReportRun } from '../../plugins/reports/index';
+import { runReport, type IQdReports, type IReportExporter, type ReportDefinition, type ReportRun } from '../../plugins/reports/index';
 
 const def: ReportDefinition = {
     id: 'sales',
@@ -162,7 +162,7 @@ function pdfTitle(buf: Buffer): string | undefined {
 }
 
 describe('pdf plugin entry', () => {
-    function context(values: Record<string, unknown>, reports?: ICliReports, shutdown?: (name: string) => void) {
+    function context(values: Record<string, unknown>, reports?: IQdReports, shutdown?: (name: string) => void) {
         return {
             services: { get: (n: string) => (n === 'reports' ? reports : undefined) },
             settings: async () => ({ value: (_s: string, key: string) => values[key] }),
@@ -173,7 +173,7 @@ describe('pdf plugin entry', () => {
     it('registers pdf and png and a shutdown hook', async () => {
         const added: IReportExporter[] = [];
         const hooks: string[] = [];
-        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as ICliReports;
+        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as IQdReports;
         await pdfPluginEntry.createPlugin(context({}, reports, (n) => hooks.push(n)));
         expect(added.map((e) => [e.format, e.extension, e.contentType])).toEqual([
             ['pdf', 'pdf', 'application/pdf'],
@@ -186,7 +186,7 @@ describe('pdf plugin entry', () => {
 
     it('reads its settings on every export', async () => {
         const added: IReportExporter[] = [];
-        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as ICliReports;
+        const reports = { addExporter: (e: IReportExporter) => void added.push(e) } as unknown as IQdReports;
         const values: Record<string, unknown> = { chromiumPath: '/missing/chromium', pageSize: 'A3', landscape: true, maxConcurrent: 3 };
         await pdfPluginEntry.createPlugin(context(values, reports));
         const err = await Promise.resolve(added[0].export(await makeRun(), def, {})).catch((e) => e);

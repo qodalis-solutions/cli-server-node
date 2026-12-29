@@ -1,1 +1,1 @@
-export * from './cli-server-plugins';
+export * from './qd-server-plugins';

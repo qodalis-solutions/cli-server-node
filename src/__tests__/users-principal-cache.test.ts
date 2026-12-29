@@ -6,14 +6,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'crypto';
 import request from 'supertest';
-import { CliCache } from '../cache/cli-cache';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 import { BASE, ROOT_PASS, auth, createGroup, createTestServer, createUser, login, type TestServer } from './users-test-helpers';
 
 interface Copy extends TestServer {
-    cache: CliCache;
-    bus: CliEventBus;
+    cache: QdCache;
+    bus: QdEventBus;
 }
 const disposables: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -22,10 +22,10 @@ afterEach(async () => {
 });
 
 /** The plugin with the cache of a server (the namespace `users`) and a started bus, as `mountPlugin` hands them over. */
-async function start(options: Parameters<typeof createTestServer>[0] = {}, existing?: { cache?: CliCache; bus?: CliEventBus }): Promise<Copy> {
+async function start(options: Parameters<typeof createTestServer>[0] = {}, existing?: { cache?: QdCache; bus?: QdEventBus }): Promise<Copy> {
     const t = await createTestServer(options);
-    const cache = existing?.cache ?? new CliCache({ store: new MemoryCacheStore() });
-    const bus = existing?.bus ?? new CliEventBus();
+    const cache = existing?.cache ?? new QdCache({ store: new MemoryCacheStore() });
+    const bus = existing?.bus ?? new QdEventBus();
     cache.attachBus(bus);
     t.plugin.authService.setEventBus(bus);
     t.plugin.setCache(cache.namespace('users'));  // the plugin keeps principals on `.local` of it (contract 20.1)
@@ -254,7 +254,7 @@ describe('the principal never comes from a shared store (contract 20.1)', () => 
         const store = new MemoryCacheStore();
         const set = store.set.bind(store);
         store.set = async (key, entry) => (writes.push(key), set(key, entry));
-        const t = await start({}, { cache: new CliCache({ store }) });
+        const t = await start({}, { cache: new QdCache({ store }) });
         const root = await login(t.app, 'root', ROOT_PASS);
         await createGroup(t.app, root.token, { name: 'readers', permissions: ['users:read'] });
         await createUser(t.app, root.token, { name: 'ann', email: 'ann@secret.example', password: 'annpass', groups: ['readers'], data: { phone: '123' } } as never);
@@ -327,7 +327,7 @@ describe('the principal never comes from a shared store (contract 20.1)', () => 
 describe('a cached request looks the same to host code (contract 20.1)', () => {
     it('a handler sees an identical `auth` on the first (stores) and the second (cache) request, for a session and for an API token', async () => {
         const { t, ann } = await setup();
-        t.app.get('/echo', t.plugin.serverAuth.requireAuth(), (req, res) => void res.json(req.qcliAuth));
+        t.app.get('/echo', t.plugin.serverAuth.requireAuth(), (req, res) => void res.json(req.qdAuth));
         const created = await request(t.app).post(`${BASE}/tokens`).set(auth(ann.token)).send({ name: 'ci', expiresInDays: 30 }).expect(201);
         for (const token of [ann.token, created.body.token]) {
             const first = await request(t.app).get('/echo').set(auth(token));

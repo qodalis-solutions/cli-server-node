@@ -1,14 +1,14 @@
 /** The event outbox (contract section 7): written in the caller's transaction, relayed in order, kept while the transport refuses, one relay at a time. */
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import type { CliEvent, CliEventRelay } from '@qodalis/cli-server-abstractions';
-import { CliDatabases, CliMigrationRunner, postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
-import { CliEventBus } from '../services/cli-event-bus';
+import type { QdEvent, QdEventRelay } from '@qodalis/server-abstractions';
+import { QdDatabases, QdMigrationRunner, postgresConnection, sqliteConnection, type QdSqlConnection, type QdSqlSession } from '@qodalis/server-plugin-databases';
+import { QdEventBus } from '../services/qd-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 
-const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
+const PG = process.env.QD_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
-const tx = async (connection: CliSqlConnection, fn: (db: CliSqlSession) => Promise<void>, commit = true): Promise<void> => {
+const tx = async (connection: QdSqlConnection, fn: (db: QdSqlSession) => Promise<void>, commit = true): Promise<void> => {
     await connection.session(async (db) => {
         await db.exec(db.dialect === 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
         try {
@@ -23,18 +23,18 @@ const tx = async (connection: CliSqlConnection, fn: (db: CliSqlSession) => Promi
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function suite(name: string, open: () => Promise<{ connections: CliSqlConnection[]; prefix: string; cleanup: () => Promise<void> }>): void {
+function suite(name: string, open: () => Promise<{ connections: QdSqlConnection[]; prefix: string; cleanup: () => Promise<void> }>): void {
     describe(`event outbox on ${name}`, () => {
         const cleanups: Array<() => Promise<void>> = [];
         afterEach(async () => {
             for (const c of cleanups.splice(0)) await c().catch(() => undefined);
         });
 
-        async function rig(relay: CliEventRelay, which = 0, outboxOptions: { batch?: number } = {}) {
+        async function rig(relay: QdEventRelay, which = 0, outboxOptions: { batch?: number } = {}) {
             const opened = await open();
             cleanups.push(opened.cleanup);
-            const databases = new CliDatabases();
-            databases.add(new CliMigrationRunner('main', { connection: opened.connections[which], tablePrefix: opened.prefix }));
+            const databases = new QdDatabases();
+            databases.add(new QdMigrationRunner('main', { connection: opened.connections[which], tablePrefix: opened.prefix }));
             databases.setEventRelay(relay);
             const outbox = databases.outbox('main', { relayMs: 3_600_000, ...outboxOptions });
             cleanups.push(async () => databases.dispose());
@@ -70,8 +70,8 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
         });
 
         it('the event is published when the transaction commits and not when it rolls back; the row is deleted after', async () => {
-            const bus = new CliEventBus();
-            const seen: CliEvent[] = [];
+            const bus = new QdEventBus();
+            const seen: QdEvent[] = [];
             bus.subscribe('o:*', (e) => void seen.push(e));
             const { outbox, rows, connection } = await rig({ publish: (t, d, a, o) => bus.publishDurable(t, d, a, o) });
             await tx(connection, async (db) => void (await outbox.enqueue(db, 'o:rolled-back', { n: 1 })), false);
@@ -90,7 +90,7 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
         });
 
         it('a full paused group fails nobody: publishChecked and the relay succeed, the row is relayed once and the other groups get the event once (contract 33)', async () => {
-            const bus = new CliEventBus({ transport: new MemoryEventTransport({ maxPending: 2 }) });
+            const bus = new QdEventBus({ transport: new MemoryEventTransport({ maxPending: 2 }) });
             const other: string[] = [];
             const everyone: string[] = [];
             bus.subscribe('o:*', () => undefined, { group: 'o.slow' });
@@ -204,7 +204,7 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
 
 suite('SQLite', async () => {
     const db = new Database(':memory:');
-    return { connections: [sqliteConnection(db)], prefix: 'Qcli', cleanup: async () => void db.close() };
+    return { connections: [sqliteConnection(db)], prefix: 'Qd', cleanup: async () => void db.close() };
 });
 
 if (PG) {
@@ -233,8 +233,8 @@ if (PG) {
             let release!: () => void;
             const gate = new Promise<void>((resolve) => (release = resolve));
             const make = (index: number, slow: boolean) => {
-                const databases = new CliDatabases();
-                databases.add(new CliMigrationRunner('main', { connection: postgresConnection(pools[index] as never), tablePrefix: prefix }));
+                const databases = new QdDatabases();
+                databases.add(new QdMigrationRunner('main', { connection: postgresConnection(pools[index] as never), tablePrefix: prefix }));
                 databases.setEventRelay({
                     publish: async (type) => {
                         if (slow) await gate;

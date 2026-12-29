@@ -18,7 +18,7 @@
         "resolveJsonModule": true,
         "baseUrl": ".",
         "paths": {
-            "@qodalis/cli-server-abstractions": [
+            "@qodalis/server-abstractions": [
                 "../../packages/abstractions/dist"
             ]
         }

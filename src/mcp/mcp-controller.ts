@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import { createHash, timingSafeEqual } from 'crypto';
-import { authHasPermission, CliServerAuthContext, ICliServerAuth, isOriginAllowed, isSameOrigin } from '../auth/cli-server-auth';
+import { authHasPermission, QdServerAuthContext, IQdServerAuth, isOriginAllowed, isSameOrigin } from '../auth/qd-server-auth';
 import { createLogger } from '../utils/logger';
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { McpTool, McpToolProvider, McpToolResult, MCP_TOOL_NAME_RE } from './mcp-types';
@@ -10,11 +10,11 @@ const logger = createLogger('Mcp');
 
 /** Supported MCP protocol versions, newest first. */
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
-export const MCP_SERVER_NAME = 'qodalis-cli-server';
+export const MCP_SERVER_NAME = 'qodalis-server';
 export const MCP_SERVER_VERSION: string = PACKAGE_VERSION;
 
-/** MCP endpoint options (`mcp` option of `createCliServer`). */
-export interface CliMcpOptions {
+/** MCP endpoint options (`mcp` option of `createQdServer`). */
+export interface QdMcpOptions {
     /** Default true when the object is given. */
     enabled?: boolean;
     /** Allow-list of tool names; a trailing `*` matches a prefix (`weather_*`). */
@@ -27,13 +27,13 @@ export interface CliMcpOptions {
     instructions?: string;
     /**
      * Only tools annotated `readOnlyHint: true` are listed and callable (e.g. `config_get`, not
-     * `config_set`), the server-side counterpart of the MCP client's `QCLI_READ_ONLY`. Default false.
+     * `config_set`), the server-side counterpart of the MCP client's `QD_READ_ONLY`. Default false.
      */
     readOnly?: boolean;
 }
 
 /** Resolves the `mcp` server option: undefined when MCP is disabled. */
-export function resolveMcpOptions(option: boolean | CliMcpOptions | undefined): CliMcpOptions | undefined {
+export function resolveMcpOptions(option: boolean | QdMcpOptions | undefined): QdMcpOptions | undefined {
     if (!option) return undefined;
     if (option === true) return {};
     // A copy: the `mcp` config provider changes the lists at runtime, never the host's object
@@ -98,9 +98,9 @@ export async function collectMcpTools(providers: readonly McpToolProvider[]): Pr
 export interface McpControllerOptions {
     /** Tool providers in priority order (read on every request). */
     providers: () => readonly McpToolProvider[];
-    mcp: CliMcpOptions;
+    mcp: QdMcpOptions;
     /** The current auth provider (may be installed after creation). */
-    getAuth: () => ICliServerAuth | undefined;
+    getAuth: () => IQdServerAuth | undefined;
     allowedOrigins?: string[];
     trustProxy?: boolean | number;
 }
@@ -180,10 +180,10 @@ export function createMcpController(options: McpControllerOptions): Router {
     router.post('/', express.text({ type: () => true, limit: '1mb' }), async (req: Request, res: Response) => {
         const auth = getAuth();
         const protectedServer = !!auth?.protectServer;
-        let ctx: CliServerAuthContext | undefined;
+        let ctx: QdServerAuthContext | undefined;
         if (protectedServer) {
             // Authenticated (and `commands:execute` checked) by the server auth gate
-            ctx = req.qcliServerAuth;
+            ctx = req.qdServerAuth;
             if (!ctx) {
                 res.status(401).json({ error: 'unauthorized' });
                 return;
@@ -264,7 +264,7 @@ export function createMcpController(options: McpControllerOptions): Router {
     });
 
     /** Tools visible to the caller: allow/deny lists, then the tool's permissions (when protected). */
-    const visibleTools = async (ctx: CliServerAuthContext | undefined): Promise<McpTool[]> => {
+    const visibleTools = async (ctx: QdServerAuthContext | undefined): Promise<McpTool[]> => {
         const auth = getAuth();
         const tools = await collectMcpTools(options.providers());
         return tools.filter((tool) => {
@@ -279,7 +279,7 @@ export function createMcpController(options: McpControllerOptions): Router {
     const dispatch = async (
         method: string,
         params: Record<string, unknown>,
-        ctx: CliServerAuthContext | undefined,
+        ctx: QdServerAuthContext | undefined,
         signal: AbortSignal,
         req: Request,
     ): Promise<unknown> => {
@@ -319,7 +319,7 @@ export function createMcpController(options: McpControllerOptions): Router {
 
     const callTool = async (
         params: Record<string, unknown>,
-        ctx: CliServerAuthContext | undefined,
+        ctx: QdServerAuthContext | undefined,
         signal: AbortSignal,
         req: Request,
     ): Promise<unknown> => {

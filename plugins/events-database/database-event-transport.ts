@@ -3,22 +3,22 @@ import {
     DEFAULT_EVENT_ATTEMPTS,
     DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
-    cliEventPatternMatches,
+    qdEventPatternMatches,
     EventTokenBucket,
     eventRetryDelay,
-    qcliTableName,
-    type CliEvent,
-    type CliEventDeadLetter,
-    type CliEventGroup,
-    type CliEventGroupDeclaration,
-    type CliEventGroupStats,
-    type CliEventTransportHost,
-    type CliEventTransportStats,
-    type CliTableNameOptions,
-    type ICliEventTransport,
-} from '@qodalis/cli-server-abstractions';
+    qdTableName,
+    type QdEvent,
+    type QdEventDeadLetter,
+    type QdEventGroup,
+    type QdEventGroupDeclaration,
+    type QdEventGroupStats,
+    type QdEventTransportHost,
+    type QdEventTransportStats,
+    type QdTableNameOptions,
+    type IQdEventTransport,
+} from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     DatabaseScheduledEventStore,
     createScheduledEventsTable,
     codeSource,
@@ -26,30 +26,30 @@ import {
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 
-/** The migration source of the events tables (`qcli-events`). */
-export const EVENTS_MIGRATION_SOURCE = 'qcli-events';
+/** The migration source of the events tables (`qd-events`). */
+export const EVENTS_MIGRATION_SOURCE = 'qd-events';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Events`, `EventGroups`, `EventDeliveries`. */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Events`, `EventGroups`, `EventDeliveries`. */
 export const EVENTS_TABLES = ['Events', 'EventGroups', 'EventDeliveries'] as const;
 type TableBase = (typeof EVENTS_TABLES)[number];
 
-export interface EventsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface EventsTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', short: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -57,11 +57,11 @@ const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: strin
 };
 
 function tableNames(options: EventsTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(EVENTS_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(EVENTS_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
 
-/** The events tables as migrations (source `qcli-events`, migration `1`). */
-export function eventsMigrations(options: EventsTableOptions = {}): CliMigrationSource {
+/** The events tables as migrations (source `qd-events`, migration `1`). */
+export function eventsMigrations(options: EventsTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(EVENTS_MIGRATION_SOURCE, [
@@ -152,7 +152,7 @@ export function eventsMigrations(options: EventsTableOptions = {}): CliMigration
 }
 
 export interface DatabaseEventTransportOptions extends EventsTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the events tables: the databases plugin's. */
     history?: EventsTableOptions;
     /** How often a copy looks for events to deliver (default 1,000 ms); a publish in the same process wakes it at once. */
@@ -210,12 +210,12 @@ interface GroupRow {
     kind: 'group' | 'instance';
     maxAttempts: number;
     seenAt: string;
-    declaration?: CliEventGroupDeclaration;
+    declaration?: QdEventGroupDeclaration;
 }
 
 interface LocalGroup {
     name: string;
-    group?: CliEventGroup;
+    group?: QdEventGroup;
     instance: boolean;
     running: number;
     lastDeliveredAt?: string;
@@ -232,11 +232,11 @@ interface Claimed {
     deliveryId: string;
     token: string;
     attempts: number;
-    event: CliEvent;
+    event: QdEvent;
 }
 
 interface Queued {
-    events: CliEvent[];
+    events: QdEvent[];
     resolve: () => void;
     reject: (err: unknown) => void;
 }
@@ -248,32 +248,32 @@ const chunks = <T>(list: T[], size: number): T[][] => {
 };
 
 /**
- * Events over a database (contract section 5): the events, the groups and one delivery per event and group live in `QcliEvents`,
- * `QcliEventGroups` and `QcliEventDeliveries` (migration source `qcli-events`). Copies broadcast to each other through one instance
+ * Events over a database (contract section 5): the events, the groups and one delivery per event and group live in `QdEvents`,
+ * `QdEventGroups` and `QdEventDeliveries` (migration source `qd-events`). Copies broadcast to each other through one instance
  * group each; a group's handler runs in one copy per event, retried at the contract's delays and dead-lettered after `maxAttempts`.
  */
-export class DatabaseEventTransport implements ICliEventTransport {
+export class DatabaseEventTransport implements IQdEventTransport {
     readonly name = 'database';
     readonly durable = true;
     describe(): string {
         return `database (${{ postgres: 'PostgreSQL', mysql: 'MySQL', mssql: 'SQL Server', sqlite: 'SQLite' }[this.connection.dialect] ?? this.connection.dialect})`;
     }
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
     private readonly _ready: Promise<void>;
 
     /** The delayed events of this database (contract 28.1): the bus keeps them here and releases them when due. */
     readonly scheduledEvents: DatabaseScheduledEventStore;
-    private host?: CliEventTransportHost;
+    private host?: QdEventTransportHost;
     private started = false;
     private stopped = false;
     private registered = false;
     private instanceName = '';
     private readonly local = new Map<string, LocalGroup>();
     /** Groups this copy registered without consuming (the row is kept, no poll takes them). */
-    private readonly registerOnly = new Map<string, CliEventGroup>();
+    private readonly registerOnly = new Map<string, QdEventGroup>();
     private readonly running = new Set<Promise<void>>();
     private readonly warned = new Set<string>();
     private pollTimer?: ReturnType<typeof setTimeout>;
@@ -299,7 +299,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         this.names = tableNames(options);
         this.migrationSource = eventsMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('events', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('events', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this._ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`events schema: ${run.error}`);
         });
@@ -323,12 +323,12 @@ export class DatabaseEventTransport implements ICliEventTransport {
         return this.options.pollMs ?? 1000;
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
         await this._ready;
         return this.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);
@@ -343,7 +343,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
-    private static paging(dialect: CliSqlDialect, size: number, skip = 0): { sql: string; params: number[] } {
+    private static paging(dialect: QdSqlDialect, size: number, skip = 0): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, size] };
         return { sql: ' LIMIT ? OFFSET ?', params: [size, skip] };
     }
@@ -366,7 +366,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ start and stop
 
-    async start(host: CliEventTransportHost): Promise<void> {
+    async start(host: QdEventTransportHost): Promise<void> {
         this.host = host;
         this.stopped = false;
         this.started = true;
@@ -446,7 +446,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
     }
 
-    async addGroup(group: CliEventGroup): Promise<void> {
+    async addGroup(group: QdEventGroup): Promise<void> {
         const known = this.local.get(group.name);
         // Registered without consuming (contract 28.2): the row says the group exists, no poll of this copy takes its deliveries
         if (group.consume === false) {
@@ -473,7 +473,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ publish
 
-    async publish(events: CliEvent[]): Promise<void> {
+    async publish(events: QdEvent[]): Promise<void> {
         if (events.length === 0) return;
         // A publish that was not stored fails (contract 22): the outbox keeps its row and tries again
         if (this.stopped) throw new Error('the events database transport is stopped');
@@ -572,10 +572,10 @@ export class DatabaseEventTransport implements ICliEventTransport {
     }
 
     /** Inserts the events and one delivery per matching group and per other live copy; an id that exists already is skipped. Answers the local groups it woke. */
-    private async writeBatch(events: CliEvent[]): Promise<string[]> {
+    private async writeBatch(events: QdEvent[]): Promise<string[]> {
         const groups = await this.groupRows();
         const liveSince = this.iso(-(this.options.instanceTtlMs ?? 120_000));
-        const unique = new Map<string, CliEvent>();
+        const unique = new Map<string, QdEvent>();
         for (const e of events) if (!unique.has(e.id)) unique.set(e.id, e);
         for (let attempt = 0; ; attempt++) {
             try {
@@ -593,7 +593,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
                         if (existing.has(event.id)) continue;
                         let any = false;
                         for (const g of groups) {
-                            const take = g.kind === 'group' ? cliEventPatternMatches(event.type, g.pattern) : g.name !== this.instanceName && g.seenAt >= liveSince;
+                            const take = g.kind === 'group' ? qdEventPatternMatches(event.type, g.pattern) : g.name !== this.instanceName && g.seenAt >= liveSince;
                             if (!take) continue;
                             any = true;
                             if (g.kind === 'group' && this.local.has(g.name)) woken.add(g.name);
@@ -798,7 +798,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         return g.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
     }
 
-    private static eventOf(r: Row): CliEvent {
+    private static eventOf(r: Row): QdEvent {
         const parse = <T>(text: unknown, fallback: T): T => {
             try {
                 return text === null || text === undefined ? fallback : (JSON.parse(String(text)) as T);
@@ -967,7 +967,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
-    private async markDead(db: CliSqlSession, t: Table, q: Quote, c: Claimed, message: string): Promise<void> {
+    private async markDead(db: QdSqlSession, t: Table, q: Quote, c: Claimed, message: string): Promise<void> {
         await db.query(`UPDATE ${t('EventDeliveries')} SET ${q('Status')} = 'dead', ${q('Error')} = ?, ${q('FailedAt')} = ?, ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [message, this.iso(), c.deliveryId, c.token]);
     }
 
@@ -1053,7 +1053,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ stats, dead letters
 
-    async stats(): Promise<CliEventTransportStats> {
+    async stats(): Promise<QdEventTransportStats> {
         return this.session(async (db, t, q) => {
             const now = this.iso();
             const groupRows = await db.query<Row>(`SELECT ${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('State')}, ${q('SeenAt')}, ${q('DeliveredAt')}, ${q('DeclarationJson')} FROM ${t('EventGroups')}`);
@@ -1061,15 +1061,15 @@ export class DatabaseEventTransport implements ICliEventTransport {
             const live = await db.query<Row>(`SELECT ${q('GroupName')}, COUNT(*) AS ${q('N')} FROM ${t('EventDeliveries')} WHERE ${q('Status')} = 'pending' AND ${q('LeaseUntil')} >= ? GROUP BY ${q('GroupName')}`, [now]);
             const count = (rows: Row[], group: string, status?: string): number => rows.filter((r) => String(r.GroupName) === group && (status === undefined || String(r.Status) === status)).reduce((n, r) => n + num(r.N), 0);
             const liveSince = this.iso(-(this.options.instanceTtlMs ?? 120_000));
-            const groups: CliEventGroupStats[] = groupRows
+            const groups: QdEventGroupStats[] = groupRows
                 .filter((r) => String(r.Kind) === 'group')
                 .map((r) => {
                     const name = String(r.Name);
                     const inFlight = count(live, name);
                     const delivered = this.local.get(name)?.lastDeliveredAt ?? str(r.DeliveredAt);
-                    let declared: CliEventGroupDeclaration | undefined;
+                    let declared: QdEventGroupDeclaration | undefined;
                     try {
-                        declared = r.DeclarationJson ? (JSON.parse(String(r.DeclarationJson)) as CliEventGroupDeclaration) : undefined;
+                        declared = r.DeclarationJson ? (JSON.parse(String(r.DeclarationJson)) as QdEventGroupDeclaration) : undefined;
                     } catch {
                         declared = undefined;
                     }
@@ -1081,7 +1081,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
-    async deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
+    async deadLetters(group: string, page: number, size: number): Promise<{ items: QdEventDeadLetter[]; total: number }> {
         return this.session(async (db, t, q) => {
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead'`, [group]))[0]?.N);
             const p = DatabaseEventTransport.paging(db.dialect, size, (Math.max(page, 1) - 1) * size);

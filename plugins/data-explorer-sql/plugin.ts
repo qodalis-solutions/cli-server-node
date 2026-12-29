@@ -1,6 +1,6 @@
 /**
  * The entry point of the SQLite data explorer source installed at runtime (`qodalis.entry`): one source of the
- * data explorer (`/api/qcli/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
+ * data explorer (`/api/qd/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
  * database file as a setting. Read-only by default. A source configured with the engine `postgres` or `mysql`
  * (a settings file of an older version) is not added: those engines have their own plugins.
  *
@@ -9,21 +9,21 @@
  * without connections still reads the old settings (`legacySettings`).
  */
 import { isAbsolute, join } from 'path';
-import { dataExplorerConnectionTester, probeDataExplorerObjects, probeDataExplorerProvider, registerCodeOptionsSource, type CliResolvedConnection, type DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerDialect, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import { dataExplorerConnectionTester, probeDataExplorerObjects, probeDataExplorerProvider, registerCodeOptionsSource, type QdResolvedConnection, type DataExplorerSourceType } from '@qodalis/server-abstractions';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult, DataExplorerDialect, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 import { SqlDataExplorerProvider } from './sql-data-explorer-provider';
 
 /**
  * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). The data
  * explorer's own plugin is optional (a source works without it; with it, its rules apply): loaded first when present.
  */
-export const plugin: CliPluginEntryInfo = { id: 'data-explorer-sql', package: '@qodalis/cli-server-plugin-data-explorer-sql', title: 'Data explorer: SQLite', icon: '🧮', optional: { 'data-explorer': '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'data-explorer-sql', package: '@qodalis/server-plugin-data-explorer-sql', title: 'Data explorer: SQLite', icon: '🧮', optional: { 'data-explorer': '*' } };
 
-/** Loads after the data explorer's own entry (`CLI_PLUGIN_LOAD_ORDER.SOURCE`). */
+/** Loads after the data explorer's own entry (`QD_PLUGIN_LOAD_ORDER.SOURCE`). */
 export const order = 70;
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */
-export const legacySettings: CliConfigSettingDefinition[] = [
+export const legacySettings: QdConfigSettingDefinition[] = [
     { key: 'name', label: 'Source name', description: 'Shown in the data explorer', type: 'string', default: 'sql', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' } },
     { key: 'description', label: 'Description', type: 'string', default: 'SQLite database', requiresRestart: true },
     { key: 'connectionString', label: 'Connection string', description: 'Not used by SQLite (kept so an older settings file loads); PostgreSQL and MySQL have their own plugins', type: 'secret', requiresRestart: true },
@@ -36,11 +36,11 @@ export const legacySettings: CliConfigSettingDefinition[] = [
 
 /** The plugin that serves each engine this one used to accept by mistake. */
 const OTHER_ENGINES: Record<string, string> = {
-    postgres: '@qodalis/cli-server-plugin-data-explorer-postgres',
-    mysql: '@qodalis/cli-server-plugin-data-explorer-mysql',
+    postgres: '@qodalis/server-plugin-data-explorer-postgres',
+    mysql: '@qodalis/server-plugin-data-explorer-mysql',
 };
 
-async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+async function createLegacyPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({
         title: 'Data explorer: SQLite',
         description: 'A SQLite source of the data explorer',
@@ -68,10 +68,10 @@ async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginE
 }
 
 /** Its settings: none. A source is made in the Console or with `data sources add` and names a connection. */
-export const settings: CliConfigSettingDefinition[] = [];
+export const settings: QdConfigSettingDefinition[] = [];
 
 /** The connection string of a connection, or an error that says what is missing (a live object has none). */
-function connectionStringOf(connection: CliResolvedConnection): string {
+function connectionStringOf(connection: QdResolvedConnection): string {
     if (!connection.connectionString) throw new Error(`the connection ${connection.name} has no connection string to open`);
     return connection.connectionString;
 }
@@ -89,7 +89,7 @@ export const sourceType: DataExplorerSourceType = {
     check: async (provider) => ({ serverVersion: await probeDataExplorerProvider(provider, sourceType, 'SELECT sqlite_version()') }),
 };
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     // A server without connections (or older than source types) serves the one source of the old settings, as before
     if (!context.connections || !context.builder.addDataExplorerSourceType) return createLegacyPlugin(context);
     context.builder.addDataExplorerSourceType(sourceType);

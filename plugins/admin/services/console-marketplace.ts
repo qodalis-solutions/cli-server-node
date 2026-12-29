@@ -1,20 +1,19 @@
 import { createHash, randomBytes } from 'crypto';
 import { StoreListCache } from './store-list-cache';
-import { existsSync, readFileSync, renameSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { join, resolve, sep } from 'path';
 import {
     CONSOLE_INSTALL_PERMISSION,
-    DASHBOARD_INSTALL_PERMISSION,
     consoleModulePage,
     officialConsoleModuleId,
-    validateCliConfigValue,
+    validateQdConfigValue,
     validateConsoleExtension,
-    type CliConfigErrors,
-    type CliConfigValue,
-    type CliConsoleExtension,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigErrors,
+    type QdConfigValue,
+    type QdConsoleExtension,
+} from '@qodalis/server-abstractions';
 import {
     CONSOLE_PLUGINS_CONFIG_PROVIDER_ID,
     ConsolePluginsConfigProvider,
@@ -45,43 +44,22 @@ export function isConsolePluginKind(kind: unknown): boolean {
 }
 /** The folder installed Console plugins are kept in, below the data directory. */
 export const CONSOLE_PLUGINS_FOLDER = 'console-plugins';
-/** The folder's old name, moved to {@link CONSOLE_PLUGINS_FOLDER} on the first start. */
-export const LEGACY_CONSOLE_PLUGINS_FOLDER = 'dashboard-plugins';
 /** Where installed Console plugins are kept, relative to the working directory. */
-export const DEFAULT_CONSOLE_PLUGINS_DIR = join('qcli-data', CONSOLE_PLUGINS_FOLDER);
+export const DEFAULT_CONSOLE_PLUGINS_DIR = join('qd-data', CONSOLE_PLUGINS_FOLDER);
 /** CDNs the bundles are downloaded from, in order (jsDelivr, then unpkg). */
 export const DEFAULT_CONSOLE_PLUGIN_CDNS: readonly string[] = ['https://cdn.jsdelivr.net/npm', 'https://unpkg.com'];
 /** The most bytes one file of a Console plugin may have. */
 export const CONSOLE_PLUGIN_MAX_FILE_BYTES = 5 * 1024 * 1024;
 /** The public API of the marketplace, below its URL. */
-export const MARKETPLACE_API_PATH = '/api/v1/qcli/marketplace';
-/**
- * The event published when a marketplace plugin is installed, updated or removed (audience `admin:access`), together
- * with {@link LEGACY_CONSOLE_EXTENSIONS_CHANGED_EVENT} (same payload) for Consoles that listen to the old name.
- */
+export const MARKETPLACE_API_PATH = '/api/v1/qd/marketplace';
+/** The event published when a marketplace plugin is installed, updated or removed (audience `admin:access`). */
 export const CONSOLE_EXTENSIONS_CHANGED_EVENT = 'console:extensions-changed';
-/** The event's old name, still published next to {@link CONSOLE_EXTENSIONS_CHANGED_EVENT}. */
-export const LEGACY_CONSOLE_EXTENSIONS_CHANGED_EVENT = 'dashboard:extensions-changed';
-/** `console:install`; `DASHBOARD_INSTALL_PERMISSION` (deprecated) is its old name, `dashboard:install`, equivalent to it. */
-export { CONSOLE_INSTALL_PERMISSION, DASHBOARD_INSTALL_PERMISSION };
+/** `console:install`: the permission to install, update and remove Console plugins. */
+export { CONSOLE_INSTALL_PERMISSION };
 
-/**
- * The folder Console plugins are kept in below `dataDir`: `<dataDir>/console-plugins`. When it does not exist and the
- * old `<dataDir>/dashboard-plugins` does, the old folder is renamed to the new name (one log line); when both exist the
- * new one is used. When the rename fails the old folder is used (one warning), so installed plugins stay loaded.
- */
-export function resolveConsolePluginsDir(dataDir: string, log: Pick<Console, 'log' | 'warn'> = console): string {
-    const dir = join(dataDir, CONSOLE_PLUGINS_FOLDER);
-    const legacy = join(dataDir, LEGACY_CONSOLE_PLUGINS_FOLDER);
-    if (existsSync(dir) || !existsSync(legacy)) return dir;
-    try {
-        renameSync(legacy, dir);
-        log.log(`[qcli-admin] moved the Console plugins folder ${legacy} to ${dir}`);
-        return dir;
-    } catch (err) {
-        log.warn(`[qcli-admin] could not move the Console plugins folder ${legacy} to ${dir}, using it where it is: ${(err as Error)?.message ?? err}`);
-        return legacy;
-    }
+/** The folder Console plugins are kept in below `dataDir`: `<dataDir>/console-plugins`. */
+export function resolveConsolePluginsDir(dataDir: string): string {
+    return join(dataDir, CONSOLE_PLUGINS_FOLDER);
 }
 
 /** The part of `fetch`'s response the marketplace client reads. */
@@ -96,7 +74,7 @@ export interface MarketplaceFetchResponse {
 /** `fetch` as the marketplace client calls it (the global one by default; tests pass a fake). */
 export type MarketplaceFetch = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<MarketplaceFetchResponse>;
 
-/** The admin plugin's marketplace options (`CliAdminBuilder.setMarketplace`). */
+/** The admin plugin's marketplace options (`QdAdminBuilder.setMarketplace`). */
 export interface ConsoleMarketplaceOptions {
     /** The marketplace (default `https://plugins.qodalis.com`). */
     url?: string;
@@ -104,9 +82,8 @@ export interface ConsoleMarketplaceOptions {
     install?: ConsoleInstallPolicy;
     /**
      * Where installed plugins are kept, used as given. The admin plugin defaults it to `<dataDir>/console-plugins` (the
-     * server's `dataDir`, else `QCLI_DATA_DIR`, else `./qcli-data`; an old `dashboard-plugins` folder there is moved to
-     * it, see {@link resolveConsolePluginsDir}); a `ConsoleMarketplace` built directly uses `./qcli-data/console-plugins`
-     * (moved the same way).
+     * server's `dataDir`, else `QD_DATA_DIR`, else `./qd-data`, see {@link resolveConsolePluginsDir}); a
+     * `ConsoleMarketplace` built directly uses `./qd-data/console-plugins`.
      */
     dir?: string;
     /** The HTTP client for the marketplace and the CDNs (default: the global `fetch`). */
@@ -131,7 +108,7 @@ export class ConsoleMarketplaceError extends Error {
     constructor(
         readonly status: number,
         message: string,
-        readonly errors?: CliConfigErrors,
+        readonly errors?: QdConfigErrors,
         /** More fields of the error's body (`code`, `plan`, `dependents`, `installed`). */
         readonly details?: Record<string, unknown>,
     ) {
@@ -161,7 +138,7 @@ export interface InstalledConsolePluginFile {
 export interface InstalledConsolePluginRecord {
     name: string;
     version: string;
-    /** The Console extension's id (its page: `/x/<id>`, its files: `/qcli/modules/<id>/`). */
+    /** The Console extension's id (its page: `/x/<id>`, its files: `/qd/modules/<id>/`). */
     id: string;
     title: string;
     icon?: string;
@@ -191,11 +168,11 @@ export interface InstalledConsolePlugin {
 /** Where the plugins' pages are registered (the server's builder). */
 export interface ConsoleExtensionHost {
     list(): ReadonlyArray<{ id: string; version?: string; package?: string }>;
-    add(extension: CliConsoleExtension): void;
+    add(extension: QdConsoleExtension): void;
     remove(id: string): boolean;
 }
 
-/** An audit entry (the shape of `AuditEntry` of `@qodalis/cli-server-abstractions`). */
+/** An audit entry (the shape of `AuditEntry` of `@qodalis/server-abstractions`). */
 export interface ConsoleMarketplaceAuditEntry {
     timestamp: number;
     event: string;
@@ -218,7 +195,7 @@ export interface ConsoleMarketplaceDeps {
     publish?: (type: string, data: Record<string, unknown>) => void;
     /** Publishes `config:changed` (audience `config:read`) when an install, update or removal changes stored settings. */
     publishConfigChanged?: (data: Record<string, unknown>) => void;
-    /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QCLI_DATA_DIR`). */
+    /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QD_DATA_DIR`). */
     folderHint?: string;
 }
 
@@ -241,7 +218,7 @@ export interface ConsolePluginInfo {
     files: InstalledConsolePluginFile[];
     /** The section's version; null without settings. */
     configVersion: string | null;
-    settings: Array<ConsolePluginConfigEntry & { value: CliConfigValue; isDefault: boolean }>;
+    settings: Array<ConsolePluginConfigEntry & { value: QdConfigValue; isDefault: boolean }>;
 }
 
 /** What the marketplace lists (its fields are passed through, the annotations added). */
@@ -256,7 +233,7 @@ export interface MarketplaceConsoleItem {
     version?: string | null;
     /** The Console API the latest version needs (newer marketplaces); read before `dashboardApi`. */
     consoleApi?: number;
-    /** Its old name, sent by every marketplace. */
+    /** The same, under the store's wire name. */
     dashboardApi?: number;
     /** Old names of the package that find this entry (an official module published under its old name). */
     aliases?: unknown;
@@ -330,10 +307,9 @@ export function consolePluginDirName(name: string): string {
 }
 
 /**
- * The Console extension id of a package: an official module (`@qodalis/console-module-<id>`, or its old name
- * `@qodalis/cli-dashboard-module-<id>`) -> `<id>`, else the extension's own id (the marketplace record's
- * `extension.id`), else the package's own name (scope dropped, `console-module-`/`console-plugin-` and
- * `cli-dashboard-` with `module-`/`plugin-` prefixes dropped, other characters as `-`, at most 40). Undefined when
+ * The Console extension id of a package: an official module (`@qodalis/console-module-<id>`) -> `<id>`, else the extension's own id (the marketplace record's
+ * `extension.id`), else the package's own name (scope dropped, `console-module-`/`console-plugin-` prefixes
+ * dropped, other characters as `-`, at most 40). Undefined when
  * nothing fits.
  */
 export function consolePluginId(name: string, extensionId?: unknown): string | undefined {
@@ -342,7 +318,6 @@ export function consolePluginId(name: string, extensionId?: unknown): string | u
     if (typeof extensionId === 'string' && EXTENSION_ID.test(extensionId)) return extensionId;
     const base = (name.split('/').pop() ?? '')
         .replace(/^console-(?:module|plugin)-/, '')
-        .replace(/^cli-dashboard-(?:module-|plugin-)?/, '')
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+/, '')
         .slice(0, 40)
@@ -403,10 +378,7 @@ export function nodeServerPackage(serverPackages: unknown): string | undefined {
     return undefined;
 }
 
-/**
- * True when two package names are the same Console plugin: the same name, or an official module under its new and
- * its old name (`@qodalis/console-module-jobs`, `@qodalis/cli-dashboard-module-jobs`).
- */
+/** True when two package names are the same Console plugin. */
 export function sameConsolePlugin(a: string, b: string): boolean {
     if (a === b) return true;
     const id = officialConsoleModuleId(a);
@@ -414,7 +386,7 @@ export function sameConsolePlugin(a: string, b: string): boolean {
 }
 
 const positiveInt = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
-/** The Console API a record needs: `consoleApi`, else its old name `dashboardApi`, else 1. */
+/** The Console API a record needs: `consoleApi`, else the store's `dashboardApi` (its wire name), else 1. */
 const apiOf = (record: { consoleApi?: unknown; dashboardApi?: unknown } | undefined): number => positiveInt(record?.consoleApi) ?? positiveInt(record?.dashboardApi) ?? 1;
 
 /** True when a version record is a Console bundle (its own `kind`, else the plugin's: `dashboard` or `console`). */
@@ -464,7 +436,7 @@ interface ServedPlugin {
  * Console plugins from the marketplace: browses its `kind=dashboard` catalog, installs, updates and removes plugins
  * (bundles from jsDelivr then unpkg, checked against the marketplace's sha384 before anything is stored), keeps them
  * in `<dir>/<name>/<version>/` with `<dir>/installed.json` (written atomically), registers each as a Console
- * extension and serves its files at `/qcli/modules/<id>/`.
+ * extension and serves its files at `/qd/modules/<id>/`.
  */
 export class ConsoleMarketplace {
     readonly url: string;
@@ -475,7 +447,7 @@ export class ConsoleMarketplace {
     private readonly timeoutMs: number;
     private readonly plugins = new Map<string, ServedPlugin>();
     private queue: Promise<unknown> = Promise.resolve();
-    /** The `console-plugins` config provider (alias `dashboard-plugins`): a section per installed plugin with settings (registered by the admin plugin). */
+    /** The `console-plugins` config provider: a section per installed plugin with settings (registered by the admin plugin). */
     readonly config = new ConsolePluginsConfigProvider();
 
     constructor(
@@ -488,7 +460,7 @@ export class ConsoleMarketplace {
         if (!['verified', 'listed', 'off'].includes(install)) throw new Error(`invalid plugin store install policy: ${install}`);
         this.url = url;
         this.install = install;
-        this.dir = resolve(options.dir ?? resolveConsolePluginsDir(resolve('qcli-data')));
+        this.dir = resolve(options.dir ?? resolveConsolePluginsDir(resolve('qd-data')));
         const fetchFn = options.fetch ?? (globalThis as { fetch?: MarketplaceFetch }).fetch;
         if (!fetchFn) throw new Error('no fetch available: pass marketplace.fetch');
         this.fetchFn = fetchFn;
@@ -496,9 +468,9 @@ export class ConsoleMarketplace {
         this.timeoutMs = options.timeoutMs ?? 15_000;
     }
 
-    /** `GET /`: the marketplace, the install policy and the Console API this server runs (`consoleApi`, and `dashboardApi` for older Consoles). */
-    info(): { marketplaceUrl: string; install: ConsoleInstallPolicy; consoleApi: number; dashboardApi: number } {
-        return { marketplaceUrl: this.url, install: this.install, consoleApi: CONSOLE_API_VERSION, dashboardApi: CONSOLE_API_VERSION };
+    /** `GET /`: the marketplace, the install policy and the Console API this server runs (`consoleApi`). */
+    info(): { marketplaceUrl: string; install: ConsoleInstallPolicy; consoleApi: number } {
+        return { marketplaceUrl: this.url, install: this.install, consoleApi: CONSOLE_API_VERSION };
     }
 
     /** True when `id` is the page of an installed marketplace plugin. */
@@ -646,8 +618,7 @@ export class ConsoleMarketplace {
 
     /**
      * The page the host adds in code for the package `name`: one whose `package` is `name`, else (a page without one)
-     * the page of an official module's id (`@qodalis/console-module-<id>`, or the old `@qodalis/cli-dashboard-module-<id>`;
-     * a page built from either name matches both). Marketplace installs are not code.
+     * the page of an official module's id (`@qodalis/console-module-<id>`). Marketplace installs are not code.
      */
     addedInCode(name: string, extensionId?: unknown): { id: string; version?: string; package?: string } | undefined {
         const pages = this.deps.extensions.list().filter((e) => !this.plugins.has(e.id));
@@ -736,8 +707,7 @@ export class ConsoleMarketplace {
      * new version still has and whose value it still accepts are kept, the others deleted (`configDropped`).
      * `changed` is false when it already is that version (the given values are applied all the same).
      *
-     * An official module installed under its old name (`@qodalis/cli-dashboard-module-<id>`) is updated to the
-     * marketplace's entry under the new name (`@qodalis/console-module-<id>`, which lists the old one in `aliases`),
+     * A package the marketplace now lists under another name (it lists the old one in `aliases`) is updated to that entry,
      * also at the same version: the new package replaces the old record and folder, the page keeps its id.
      */
     updatePlugin(name: unknown, version: unknown, actor: ConsoleMarketplaceActor, config?: unknown): Promise<ConsolePluginUpdateResult> {
@@ -779,7 +749,7 @@ export class ConsoleMarketplace {
             const set = Object.keys(values).filter((k) => values[k] !== null);
             const dropped = Object.keys(stored).filter((key) => {
                 const entry = record.config?.entries.find((e) => e.key === key);
-                return !entry || validateCliConfigValue(entry, stored[key]) !== undefined;
+                return !entry || validateQdConfigValue(entry, stored[key]) !== undefined;
             });
             await this.writeConfig(record, { ...nulls(dropped), ...values }, actor);
             const configDropped = dropped.filter((k) => !set.includes(k));
@@ -818,7 +788,7 @@ export class ConsoleMarketplace {
      * `GET /installed/{name}/config`: the values of a plugin's settings (stored over defaults) and the section's
      * version; `{ values: {}, version: null }` for a plugin without settings. Throws 404 when it is not installed.
      */
-    async pluginConfig(name: unknown): Promise<{ values: Record<string, CliConfigValue>; version: string | null }> {
+    async pluginConfig(name: unknown): Promise<{ values: Record<string, QdConfigValue>; version: string | null }> {
         if (!isValidConsolePluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid package name');
         const record = this.recordOf(name);
         if (!record) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
@@ -845,7 +815,7 @@ export class ConsoleMarketplace {
     }
 
     /** Writes a plugin's setting changes (none: nothing written) and publishes `config:changed`; the keys written. */
-    private async writeConfig(record: InstalledConsolePluginRecord, changes: Record<string, CliConfigValue | null>, actor: ConsoleMarketplaceActor): Promise<string[]> {
+    private async writeConfig(record: InstalledConsolePluginRecord, changes: Record<string, QdConfigValue | null>, actor: ConsoleMarketplaceActor): Promise<string[]> {
         const keys = Object.keys(changes);
         if (keys.length === 0) return keys;
         const version = await this.config.write(record.id, changes);
@@ -989,7 +959,7 @@ export class ConsoleMarketplace {
             version: record.version,
             package: record.name,
         });
-        let extension: CliConsoleExtension;
+        let extension: QdConsoleExtension;
         try {
             extension = validateConsoleExtension(page.extension);
         } catch {
@@ -1045,7 +1015,7 @@ export class ConsoleMarketplace {
                     properties: { name: record.name, version: record.version, id: record.id, ...(previousVersion ? { previousVersion } : {}), ...extra },
                 });
             } catch (err) {
-                console.error('[qcli-admin] audit of a Console plugin change failed:', (err as Error)?.message ?? err);
+                console.error('[qd-admin] audit of a Console plugin change failed:', (err as Error)?.message ?? err);
             }
         }
         const payload = {
@@ -1057,7 +1027,6 @@ export class ConsoleMarketplace {
         };
         // Under the new name and the old one (same payload): Consoles before the rename listen to the old one
         this.deps.publish?.(CONSOLE_EXTENSIONS_CHANGED_EVENT, payload);
-        this.deps.publish?.(LEGACY_CONSOLE_EXTENSIONS_CHANGED_EVENT, { ...payload });
     }
 
     // ---------------------------------------------------------------- startup and serving
@@ -1073,7 +1042,7 @@ export class ConsoleMarketplace {
         try {
             records = (JSON.parse(readFileSync(file, 'utf8')) as { plugins?: unknown }).plugins;
         } catch (err) {
-            console.warn(`[qcli-admin] ${file} is not readable JSON, no Console plugins loaded:`, (err as Error).message);
+            console.warn(`[qd-admin] ${file} is not readable JSON, no Console plugins loaded:`, (err as Error).message);
             return;
         }
         if (!Array.isArray(records)) return;
@@ -1105,17 +1074,17 @@ export class ConsoleMarketplace {
                     const config = parseConsolePluginConfig(raw.config);
                     if (config) record.config = config;
                 } catch (err) {
-                    console.warn(`[qcli-admin] the settings of Console plugin ${label} are invalid, loaded without them: ${(err as Error).message}`);
+                    console.warn(`[qd-admin] the settings of Console plugin ${label} are invalid, loaded without them: ${(err as Error).message}`);
                 }
                 this.register(record);
             } catch (err) {
-                console.warn(`[qcli-admin] Console plugin ${label} not loaded: ${(err as Error).message}`);
+                console.warn(`[qd-admin] Console plugin ${label} not loaded: ${(err as Error).message}`);
             }
         }
     }
 
     /**
-     * Serves the installed plugins' files below `/qcli/modules` (`/<id>/extension.js`, `/<id>/extension.css`); anything
+     * Serves the installed plugins' files below `/qd/modules` (`/<id>/extension.js`, `/<id>/extension.css`); anything
      * else goes to `next`.
      */
     readonly handler = (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void): void => {
@@ -1139,10 +1108,10 @@ function installedView(r: InstalledConsolePluginRecord): InstalledConsolePlugin 
 }
 
 /** The `config` of an install or update: `{ key: value }`; absent or null is none. Throws 400 for anything else. */
-function configValuesOf(config: unknown): Record<string, CliConfigValue | null> {
+function configValuesOf(config: unknown): Record<string, QdConfigValue | null> {
     if (config === undefined || config === null) return {};
     if (typeof config !== 'object' || Array.isArray(config)) throw new ConsoleMarketplaceError(400, 'config must be an object');
-    return { ...(config as Record<string, CliConfigValue | null>) };
+    return { ...(config as Record<string, QdConfigValue | null>) };
 }
 
 /** Throws 400 `validation failed` with per-key errors when values do not fit the settings. */
@@ -1162,66 +1131,3 @@ function settingsOf(name: string, target: MarketplaceConsoleVersion): { config?:
 
 const nulls = (keys: string[]): Record<string, null> => Object.fromEntries(keys.map((k) => [k, null]));
 const pick = <T>(values: Record<string, T>, keys: string[]): Record<string, T> => Object.fromEntries(keys.map((k) => [k, values[k]]));
-
-// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
-
-/** @deprecated Use {@link ConsoleMarketplace}. */
-export const DashboardMarketplace = ConsoleMarketplace;
-/** @deprecated Use {@link ConsoleMarketplace}. */
-export type DashboardMarketplace = ConsoleMarketplace;
-/** @deprecated Use {@link ConsoleMarketplaceError}. */
-export const DashboardMarketplaceError = ConsoleMarketplaceError;
-/** @deprecated Use {@link ConsoleMarketplaceError}. */
-export type DashboardMarketplaceError = ConsoleMarketplaceError;
-/** @deprecated Use {@link ConsoleMarketplaceOptions}. */
-export type DashboardMarketplaceOptions = ConsoleMarketplaceOptions;
-/** @deprecated Use {@link ConsoleMarketplaceDeps}. */
-export type DashboardMarketplaceDeps = ConsoleMarketplaceDeps;
-/** @deprecated Use {@link ConsoleMarketplaceActor}. */
-export type DashboardMarketplaceActor = ConsoleMarketplaceActor;
-/** @deprecated Use {@link ConsoleMarketplaceAuditEntry}. */
-export type DashboardMarketplaceAuditEntry = ConsoleMarketplaceAuditEntry;
-/** @deprecated Use {@link ConsoleInstallPolicy}. */
-export type DashboardInstallPolicy = ConsoleInstallPolicy;
-/** @deprecated Use {@link ConsoleExtensionHost}. */
-export type DashboardExtensionHost = ConsoleExtensionHost;
-/** @deprecated Use {@link ConsolePluginAnnotations}. */
-export type DashboardPluginAnnotations = ConsolePluginAnnotations;
-/** @deprecated Use {@link InstalledConsolePlugin}. */
-export type InstalledDashboardPlugin = InstalledConsolePlugin;
-/** @deprecated Use {@link InstalledConsolePluginResult}. */
-export type InstalledDashboardPluginResult = InstalledConsolePluginResult;
-/** @deprecated Use {@link InstalledConsolePluginRecord}. */
-export type InstalledDashboardPluginRecord = InstalledConsolePluginRecord;
-/** @deprecated Use {@link InstalledConsolePluginFile}. */
-export type InstalledDashboardPluginFile = InstalledConsolePluginFile;
-/** @deprecated Use {@link ConsolePluginUpdateResult}. */
-export type DashboardPluginUpdateResult = ConsolePluginUpdateResult;
-/** @deprecated Use {@link ConsolePluginInfo}. */
-export type DashboardPluginInfo = ConsolePluginInfo;
-/** @deprecated Use {@link MarketplaceConsoleItem}. */
-export type MarketplaceDashboardItem = MarketplaceConsoleItem;
-/** @deprecated Use {@link MarketplaceConsoleVersion}. */
-export type MarketplaceDashboardVersion = MarketplaceConsoleVersion;
-/** @deprecated Use {@link MarketplaceConsoleFile}. */
-export type MarketplaceDashboardFile = MarketplaceConsoleFile;
-/** @deprecated Use {@link CONSOLE_API_VERSION}. */
-export const DASHBOARD_API_VERSION = CONSOLE_API_VERSION;
-/** @deprecated The event's old name, still published next to {@link CONSOLE_EXTENSIONS_CHANGED_EVENT}; use that one. */
-export const DASHBOARD_EXTENSIONS_CHANGED_EVENT = LEGACY_CONSOLE_EXTENSIONS_CHANGED_EVENT;
-/** @deprecated Use {@link CONSOLE_PLUGIN_MAX_FILE_BYTES}. */
-export const DASHBOARD_PLUGIN_MAX_FILE_BYTES = CONSOLE_PLUGIN_MAX_FILE_BYTES;
-/** @deprecated Use {@link DEFAULT_CONSOLE_PLUGIN_CDNS}. */
-export const DEFAULT_DASHBOARD_PLUGIN_CDNS = DEFAULT_CONSOLE_PLUGIN_CDNS;
-/** @deprecated The folder's old default, `qcli-data/dashboard-plugins`; use {@link DEFAULT_CONSOLE_PLUGINS_DIR}. */
-export const DEFAULT_DASHBOARD_PLUGINS_DIR = join('qcli-data', LEGACY_CONSOLE_PLUGINS_FOLDER);
-/** @deprecated Use {@link compareConsolePluginVersions}. */
-export const compareDashboardPluginVersions = compareConsolePluginVersions;
-/** @deprecated Use {@link consolePluginDirName}. */
-export const dashboardPluginDirName = consolePluginDirName;
-/** @deprecated Use {@link consolePluginId}. */
-export const dashboardPluginId = consolePluginId;
-/** @deprecated Use {@link isValidConsolePluginName}. */
-export const isValidDashboardPluginName = isValidConsolePluginName;
-/** @deprecated Use {@link isValidConsolePluginVersion}. */
-export const isValidDashboardPluginVersion = isValidConsolePluginVersion;

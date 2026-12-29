@@ -1,19 +1,19 @@
 /** A runtime job can run any action (contract section 17 and 7b): the built-in actions, plugin and custom action steps; templates over { params, job, run, event, secrets }. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { COMMANDS_EXECUTOR_SERVICE, guardedFetch, type CliEvent, type CliPluginCommandExecutor, type GuardedFetchFn } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, guardedFetch, type QdEvent, type CliPluginCommandExecutor, type GuardedFetchFn } from '@qodalis/server-abstractions';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliJobsBuilder, SYSTEM_JOBS_CALLER, type CliJobsPluginResult } from '../../plugins/jobs/index';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdJobsBuilder, SYSTEM_JOBS_CALLER, type QdJobsPluginResult } from '../../plugins/jobs/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { waitUntil } from './jobs-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 interface Host {
-    cli: CliServerResult;
-    jobs: CliJobsPluginResult;
-    flows?: CliFlowsPluginResult;
+    cli: QdServerResult;
+    jobs: QdJobsPluginResult;
+    flows?: QdFlowsPluginResult;
     ran: string[];
     requests: Array<{ url?: string; headers: http.IncomingHttpHeaders; body: string }>;
     base: string;
@@ -44,17 +44,17 @@ async function build(withFlows: boolean): Promise<Host> {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowAnonymousAdmin: true,
         configure: (b) => b.addProcessor({ command: 'echo', description: 'echo', version: '1.0.0', acceptsValue: true, handleAsync: async (c: any) => (ran.push(String(c.value ?? '')), String(c.value ?? '')) } as never),
     });
     const local: GuardedFetchFn = (url, init) => guardedFetch(url, { ...init, allowPrivate: true });
     const executor = () => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE);
-    const jobs = new CliJobsBuilder().setCommandExecutor(executor).setHttpClient(local).build(cli.eventBus);
+    const jobs = new QdJobsBuilder().setCommandExecutor(executor).setHttpClient(local).build(cli.eventBus);
     cli.mountPlugin(jobs);
-    let flows: CliFlowsPluginResult | undefined;
+    let flows: QdFlowsPluginResult | undefined;
     if (withFlows) {
-        flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setExecutor(executor).setHttpClient(local).setNotifications(() => cli.notifications).setSecrets({ desk: 'desk-token-4711' }).setActionRefresh(0).build();
+        flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setExecutor(executor).setHttpClient(local).setNotifications(() => cli.notifications).setSecrets({ desk: 'desk-token-4711' }).setActionRefresh(0).build();
         cli.mountPlugin(flows);
         await flows.ready;
     }
@@ -116,7 +116,7 @@ describe('a job of kind action.notify and action.publishEvent', () => {
 
     it('action.publishEvent publishes with the source of the plugin that publishes it (the bus stamps it), the run (execution id) as correlation id and one hop', async () => {
         const h = await build(true);
-        const seen: CliEvent[] = [];
+        const seen: QdEvent[] = [];
         h.cli.eventBus.subscribe('billing:*', (e) => void seen.push(e));
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job('announce', { type: 'action.publishEvent', with: { event: 'billing:nightly', data: { job: '{{ job.name }}', n: '{{ params.n }}' } } }, { permissions: ['events:publish'], params: [{ name: 'n', type: 'number', default: 3 }] }) });
         await request(h.cli.app).post(`${V1}/jobs/def:announce/trigger`).send({});

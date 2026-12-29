@@ -11,7 +11,7 @@ import {
     DataExplorerProviderOptions,
     DataExplorerResult,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 

@@ -1,8 +1,8 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import type { MessagingService } from './service';
 
 /** `messaging.templates` (template keys) and `messaging.channels` (email, sms, push, chat with their providers), for who may send or manage messages. */
-export function createMessagingChoices(service: () => MessagingService): CliChoiceRegistration[] {
+export function createMessagingChoices(service: () => MessagingService): QdChoiceRegistration[] {
     const permission = ['messaging:send', 'messaging:manage', 'messaging:admin'];
     return [
         {

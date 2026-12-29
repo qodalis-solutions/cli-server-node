@@ -1,7 +1,7 @@
 /** The flow steps the plugins share (contract section 7d): reports.generate, databases.query, filesystem.*, docker.container, users.notify. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { ADMIN, sampleReport, startReports, type Harness } from './reports/reports-test-helpers';
 
 const open: Array<() => Promise<void>> = [];
@@ -16,7 +16,7 @@ const single = (type: string, config: object, permissions: string[] = []) => ({
     nodes: nodes({ id: 'step', type, config }, { id: 'done', type: 'control.end', config: { output: '{{ steps.step.output }}' } }, { id: 'failed', type: 'control.end', config: { output: { error: '{{ steps.step.error.code }}', message: '{{ steps.step.error.message }}' } } }),
     edges: [{ id: 'e1', from: 'trigger', to: 'step', port: 'out' }, { id: 'e2', from: 'step', to: 'done', port: 'out' }, { id: 'e3', from: 'step', to: 'failed', port: 'error' }],
 });
-async function runFlow(flows: CliFlowsPluginResult, name: string, definition: object) {
+async function runFlow(flows: QdFlowsPluginResult, name: string, definition: object) {
     const flow = await flows.service.create(SYSTEM_CALLER, { name, definition });
     await flows.service.publish(SYSTEM_CALLER, flow.id, {});
     const { runId } = await flows.service.startRun(name, {}, SYSTEM_CALLER);
@@ -28,7 +28,7 @@ async function runFlow(flows: CliFlowsPluginResult, name: string, definition: ob
     throw new Error('run did not finish');
 }
 const mountFlows = (cli: Harness['cli']) => {
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
     cli.mountPlugin(flows);
     open.push(async () => void (await flows.dispose()));
     return flows;
@@ -50,7 +50,7 @@ describe('reports.generate', () => {
         expect((plain.output as any).runId).toMatch(/\S+/);
 
         const filed = await runFlow(flows, 'report-file', single('reports.generate', { report: 'sales', format: 'csv', parameters: {} }, ['reports:run']));
-        expect((filed.output as any).url).toMatch(/\/api\/qcli\/reports\/files\//);
+        expect((filed.output as any).url).toMatch(/\/api\/qd\/reports\/files\//);
         expect((filed.output as any).runId).toBeTruthy();
     });
 
@@ -72,12 +72,12 @@ describe('reports.generate', () => {
 describe('databases.query', () => {
     async function start() {
         const { default: Database } = await import('better-sqlite3');
-        const { CliDatabasesBuilder, sqliteConnection } = await import('@qodalis/cli-server-plugin-databases');
-        const { createCliServer } = await import('../create-cli-server');
+        const { QdDatabasesBuilder, sqliteConnection } = await import('@qodalis/server-plugin-databases');
+        const { createQdServer } = await import('../create-qd-server');
         const db = new Database(':memory:');
         db.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, total REAL); INSERT INTO orders (customer, total) VALUES ('ann', 10), ('bob', 25), ('ann', 40);");
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        cli.mountPlugin(new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
         const flows = mountFlows(cli);
         open.push(async () => void db.close());
         return { flows, db };
@@ -151,7 +151,7 @@ describe('databases.query', () => {
 
     it('a read runs where the database itself refuses to write (SQLite query_only), whatever the keyword check let through; the setting is restored', async () => {
         const { default: Database } = await import('better-sqlite3');
-        const { sqliteConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { sqliteConnection } = await import('@qodalis/server-plugin-databases');
         const { runReadOnly } = await import('../../plugins/databases/flow-steps');
         const db = new Database(':memory:');
         db.exec("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1), (2);");
@@ -177,7 +177,7 @@ describe('databases.query', () => {
     it.skipIf(!process.env.FLOWS_TEST_PG)('on a real PostgreSQL a write inside the read-only transaction is refused by the server itself, and the connection is clean afterwards', async () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { Pool } = require('pg') as typeof import('pg');
-        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { postgresConnection } = await import('@qodalis/server-plugin-databases');
         const { runReadOnly } = await import('../../plugins/databases/flow-steps');
         const pool = new Pool({ connectionString: process.env.FLOWS_TEST_PG, max: 1 });
         const table = `ro_${Math.random().toString(36).slice(2, 8)}`;
@@ -221,14 +221,14 @@ describe('filesystem.read and filesystem.write', () => {
         const fsm = await import('fs');
         const { tmpdir } = await import('os');
         const { join } = await import('path');
-        const { OsFileStorageProvider, readOnlyFileStorage } = await import('@qodalis/cli-server-plugin-filesystem');
-        const { createCliServer } = await import('../create-cli-server');
-        const root = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qcli-flows-fs-')));
-        const outside = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qcli-flows-out-')));
+        const { OsFileStorageProvider, readOnlyFileStorage } = await import('@qodalis/server-plugin-filesystem');
+        const { createQdServer } = await import('../create-qd-server');
+        const root = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qd-flows-fs-')));
+        const outside = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qd-flows-out-')));
         fsm.writeFileSync(join(root, 'hello.txt'), 'hello é world');
         fsm.writeFileSync(join(outside, 'secret.txt'), 'top secret');
         const storage = new OsFileStorageProvider({ allowedPaths: [root] });
-        const cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.setFileStorageProvider(readOnly ? readOnlyFileStorage(storage) : storage) } as never);
+        const cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.setFileStorageProvider(readOnly ? readOnlyFileStorage(storage) : storage) } as never);
         const flows = mountFlows(cli);
         open.push(async () => void (fsm.rmSync(root, { recursive: true, force: true }), fsm.rmSync(outside, { recursive: true, force: true })));
         return { flows, root, outside, join, fsm };
@@ -313,16 +313,16 @@ describe('docker.container', () => {
 describe('users.notify', () => {
     it('notifies the named users, the members of groups and the holders of a permission, and only they see it', async () => {
         const request = (await import('supertest')).default;
-        const { createCliServer } = await import('../create-cli-server');
+        const { createQdServer } = await import('../create-qd-server');
         const { protect } = await import('./command-test-helpers');
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         const { plugin, tokens } = await protect(cli, { ann: ['flows:read'], bob: ['flows:read'], cara: ['flows:read', 'jobs:read'], dave: ['flows:read'] });
         void plugin;
         const flows = mountFlows(cli);
         const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'users.notify');
         expect(entry).toMatchObject({ group: 'Users', available: true, requiredPermissions: ['users:read'] });
         const ours = new Set(['Hello ann', 'To groups', 'To holders']);
-        const seen = async (who: string) => ((await request(cli.app).get('/api/v1/qcli/notifications').set('Authorization', `Bearer ${tokens[who]}`)).body.items as Array<{ title: string }>).map((n) => n.title).filter((t) => ours.has(t)).sort();
+        const seen = async (who: string) => ((await request(cli.app).get('/api/v1/qd/notifications').set('Authorization', `Bearer ${tokens[who]}`)).body.items as Array<{ title: string }>).map((n) => n.title).filter((t) => ours.has(t)).sort();
         const perms = ['users:read'];
         const names = await runFlow(flows, 'n-users', single('users.notify', { actors: { users: ['ann', 'nobody-here'] }, title: 'Hello ann', message: 'Just you', link: '/flows' }, perms));
         expect(names.output).toEqual({ count: 1 });
@@ -346,8 +346,8 @@ describe('users.notify', () => {
 
 describe('notifications for named accounts (audienceUsers)', () => {
     it('only the named accounts see it, on top of requiredPermission; a server without sign-in shows it to its one reader; invalid lists are refused', async () => {
-        const { CliNotificationService } = await import('../notifications/cli-notification-service');
-        const service = new CliNotificationService({ file: false } as never);
+        const { QdNotificationService } = await import('../notifications/qd-notification-service');
+        const service = new QdNotificationService({ file: false } as never);
         const base = { kind: 'test', severity: 'info' as const, title: 'T', message: 'm' };
         service.notify({ ...base, key: 'a', audienceUsers: ['u1', 'u2'] });
         service.notify({ ...base, key: 'b', audienceUsers: ['u1'], requiredPermission: 'x:y' });

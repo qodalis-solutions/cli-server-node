@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The Docker page of the Qodalis Console (@qodalis/console-module-docker), served at /qcli/modules/docker
+// The Docker page of the Qodalis Console (@qodalis/console-module-docker), served at /qd/modules/docker
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept

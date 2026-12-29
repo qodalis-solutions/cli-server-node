@@ -1,15 +1,15 @@
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
-import type { CliPluginDependencyState } from './plugin-dependencies';
+import type { QdPluginDependencyState } from './plugin-dependencies';
 
 /**
  * A server plugin package the host installed (users, admin, jobs, a storage
  * provider, ...), as listed by the Qodalis Console's plugins page
- * (`GET /api/v1/qcli/plugins/installed`). Read from the package's `package.json`;
+ * (`GET /api/v1/qd/plugins/installed`). Read from the package's `package.json`;
  * a plugin adds its `icon` (`{ ...readInstalledPlugin(__dirname)!, icon: '💳' }`).
  */
-export interface CliInstalledPlugin {
-    /** The npm package name, e.g. `@qodalis/cli-server-plugin-users`. */
+export interface QdInstalledPlugin {
+    /** The npm package name, e.g. `@qodalis/server-plugin-users`. */
     id: string;
     /** A short name, e.g. `Users` or `FileSystem.Json`. */
     name: string;
@@ -38,25 +38,25 @@ export interface CliInstalledPlugin {
     requiresCapability?: string[];
     provides?: string[];
     /** Its declared dependencies and how each is doing. */
-    dependencies?: CliPluginDependencyState[];
+    dependencies?: QdPluginDependencyState[];
     /** Ids of the plugins that hard-require it. */
     dependents?: string[];
 }
 
 /**
  * Key under which a module, provider or plugin result carries the
- * {@link CliInstalledPlugin} of its package (on the object or its class), so the
+ * {@link QdInstalledPlugin} of its package (on the object or its class), so the
  * server lists the package when it is added. A global symbol: copies of this
  * package installed side by side agree on it.
  */
-export const CLI_INSTALLED_PLUGIN: unique symbol = Symbol.for('qodalis.cli.installedPlugin');
+export const QD_INSTALLED_PLUGIN: unique symbol = Symbol.for('qodalis.server.installedPlugin');
 
-const PLUGIN_PREFIX = 'cli-server-plugin-';
+const PLUGIN_PREFIX = 'server-plugin-';
 
 /**
  * The default short name of a package: the name without its scope and the
- * `cli-server-plugin-` prefix, each dash-separated word capitalized and joined
- * with dots (`@acme/cli-server-plugin-billing-sync` -> `Billing.Sync`).
+ * `server-plugin-` prefix, each dash-separated word capitalized and joined
+ * with dots (`@acme/server-plugin-billing-sync` -> `Billing.Sync`).
  */
 export function installedPluginName(id: string): string {
     let name = id.includes('/') ? id.slice(id.lastIndexOf('/') + 1) : id;
@@ -80,7 +80,7 @@ export function installedPluginName(id: string): string {
  * @param packageName - The package's name, to skip `package.json` files of other packages on the way up.
  * @param name - The short name; default {@link installedPluginName} of the package name.
  */
-export function readInstalledPlugin(from: string, packageName?: string, name?: string): CliInstalledPlugin | undefined {
+export function readInstalledPlugin(from: string, packageName?: string, name?: string): QdInstalledPlugin | undefined {
     let dir = from.endsWith('package.json') ? dirname(from) : from;
     for (;;) {
         const file = join(dir, 'package.json');
@@ -105,16 +105,16 @@ export function readInstalledPlugin(from: string, packageName?: string, name?: s
     }
 }
 
-/** The {@link CliInstalledPlugin} a value (or its class) carries under {@link CLI_INSTALLED_PLUGIN}, if any. */
-export function installedPluginOf(value: unknown): CliInstalledPlugin | undefined {
+/** The {@link QdInstalledPlugin} a value (or its class) carries under {@link QD_INSTALLED_PLUGIN}, if any. */
+export function installedPluginOf(value: unknown): QdInstalledPlugin | undefined {
     if (!value || (typeof value !== 'object' && typeof value !== 'function')) return undefined;
-    const own = (value as Record<symbol, unknown>)[CLI_INSTALLED_PLUGIN];
-    const fromClass = (value as { constructor?: Record<symbol, unknown> }).constructor?.[CLI_INSTALLED_PLUGIN];
+    const own = (value as Record<symbol, unknown>)[QD_INSTALLED_PLUGIN];
+    const fromClass = (value as { constructor?: Record<symbol, unknown> }).constructor?.[QD_INSTALLED_PLUGIN];
     const plugin = own ?? fromClass;
     return isInstalledPlugin(plugin) ? plugin : undefined;
 }
 
-function isInstalledPlugin(value: unknown): value is CliInstalledPlugin {
-    const p = value as Partial<CliInstalledPlugin> | undefined;
+function isInstalledPlugin(value: unknown): value is QdInstalledPlugin {
+    const p = value as Partial<QdInstalledPlugin> | undefined;
     return !!p && typeof p.id === 'string' && typeof p.name === 'string';
 }

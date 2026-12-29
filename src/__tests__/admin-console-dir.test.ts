@@ -19,9 +19,9 @@ describe('resolveConsoleDir', () => {
     };
 
     beforeEach(() => {
-        // <root>/cli-server-node/plugins/admin and <root>/qodalis-console/dist
-        root = mkdtempSync(join(tmpdir(), 'qcli-console-'));
-        pluginDir = join(root, 'cli-server-node', 'plugins', 'admin');
+        // <root>/server-node/plugins/admin and <root>/qodalis-console/dist
+        root = mkdtempSync(join(tmpdir(), 'qd-console-'));
+        pluginDir = join(root, 'server-node', 'plugins', 'admin');
         mkdirSync(join(pluginDir, 'dist'), { recursive: true });
         writeFileSync(join(pluginDir, 'package.json'), '{}');
         siblingDist = join(root, 'qodalis-console', 'dist');
@@ -59,13 +59,5 @@ describe('resolveConsoleDir', () => {
         mkdirSync(siblingDist, { recursive: true });
         makeBuild(join(pluginDir, 'console'));
         expect(resolveConsoleDir(undefined, pluginDir, root)).toBe(join(pluginDir, 'console'));
-    });
-
-    it('falls back to the sibling repo under its old name, cli-server-dashboard; the new name wins', () => {
-        const legacy = join(root, 'cli-server-dashboard', 'dist');
-        makeBuild(legacy);
-        expect(resolveConsoleDir(undefined, pluginDir, root)).toBe(legacy);
-        makeBuild(siblingDist);
-        expect(resolveConsoleDir(undefined, pluginDir, root)).toBe(siblingDist);
     });
 });

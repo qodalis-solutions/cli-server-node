@@ -1,22 +1,22 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { createFlowsChoices } from './choices';
 import type { Router } from 'express';
-import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration, type FlowGuards, type TasksMyWorkPort } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasQdPermission, type QdEventSubscribersRegistrar, type QdNormalizedDeclaration, type FlowGuards, type TasksMyWorkPort } from '@qodalis/server-abstractions';
 import type {
     AuditEntry,
-    CliAttentionItemInput,
-    CliConsoleModulePage,
-    CliEventDeclaration,
-    CliInstalledPlugin,
+    QdAttentionItemInput,
+    QdConsoleModulePage,
+    QdEventDeclaration,
+    QdInstalledPlugin,
     CliPluginCommandExecutor,
-    CliPluginLogger,
+    QdPluginLogger,
     ICliModule,
     FlowStepType,
-    ICliCache,
-    ICliEventBus,
-    ICliNotifications,
-} from '@qodalis/cli-server-abstractions';
-import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+    IQdCache,
+    IQdEventBus,
+    IQdNotifications,
+} from '@qodalis/server-abstractions';
+import type { QdDatabases, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CompiledCache } from './compile';
 import { flowsConsolePage } from './console-page';
 import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from './controller';
@@ -68,32 +68,32 @@ export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_
 export const PRUNE_JOB_ID = 'flows:prune-runs';
 const DAY_MS = 86_400_000;
 
-/** The scheduler the daily prune job and the schedule triggers use (the jobs plugin's `CliJobScheduler`, structurally). */
+/** The scheduler the daily prune job and the schedule triggers use (the jobs plugin's `QdJobScheduler`, structurally). */
 export type FlowsPluginScheduler = FlowsJobScheduler;
 
-export interface CliFlowsPluginResult {
+export interface QdFlowsPluginResult {
     /** The choice providers of the plugin, registered by `mountPlugin`. */
-    choices: CliChoiceRegistration[];
+    choices: QdChoiceRegistration[];
     /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
     copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
-    /** The API (`/api/v1/qcli/flows`). */
+    /** The API (`/api/v1/qd/flows`). */
     prefix: typeof FLOWS_PREFIX;
     router: Router;
     /** Any signed-in caller with `flows:read` reaches the API; the service checks `edit`, `publish`, `run` and `admin` per action. */
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The public webhook endpoint (`POST /api/v1/qcli/flows/hooks/<token>`: the token is the credential). */
+    /** The public webhook endpoint (`POST /api/v1/qd/flows/hooks/<token>`: the token is the credential). */
     assetRoutes: Array<{ prefix: string; handler: Router }>;
     publicRoutes: string[];
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
+    installedPlugin: QdInstalledPlugin;
     /** The events the plugin publishes, added to the server's event catalog. */
-    events: CliEventDeclaration[];
-    consolePages: CliConsoleModulePage[];
+    events: QdEventDeclaration[];
+    consolePages: QdConsoleModulePage[];
     /** The `flows` terminal command. */
     module: ICliModule;
     mcpProviders: FlowsMcpToolProvider[];
     /** "Needs attention": the memory store notice, the triggers' drops and unusable triggers. */
-    attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
+    attentionProviders: Array<{ name: string; getAsync(): QdAttentionItemInput[] }>;
     service: FlowsService;
     /** The webhook endpoint's logic (the router in `assetRoutes` calls it). */
     webhooks: FlowWebhooks;
@@ -111,11 +111,11 @@ export interface CliFlowsPluginResult {
     sources: FlowSources;
     /** Resolves once the store is ready and the definition sources loaded; rejects when the schema fails or a source with `failOnError` fails. */
     ready: Promise<void>;
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** The server's cache, the namespace `flows`, given when the plugin is mounted: `GET /flows/stats` is kept in it (contract 35.5). */
-    setCache(cache: ICliCache): void;
+    setCache(cache: IQdCache): void;
     /** The server's handle on the subscribers registry (`GET /events/subscribers`): registers what the groups `flows.triggers` and `flows.waits` do. */
-    setEventSubscribers(registrar: CliEventSubscribersRegistrar): void;
+    setEventSubscribers(registrar: QdEventSubscribersRegistrar): void;
     /**
      * The server's plugin services, given when the server mounts the plugin: unless the host passed its own sources, the steps
      * (`flows.steps:<id>`) and definition sources (`flows.definitionSources:<id>`) other plugins share are read from them.
@@ -141,29 +141,29 @@ export function checkStepName(type: string): string | undefined {
  *
  * @example
  * ```ts
- * mountPlugin(new CliFlowsBuilder().useDatabase(databases, 'main').setScheduler(jobsPlugin.scheduler).addStep(myStep).build());
+ * mountPlugin(new QdFlowsBuilder().useDatabase(databases, 'main').setScheduler(jobsPlugin.scheduler).addStep(myStep).build());
  * ```
  */
-export class CliFlowsBuilder {
+export class QdFlowsBuilder {
     private store?: FlowsStore;
     private settingsFn: () => FlowsRuntimeSettings = () => DEFAULT_FLOWS_SETTINGS;
     private readonly hostSteps: Array<{ step: FlowStepType; plugin: string }> = [];
     private secretSources: FlowSecretSources = {};
     private scheduler?: FlowsJobScheduler;
     private executorFn: () => CliPluginCommandExecutor | undefined = () => undefined;
-    private notificationsFn: () => ICliNotifications | undefined = () => undefined;
-    private catalogFn: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined = () => undefined;
+    private notificationsFn: () => IQdNotifications | undefined = () => undefined;
+    private catalogFn: () => { find(type: string): (QdNormalizedDeclaration & { source: string }) | undefined } | undefined = () => undefined;
     private secretUseFn: () => ((caller: FlowsCaller, name: string) => boolean) | undefined = () => undefined;
     private secretServiceFn: () => { get(name: string, flow?: { id: string; name?: string }): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
     private pluginStepsExplicit = false;
     private pluginSourcesExplicit = false;
     private auditFn?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
-    private loggerRef?: CliPluginLogger;
+    private loggerRef?: QdPluginLogger;
     private clock: () => Date = () => new Date();
     private consoleDir?: string | false;
     private backgroundWork = true;
-    private fetchFn?: import('@qodalis/cli-server-abstractions').GuardedFetchFn;
+    private fetchFn?: import('@qodalis/server-abstractions').GuardedFetchFn;
     private readonly codeFlows: Array<string | object> = [];
     private readonly codeActions: object[] = [];
     private readonly definitionSourceList: IFlowDefinitionSource[] = [];
@@ -182,9 +182,9 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    /** Keeps them in the tables of a database of the databases plugin (`QcliFlow*`, migration source `qcli-flows`). */
-    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: FlowsTableOptions = {}): this {
-        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+    /** Keeps them in the tables of a database of the databases plugin (`QdFlow*`, migration source `qd-flows`). */
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: FlowsTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
@@ -198,7 +198,7 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    useConnection(connection: CliSqlConnection, options: FlowsTableOptions = {}): this {
+    useConnection(connection: QdSqlConnection, options: FlowsTableOptions = {}): this {
         this.store = new SqlFlowsStore({ connection, ...options });
         return this;
     }
@@ -238,12 +238,12 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    setNotifications(get: () => ICliNotifications | undefined): this {
+    setNotifications(get: () => IQdNotifications | undefined): this {
         this.notificationsFn = get;
         return this;
     }
 
-    setEventCatalog(get: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined): this {
+    setEventCatalog(get: () => { find(type: string): (QdNormalizedDeclaration & { source: string }) | undefined } | undefined): this {
         this.catalogFn = get;
         return this;
     }
@@ -271,7 +271,7 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    setLogger(logger: CliPluginLogger): this {
+    setLogger(logger: QdPluginLogger): this {
         this.loggerRef = logger;
         return this;
     }
@@ -282,7 +282,7 @@ export class CliFlowsBuilder {
     }
 
     /** The guarded HTTP client of `action.http` (tests reach a local server through one). */
-    setHttpClient(fetch: import('@qodalis/cli-server-abstractions').GuardedFetchFn): this {
+    setHttpClient(fetch: import('@qodalis/server-abstractions').GuardedFetchFn): this {
         this.fetchFn = fetch;
         return this;
     }
@@ -378,12 +378,12 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    build(eventBus?: ICliEventBus): CliFlowsPluginResult {
+    build(eventBus?: IQdEventBus): QdFlowsPluginResult {
         const store = this.store ?? new MemoryFlowsStore();
         const settings = this.settingsFn;
-        let bus: ICliEventBus | undefined = eventBus;
+        let bus: IQdEventBus | undefined = eventBus;
         // The engine, service and triggers hold this view: it follows the server's bus once the server hands it over
-        const lazyBus: ICliEventBus = {
+        const lazyBus: IQdEventBus = {
             publish: (type, data, audience, options) => (bus ? bus.publish(type, data, audience, options) : Promise.resolve()),
             subscribe: (pattern, handler, options) => (bus ? bus.subscribe(pattern, handler, options) : () => undefined),
             subscribeBatch: (pattern, handler, options) => (bus?.subscribeBatch ? bus.subscribeBatch(pattern, handler, options) : bus ? bus.subscribe(pattern, (event) => handler([event]), options) : () => undefined),
@@ -394,7 +394,7 @@ export class CliFlowsBuilder {
         const scheduler = this.scheduler;
         // The command executor is a service the server has before any plugin mounts; notifications and the catalog are read live
         const executor = this.executorFn;
-        let cacheService: ICliCache | undefined;
+        let cacheService: IQdCache | undefined;
         // The key the step results' entry keys are keyed with (contract 39): read once per process from the private namespace, dropped by a cache:invalidated that covers it
         const stepKey = new StepCacheKey(() => cacheService?.namespace(STEP_KEY_NAMESPACE, { private: true }));
         let unsubscribeStepKey: (() => void) | undefined;
@@ -474,7 +474,7 @@ export class CliFlowsBuilder {
             permissions: { has: (name) => (permissionCatalog ? permissionCatalog.all().some((p) => p.name === name) : true) },
             commandPermissions: (command) => this.executorFn()?.requiredPermissions(command) ?? [],
             closeRunTasks: (runId) => holder.tasks?.cancelForRun(runId) ?? Promise.resolve(),
-            eventTrigger: (type, permissions) => checkEventTrigger(this.catalogFn()?.find(type), (p) => hasCliPermission(permissions, p)) ?? undefined,
+            eventTrigger: (type, permissions) => checkEventTrigger(this.catalogFn()?.find(type), (p) => hasQdPermission(permissions, p)) ?? undefined,
             reservedEventType: (type) => {
                 const declared = this.catalogFn()?.find(type);
                 return !!declared && declared.publishable !== true;
@@ -488,7 +488,7 @@ export class CliFlowsBuilder {
         });
         const flowsPort = {
             start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }) =>
-                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }, options?.manual ? { kind: 'manual' } : { kind: 'manual', checkedAtSave: true, ...(options?.templatedName ? { templatedName: true as const } : {}) }),
+                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasQdPermission(caller.permissions, p) }, options?.manual ? { kind: 'manual' } : { kind: 'manual', checkedAtSave: true, ...(options?.templatedName ? { templatedName: true as const } : {}) }),
             wait: async (runId: string, signal: AbortSignal) => {
                 const run = await service.waitForRun(SYSTEM_CALLER, runId, { signal, pollMs: 100 });
                 return { status: run.status, output: run.output, error: run.error };
@@ -687,7 +687,7 @@ export class CliFlowsBuilder {
                 latestServices = services;
                 guardsFn = guardsFromServices(services);
                 registerMyWork(services);
-                cacheService = services.get<ICliCache>('cache') ?? cacheService;
+                cacheService = services.get<IQdCache>('cache') ?? cacheService;
                 if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);
                 if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
                 if (!this.pluginSourcesExplicit) {

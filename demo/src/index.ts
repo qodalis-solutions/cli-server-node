@@ -1,60 +1,60 @@
 import {
-    createCliServer,
-    CliEventCatalog,
+    createQdServer,
+    QdEventCatalog,
     CliHttpCommandProcessor,
-    CliStoredConfigProvider,
+    QdStoredConfigProvider,
     JsonFileConfigStore,
-} from '@qodalis/cli-server-node';
+} from '@qodalis/server-node';
 import { DemoModule } from './demo-module';
 import { registerDemoEvents } from './demo-events';
-import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
-import { dockerPluginEntry } from '@qodalis/cli-server-plugin-docker';
-import { SqlDataExplorerProvider, dataExplorerSqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-sql';
-import { dataExplorerMongoPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mongo';
+import { weatherPluginEntry } from '@qodalis/server-plugin-weather';
+import { dockerPluginEntry } from '@qodalis/server-plugin-docker';
+import { SqlDataExplorerProvider, dataExplorerSqlPluginEntry } from '@qodalis/server-plugin-data-explorer-sql';
+import { dataExplorerMongoPluginEntry } from '@qodalis/server-plugin-data-explorer-mongo';
 import { addDemoDataExplorerPlugin } from './demo-data-explorer';
-import { dataExplorerPostgresPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-postgres';
-import { dataExplorerMysqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mysql';
-import { dataExplorerMssqlPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-mssql';
-import { dataExplorerRedisPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-redis';
-import { dataExplorerElasticsearchPluginEntry } from '@qodalis/cli-server-plugin-data-explorer-elasticsearch';
-import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
-import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
-import { MssqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mssql';
-import { RedisDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-redis';
-import { ElasticsearchDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-elasticsearch';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
-import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
-import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
-import { CliReportsBuilder } from '@qodalis/cli-server-plugin-reports';
-import { CliFlowsBuilder, SYSTEM_CALLER as FLOWS_SYSTEM_CALLER } from '@qodalis/cli-server-plugin-flows';
-import { CliTasksBuilder, SYSTEM_CALLER } from '@qodalis/cli-server-plugin-tasks';
-import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
-import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
-import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
+import { dataExplorerPostgresPluginEntry } from '@qodalis/server-plugin-data-explorer-postgres';
+import { dataExplorerMysqlPluginEntry } from '@qodalis/server-plugin-data-explorer-mysql';
+import { dataExplorerMssqlPluginEntry } from '@qodalis/server-plugin-data-explorer-mssql';
+import { dataExplorerRedisPluginEntry } from '@qodalis/server-plugin-data-explorer-redis';
+import { dataExplorerElasticsearchPluginEntry } from '@qodalis/server-plugin-data-explorer-elasticsearch';
+import { PostgresDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-postgres';
+import { MysqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-mysql';
+import { MssqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-mssql';
+import { RedisDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-redis';
+import { ElasticsearchDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-elasticsearch';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
+import { QdContentBuilder } from '@qodalis/server-plugin-content';
+import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
+import { QdReportsBuilder } from '@qodalis/server-plugin-reports';
+import { QdFlowsBuilder, SYSTEM_CALLER as FLOWS_SYSTEM_CALLER } from '@qodalis/server-plugin-flows';
+import { QdTasksBuilder, SYSTEM_CALLER } from '@qodalis/server-plugin-tasks';
+import { xlsxExporter } from '@qodalis/server-plugin-reports-xlsx';
+import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/server-plugin-reports-pdf';
+import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type IQdDataExplorerService } from '@qodalis/server-abstractions';
 import { demoReports, seedDemoSalesData } from './demo-reports';
 import { createAccountAction, greetAction, helloFromCodeFlow, rollDiceStep } from './demo-flows';
 import { RestJsonProvider } from './demo-rest-provider';
-import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
-import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
-import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
-import { telegramProviderType } from '@qodalis/cli-server-plugin-messaging-telegram';
-import { AwsModule } from '@qodalis/cli-server-plugin-aws';
-import { CliUsersBuilder, InMemoryUserStore } from '@qodalis/cli-server-plugin-users';
+import { smtpProviderType } from '@qodalis/server-plugin-messaging-smtp';
+import { resendProviderType } from '@qodalis/server-plugin-messaging-resend';
+import { fcmProviderType } from '@qodalis/server-plugin-messaging-fcm';
+import { telegramProviderType } from '@qodalis/server-plugin-messaging-telegram';
+import { AwsModule } from '@qodalis/server-plugin-aws';
+import { QdUsersBuilder, InMemoryUserStore } from '@qodalis/server-plugin-users';
 import { createHash } from 'crypto';
-import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
-import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
-import { hashicorpSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-hashicorp';
-import { azureSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-azure';
-import { awsSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-aws';
-import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { QdIdentityBuilder } from '@qodalis/server-plugin-identity';
+import { gitHubIdentityProvider } from '@qodalis/server-plugin-identity-github';
+import { hashicorpSecretsPluginEntry } from '@qodalis/server-plugin-secrets-hashicorp';
+import { azureSecretsPluginEntry } from '@qodalis/server-plugin-secrets-azure';
+import { awsSecretsPluginEntry } from '@qodalis/server-plugin-secrets-aws';
+import { QdDatabaseConfigStore, QdDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/server-plugin-databases';
 import Database from 'better-sqlite3';
 import { Router } from 'express';
-import { DatabaseEventTransport } from '@qodalis/cli-server-plugin-events-database';
-import { RabbitEventTransport } from '@qodalis/cli-server-plugin-events-rabbitmq';
-import { HybridCacheStore, RedisCacheStore } from '@qodalis/cli-server-plugin-cache-redis';
-import { MemoryCacheStore } from '@qodalis/cli-server-abstractions';
+import { DatabaseEventTransport } from '@qodalis/server-plugin-events-database';
+import { RabbitEventTransport } from '@qodalis/server-plugin-events-rabbitmq';
+import { HybridCacheStore, RedisCacheStore } from '@qodalis/server-plugin-cache-redis';
+import { MemoryCacheStore } from '@qodalis/server-abstractions';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -62,11 +62,11 @@ import { SampleHealthCheckJob } from './sample-health-check-job';
 import { addPublicApi } from './public-api';
 
 // File storage providers — uncomment the one you want to use:
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-// import { OsFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-// import { JsonFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-json';
-// import { SqliteFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-sqlite';
-// import { S3FileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-s3';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+// import { OsFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+// import { JsonFileStorageProvider } from '@qodalis/server-plugin-filesystem-json';
+// import { SqliteFileStorageProvider } from '@qodalis/server-plugin-filesystem-sqlite';
+// import { S3FileStorageProvider } from '@qodalis/server-plugin-filesystem-s3';
 
 const port = process.env.PORT ?? 8047;
 
@@ -74,9 +74,9 @@ const port = process.env.PORT ?? 8047;
 seedDemoSalesData('./demo.db');
 
 // Browser origins allowed for CORS and WebSocket upgrades (local dev apps + the
-// Qodalis Console served by this server). Override with QCLI_ALLOWED_ORIGINS.
-const allowedOrigins = process.env.QCLI_ALLOWED_ORIGINS
-    ? process.env.QCLI_ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+// Qodalis Console served by this server). Override with QD_ALLOWED_ORIGINS.
+const allowedOrigins = process.env.QD_ALLOWED_ORIGINS
+    ? process.env.QD_ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
     : [
           'http://localhost:4200',
           'http://localhost:4300',
@@ -88,37 +88,37 @@ const allowedOrigins = process.env.QCLI_ALLOWED_ORIGINS
       ];
 
 // The demo's SQLite database (the databases plugin below shows its migrations; it also keeps the jobs settings)
-const demoDb = sqliteConnection(new Database(process.env.QCLI_DEMO_DB ?? path.join(os.tmpdir(), 'qcli-demo.sqlite')));
+const demoDb = sqliteConnection(new Database(process.env.QD_DEMO_DB ?? path.join(os.tmpdir(), 'qd-demo.sqlite')));
 
 // -----------------------------------------------------------
 // Config stores: settings changed from the Console's Config page, `config set` or MCP `config_set` are kept
 // and applied again at the next start. Each provider may keep its settings in a store of its own:
 //
-//   - the default store, for every provider without one: a JSON file (QCLI_DEMO_CONFIG). To keep them in a
-//     section of the app's own settings file instead: new JsonFileConfigStore('config/app.json', { section: 'qcli' })
-//   - `jobs` (history retention): the demo's SQLite database, table QcliConfig (migration source qcli-config,
+//   - the default store, for every provider without one: a JSON file (QD_DEMO_CONFIG). To keep them in a
+//     section of the app's own settings file instead: new JsonFileConfigStore('config/app.json', { section: 'qd' })
+//   - `jobs` (history retention): the demo's SQLite database, table QdConfig (migration source qd-config,
 //     shown on the Databases page), set by id with `config.stores` (the host's choice wins over the plugin's)
-//   - `demo` (the app's own settings below): Redis when QCLI_DEMO_REDIS_URL is set (redis://localhost:6379/0),
+//   - `demo` (the app's own settings below): Redis when QD_DEMO_REDIS_URL is set (redis://localhost:6379/0),
 //     through the provider's own `store` option; else the default store
 //
-// `config list` and GET /api/v1/qcli/config show the store of every provider.
+// `config list` and GET /api/v1/qd/config show the store of every provider.
 // -----------------------------------------------------------
-const configStore = new JsonFileConfigStore(process.env.QCLI_DEMO_CONFIG ?? path.join(os.tmpdir(), 'qcli-demo-config.json'));
-const jobsConfigStore = new CliDatabaseConfigStore({ connection: demoDb });
-const redisConfigStore = process.env.QCLI_DEMO_REDIS_URL
+const configStore = new JsonFileConfigStore(process.env.QD_DEMO_CONFIG ?? path.join(os.tmpdir(), 'qd-demo-config.json'));
+const jobsConfigStore = new QdDatabaseConfigStore({ connection: demoDb });
+const redisConfigStore = process.env.QD_DEMO_REDIS_URL
     ? // eslint-disable-next-line @typescript-eslint/no-require-imports
-      new (require('@qodalis/cli-server-plugin-config-redis') as typeof import('@qodalis/cli-server-plugin-config-redis')).CliRedisConfigStore({
-          url: process.env.QCLI_DEMO_REDIS_URL,
+      new (require('@qodalis/server-plugin-config-redis') as typeof import('@qodalis/server-plugin-config-redis')).QdRedisConfigStore({
+          url: process.env.QD_DEMO_REDIS_URL,
       })
     : undefined;
 
 // A host app's own settings: what the demo's greeting says, and a secret it never shows
 const greeting = { text: 'Hello from the Qodalis CLI demo', apiKey: null as string | null };
-const demoConfig = new CliStoredConfigProvider({
+const demoConfig = new QdStoredConfigProvider({
     id: 'demo',
     title: 'Demo app',
     description: "The demo host application's own settings",
-    // Its own store: Redis with QCLI_DEMO_REDIS_URL, else (undefined) the default store
+    // Its own store: Redis with QD_DEMO_REDIS_URL, else (undefined) the default store
     store: redisConfigStore,
     sections: [
         {
@@ -145,7 +145,7 @@ const demoConfig = new CliStoredConfigProvider({
     ],
 });
 
-const { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, mountPlugin, config, restart } = createCliServer({
+const { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, mountPlugin, config, restart } = createQdServer({
     allowedOrigins,
     // Restart from the Console or `admin restart --yes`: the demo runs bare (npx tsx, nohup), with no supervisor,
     // so it starts itself again ('self': same command, environment and log file). Under Docker, systemd or PM2
@@ -163,16 +163,16 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // The shell gets a minimal environment; allow-list extra variables here.
         env: { allow: ['NODE_ENV'] },
     },
-    // MCP endpoint (POST /api/qcli/mcp): AI clients call the commands as tools.
+    // MCP endpoint (POST /api/qd/mcp): AI clients call the commands as tools.
     // Protected by the users plugin: sign in, create an API token
-    // (POST /api/v1/qcli/tokens) and send it as `Authorization: Bearer qcli_pat_…`.
+    // (POST /api/v1/qd/tokens) and send it as `Authorization: Bearer qd_pat_…`.
     mcp: {
         instructions: 'Qodalis CLI demo server: each tool runs one CLI command.',
     },
     configure: (builder) => {
         builder.addConfigProvider(demoConfig);
         // The weather plugin through its entry point, as the plugin store installs it: the commands, its API
-        // (/api/v1/qcli/weather), the Console's Weather page and the `weather` settings (default location)
+        // (/api/v1/qd/weather), the Console's Weather page and the `weather` settings (default location)
         builder.addPlugin(weatherPluginEntry);
         // A backend a mount can attach (`secrets mount-add`); it mounts nothing by itself
         builder.addPlugin(hashicorpSecretsPluginEntry);
@@ -181,12 +181,12 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // The data explorer provider plugins through their entry points: each brings its source type and tests the connections of its types, so the Console can
         // add a source (and test a connection) of any of them. The sources and databases the demo registers in code below stay.
         for (const entry of [dataExplorerSqlPluginEntry, dataExplorerPostgresPluginEntry, dataExplorerMysqlPluginEntry, dataExplorerMssqlPluginEntry, dataExplorerMongoPluginEntry, dataExplorerRedisPluginEntry, dataExplorerElasticsearchPluginEntry]) builder.addPlugin(entry);
-        // Docker: opt-in, only when an endpoint is given (QCLI_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
-        if (process.env.QCLI_DOCKER_ENDPOINT) {
+        // Docker: opt-in, only when an endpoint is given (QD_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
+        if (process.env.QD_DOCKER_ENDPOINT) {
             builder.addPlugin(dockerPluginEntry, {
-                endpoint: process.env.QCLI_DOCKER_ENDPOINT,
-                allowUnprotected: process.env.QCLI_DOCKER_ALLOW_UNPROTECTED === 'true',
-                composeRoots: process.env.QCLI_DOCKER_COMPOSE_ROOTS?.split(',').filter(Boolean),
+                endpoint: process.env.QD_DOCKER_ENDPOINT,
+                allowUnprotected: process.env.QD_DOCKER_ALLOW_UNPROTECTED === 'true',
+                composeRoots: process.env.QD_DOCKER_COMPOSE_ROOTS?.split(',').filter(Boolean),
             });
         }
         builder
@@ -233,12 +233,12 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // -----------------------------------------------------------
         // Data Explorer — MongoDB Provider
         // -----------------------------------------------------------
-        // QCLI_DEMO_DATA_WRITABLE=true lets the external demo sources below (MongoDB, PostgreSQL, MySQL, SQL Server,
+        // QD_DEMO_DATA_WRITABLE=true lets the external demo sources below (MongoDB, PostgreSQL, MySQL, SQL Server,
         // Redis, Elasticsearch) change data, to try writes and their confirmation step. The SQLite source stays read-only.
-        const demoDataWritable = process.env.QCLI_DEMO_DATA_WRITABLE === 'true';
+        const demoDataWritable = process.env.QD_DEMO_DATA_WRITABLE === 'true';
         const mongoConnectionString = process.env.MONGO_CONNECTION_STRING;
         if (mongoConnectionString) {
-            const { MongoDataExplorerProvider } = require('@qodalis/cli-server-plugin-data-explorer-mongo');
+            const { MongoDataExplorerProvider } = require('@qodalis/server-plugin-data-explorer-mongo');
             builder.addDataExplorerProvider(
                 new MongoDataExplorerProvider({
                     connectionString: mongoConnectionString,
@@ -289,8 +289,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
             );
 
             // The same database with masked columns, to show a restricted
-            // source. QCLI_DEMO_MASKING picks the mode (strict, results, off).
-            const demoMasking = process.env.QCLI_DEMO_MASKING;
+            // source. QD_DEMO_MASKING picks the mode (strict, results, off).
+            const demoMasking = process.env.QD_DEMO_MASKING;
             if (demoMasking === 'strict' || demoMasking === 'results' || demoMasking === 'off') {
                 builder.addDataExplorerProvider(
                     new PostgresDataExplorerProvider({ connectionString: pgConnectionString }),
@@ -429,7 +429,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
     },
 });
 // The demo's own events, each with its audience and schema, and the group that always fails
-registerDemoEvents(builder.pluginServices.get<CliEventCatalog>('events.catalog')!, eventBus);
+registerDemoEvents(builder.pluginServices.get<QdEventCatalog>('events.catalog')!, eventBus);
 
 // The demo folder (next to `src` when run with tsx, two levels up from the compiled `dist`): reports, flows and jobs files
 const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
@@ -439,7 +439,7 @@ const demoHttpHosts = ['api.open-meteo.com', 'cli.qodalis.com'];
 // -----------------------------------------------------------
 // Background Jobs (via plugin)
 // -----------------------------------------------------------
-const jobsPlugin = new CliJobsBuilder()
+const jobsPlugin = new QdJobsBuilder()
     .addJob(new SampleHealthCheckJob(), {
         name: 'health-check',
         description: 'Periodic health check',
@@ -447,7 +447,7 @@ const jobsPlugin = new CliJobsBuilder()
         tags: ['health', 'demo'],
         interval: '30s',
     })
-    // Jobs defined at runtime (Console, API, terminal, MCP): kept in the demo SQLite database (tables QcliJobDefinitions*).
+    // Jobs defined at runtime (Console, API, terminal, MCP): kept in the demo SQLite database (tables QdJobDefinitions*).
     // demo/jobs/*.job.yaml are read-only file jobs that follow their files (prune-flow-runs, ping-site, daily-hello).
     .useConnection(demoDb)
     .addJobDirectory(path.resolve(demoDir, 'jobs'), { baseDir: demoDir, id: 'demo-jobs', title: 'demo/jobs' })
@@ -460,16 +460,16 @@ mountPlugin(jobsPlugin);
 
 // -----------------------------------------------------------
 // Users Plugin (users, groups/permissions, sessions, API tokens); it adds
-// the audit plugin and serves its API at /api/v1/qcli/audit.
+// the audit plugin and serves its API at /api/v1/qd/audit.
 // Mounting it protects every server route and socket (protectServer).
 // -----------------------------------------------------------
 // The users are kept in memory, the tasks in the demo database: an account gets the same id on every start (a UUID made from its name), so the members,
 // reporters and assignees the tasks keep still point at someone after a restart.
 const demoUserId = (name: string): string => {
-    const h = createHash('sha256').update(`qcli-demo-user:${name.toLowerCase()}`).digest('hex');
+    const h = createHash('sha256').update(`qd-demo-user:${name.toLowerCase()}`).digest('hex');
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 };
-const usersPlugin = new CliUsersBuilder()
+const usersPlugin = new QdUsersBuilder()
     .setUserStore(new InMemoryUserStore({ newId: (data) => demoUserId(data.name) }))
     // Demo-only well-known password (a startup warning is logged).
     .setDefaultAdminPassword('root')
@@ -501,9 +501,9 @@ void usersPlugin.ready.then(async () => {
 // Qodalis Console (the admin plugin) — authenticates through the users plugin
 // and requires the admin:access permission (root has it via '*'; the demo signs in as root / root).
 // -----------------------------------------------------------
-// QCLI_DEMO_CONSOLE_DIST: a local build of the Console (its dist folder, with index.html) for the admin plugin; unset: the embedded or sibling build.
-const adminBuilder = new CliAdminBuilder().setAuthProvider(usersPlugin.serverAuth).setRegisteredJobs(1); // number of registered jobs above
-if (process.env.QCLI_DEMO_CONSOLE_DIST?.trim()) adminBuilder.setConsoleDir(process.env.QCLI_DEMO_CONSOLE_DIST.trim());
+// QD_DEMO_CONSOLE_DIST: a local build of the Console (its dist folder, with index.html) for the admin plugin; unset: the embedded or sibling build.
+const adminBuilder = new QdAdminBuilder().setAuthProvider(usersPlugin.serverAuth).setRegisteredJobs(1); // number of registered jobs above
+if (process.env.QD_DEMO_CONSOLE_DIST?.trim()) adminBuilder.setConsoleDir(process.env.QD_DEMO_CONSOLE_DIST.trim());
 const adminPlugin = adminBuilder.build({
         registry,
         eventSocketManager,
@@ -526,28 +526,28 @@ mountPlugin(adminPlugin);
 mountPlugin(usersPlugin);
 
 // -----------------------------------------------------------
-// Identity: "Continue with GitHub" when QCLI_GITHUB_CLIENT_ID and QCLI_GITHUB_CLIENT_SECRET are set (a GitHub OAuth app
-// whose callback is <server>/api/v1/qcli/identity/github/callback). QCLI_PUBLIC_URL is the address GitHub redirects to
-// (default: the request's own); QCLI_IDENTITY_SIGN_UP=true creates an account for a person who has none.
+// Identity: "Continue with GitHub" when QD_GITHUB_CLIENT_ID and QD_GITHUB_CLIENT_SECRET are set (a GitHub OAuth app
+// whose callback is <server>/api/v1/qd/identity/github/callback). QD_PUBLIC_URL is the address GitHub redirects to
+// (default: the request's own); QD_IDENTITY_SIGN_UP=true creates an account for a person who has none.
 // -----------------------------------------------------------
-if (process.env.QCLI_GITHUB_CLIENT_ID && process.env.QCLI_GITHUB_CLIENT_SECRET) {
-    const identityBuilder = new CliIdentityBuilder().addProvider(
-        gitHubIdentityProvider({ clientId: process.env.QCLI_GITHUB_CLIENT_ID, clientSecret: process.env.QCLI_GITHUB_CLIENT_SECRET }),
+if (process.env.QD_GITHUB_CLIENT_ID && process.env.QD_GITHUB_CLIENT_SECRET) {
+    const identityBuilder = new QdIdentityBuilder().addProvider(
+        gitHubIdentityProvider({ clientId: process.env.QD_GITHUB_CLIENT_ID, clientSecret: process.env.QD_GITHUB_CLIENT_SECRET }),
     );
-    if (process.env.QCLI_PUBLIC_URL) identityBuilder.setPublicUrl(process.env.QCLI_PUBLIC_URL);
-    if (process.env.QCLI_IDENTITY_SIGN_UP === 'true') identityBuilder.allowSignUp();
+    if (process.env.QD_PUBLIC_URL) identityBuilder.setPublicUrl(process.env.QD_PUBLIC_URL);
+    if (process.env.QD_IDENTITY_SIGN_UP === 'true') identityBuilder.allowSignUp();
     mountPlugin(identityBuilder.build(usersPlugin));
 }
 
 // -----------------------------------------------------------
 // Databases: a demo SQLite database with three migrations, left pending so
 // the Console's Databases page and `databases up demo` have work to do.
-// QCLI_DEMO_POSTGRES (a connection string) adds a PostgreSQL database, to see
+// QD_DEMO_POSTGRES (a connection string) adds a PostgreSQL database, to see
 // a server's connections and load.
 // -----------------------------------------------------------
-const databasesBuilder = new CliDatabasesBuilder()
+const databasesBuilder = new QdDatabasesBuilder()
     .addDatabase('demo', { connection: demoDb })
-    // The jobs settings' table (QcliConfig), applied by the store itself at startup
+    // The jobs settings' table (QdConfig), applied by the store itself at startup
     .addSource('demo', jobsConfigStore.migrationSource)
     .addMigrations('demo', 'app', [
         {
@@ -569,20 +569,20 @@ const databasesBuilder = new CliDatabasesBuilder()
             down: 'DROP INDEX IX_Notes_CreatedAt',
         },
     ]);
-if (process.env.QCLI_DEMO_POSTGRES) {
+if (process.env.QD_DEMO_POSTGRES) {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Pool } = require('pg') as typeof import('pg');
-    databasesBuilder.addDatabase('postgres', { connection: postgresConnection(new Pool({ connectionString: process.env.QCLI_DEMO_POSTGRES, max: 4 })) });
+    databasesBuilder.addDatabase('postgres', { connection: postgresConnection(new Pool({ connectionString: process.env.QD_DEMO_POSTGRES, max: 4 })) });
 }
 const databasesPlugin = databasesBuilder.build();
 mountPlugin(databasesPlugin);
 
-// Events over the demo database (QCLI_DEMO_EVENTS=database): broadcast between copies and delivery groups with retries, dead
-// letters and replay that survive a restart. Run two copies on one QCLI_DEMO_DB with different ports and QCLI_INSTANCE_ID to see them.
+// Events over the demo database (QD_DEMO_EVENTS=database): broadcast between copies and delivery groups with retries, dead
+// letters and replay that survive a restart. Run two copies on one QD_DEMO_DB with different ports and QD_INSTANCE_ID to see them.
 // `demo fail-event` fills a dead letter (group demo.always-fails); `events dead-letters --group demo.always-fails`, `events replay`.
-// QCLI_DEMO_EVENTS_DB=postgres keeps them in the PostgreSQL database of QCLI_DEMO_POSTGRES instead (two copies can then run on different machines).
-if (process.env.QCLI_DEMO_EVENTS === 'database') {
-    const onPostgres = process.env.QCLI_DEMO_EVENTS_DB === 'postgres' && !!process.env.QCLI_DEMO_POSTGRES;
+// QD_DEMO_EVENTS_DB=postgres keeps them in the PostgreSQL database of QD_DEMO_POSTGRES instead (two copies can then run on different machines).
+if (process.env.QD_DEMO_EVENTS === 'database') {
+    const onPostgres = process.env.QD_DEMO_EVENTS_DB === 'postgres' && !!process.env.QD_DEMO_POSTGRES;
     const eventsRunner = databasesPlugin.databases.database(onPostgres ? 'postgres' : 'demo');
     const eventsTransport = new DatabaseEventTransport({ connection: onPostgres && eventsRunner ? eventsRunner.connection : demoDb, pollMs: 500 });
     try {
@@ -593,28 +593,28 @@ if (process.env.QCLI_DEMO_EVENTS === 'database') {
     mountPlugin({ prefix: '/events-database', router: Router(), eventTransport: eventsTransport } as never);
 }
 
-// Events over RabbitMQ (QCLI_DEMO_EVENTS=rabbitmq, QCLI_RABBITMQ_URL e.g. amqp://guest:guest@localhost:5672 and QCLI_EVENTS_SECRET of 32+ characters):
+// Events over RabbitMQ (QD_DEMO_EVENTS=rabbitmq, QD_RABBITMQ_URL e.g. amqp://guest:guest@localhost:5672 and QD_EVENTS_SECRET of 32+ characters):
 // the same as the database transport, with the retry and dead queues in the broker. `docker run --rm -d -p 5672:5672 -p 15672:15672 rabbitmq:4-management`.
-if (process.env.QCLI_DEMO_EVENTS === 'rabbitmq') {
-    const eventsTransport = new RabbitEventTransport({ url: process.env.QCLI_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5672', secret: process.env.QCLI_EVENTS_SECRET ?? 'demo-events-secret-of-at-least-32-characters' });
+if (process.env.QD_DEMO_EVENTS === 'rabbitmq') {
+    const eventsTransport = new RabbitEventTransport({ url: process.env.QD_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5672', secret: process.env.QD_EVENTS_SECRET ?? 'demo-events-secret-of-at-least-32-characters' });
     mountPlugin({ prefix: '/events-rabbitmq', router: Router(), eventTransport: eventsTransport } as never);
 }
 
-// The cache in Redis (QCLI_CACHE_REDIS_URL, e.g. redis://localhost:6379; QCLI_CACHE_BACKEND=redis for Redis alone, hybrid is the default): every copy of
+// The cache in Redis (QD_CACHE_REDIS_URL, e.g. redis://localhost:6379; QD_CACHE_BACKEND=redis for Redis alone, hybrid is the default): every copy of
 // the demo shares one cache. `docker run --rm -d -p 6379:6379 redis:7`.
-if (process.env.QCLI_CACHE_REDIS_URL) {
-    const redis = new RedisCacheStore({ url: process.env.QCLI_CACHE_REDIS_URL });
-    const cacheStore = process.env.QCLI_CACHE_BACKEND === 'redis' ? redis : new HybridCacheStore(redis, new MemoryCacheStore({ maxEntries: 2000 }));
+if (process.env.QD_CACHE_REDIS_URL) {
+    const redis = new RedisCacheStore({ url: process.env.QD_CACHE_REDIS_URL });
+    const cacheStore = process.env.QD_CACHE_BACKEND === 'redis' ? redis : new HybridCacheStore(redis, new MemoryCacheStore({ maxEntries: 2000 }));
     mountPlugin({ prefix: '/cache-redis', router: Router(), cacheStore } as never);
 }
 
 // -----------------------------------------------------------
-// Content: articles, news links, feed importers and comments in the demo SQLite database (tables QcliContent*, migration
-// source qcli-content); the Console's Content page, `content` commands, MCP tools and the public read API at
-// /api/qcli/content/public (JSON, feed.xml, atom.xml, sitemap.xml). The jobs plugin publishes the scheduled articles and
+// Content: articles, news links, feed importers and comments in the demo SQLite database (tables QdContent*, migration
+// source qd-content); the Console's Content page, `content` commands, MCP tools and the public read API at
+// /api/qd/content/public (JSON, feed.xml, atom.xml, sitemap.xml). The jobs plugin publishes the scheduled articles and
 // runs the importers; the example source is off (no network in the demo): enable it in the Console.
 // -----------------------------------------------------------
-const contentPlugin = new CliContentBuilder()
+const contentPlugin = new QdContentBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .publicBaseUrl(`http://localhost:${port}/blog`)
     .feed('Qodalis demo blog', 'Articles and news links of the demo server')
@@ -635,11 +635,11 @@ mountPlugin(contentPlugin);
 
 // -----------------------------------------------------------
 // Messaging: send email, SMS, push and chat through providers with queued, retried delivery, templates, a delivery log,
-// suppressions and provider webhooks, in the demo SQLite database (tables QcliMessage*, migration source qcli-messaging);
+// suppressions and provider webhooks, in the demo SQLite database (tables QdMessage*, migration source qd-messaging);
 // the Console's Messaging page, `messaging` commands and MCP tools. The demo's only provider is the capture inbox (a fake
 // inbox in the Console, nothing leaves the machine): add SMTP, Resend, FCM or Telegram providers in the Console.
 // -----------------------------------------------------------
-const messagingPlugin = new CliMessagingBuilder()
+const messagingPlugin = new QdMessagingBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .registerProviderType(smtpProviderType)
     .registerProviderType(resendProviderType)
@@ -655,11 +655,11 @@ mountPlugin(messagingPlugin);
 // -----------------------------------------------------------
 // Reports: two code reports on the demo SQLite data (customers and orders; stats with previous-period compare, weekly
 // bars, a donut, a table, a text block), plus the ones admins build in the Console (visual or SQL), kept in the demo SQLite
-// database (tables QcliReport*, migration source qcli-reports). Exports: CSV, JSON, HTML, SVG, XLSX, PDF and PNG (PDF and PNG
+// database (tables QdReport*, migration source qd-reports). Exports: CSV, JSON, HTML, SVG, XLSX, PDF and PNG (PDF and PNG
 // need Chromium: `npx playwright-core install chromium`). Schedules are jobs of the jobs plugin; the delivery goes through
 // the capture messaging provider. The Console's Reports page, `reports` commands and MCP tools.
 // -----------------------------------------------------------
-const pdfSettings = { chromiumPath: process.env.QCLI_DEMO_CHROMIUM ?? '', pageSize: 'A4' as const, landscape: false, maxConcurrent: 2 };
+const pdfSettings = { chromiumPath: process.env.QD_DEMO_CHROMIUM ?? '', pageSize: 'A4' as const, landscape: false, maxConcurrent: 2 };
 const pdfPool = new BrowserPool(() => pdfSettings);
 // A custom data provider: the REST/JSON provider of the docs, reading JSON this demo serves itself (no external network).
 // `GET /demo-data/signups?from=&to=` answers { data: { items: [{ day, signups }] } } for the last 120 days, filtered by the range.
@@ -685,11 +685,11 @@ const restSources = {
         params: [{ key: 'range', label: 'Period', type: 'dateRange' as const, default: 'last-30-days' }],
     },
 };
-let reportsBuilder = new CliReportsBuilder()
+let reportsBuilder = new QdReportsBuilder()
     .addDataProvider(new RestJsonProvider(restSources))
     .useDatabase(databasesPlugin, 'demo')
     .useJobs(jobsPlugin.scheduler)
-    .useDataExplorer(() => builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
+    .useDataExplorer(() => builder.pluginServices.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE))
     .useMessaging(messagingPlugin.service)
     .publicBaseUrl(`http://localhost:${port}`)
     .addExporter(xlsxExporter)
@@ -703,10 +703,10 @@ const reportsPlugin = reportsBuilder.build();
 mountPlugin(reportsPlugin);
 
 // Flows: automations (triggers, commands, HTTP calls, events, notifications) built in the Console or through the API
-// (/api/v1/qcli/flows), run durably in the demo SQLite database (tables QcliFlow*, so runs survive a restart); schedule
+// (/api/v1/qd/flows), run durably in the demo SQLite database (tables QdFlow*, so runs survive a restart); schedule
 // triggers use the jobs plugin. demo/flows/*.flow.yaml are read-only flows that follow their files (hello, roll-dice,
 // weather-check, welcome-user, failed-job-alert, refund-approval, nightly-report, ...); tasks wait for days without using up maxRunSeconds (a run's active time); `hello-from-code` is added in code and `demo.roll_dice` is the host's own step.
-const flowsPlugin = new CliFlowsBuilder()
+const flowsPlugin = new QdFlowsBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .addStep(rollDiceStep)
     .addFlow(helloFromCodeFlow)
@@ -717,14 +717,14 @@ const flowsPlugin = new CliFlowsBuilder()
     .setScheduler(jobsPlugin.scheduler)
     .setExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
     .setNotifications(() => builder.notifications)
-    .setEventCatalog(() => builder.pluginServices.get<CliEventCatalog>('events.catalog'))
+    .setEventCatalog(() => builder.pluginServices.get<QdEventCatalog>('events.catalog'))
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
     .build();
 mountPlugin(flowsPlugin);
 
-// Tasks: projects with a board, tasks, comments and My work (/api/v1/qcli/tasks), kept in the demo SQLite database (tables QcliTasks*).
+// Tasks: projects with a board, tasks, comments and My work (/api/v1/qd/tasks), kept in the demo SQLite database (tables QdTasks*).
 // A project DEMO with a few tasks is made at the start when the database holds no project yet (anyone with tasks:use sees it).
-const tasksPlugin = new CliTasksBuilder().useDatabase(databasesPlugin, 'demo').setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry })).build();
+const tasksPlugin = new QdTasksBuilder().useDatabase(databasesPlugin, 'demo').setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry })).build();
 mountPlugin(tasksPlugin);
 void tasksPlugin.ready
     .then(async () => {
@@ -799,22 +799,22 @@ config.ready().catch((err) => console.error('[demo] config store failed:', err))
 
 const server = app.listen(port, () => {
     console.log(`CLI demo server (Node.js) listening on http://localhost:${port}`);
-    console.log(`  Commands:  http://localhost:${port}/api/qcli/commands`);
-    console.log(`  Execute:   http://localhost:${port}/api/qcli/execute`);
-    console.log(`  Jobs:      http://localhost:${port}/api/v1/qcli/jobs`);
-    console.log(`  Weather:   http://localhost:${port}/api/v1/qcli/weather/current`);
-    console.log(`  Admin API: http://localhost:${port}/api/v1/qcli/status`);
-    console.log(`  Console:   http://localhost:${port}/qcli/admin/`);
-    console.log(`  Users API: http://localhost:${port}/api/v1/qcli/users`);
-    console.log(`  MCP:       http://localhost:${port}/api/qcli/mcp`);
-    console.log(`  Databases: http://localhost:${port}/api/v1/qcli/databases`);
-    console.log(`  Content:   http://localhost:${port}/api/qcli/content/public/articles (admin API: /api/v1/qcli/content)`);
-    console.log(`  Messaging: admin API /api/v1/qcli/messaging (capture inbox: GET /capture; Console page /qcli/admin)`);
-    console.log(`  Portal:    http://localhost:${port}/qcli/portal/`);
-    console.log(`  Swagger:   http://localhost:${port}/qcli/api/swagger`);
+    console.log(`  Commands:  http://localhost:${port}/api/qd/commands`);
+    console.log(`  Execute:   http://localhost:${port}/api/qd/execute`);
+    console.log(`  Jobs:      http://localhost:${port}/api/v1/qd/jobs`);
+    console.log(`  Weather:   http://localhost:${port}/api/v1/qd/weather/current`);
+    console.log(`  Admin API: http://localhost:${port}/api/v1/qd/status`);
+    console.log(`  Console:   http://localhost:${port}/qd/admin/`);
+    console.log(`  Users API: http://localhost:${port}/api/v1/qd/users`);
+    console.log(`  MCP:       http://localhost:${port}/api/qd/mcp`);
+    console.log(`  Databases: http://localhost:${port}/api/v1/qd/databases`);
+    console.log(`  Content:   http://localhost:${port}/api/qd/content/public/articles (admin API: /api/v1/qd/content)`);
+    console.log(`  Messaging: admin API /api/v1/qd/messaging (capture inbox: GET /capture; Console page /qd/admin)`);
+    console.log(`  Portal:    http://localhost:${port}/qd/portal/`);
+    console.log(`  Swagger:   http://localhost:${port}/qd/api/swagger`);
     console.log(`  Public:    http://localhost:${port}/v1/demo/time (host token, demo:read)`);
-    console.log(`  Events:    ws://localhost:${port}/ws/qcli/events`);
-    console.log(`  Logs WS:   ws://localhost:${port}/ws/qcli/logs`);
+    console.log(`  Events:    ws://localhost:${port}/ws/qd/events`);
+    console.log(`  Logs WS:   ws://localhost:${port}/ws/qd/logs`);
 
     jobsPlugin.scheduler.start().catch((err) => {
         console.error('Failed to start job scheduler:', err);

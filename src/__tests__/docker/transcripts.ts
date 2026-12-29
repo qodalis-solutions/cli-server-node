@@ -6,8 +6,8 @@
  */
 import http from 'http';
 import request from 'supertest';
-import { splitShellWords, commandMatches, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
-import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
+import { splitShellWords, commandMatches, type ICliCommandProcessor } from '@qodalis/server-abstractions';
+import type { DockerSettings } from '@qodalis/server-plugin-docker';
 import { mkdirSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { DOCKER, normalizeEndpoint, startDocker, until, type DockerHarness } from './docker-test-helpers';
@@ -520,7 +520,7 @@ async function execute(h: DockerHarness, app: http.Server, line: string, outputV
             positionals.push(w);
         }
     }
-    const res = await request(app).post('/api/v1/qcli/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion, ...(sessions ? { sessions: true } : {}) });
+    const res = await request(app).post('/api/v1/qd/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion, ...(sessions ? { sessions: true } : {}) });
     // a command that fails still answers with outputs; anything else is a failure of the request itself (never written as an expected answer)
     if (res.status !== 200 || !Array.isArray(res.body?.outputs)) throw new Error(`/execute answered ${res.status} without outputs: ${JSON.stringify(res.body)}`);
     return { exitCode: res.body.exitCode ?? 0, outputs: res.body.outputs };

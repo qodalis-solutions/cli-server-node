@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { bindNamedParameters, hasParameters, MissingParameterError, SqlParameterStyle } from '@qodalis/cli-server-abstractions';
+import { bindNamedParameters, hasParameters, MissingParameterError, SqlParameterStyle } from '@qodalis/server-abstractions';
 
 interface Vector {
     name: string;

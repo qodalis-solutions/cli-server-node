@@ -20,10 +20,10 @@ import {
     bindNamedParameters,
     declaredNames,
     hasParameters,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import * as mysql from 'mysql2/promise';
 import { Readable } from 'stream';
-import { CLI_INSTALLED_PLUGIN, dataExplorerMysqlInstalledPlugin } from './package-info';
+import { QD_INSTALLED_PLUGIN, dataExplorerMysqlInstalledPlugin } from './package-info';
 import {
     ACCESS_GRANTS_SQL,
     ACCESS_IDENTITY_SQL,
@@ -99,7 +99,7 @@ type ChunkHandler = (columns: string[], rows: unknown[][]) => Promise<void>;
 /** Data explorer provider for MySQL databases using mysql2. */
 export class MysqlDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerMysqlInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerMysqlInstalledPlugin;
 
     /**
      * Browse by page and sort, named parameters. Cancel is `database`: a running statement is stopped with

@@ -268,7 +268,7 @@ export function pageParams(query: Record<string, unknown>): { page: number; size
     return { page, size, skip: (page - 1) * size };
 }
 
-export interface ICliMessageProvider {
+export interface IQdMessageProvider {
     /** The instance name (`resend`, `resend-eu`). */
     readonly id: string;
     /** The kind (`resend`, `smtp`, `console`). */
@@ -301,7 +301,7 @@ export interface ProviderType {
     channels: readonly Channel[];
     settings: ProviderSettingDefinition[];
     /** Builds the provider; throws a plain Error naming the missing or bad setting. */
-    create(id: string, settings: Record<string, unknown>, deps: ProviderDeps): ICliMessageProvider;
+    create(id: string, settings: Record<string, unknown>, deps: ProviderDeps): IQdMessageProvider;
 }
 
 export interface ProviderDeps {

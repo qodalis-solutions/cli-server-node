@@ -1,6 +1,6 @@
 /** Rules of contract 32 for copies, heartbeats and forwarded logs (review 5): a broken or hostile peer cannot exhaust, crash or mislead the server. */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 import { COPY_TTL_MS, CopiesService, HEARTBEAT_MS, MAX_COPIES, cleanPeerText, sumEvents, validateHeartbeat, type CopiesSource, type Heartbeat } from '../events/copies';
 import { LOG_REMOTE_PER_SECOND, RemoteLogs, validateRemoteLog, type RemoteLogEntry } from '../events/remote-logs';
 import { Hub, HubTransport } from './copies-test-helpers';
@@ -8,7 +8,7 @@ import { Hub, HubTransport } from './copies-test-helpers';
 const hb = (id: string, over: Record<string, unknown> = {}) => ({ instanceId: id, role: 'all', version: '1', startedAt: '2026-12-26T10:00:00.000Z', host: id, ...over });
 
 describe('forwarded logs from many copies', () => {
-    const buses: CliEventBus[] = [];
+    const buses: QdEventBus[] = [];
     beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }));
     afterEach(async () => {
         for (const b of buses.splice(0)) await b.stop();
@@ -16,8 +16,8 @@ describe('forwarded logs from many copies', () => {
     });
     async function setup() {
         const hub = new Hub();
-        const bus = new CliEventBus({ instanceId: 'me', transport: new HubTransport(hub) });
-        const peer = new CliEventBus({ instanceId: 'peer', transport: new HubTransport(hub) });
+        const bus = new QdEventBus({ instanceId: 'me', transport: new HubTransport(hub) });
+        const peer = new QdEventBus({ instanceId: 'peer', transport: new HubTransport(hub) });
         buses.push(bus, peer);
         await bus.start();
         await peer.start();
@@ -74,7 +74,7 @@ describe('what a peer sends is data', () => {
 });
 
 describe('the copies service against a hostile peer', () => {
-    const buses: CliEventBus[] = [];
+    const buses: QdEventBus[] = [];
     const services: CopiesService[] = [];
     beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }));
     afterEach(async () => {
@@ -85,8 +85,8 @@ describe('the copies service against a hostile peer', () => {
     const source = (over: Partial<CopiesSource> = {}): CopiesSource => ({ version: '1.0.0', plugins: () => [], runs: () => ({ jobs: null, flows: null, outbox: null }), failing: () => [], status: () => ({ cpu: 2, cores: 4, memory: 100 }), eventsFailing: () => false, host: 'h', ...over });
     async function pair(over: Partial<CopiesSource> = {}) {
         const hub = new Hub();
-        const a = new CliEventBus({ instanceId: 'a', transport: new HubTransport(hub) });
-        const peer = new CliEventBus({ instanceId: 'peer', transport: new HubTransport(hub) });
+        const a = new QdEventBus({ instanceId: 'a', transport: new HubTransport(hub) });
+        const peer = new QdEventBus({ instanceId: 'peer', transport: new HubTransport(hub) });
         buses.push(a, peer);
         await a.start();
         await peer.start();
@@ -137,7 +137,7 @@ describe('the copies service against a hostile peer', () => {
 
 describe('summed type rows', () => {
     it('keep the budget of 200 undeclared names, the rest is "(other undeclared)", and a forged count cannot overflow', async () => {
-        const { addPeerTypes } = await import('../events/cli-event-stats-api');
+        const { addPeerTypes } = await import('../events/qd-event-stats-api');
         const rows = [{ type: 'job:done', published: 5, delivered: 0, rate: 0 }];
         const declared = (t: string) => t.includes(':');
         const peer = new Map<string, number>([['job:done', 3], ['job:new', 2]]);
@@ -153,7 +153,7 @@ describe('summed type rows', () => {
     });
 
     it('count the undeclared names this copy already has toward the budget', async () => {
-        const { addPeerTypes } = await import('../events/cli-event-stats-api');
+        const { addPeerTypes } = await import('../events/qd-event-stats-api');
         const rows = Array.from({ length: 190 }, (_, i) => ({ type: `mine${i}`, published: 1, delivered: 0, rate: 0 }));
         addPeerTypes(rows, new Map(Array.from({ length: 30 }, (_, i) => [`theirs${i}`, 1] as [string, number])), () => false);
         expect(rows.filter((r) => r.type.startsWith('theirs'))).toHaveLength(10);
@@ -164,10 +164,10 @@ describe('summed type rows', () => {
 describe('internal events are declared by the core', () => {
     it('log:remote and server:heartbeat are refused by the publish route on a server without the admin plugin', async () => {
         const request = (await import('supertest')).default;
-        const { createCliServer } = await import('../create-cli-server');
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const { createQdServer } = await import('../create-qd-server');
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         for (const type of ['log:remote', 'server:heartbeat']) {
-            const r = await request(cli.app).post('/api/v1/qcli/events/publish').send({ type, data: { instanceId: 'x', level: 'ERROR', message: 'forged' } }).expect(403);
+            const r = await request(cli.app).post('/api/v1/qd/events/publish').send({ type, data: { instanceId: 'x', level: 'ERROR', message: 'forged' } }).expect(403);
             expect(r.body.code).toBe('reserved_event_type');
         }
     });

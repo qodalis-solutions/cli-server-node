@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-config-redis",
-    "version": "3.0.0",
-    "description": "Redis config store for Qodalis CLI server config providers: a provider's writable settings in Redis, one hash per provider section, versioned writes checked atomically",
+    "name": "@qodalis/server-plugin-config-redis",
+    "version": "3.1.0",
+    "description": "Redis config store for Qodalis server config providers: a provider's writable settings in Redis, one hash per provider section, versioned writes checked atomically",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -17,18 +17,18 @@
         "qodalis",
         "config",
         "redis",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/config-redis"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "ioredis": "^5.4.0"
     },
     "devDependencies": {
@@ -59,7 +59,7 @@
                     "label": "Key prefix",
                     "description": "Prepended to every key: <prefix><provider>:<section>",
                     "type": "string",
-                    "default": "qcli:config:",
+                    "default": "qd:config:",
                     "validation": {
                         "max": 200
                     },

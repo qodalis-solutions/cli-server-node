@@ -4,7 +4,7 @@ import {
     type CliProcessCommand,
     type CliStructuredOutput,
     type ICliCommandProcessor,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /** Runs a processor's output method as a v1 client (not interactive): its exit code and the v1 blocks. */
 export async function runOutput(processor: ICliCommandProcessor, command: CliProcessCommand): Promise<{ exitCode: number; outputs: CliStructuredOutput[] }> {

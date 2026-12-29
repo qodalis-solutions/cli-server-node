@@ -4,9 +4,9 @@
  * arguments.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import type { UsersPluginResult } from '../../plugins/users/index';
-import { CliPublicApiBuilder, InMemoryPublicApiUsageStore, PublicApiQuota, formatAccountUsage, formatQuota } from '@qodalis/cli-server-plugin-public-api';
+import { QdPublicApiBuilder, InMemoryPublicApiUsageStore, PublicApiQuota, formatAccountUsage, formatQuota } from '@qodalis/server-plugin-public-api';
 import { protect, runCommand } from './command-test-helpers';
 
 const disposables: Array<() => void> = [];
@@ -17,14 +17,14 @@ afterEach(() => {
 const NOW = new Date('2026-11-25T12:00:00Z');
 
 async function start(quota?: (userName: string) => PublicApiQuota) {
-    const cli = createCliServer();
+    const cli = createQdServer();
     cli.builder.addPermissions([{ name: 'rates:read', description: 'Rates', group: 'Rates' }]);
     const { plugin: users, tokens } = await protect(cli, {
         alice: ['commands:execute', 'rates:read'],
         auditor: ['commands:execute', 'tokens:read'],
     });
     const store = new InMemoryPublicApiUsageStore();
-    const builder = new CliPublicApiBuilder().setUsers(users).setUsageStore(store).setClock(() => NOW);
+    const builder = new QdPublicApiBuilder().setUsers(users).setUsageStore(store).setClock(() => NOW);
     if (quota) builder.setQuota((caller) => quota(caller.userName));
     cli.mountPlugin(builder.build());
     disposables.push(() => {

@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-content",
-    "version": "3.0.0",
-    "description": "Content for the Qodalis CLI server: articles and news links, categories, tags and taxonomies, feed importers (RSS, Atom), comments with moderation, a public read API with feeds and a sitemap, managed from the Console, the terminal and MCP",
+    "name": "@qodalis/server-plugin-content",
+    "version": "3.1.0",
+    "description": "Content for the Qodalis server: articles and news links, categories, tags and taxonomies, feed importers (RSS, Atom), comments with moderation, a public read API with feeds and a sitemap, managed from the Console, the terminal and MCP",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -26,19 +26,19 @@
         "rss",
         "atom",
         "comments",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/content"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0"
     },
     "peerDependencies": {
         "express": "^4.18.0"

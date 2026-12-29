@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-aws",
-    "version": "3.0.0",
-    "description": "AWS cloud resource management plugin for Qodalis CLI Server",
+    "name": "@qodalis/server-plugin-aws",
+    "version": "3.1.0",
+    "description": "AWS cloud resource management plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,14 +18,14 @@
         "qodalis",
         "aws",
         "cloud",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/aws"
     },
     "dependencies": {
@@ -42,7 +42,7 @@
         "@aws-sdk/client-sts": "^3.700.0",
         "@aws-sdk/credential-providers": "^3.700.0",
         "@aws-sdk/s3-request-presigner": "^3.700.0",
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "devDependencies": {
         "aws-sdk-client-mock": "^4.0.0",

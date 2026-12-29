@@ -5,12 +5,12 @@ import { join } from 'path';
 import {
     cacheKeyProblem,
     cacheNamespaceOf,
-    cliEtag,
-    cliNotModified,
-    cliResponseCacheKey,
-    cliResponseNotStoredReason,
-    cliResponseUncacheable,
-} from '@qodalis/cli-server-abstractions';
+    qdEtag,
+    qdNotModified,
+    qdResponseCacheKey,
+    qdResponseNotStoredReason,
+    qdResponseUncacheable,
+} from '@qodalis/server-abstractions';
 
 const file = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-25-events-cache-vectors.json'), 'utf8'));
 
@@ -35,26 +35,26 @@ describe('cacheKeys', () => {
 });
 
 describe('etag', () => {
-    it.each(file.etag.map((c: { body: unknown }) => [label(c.body), expand(c)]))('%s', (_l, c: { body: string; etag: string }) => expect(cliEtag(c.body)).toBe(c.etag));
+    it.each(file.etag.map((c: { body: unknown }) => [label(c.body), expand(c)]))('%s', (_l, c: { body: string; etag: string }) => expect(qdEtag(c.body)).toBe(c.etag));
 });
 
 describe('notModified', () => {
     it.each(file.notModified.map((c: unknown, i: number) => [`${i}: ${label(c)}`, c]))('%s', (_l, c: { headers: Record<string, string>; validators: Record<string, string | number>; result: boolean }) =>
-        expect(cliNotModified(c.headers, c.validators)).toBe(c.result),
+        expect(qdNotModified(c.headers, c.validators)).toBe(c.result),
     );
 });
 
 describe('responseCacheKeys', () => {
     it.each(file.responseCacheKeys.map((c: unknown, i: number) => [`${i}: ${label(c)}`, c]))('%s', (_l, c: { host?: string; path: string; query: string; headers: Record<string, string>; vary?: string[]; scope?: string; key: string }) =>
-        expect(cliResponseCacheKey(c)).toBe(c.key),
+        expect(qdResponseCacheKey(c)).toBe(c.key),
     );
 });
 
 describe('responseCacheable', () => {
     it.each(file.responseCacheable.requests.map((c: unknown, i: number) => [`request ${i}: ${label(c)}`, c]))('%s', (_l, c: { method: string; headers: Record<string, string>; principal?: boolean; afterGuard?: boolean; uncacheable: boolean }) =>
-        expect(cliResponseUncacheable({ method: c.method, headers: c.headers }, c.principal, c.afterGuard ?? false)).toBe(c.uncacheable),
+        expect(qdResponseUncacheable({ method: c.method, headers: c.headers }, c.principal, c.afterGuard ?? false)).toBe(c.uncacheable),
     );
     it.each(file.responseCacheable.responses.map((c: unknown, i: number) => [`response ${i}: ${label(c)}`, c]))('%s', (_l, c: { status: number; headers: Record<string, string>; bytes: number; maxEntryBytes?: number; reason: string | null }) =>
-        expect(cliResponseNotStoredReason({ status: c.status, headers: c.headers, bytes: c.bytes }, c.maxEntryBytes) ?? null).toBe(c.reason),
+        expect(qdResponseNotStoredReason({ status: c.status, headers: c.headers, bytes: c.bytes }, c.maxEntryBytes) ?? null).toBe(c.reason),
     );
 });

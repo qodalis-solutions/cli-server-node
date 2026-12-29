@@ -1,5 +1,5 @@
-import { isSqlIdentifier } from '@qodalis/cli-server-abstractions';
-import type { CliSqlDialect, CliSqlSession } from './connection';
+import { isSqlIdentifier } from '@qodalis/server-abstractions';
+import type { QdSqlDialect, QdSqlSession } from './connection';
 
 function checked(name: string): string {
     if (!isSqlIdentifier(name)) throw new Error(`invalid identifier: ${name}`);
@@ -7,21 +7,21 @@ function checked(name: string): string {
 }
 
 /** An identifier quoted for the dialect (validated first, so a name can never inject SQL). */
-export function quoteIdent(dialect: CliSqlDialect, name: string): string {
+export function quoteIdent(dialect: QdSqlDialect, name: string): string {
     const n = checked(name);
     if (dialect === 'mysql') return `\`${n}\``;
     if (dialect === 'mssql') return `[${n}]`;
     return `"${n}"`;
 }
 
-/** A table name with its schema, quoted (`"qcli"."QcliFiles"`); SQLite and MySQL have no schemas here. */
-export function quoteTable(dialect: CliSqlDialect, table: string, schema?: string): string {
+/** A table name with its schema, quoted (`"qd"."QdFiles"`); SQLite and MySQL have no schemas here. */
+export function quoteTable(dialect: QdSqlDialect, table: string, schema?: string): string {
     const t = quoteIdent(dialect, table);
     return schema && (dialect === 'postgres' || dialect === 'mssql') ? `${quoteIdent(dialect, schema)}.${t}` : t;
 }
 
 /** Column types the history tables use, by dialect. */
-const TYPES: Record<CliSqlDialect, { key: string; text: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; text: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(150)', text: 'varchar(255)', long: 'text', time: 'timestamptz', int: 'integer' },
     mysql: { key: 'varchar(150)', text: 'varchar(255)', long: 'longtext', time: 'datetime(3)', int: 'int' },
     mssql: { key: 'nvarchar(150)', text: 'nvarchar(255)', long: 'nvarchar(max)', time: 'datetime2', int: 'int' },
@@ -33,8 +33,8 @@ export interface HistoryTables {
     runs: string;
 }
 
-/** Creates the history tables when missing (`QcliMigrations`, `QcliMigrationRuns`). */
-export async function ensureHistoryTables(db: CliSqlSession, tables: HistoryTables, schema?: string): Promise<void> {
+/** Creates the history tables when missing (`QdMigrations`, `QdMigrationRuns`). */
+export async function ensureHistoryTables(db: QdSqlSession, tables: HistoryTables, schema?: string): Promise<void> {
     const d = db.dialect;
     const t = TYPES[d];
     const q = (name: string) => quoteIdent(d, name);
@@ -80,7 +80,7 @@ export async function ensureHistoryTables(db: CliSqlSession, tables: HistoryTabl
 }
 
 /** True when the table exists (in `schema`, or the connection's default schema). */
-export async function tableExists(db: CliSqlSession, table: string, schema?: string): Promise<boolean> {
+export async function tableExists(db: QdSqlSession, table: string, schema?: string): Promise<boolean> {
     checked(table);
     switch (db.dialect) {
         case 'postgres':
@@ -105,7 +105,7 @@ export async function tableExists(db: CliSqlSession, table: string, schema?: str
 }
 
 /** True when the table has the column. */
-export async function columnExists(db: CliSqlSession, table: string, column: string, schema?: string): Promise<boolean> {
+export async function columnExists(db: QdSqlSession, table: string, column: string, schema?: string): Promise<boolean> {
     checked(table);
     checked(column);
     switch (db.dialect) {
@@ -134,7 +134,7 @@ export async function columnExists(db: CliSqlSession, table: string, column: str
 }
 
 /** Renames a table (in its schema). */
-export async function renameTable(db: CliSqlSession, from: string, to: string, schema?: string): Promise<void> {
+export async function renameTable(db: QdSqlSession, from: string, to: string, schema?: string): Promise<void> {
     const d = db.dialect;
     if (d === 'mssql') {
         const source = schema ? `${checked(schema)}.${checked(from)}` : checked(from);
@@ -147,7 +147,7 @@ export async function renameTable(db: CliSqlSession, from: string, to: string, s
 }
 
 /** Renames a column (SQLite 3.25 and later). */
-export async function renameColumn(db: CliSqlSession, table: string, from: string, to: string, schema?: string): Promise<void> {
+export async function renameColumn(db: QdSqlSession, table: string, from: string, to: string, schema?: string): Promise<void> {
     const d = db.dialect;
     if (d === 'mssql') {
         const source = `${schema ? `${checked(schema)}.` : ''}${checked(table)}.${checked(from)}`;
@@ -158,12 +158,12 @@ export async function renameColumn(db: CliSqlSession, table: string, from: strin
 }
 
 /**
- * Moves a table of a previous release to its new name and columns (cli-server-dotnet#99): when `legacy` exists and
+ * Moves a table of a previous release to its new name and columns (server-dotnet#99): when `legacy` exists and
  * `table` does not, renames the table, then each column of `columns` (old → new) present under its old name.
  * Returns true when it renamed anything.
  */
 export async function adoptLegacyTable(
-    db: CliSqlSession,
+    db: QdSqlSession,
     legacy: string,
     table: string,
     columns: Record<string, string> = {},
@@ -178,7 +178,7 @@ export async function adoptLegacyTable(
 }
 
 /** Statements that open, commit and roll back a transaction. */
-export const TRANSACTION: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+export const TRANSACTION: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -189,7 +189,7 @@ export const TRANSACTION: Record<CliSqlDialect, { begin: string; commit: string;
  * Takes the database's migration lock on the session: waits for it (`wait`), or returns false at once when another
  * process holds it. SQLite has one writer per database file and no session locks: always true.
  */
-export async function acquireLock(db: CliSqlSession, key: string, wait: boolean): Promise<boolean> {
+export async function acquireLock(db: QdSqlSession, key: string, wait: boolean): Promise<boolean> {
     switch (db.dialect) {
         case 'postgres': {
             const fn = wait ? 'pg_advisory_lock' : 'pg_try_advisory_lock';
@@ -213,7 +213,7 @@ export async function acquireLock(db: CliSqlSession, key: string, wait: boolean)
 }
 
 /** Releases the lock {@link acquireLock} took. */
-export async function releaseLock(db: CliSqlSession, key: string): Promise<void> {
+export async function releaseLock(db: QdSqlSession, key: string): Promise<void> {
     switch (db.dialect) {
         case 'postgres':
             await db.query('SELECT pg_advisory_unlock(hashtext(?))', [key]);

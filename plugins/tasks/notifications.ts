@@ -1,4 +1,4 @@
-import type { CliNotificationInput, CliPluginLogger, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { QdNotificationInput, QdPluginLogger, IQdNotifications } from '@qodalis/server-abstractions';
 import { userHolds, type DirectoryUser } from './directory';
 import { TASKS_PERMISSIONS, canSeeProject, type MemberLike } from './model';
 
@@ -89,7 +89,7 @@ export const taskLink = (ref: string): string => `/x/tasks?task=${ref}`;
  * task, the comment, the due day), so telling the same thing twice changes nothing and each new event is a new notification.
  * Texts are English: the server's notifications carry no translations.
  */
-export function notificationInput(kind: NotifyKind, userId: string, c: NotifyContent, token: string): CliNotificationInput {
+export function notificationInput(kind: NotifyKind, userId: string, c: NotifyContent, token: string): QdNotificationInput {
     const who = c.actorName || 'Someone';
     const day = c.dueAt ? c.dueAt.slice(0, 10) : '';
     const text: Record<NotifyKind, { title: string; message: string }> = {
@@ -132,7 +132,7 @@ function refsText(tasks: readonly NotifyTaskRef[]): string {
  * One notification for a person about several tasks of one request (a bulk change): "ann assigned you 12 tasks", with the first refs. The key
  * names the request, so each bulk request is its own notification.
  */
-export function bulkNotificationInput(kind: NotifyKind, userId: string, tasks: readonly NotifyTaskRef[], who: string, requestId: string, statusName?: string): CliNotificationInput {
+export function bulkNotificationInput(kind: NotifyKind, userId: string, tasks: readonly NotifyTaskRef[], who: string, requestId: string, statusName?: string): QdNotificationInput {
     const n = tasks.length;
     const title: Record<NotifyKind, string> = {
         assigned: `${who} assigned you ${plural(n, 'task', 'tasks')}`,
@@ -165,7 +165,7 @@ export const REMINDERS_KEY_PREFIX = 'tasks.reminders:';
 export const reminderKey = (userId: string, day: string): string => `${REMINDERS_KEY_PREFIX}${userId}:${day}`;
 
 /** The daily digest of one person: "2 tasks are due tomorrow, 1 is overdue", linking to My work. */
-export function reminderDigestInput(userId: string, day: string, digest: ReminderDigest): CliNotificationInput {
+export function reminderDigestInput(userId: string, day: string, digest: ReminderDigest): QdNotificationInput {
     const parts: string[] = [];
     if (digest.due.length) parts.push(`${plural(digest.due.length, 'task is', 'tasks are')} due tomorrow`);
     if (digest.overdue.length) parts.push(digest.due.length ? `${digest.overdue.length} ${digest.overdue.length === 1 ? 'is' : 'are'} overdue` : `${plural(digest.overdue.length, 'task is', 'tasks are')} overdue`);
@@ -186,11 +186,11 @@ export function reminderDigestInput(userId: string, day: string, digest: Reminde
 }
 
 export interface TasksNotifierOptions {
-    notifications: () => ICliNotifications | undefined;
+    notifications: () => IQdNotifications | undefined;
     /** Every account the server knows (the cached directory); empty without a users plugin. */
     users: () => Promise<DirectoryUser[]>;
     settings: () => NotifySettings;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
 }
 
 /** Plans what {@link planNotifications} says for the people who can see the project when it is sent, and sends it, each notification in its own guard. */
@@ -231,7 +231,7 @@ export class TasksNotifier {
     }
 
     /** Sends one notification; a failure is logged and never stops the others. True when it was sent. */
-    send(input: CliNotificationInput): boolean {
+    send(input: QdNotificationInput): boolean {
         try {
             const service = this.options.notifications();
             if (!service) return false;

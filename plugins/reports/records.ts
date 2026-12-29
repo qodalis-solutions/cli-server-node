@@ -1,5 +1,5 @@
 /** Records, permissions and caller of the reports plugin (the parts of contract sections 6, 9-11 that are not the engine's model). */
-import type { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerCaller } from '@qodalis/server-abstractions';
 import type { ReportChartData, ReportDatasetResult, ReportRun, ReportRunStatus, ReportStat, ReportTrigger } from './model';
 
 export const ReportsPermissions = {
@@ -56,7 +56,7 @@ export interface DeliveredFile {
 }
 
 /** The host's own delivery of a scheduled run (`delivery: { kind: 'hook' }`). */
-export interface ICliReportDelivery {
+export interface IQdReportDelivery {
     deliver(run: ReportRun, files: DeliveredFile[], schedule: ReportSchedule): void | Promise<void>;
 }
 

@@ -18,22 +18,22 @@ import {
     DataExplorerOperationContext,
     DataExplorerOutputFormat,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { quoteIdent } from '../../plugins/data-explorer-sql/sql-engine';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 import * as sqlEntry from '../../plugins/data-explorer-sql/plugin';
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const AWKWARD = 'we"ird';
 const BIG = 9007199254740993n;
 
 let dir: string;
 let file: string;
 const providers: SqlDataExplorerProvider[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 
 function options(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
     return { name: 'lite', description: 'SQLite', language: DataExplorerLanguage.Sql, dialect: 'sqlite', defaultOutputFormat: DataExplorerOutputFormat.Table, readOnly: true, ...extra };
@@ -85,7 +85,7 @@ function seed(filename: string): void {
 }
 
 beforeAll(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-sqlite-provider-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-sqlite-provider-'));
     file = path.join(dir, 'data.db');
     seed(file);
 });
@@ -560,11 +560,11 @@ describe('through the executor', () => {
 });
 
 describe('through the routes', () => {
-    let cli: CliServerResult;
-    let app: CliServerResult['app'];
+    let cli: QdServerResult;
+    let app: QdServerResult['app'];
 
     beforeAll(async () => {
-        cli = createCliServer({
+        cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -673,8 +673,8 @@ describe('the plugin entry', () => {
     }
 
     it.each([
-        ['postgres', '@qodalis/cli-server-plugin-data-explorer-postgres'],
-        ['mysql', '@qodalis/cli-server-plugin-data-explorer-mysql'],
+        ['postgres', '@qodalis/server-plugin-data-explorer-postgres'],
+        ['mysql', '@qodalis/server-plugin-data-explorer-mysql'],
     ])('skips a %s source with one warning that names the right plugin', async (type, pkg) => {
         const { context: c, warn, added } = context({ name: 'old', type, connectionString: 'postgres://u:p@h/db' });
         await expect(sqlEntry.createPlugin(c)).resolves.toBeUndefined();

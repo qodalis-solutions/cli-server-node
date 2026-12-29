@@ -1,6 +1,6 @@
 /**
  * The migrations runner against real databases: SQLite always; PostgreSQL, MySQL and SQL Server when
- * QCLI_TEST_POSTGRES (connection string), QCLI_TEST_MYSQL (mysql:// URL) and QCLI_TEST_MSSQL (connection string)
+ * QD_TEST_POSTGRES (connection string), QD_TEST_MYSQL (mysql:// URL) and QD_TEST_MSSQL (connection string)
  * are set. Each test uses its own table prefix, dropped afterwards.
  */
 import { describe, it, expect, afterAll } from 'vitest';
@@ -12,7 +12,7 @@ import { Pool } from 'pg';
 import mysql from 'mysql2/promise';
 import mssql from 'mssql';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     sqlFolderSource,
     adoptLegacyTable,
@@ -24,13 +24,13 @@ import {
     sqliteConnection,
     collectDatabaseStats,
     databaseSize,
-    type CliSqlConnection,
-    type CliMigrationRun,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdSqlConnection,
+    type QdMigrationRun,
+} from '@qodalis/server-plugin-databases';
 
 interface Target {
     name: string;
-    open(): Promise<{ connection: CliSqlConnection; close(): Promise<void> }>;
+    open(): Promise<{ connection: QdSqlConnection; close(): Promise<void> }>;
 }
 
 const targets: Target[] = [
@@ -42,29 +42,29 @@ const targets: Target[] = [
         },
     },
 ];
-if (process.env.QCLI_TEST_POSTGRES) {
+if (process.env.QD_TEST_POSTGRES) {
     targets.push({
         name: 'postgres',
         open: async () => {
-            const pool = new Pool({ connectionString: process.env.QCLI_TEST_POSTGRES, max: 4 });
+            const pool = new Pool({ connectionString: process.env.QD_TEST_POSTGRES, max: 4 });
             return { connection: postgresConnection(pool), close: () => pool.end() };
         },
     });
 }
-if (process.env.QCLI_TEST_MYSQL) {
+if (process.env.QD_TEST_MYSQL) {
     targets.push({
         name: 'mysql',
         open: async () => {
-            const pool = mysql.createPool({ uri: process.env.QCLI_TEST_MYSQL, multipleStatements: true, connectionLimit: 4 });
+            const pool = mysql.createPool({ uri: process.env.QD_TEST_MYSQL, multipleStatements: true, connectionLimit: 4 });
             return { connection: mysqlConnection(pool as never), close: () => pool.end() };
         },
     });
 }
-if (process.env.QCLI_TEST_MSSQL) {
+if (process.env.QD_TEST_MSSQL) {
     targets.push({
         name: 'mssql',
         open: async () => {
-            const pool = await new mssql.ConnectionPool(process.env.QCLI_TEST_MSSQL!).connect();
+            const pool = await new mssql.ConnectionPool(process.env.QD_TEST_MSSQL!).connect();
             return { connection: mssqlConnection(pool as never), close: () => pool.close() };
         },
     });
@@ -88,14 +88,14 @@ const dropTable = (t: string) => ({
 });
 
 describe.each(targets)('migrations runner on $name', (target) => {
-    const opened: Array<{ close(): Promise<void>; connection: CliSqlConnection; prefix: string }> = [];
+    const opened: Array<{ close(): Promise<void>; connection: QdSqlConnection; prefix: string }> = [];
 
     async function setup() {
         const { connection, close } = await target.open();
         const prefix = unique();
         opened.push({ connection, close, prefix });
-        return { connection, prefix, runner: (sources: Parameters<CliMigrationRunner['addSource']>[0][]) => {
-            const runner = new CliMigrationRunner('main', { connection, tablePrefix: prefix });
+        return { connection, prefix, runner: (sources: Parameters<QdMigrationRunner['addSource']>[0][]) => {
+            const runner = new QdMigrationRunner('main', { connection, tablePrefix: prefix });
             sources.forEach((s) => runner.addSource(s));
             return runner;
         } };
@@ -157,7 +157,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
 
     it('applies a folder of SQL files in order, records them and the run, and has nothing to do afterwards', async () => {
         const { connection, prefix, runner } = await setup();
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-mig-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-mig-'));
         const a = `${prefix}A`;
         const b = `${prefix}B`;
         writeFileSync(join(dir, `0002_create_b.up.sql`), createTable(b)[connection.dialect]);
@@ -171,7 +171,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
             ['0002', 'pending', false],
             ['0010', 'pending', false],
         ]);
-        const run = (await r.up({ actor: 'root', trigger: 'api' })) as CliMigrationRun;
+        const run = (await r.up({ actor: 'root', trigger: 'api' })) as QdMigrationRun;
         expect(run.status).toBe('succeeded');
         expect(run.applied.map((x) => x.id)).toEqual(['0001', '0002', '0010']);
         const states = await r.status();
@@ -183,7 +183,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
             expect(await tableExists(db, `${prefix}MigrationRuns`)).toBe(true);
         });
 
-        const again = (await r.up({ trigger: 'startup' })) as CliMigrationRun;
+        const again = (await r.up({ trigger: 'startup' })) as QdMigrationRun;
         expect(again.applied).toEqual([]);
         const runs = await r.runs(10, 0);
         expect(runs.total).toBe(2);
@@ -204,7 +204,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
         expect(dry.sql).toContain(`${prefix}Two`);
         expect((await r.status()).every((s) => s.status === 'pending')).toBe(true);
 
-        const run = (await r.up({ to: '1' })) as CliMigrationRun;
+        const run = (await r.up({ to: '1' })) as QdMigrationRun;
         expect(run.applied.map((x) => x.id)).toEqual(['1']);
         expect((await r.status()).map((s) => s.status)).toEqual(['applied', 'pending']);
         await expect(r.up({ to: '9' })).rejects.toMatchObject({ status: 404 });
@@ -219,7 +219,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
         const edited = runner([codeSource('app', [{ ...one, up: createTable(`${prefix}One`, ', "X" int') }, { id: '2', name: 'two', up: createTable(`${prefix}Two`) }])]);
         expect((await edited.status()).map((s) => s.status)).toEqual(['changed', 'pending']);
         await expect(edited.up()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('app:1 (changed)') });
-        expect(((await edited.up({ force: true })) as CliMigrationRun).applied.map((x) => x.id)).toEqual(['2']);
+        expect(((await edited.up({ force: true })) as QdMigrationRun).applied.map((x) => x.id)).toEqual(['2']);
 
         const gone = runner([codeSource('app', [{ id: '2', name: 'two', up: createTable(`${prefix}Two`) }])]);
         expect((await gone.status()).map((s) => [s.id, s.status])).toEqual([
@@ -242,7 +242,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
                 } },
             ]),
         ]);
-        const run = (await bad.up()) as CliMigrationRun;
+        const run = (await bad.up()) as QdMigrationRun;
         expect(run.status).toBe('failed');
         expect(run.applied.map((x) => x.id)).toEqual(['1']);
         expect(run.failed).toEqual({ source: 'app', id: '2' });
@@ -259,7 +259,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
                 } },
             ]),
         ]);
-        expect(((await fixed.up()) as CliMigrationRun).status).toBe('succeeded');
+        expect(((await fixed.up()) as QdMigrationRun).status).toBe('succeeded');
         expect((await fixed.status()).map((s) => s.status)).toEqual(['applied', 'applied']);
     });
 
@@ -275,7 +275,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
         await r.up();
         const dry = (await r.down({ to: '1', dryRun: true })) as { sql: string };
         expect(dry.sql.indexOf('app:3')).toBeLessThan(dry.sql.indexOf('app:2'));
-        const run = (await r.down({ to: '1', actor: 'root' })) as CliMigrationRun;
+        const run = (await r.down({ to: '1', actor: 'root' })) as QdMigrationRun;
         expect(run.direction).toBe('down');
         expect(run.applied.map((x) => x.id)).toEqual(['3', '2']);
         expect((await r.status()).map((s) => s.status)).toEqual(['applied', 'pending', 'pending']);
@@ -283,7 +283,7 @@ describe.each(targets)('migrations runner on $name', (target) => {
             expect(await tableExists(db, `${prefix}Two`)).toBe(false);
             expect(await tableExists(db, `${prefix}One`)).toBe(true);
         });
-        expect(((await r.down({ to: 'base' })) as CliMigrationRun).applied.map((x) => x.id)).toEqual(['1']);
+        expect(((await r.down({ to: 'base' })) as QdMigrationRun).applied.map((x) => x.id)).toEqual(['1']);
 
         const noDown = runner([codeSource('app', [{ id: '1', name: 'one', up: createTable(`${prefix}Solo`) }])]);
         await noDown.up();
@@ -293,13 +293,13 @@ describe.each(targets)('migrations runner on $name', (target) => {
     it('applies sources in order, keeps their histories apart and tells sources apart in targets', async () => {
         const { prefix, runner } = await setup();
         const r = runner([
-            codeSource('qcli-users', [{ id: '1', name: 'users', up: createTable(`${prefix}Users`) }]),
+            codeSource('qd-users', [{ id: '1', name: 'users', up: createTable(`${prefix}Users`) }]),
             codeSource('app', [{ id: '1', name: 'app', up: createTable(`${prefix}App`) }]),
         ]);
         await expect(r.up({ to: '1' })).rejects.toMatchObject({ status: 400 });
-        const run = (await r.up({ to: 'qcli-users:1' })) as CliMigrationRun;
-        expect(run.applied).toEqual([expect.objectContaining({ source: 'qcli-users', id: '1' })]);
-        expect((await r.status()).map((s) => `${s.source}:${s.id}:${s.status}`)).toEqual(['qcli-users:1:applied', 'app:1:pending']);
+        const run = (await r.up({ to: 'qd-users:1' })) as QdMigrationRun;
+        expect(run.applied).toEqual([expect.objectContaining({ source: 'qd-users', id: '1' })]);
+        expect((await r.status()).map((s) => `${s.source}:${s.id}:${s.status}`)).toEqual(['qd-users:1:applied', 'app:1:pending']);
     });
 
     it('answers busy for a second run while one is in progress, and waits when told to', async () => {
@@ -319,8 +319,8 @@ describe.each(targets)('migrations runner on $name', (target) => {
         await expect(r.up()).rejects.toMatchObject({ status: 409 });
         const waiting = r.up({ wait: true });
         release();
-        expect(((await first) as CliMigrationRun).applied.map((x) => x.id)).toEqual(['1']);
-        expect(((await waiting) as CliMigrationRun).applied).toEqual([]);
+        expect(((await first) as QdMigrationRun).applied.map((x) => x.id)).toEqual(['1']);
+        expect(((await waiting) as QdMigrationRun).applied).toEqual([]);
     });
 
     it('adopts a table of a previous release: renamed with its columns, data kept', async () => {

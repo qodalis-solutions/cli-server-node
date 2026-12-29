@@ -1,7 +1,7 @@
 /**
  * Simple structured logger with category prefixes.
  */
-import { redactSecretValues } from '@qodalis/cli-server-abstractions';
+import { redactSecretValues } from '@qodalis/server-abstractions';
 
 export interface Logger {
     debug(message: string, ...args: unknown[]): void;

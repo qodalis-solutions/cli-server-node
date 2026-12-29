@@ -8,28 +8,28 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { eventFields, type CliEventAudienceSpec } from '@qodalis/cli-server-abstractions';
-import { CliEventBus } from '../services/cli-event-bus';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { eventFields, type QdEventAudienceSpec } from '@qodalis/server-abstractions';
+import { QdEventBus } from '../services/qd-event-bus';
 import { withFileStorageEvents } from '../filesystem/file-storage-events';
 import { ICliCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import {
-    CliEvent,
-    ICliJob,
-    cliEventBusFromBroadcast,
-    cliEventPatternMatches,
-    toCliEventMessage,
-} from '@qodalis/cli-server-abstractions';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliJobsBuilder, CliJobsPluginResult } from '@qodalis/cli-server-plugin-jobs';
-import { CliAuditBuilder } from '@qodalis/cli-server-plugin-audit';
+    QdEvent,
+    IQdJob,
+    qdEventBusFromBroadcast,
+    qdEventPatternMatches,
+    toQdEventMessage,
+} from '@qodalis/server-abstractions';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdJobsBuilder, QdJobsPluginResult } from '@qodalis/server-plugin-jobs';
+import { QdAuditBuilder } from '@qodalis/server-plugin-audit';
 import { AUDIT_EVENTS } from '../../plugins/audit/events';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 
 const ROOT_PASS = 'rootpass1';
-const V1 = '/api/v1/qcli';
-const MCP = '/api/qcli/mcp';
+const V1 = '/api/v1/qd';
+const MCP = '/api/qd/mcp';
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function proc(command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCommandProcessor {
@@ -54,8 +54,8 @@ const waitFor = async (cond: () => boolean, ms = 3000) => {
 };
 
 /** Records every event published on a bus. */
-function record(bus: { subscribe(pattern: string, handler: (e: CliEvent) => void): () => void }, pattern = '*') {
-    const events: CliEvent[] = [];
+function record(bus: { subscribe(pattern: string, handler: (e: QdEvent) => void): () => void }, pattern = '*') {
+    const events: QdEvent[] = [];
     const stop = bus.subscribe(pattern, (e) => {
         events.push(e);
     });
@@ -78,14 +78,14 @@ function connect(port: number, path: string): Promise<{ ws: WebSocket; messages:
     });
 }
 
-async function listen(cli: CliServerResult): Promise<{ server: http.Server; port: number }> {
+async function listen(cli: QdServerResult): Promise<{ server: http.Server; port: number }> {
     const server = http.createServer(cli.app);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     cli.eventSocketManager.attach(server);
     return { server, port: (server.address() as AddressInfo).port };
 }
 
-async function close(cli: CliServerResult, server: http.Server): Promise<void> {
+async function close(cli: QdServerResult, server: http.Server): Promise<void> {
     cli.eventSocketManager.dispose();
     await new Promise<void>((r) => server.close(() => r()));
 }
@@ -110,18 +110,18 @@ async function callTool(app: express.Express, name: string, args: Record<string,
 // ---------------------------------------------------------------------------
 describe('event bus', () => {
     it('matches patterns: *, ns:* and exact types', () => {
-        expect(cliEventPatternMatches('job:completed', '*')).toBe(true);
-        expect(cliEventPatternMatches('job:completed', 'job:*')).toBe(true);
-        expect(cliEventPatternMatches('job:runs-deleted', 'job:*')).toBe(true);
-        expect(cliEventPatternMatches('jobs:completed', 'job:*')).toBe(false);
-        expect(cliEventPatternMatches('job', 'job:*')).toBe(false);
-        expect(cliEventPatternMatches('job:completed', 'job:completed')).toBe(true);
-        expect(cliEventPatternMatches('job:completed', 'job:started')).toBe(false);
-        expect(cliEventPatternMatches('job:completed', 'job')).toBe(false);
+        expect(qdEventPatternMatches('job:completed', '*')).toBe(true);
+        expect(qdEventPatternMatches('job:completed', 'job:*')).toBe(true);
+        expect(qdEventPatternMatches('job:runs-deleted', 'job:*')).toBe(true);
+        expect(qdEventPatternMatches('jobs:completed', 'job:*')).toBe(false);
+        expect(qdEventPatternMatches('job', 'job:*')).toBe(false);
+        expect(qdEventPatternMatches('job:completed', 'job:completed')).toBe(true);
+        expect(qdEventPatternMatches('job:completed', 'job:started')).toBe(false);
+        expect(qdEventPatternMatches('job:completed', 'job')).toBe(false);
     });
 
     it('delivers to matching subscribers in subscription order and unsubscribes', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const calls: string[] = [];
         bus.subscribe('*', (e) => void calls.push(`all:${e.type}`));
         const off = bus.subscribe('job:*', (e) => void calls.push(`jobs:${e.type}`));
@@ -134,7 +134,7 @@ describe('event bus', () => {
     });
 
     it('isolates handler errors: publish resolves and the other handlers still run', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const seen: string[] = [];
         bus.subscribe('*', () => {
@@ -151,7 +151,7 @@ describe('event bus', () => {
     });
 
     it('waits for async handlers before publish resolves', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         let done = false;
         bus.subscribe('*', async () => {
             await new Promise((r) => setTimeout(r, 20));
@@ -163,7 +163,7 @@ describe('event bus', () => {
 
     it('adds a timestamp unless the publisher set one; keeps the audience off the data', async () => {
         // the catalog decides the audience: job:started is declared for jobs:read
-        const bus = new CliEventBus({ catalog: () => ({ find: (type) => (type === 'job:started' ? ({ type, source: 'core', audience: { permission: 'jobs:read' } } as never) : undefined) }) });
+        const bus = new QdEventBus({ catalog: () => ({ find: (type) => (type === 'job:started' ? ({ type, source: 'core', audience: { permission: 'jobs:read' } } as never) : undefined) }) });
         const r = record(bus);
         await bus.publish('job:started', { jobId: 'a' });
         await bus.publish('job:started', { jobId: 'b', timestamp: '2026-11-06T10:15:00.000Z' });
@@ -176,7 +176,7 @@ describe('event bus', () => {
     });
 
     it('wire format is flat: the publisher fields merged, type and timestamp reserved', () => {
-        const message = toCliEventMessage({
+        const message = toQdEventMessage({
             type: 'job:completed',
             timestamp: '2026-11-06T10:15:00.000Z',
             data: { jobId: 'cleanup', executionId: 'e1', duration: 1520, type: 'spoofed', timestamp: 'spoofed' },
@@ -186,7 +186,7 @@ describe('event bus', () => {
 
     it('a bus over a broadcast function sends the flat message and serves its own subscribers', async () => {
         const broadcast = vi.fn();
-        const bus = cliEventBusFromBroadcast(broadcast);
+        const bus = qdEventBusFromBroadcast(broadcast);
         const r = record(bus, 'job:*');
         await bus.publish('job:paused', { jobId: 'a', status: 'paused' }, { permission: 'jobs:read' });
         expect(broadcast).toHaveBeenCalledWith({ type: 'job:paused', timestamp: expect.stringMatching(ISO), jobId: 'a', status: 'paused' });
@@ -196,19 +196,19 @@ describe('event bus', () => {
 
 // ---------------------------------------------------------------------------
 /** Declares a test type in the server's catalog (an undeclared type is internal and reaches no socket). */
-function declare(cli: CliServerResult, type: string, audience: CliEventAudienceSpec, ...fields: string[]): void {
+function declare(cli: QdServerResult, type: string, audience: QdEventAudienceSpec, ...fields: string[]): void {
     const catalog = cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog');
     catalog.add('test', [{ type, description: type, group: 'Test', audience, schema: eventFields(...fields) }]);
 }
 
 describe('audience over the events WebSocket', () => {
     it('an unprotected server delivers every event to every socket, flat', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         declare(cli, 'job:completed', { permission: 'jobs:read' }, 'jobId', 'executionId', 'duration');
         declare(cli, 'token:created', { permission: 'tokens:read', user: true }, 'tokenId');
         const { server, port } = await listen(cli);
         try {
-            const a = await connect(port, '/ws/v1/qcli/events');
+            const a = await connect(port, '/ws/v1/qd/events');
             await cli.eventBus.publish('job:completed', { jobId: 'cleanup', executionId: 'e1', duration: 1520, secret: 'x' }, { permission: 'jobs:read' });
             await cli.eventBus.publish('token:created', { tokenId: 't1' }, { userId: 'u1' });
             // an undeclared type is internal: no socket receives it
@@ -226,7 +226,7 @@ describe('audience over the events WebSocket', () => {
     });
 
     describe('protected server', () => {
-        let cli: CliServerResult;
+        let cli: QdServerResult;
         let users: UsersPluginResult;
         let server: http.Server;
         let port: number;
@@ -240,12 +240,12 @@ describe('audience over the events WebSocket', () => {
         };
         const open = async (token: string) => {
             const res = await request(cli.app).post(`${V1}/sessions/ws-ticket`).set(bearer(token)).expect(201);
-            return connect(port, `/ws/v1/qcli/events?ticket=${res.body.ticket}`);
+            return connect(port, `/ws/v1/qd/events?ticket=${res.body.ticket}`);
         };
 
         beforeAll(async () => {
-            cli = createCliServer({});
-            users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
+            cli = createQdServer({});
+            users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
             await users.ready;
             cli.mountPlugin(users);
             ({ server, port } = await listen(cli));
@@ -317,18 +317,18 @@ describe('audience over the events WebSocket', () => {
 // ---------------------------------------------------------------------------
 describe('event catalog', () => {
     describe('jobs', () => {
-        let cli: CliServerResult;
-        let jobs: CliJobsPluginResult;
+        let cli: QdServerResult;
+        let jobs: QdJobsPluginResult;
         let r: ReturnType<typeof record>;
         let release: (() => void) | undefined;
         let fail = false;
 
-        const quick: ICliJob = {
+        const quick: IQdJob = {
             executeAsync: async () => {
                 if (fail) throw new Error('job failed');
             },
         };
-        const slow: ICliJob = {
+        const slow: IQdJob = {
             executeAsync: (_ctx, signal) =>
                 new Promise<void>((resolve) => {
                     release = resolve;
@@ -337,8 +337,8 @@ describe('event catalog', () => {
         };
 
         beforeAll(() => {
-            cli = createCliServer({ mcp: true });
-            jobs = new CliJobsBuilder()
+            cli = createQdServer({ mcp: true });
+            jobs = new QdJobsBuilder()
                 .addJob(quick, { id: 'quick', name: 'quick', interval: '1h', maxRetries: 1, retryDelay: '1s', retryStrategy: 'fixed' })
                 .addJob(slow, { id: 'slow', name: 'slow', interval: '1h' })
                 .addJob(slow, { id: 'bounded', name: 'bounded', interval: '1h', timeout: '1s' })
@@ -428,8 +428,8 @@ describe('event catalog', () => {
 
         it('a plugin built with its own broadcast function keeps it', async () => {
             const broadcast = vi.fn();
-            const own = new CliJobsBuilder().addJob(quick, { id: 'own', name: 'own', interval: '1h' }).build(broadcast);
-            const server = createCliServer({});
+            const own = new QdJobsBuilder().addJob(quick, { id: 'own', name: 'own', interval: '1h' }).build(broadcast);
+            const server = createQdServer({});
             server.mountPlugin(own);
             await own.scheduler.pauseAsync('own');
             expect(broadcast).toHaveBeenCalledWith({ type: 'job:paused', timestamp: expect.stringMatching(ISO), jobId: 'own', status: 'paused' });
@@ -438,7 +438,7 @@ describe('event catalog', () => {
     });
 
     describe('users plugin', () => {
-        let cli: CliServerResult;
+        let cli: QdServerResult;
         let users: UsersPluginResult;
         let r: ReturnType<typeof record>;
         let root: { token: string; userId: string; sessionId: string };
@@ -450,8 +450,8 @@ describe('event catalog', () => {
         const eventsOf = (prefix: string) => r.events.filter((e) => e.type.startsWith(prefix)).map((e) => ({ type: e.type, data: e.data, audience: e.audience }));
 
         beforeAll(async () => {
-            cli = createCliServer({});
-            users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+            cli = createQdServer({});
+            users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
             await users.ready;
             cli.mountPlugin(users);
             r = record(cli.eventBus);
@@ -534,8 +534,8 @@ describe('event catalog', () => {
     });
 
     it('audit plugin on its own: a host entry publishes audit:recorded once mounted', async () => {
-        const cli = createCliServer({});
-        const audit = new CliAuditBuilder().build();
+        const cli = createQdServer({});
+        const audit = new QdAuditBuilder().build();
         cli.mountPlugin(audit);
         const r = record(cli.eventBus, 'audit:*');
         await audit.store.log({ timestamp: Date.now(), event: 'plan_changed', username: 'host', target: 'plan:pro' });
@@ -546,13 +546,13 @@ describe('event catalog', () => {
 
     describe('files', () => {
         it('the filesystem API and the MCP fs tools publish fs:changed', async () => {
-            const cli = createCliServer({ mcp: true, configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
+            const cli = createQdServer({ mcp: true, configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
             const r = record(cli.eventBus, 'fs:*');
-            await request(cli.app).post('/api/qcli/fs/mkdir').send({ path: '/docs' }).expect((res) => expect(res.status).toBeLessThan(300));
-            await request(cli.app).post('/api/qcli/fs/upload').field('path', '/docs/a.txt').attach('file', Buffer.from('hi'), 'a.txt').expect((res) => expect(res.status).toBeLessThan(300));
+            await request(cli.app).post('/api/qd/fs/mkdir').send({ path: '/docs' }).expect((res) => expect(res.status).toBeLessThan(300));
+            await request(cli.app).post('/api/qd/fs/upload').field('path', '/docs/a.txt').attach('file', Buffer.from('hi'), 'a.txt').expect((res) => expect(res.status).toBeLessThan(300));
             await callTool(cli.app, 'fs_write', { path: '/docs/b.txt', content: 'b' });
             await callTool(cli.app, 'fs_mkdir', { path: '/more' });
-            await request(cli.app).delete('/api/qcli/fs/rm').query({ path: '/docs/a.txt' }).expect((res) => expect(res.status).toBeLessThan(300));
+            await request(cli.app).delete('/api/qd/fs/rm').query({ path: '/docs/a.txt' }).expect((res) => expect(res.status).toBeLessThan(300));
             await callTool(cli.app, 'fs_delete', { path: '/docs/b.txt' });
             expect(r.events.map((e) => e.data)).toEqual([
                 { action: 'mkdir', path: '/docs' },
@@ -566,7 +566,7 @@ describe('event catalog', () => {
         });
 
         it('move and copy carry newPath; failed writes publish nothing', async () => {
-            const bus = new CliEventBus();
+            const bus = new QdEventBus();
             const r = record(bus);
             const provider = withFileStorageEvents(new InMemoryFileStorageProvider(), bus);
             await provider.writeFile('/a.txt', 'a');
@@ -584,7 +584,7 @@ describe('event catalog', () => {
 
     describe('commands', () => {
         it('execute, stream and MCP publish command:executed with the processor name only', async () => {
-            const cli = createCliServer({
+            const cli = createQdServer({
                 mcp: true,
                 configure: (b) => {
                     b.addProcessor(proc('echo', { handleAsync: async (c) => `${c.value ?? ''}` }));
@@ -606,8 +606,8 @@ describe('event catalog', () => {
         });
 
         it('carries the caller userId on a protected server', async () => {
-            const cli = createCliServer({ configure: (b) => b.addProcessor(proc('echo')) });
-            const users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
+            const cli = createQdServer({ configure: (b) => b.addProcessor(proc('echo')) });
+            const users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build();
             await users.ready;
             cli.mountPlugin(users);
             const r = record(cli.eventBus, 'command:*');

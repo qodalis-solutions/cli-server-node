@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The Qodalis Console (the admin SPA) bundled into this package, served at /qcli/admin
+// The Qodalis Console (the admin SPA) bundled into this package, served at /qd/admin
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept
@@ -15,8 +15,8 @@ if (named && fs.existsSync(path.join(path.resolve(named), 'index.html'))) {
     process.exit(0);
 }
 
-// Source 1: sibling repo (development): qodalis-console, else its old name cli-server-dashboard
-for (const repo of ['qodalis-console', 'cli-server-dashboard']) {
+// Source 1: sibling repo (development): qodalis-console
+for (const repo of ['qodalis-console']) {
     const devSrc = path.resolve(__dirname, '..', '..', '..', '..', repo, 'dist');
     if (fs.existsSync(path.join(devSrc, 'index.html'))) {
         fs.cpSync(devSrc, dest, { recursive: true });
@@ -25,8 +25,8 @@ for (const repo of ['qodalis-console', 'cli-server-dashboard']) {
     }
 }
 
-// Source 2: npm package: @qodalis/console, else its old name @qodalis/cli-server-dashboard
-for (const pkg of ['@qodalis/console', '@qodalis/cli-server-dashboard']) {
+// Source 2: npm package: @qodalis/console, 
+for (const pkg of ['@qodalis/console']) {
     try {
         const npmSrc = path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'dist');
         if (fs.existsSync(path.join(npmSrc, 'index.html'))) {

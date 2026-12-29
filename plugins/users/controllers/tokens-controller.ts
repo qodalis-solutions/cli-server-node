@@ -1,6 +1,6 @@
-import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging } from '@qodalis/server-abstractions';
 import { Router, Request, Response } from 'express';
-import { ICliUserStore } from '../stores/interfaces';
+import { IQdUserStore } from '../stores/interfaces';
 import { AuthService } from '../services/auth-service';
 import { bodyOf } from '../services/directory-service';
 import { can, getAuth, serverAccessRefused } from '../middleware/auth-middleware';
@@ -14,7 +14,7 @@ import { UsersPermissions as P } from '../permissions';
  * - `POST   /`          — create a token (a session, or the host's sign-in with `apiTokensWithExternalAuth`) → `201 { token, apiToken }`
  * - `DELETE /:id`       — revoke (owner or `tokens:revoke`; otherwise 404)
  */
-export function createTokensController(authService: AuthService, userStore: ICliUserStore): Router {
+export function createTokensController(authService: AuthService, userStore: IQdUserStore): Router {
     const router = Router();
 
     router.get('/', asyncHandler(async (req: Request, res: Response) => {
@@ -25,7 +25,7 @@ export function createTokensController(authService: AuthService, userStore: ICli
         }
         const all = allParam === 'true';
         // An account without the server access permission sees its own tokens only
-        if (all && req.qcliNoServerAccess) throw serverAccessRefused();
+        if (all && req.qdNoServerAccess) throw serverAccessRefused();
         if (all && !can(req, P.TokensRead)) {
             throw forbidden(`forbidden: missing permission ${P.TokensRead}`);
         }
@@ -63,7 +63,7 @@ export function createTokensController(authService: AuthService, userStore: ICli
 
     router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
         const auth = getAuth(req);
-        if (req.qcliNoServerAccess && !(await authService.listApiTokens(auth.user.id)).some((t) => t.id === req.params.id)) {
+        if (req.qdNoServerAccess && !(await authService.listApiTokens(auth.user.id)).some((t) => t.id === req.params.id)) {
             throw serverAccessRefused();
         }
         await authService.revokeApiToken(auth, req.params.id, can(req, P.TokensRevoke));

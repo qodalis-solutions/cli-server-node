@@ -259,15 +259,15 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
         const runId = (await api('get', '/sales/runs')).body.items[0].id;
         await api('delete', '/sales');
         expect(existsSync(join(h.dir, 'files', runId))).toBe(false);
-        const caps = (await request(h.cli.app).get('/api/v1/qcli/capabilities')).body;
+        const caps = (await request(h.cli.app).get('/api/v1/qd/capabilities')).body;
         expect(caps.reports.formats.map((f: any) => f.format)).toEqual(['csv', 'json', 'html', 'svg']);
         expect(caps.reports).toMatchObject({ schedules: false, delivery: [], builder: true, attachments: false });
-        expect((await request(h.cli.app).get('/api/qcli/capabilities')).body.reports.builder).toBe(true);
+        expect((await request(h.cli.app).get('/api/qd/capabilities')).body.reports.builder).toBe(true);
     });
 
     it('without the data explorer the builder is unavailable and a dataset on a source is refused when writing', async () => {
         const { h, api } = await start(kind, { noExplorer: true });
-        expect((await request(h.cli.app).get('/api/v1/qcli/capabilities')).body.reports.builder).toBe(false);
+        expect((await request(h.cli.app).get('/api/v1/qd/capabilities')).body.reports.builder).toBe(false);
         expect((await api('post', '/', sampleReport())).body.code).toBe('source_forbidden');
         expect((await api('get', '/sources')).body).toEqual([]);
     });

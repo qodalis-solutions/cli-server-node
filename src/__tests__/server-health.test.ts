@@ -5,20 +5,20 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin/index';
-import { CliJobsBuilder } from '../../plugins/jobs/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin/index';
+import { QdJobsBuilder } from '../../plugins/jobs/index';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
 import { createJobsAttentionProvider } from '../../plugins/jobs/jobs-attention';
-import { CliServiceHealth } from '../health/service-health';
-import { CliAttentionService } from '../health/attention-service';
+import { QdServiceHealth } from '../health/service-health';
+import { QdAttentionService } from '../health/attention-service';
 import { resolveAppInfo } from '../health/app-info';
 import { protect, runCommand, ROOT_PASS } from './command-test-helpers';
-import { CliUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
-import type { ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
+import { QdUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
+import type { IQdAttentionProvider } from '@qodalis/server-abstractions';
 
-const V1 = '/api/v1/qcli';
-const hosts: Array<{ cli: CliServerResult; admin: CliAdminPluginResult; dispose?: () => void }> = [];
+const V1 = '/api/v1/qd';
+const hosts: Array<{ cli: QdServerResult; admin: QdAdminPluginResult; dispose?: () => void }> = [];
 afterEach(() => {
     vi.useRealTimers();
     for (const h of hosts.splice(0)) {
@@ -29,9 +29,9 @@ afterEach(() => {
     }
 });
 
-function start(options: Parameters<typeof createCliServer>[0] = {}, users?: UsersPluginResult) {
-    const cli = createCliServer(options);
-    const adminBuilder = new CliAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret');
+function start(options: Parameters<typeof createQdServer>[0] = {}, users?: UsersPluginResult) {
+    const cli = createQdServer(options);
+    const adminBuilder = new QdAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret');
     if (users) adminBuilder.setAuthProvider(users.serverAuth);
     const admin = adminBuilder.build({
         registry: cli.registry,
@@ -47,7 +47,7 @@ function start(options: Parameters<typeof createCliServer>[0] = {}, users?: User
     return { cli, admin };
 }
 
-async function login(cli: CliServerResult): Promise<string> {
+async function login(cli: QdServerResult): Promise<string> {
     const res = await request(cli.app).post(`${V1}/auth/login`).send({ username: 'admin', password: 'pass' });
     return res.body.token;
 }
@@ -58,15 +58,15 @@ describe('app info', () => {
         expect(info).toEqual({ name: 'RateBell', version: '1.6.0', builtAt: '2026-12-01T10:00:00.000Z', startedAt: 'S' });
     });
 
-    it('falls back to QCLI_APP_VERSION and QCLI_APP_BUILT_AT; the option wins; nothing set is null', () => {
-        const env = { QCLI_APP_VERSION: '9.9.9', QCLI_APP_BUILT_AT: '2026-12-02T00:00:00Z' } as NodeJS.ProcessEnv;
+    it('falls back to QD_APP_VERSION and QD_APP_BUILT_AT; the option wins; nothing set is null', () => {
+        const env = { QD_APP_VERSION: '9.9.9', QD_APP_BUILT_AT: '2026-12-02T00:00:00Z' } as NodeJS.ProcessEnv;
         expect(resolveAppInfo(undefined, env, 'S')).toEqual({ name: null, version: '9.9.9', builtAt: '2026-12-02T00:00:00.000Z', startedAt: 'S' });
         expect(resolveAppInfo({ version: '1.0.0' }, env, 'S').version).toBe('1.0.0');
         expect(resolveAppInfo(undefined, {}, 'S')).toEqual({ name: null, version: null, builtAt: null, startedAt: 'S' });
     });
 
     it('writes builtAt as an instant with milliseconds and Z; an unparseable value is null', () => {
-        const at = (value: string) => resolveAppInfo(undefined, { QCLI_APP_BUILT_AT: value } as NodeJS.ProcessEnv, 'S').builtAt;
+        const at = (value: string) => resolveAppInfo(undefined, { QD_APP_BUILT_AT: value } as NodeJS.ProcessEnv, 'S').builtAt;
         expect(at('2026-12-01T10:00:00+02:00')).toBe('2026-12-01T08:00:00.000Z');
         expect(at('2026-12-01T10:00:00.1234567Z')).toBe('2026-12-01T10:00:00.123Z');
         expect(at('2026-12-01T10:00:00')).toBe('2026-12-01T10:00:00.000Z');
@@ -96,7 +96,7 @@ describe('app info', () => {
 describe('service health', () => {
     it('goes unknown -> ok -> failing -> ok with the counters', () => {
         let now = Date.parse('2026-12-17T10:00:00Z');
-        const h = new CliServiceHealth(() => now);
+        const h = new QdServiceHealth(() => now);
         h.register('mail', 'Mail', 'Resend');
         expect(h.get('mail')).toMatchObject({ id: 'mail', name: 'Mail', description: 'Resend', state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, checks24h: 0, failures24h: 0 });
         h.reportOk('mail');
@@ -110,14 +110,14 @@ describe('service health', () => {
     });
 
     it('registers an unknown id with name = id', () => {
-        const h = new CliServiceHealth();
+        const h = new QdServiceHealth();
         h.reportFailure('push', 'down');
         expect(h.get('push')).toMatchObject({ name: 'push', description: null, state: 'failing' });
     });
 
     it('counts the last 24 hours in hourly buckets', () => {
         let now = Date.parse('2026-12-17T10:30:00Z');
-        const h = new CliServiceHealth(() => now);
+        const h = new QdServiceHealth(() => now);
         h.reportFailure('s', 'x');
         now += 23 * 3_600_000;
         h.reportOk('s');
@@ -129,13 +129,13 @@ describe('service health', () => {
     });
 
     it('cuts the error to 500 characters', () => {
-        const h = new CliServiceHealth();
+        const h = new QdServiceHealth();
         h.reportFailure('s', 'e'.repeat(900));
         expect(h.get('s')!.lastError).toHaveLength(500);
     });
 
     it('lists failing first, then by name', () => {
-        const h = new CliServiceHealth();
+        const h = new QdServiceHealth();
         h.register('b', 'Bravo');
         h.register('a', 'alpha');
         h.register('z', 'Zulu');
@@ -148,13 +148,13 @@ describe('service health', () => {
 });
 
 describe('attention service', () => {
-    const provider = (name: string, items: any[] | (() => any)): ICliAttentionProvider => ({
+    const provider = (name: string, items: any[] | (() => any)): IQdAttentionProvider => ({
         name,
         getAsync: typeof items === 'function' ? items : async () => items,
     });
 
     it('orders errors first, then newest first, and fills the source', async () => {
-        const a = new CliAttentionService();
+        const a = new QdAttentionService();
         a.register(
             provider('one', [
                 { id: '1', level: 'warning', title: 'w-new', time: '2026-12-17T10:00:00Z' },
@@ -169,7 +169,7 @@ describe('attention service', () => {
     });
 
     it('skips a throwing contributor and lists it as a warning', async () => {
-        const a = new CliAttentionService();
+        const a = new QdAttentionService();
         a.register(provider('good', [{ id: 'g', level: 'error', title: 'G' }]));
         a.register(provider('bad', () => Promise.reject(new Error('db down'))));
         const { items } = await a.collectAsync();
@@ -178,14 +178,14 @@ describe('attention service', () => {
     });
 
     it('leaves out the optional fields a contributor sets to null', async () => {
-        const a = new CliAttentionService();
+        const a = new QdAttentionService();
         a.register(provider('host', [{ id: 'n', level: 'warning', title: 'N', detail: null, count: null, time: null, path: null } as never]));
         const { items } = await a.collectAsync();
         expect(items).toEqual([{ id: 'n', level: 'warning', title: 'N', source: 'host' }]);
     });
 
     it('skips a slow contributor after the timeout', async () => {
-        const a = new CliAttentionService({ timeoutMs: 30 });
+        const a = new QdAttentionService({ timeoutMs: 30 });
         a.register(provider('slow', () => new Promise(() => {})));
         a.register(provider('fast', [{ id: 'f', level: 'warning', title: 'F' }]));
         const { items } = await a.collectAsync();
@@ -197,7 +197,7 @@ describe('attention service', () => {
     it('caches for 30 seconds', async () => {
         let now = 1_000_000;
         let calls = 0;
-        const a = new CliAttentionService({ now: () => now });
+        const a = new QdAttentionService({ now: () => now });
         a.register(provider('p', async () => (++calls, [])));
         await a.collectAsync();
         now += 29_000;
@@ -234,7 +234,7 @@ describe('built-in contributors', () => {
         await run('5', 'news', 'failed', 5);
         await run('6', 'fine', 'completed', 1);
         await run('7', 'cancelled', 'cancelled', 1);
-        const plugin = new CliJobsBuilder().setStorageProvider(storage).build();
+        const plugin = new QdJobsBuilder().setStorageProvider(storage).build();
         const items = await plugin.attentionProviders[0].getAsync();
         expect(items).toEqual([
             { id: 'jobs:news', level: 'warning', title: 'Job news', detail: '1 failed run in the last 24 hours', count: 1, time: new Date(now - 5 * 3_600_000).toISOString(), path: '/jobs/news', source: 'jobs' },
@@ -251,7 +251,7 @@ describe('built-in contributors', () => {
             await storage.saveExecution({ id: `f${i}`, jobId: `j${i}`, jobName: `J${i}`, status: 'failed', startedAt: new Date(now - 1000).toISOString(), logs: [], retryAttempt: 0 } as any);
             for (let k = 0; k < i; k++) await storage.saveExecution({ id: `s${i}-${k}`, jobId: `j${i}`, jobName: `J${i}`, status: 'completed', startedAt: new Date(now - 2000).toISOString(), logs: [], retryAttempt: 0 } as any);
         }
-        const plugin = new CliJobsBuilder().setStorageProvider(storage).build();
+        const plugin = new QdJobsBuilder().setStorageProvider(storage).build();
         const items = await plugin.attentionProviders[0].getAsync();
         expect(items.map((i) => i.id)).toEqual(['jobs:j0', 'jobs:j1', 'jobs:j2', 'jobs:j3', 'jobs:j4']);
     });
@@ -260,7 +260,7 @@ describe('built-in contributors', () => {
         const { cli } = start();
         const storage = new InMemoryJobStorageProvider();
         await storage.saveExecution({ id: '1', jobId: 'j', jobName: 'J', status: 'failed', startedAt: new Date().toISOString(), logs: [], retryAttempt: 0 } as any);
-        cli.mountPlugin(new CliJobsBuilder().setStorageProvider(storage).build());
+        cli.mountPlugin(new QdJobsBuilder().setStorageProvider(storage).build());
         const { items } = await cli.attention.collectAsync(true);
         expect(items.map((i) => i.source)).toEqual(['jobs']);
     });
@@ -292,7 +292,7 @@ describe('routes', () => {
     });
 
     it('both need a signed-in admin, and admin:access on a protected server', async () => {
-        const users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        const users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await users.ready;
         const { cli } = start({}, users);
         cli.mountPlugin(users);
@@ -337,9 +337,9 @@ describe('attention command', () => {
 
 describe('since (the Health tab)', () => {
     it('is when the entry entered its current state: registered, then the first ok, and only a change of state moves it', async () => {
-        const { CliServiceHealth } = await import('../health/service-health');
+        const { QdServiceHealth } = await import('../health/service-health');
         let t = Date.parse('2026-12-25T10:00:00.000Z');
-        const health = new CliServiceHealth(() => t);
+        const health = new QdServiceHealth(() => t);
         health.register('db', 'Database');
         expect(health.get('db')?.since).toBe('2026-12-25T10:00:00.000Z');
         t += 1000;

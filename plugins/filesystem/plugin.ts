@@ -4,14 +4,14 @@
  * default: nothing is served until some are set, then a restart), and the storage is read-only unless `readOnly` is
  * turned off. Refused when the host (or another plugin) already set the filesystem storage.
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
 import { OsFileStorageProvider, readOnlyFileStorage } from './providers';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'filesystem', package: '@qodalis/cli-server-plugin-filesystem', title: 'Filesystem', icon: '📁' };
+export const plugin: QdPluginEntryInfo = { id: 'filesystem', package: '@qodalis/server-plugin-filesystem', title: 'Filesystem', icon: '📁' };
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'roots',
         label: 'Folders',
@@ -32,7 +32,7 @@ export const settings: CliConfigSettingDefinition[] = [
     },
 ];
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     if (context.builder.fileStorageProvider) throw new Error('the filesystem storage is already set by the host or another plugin');
     // Not `filesystem`: the server's own provider of that id describes the storage in use
     const provider = await context.settings({

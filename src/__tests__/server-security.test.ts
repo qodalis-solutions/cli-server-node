@@ -1,6 +1,6 @@
 /**
  * Appendix B — server-wide protection (B1), WebSockets (B2) and the admin
- * Console through the users plugin (B10), on a full createCliServer.
+ * Console through the users plugin (B10), on a full createQdServer.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'http';
@@ -8,17 +8,17 @@ import express from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { ICliCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 
 const ORIGIN = 'http://localhost:4300';
 const ROOT_PASS = 'rootpass1';
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 function proc(command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCommandProcessor {
     return {
@@ -32,16 +32,16 @@ function proc(command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCo
 }
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
-    admin: CliAdminPluginResult;
+    admin: QdAdminPluginResult;
     server: http.Server;
     port: number;
     broadcast: ReturnType<typeof vi.fn>;
 }
 
 async function startHarness(opts: { enableShell?: boolean; protectServer?: boolean } = {}): Promise<Harness> {
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowedOrigins: [ORIGIN, 'http://127.0.0.1:*'],
         enableShell: opts.enableShell ?? false,
         configure: (b) => {
@@ -56,19 +56,19 @@ async function startHarness(opts: { enableShell?: boolean; protectServer?: boole
         },
     });
     const broadcast = vi.fn((msg: Record<string, unknown>) => cli.eventSocketManager.broadcastMessage(msg));
-    const users = new CliUsersBuilder()
+    const users = new QdUsersBuilder()
         .setDefaultAdminPassword(ROOT_PASS)
         .setIpRateLimit(10_000)
         .setProtectServer(opts.protectServer ?? true)
         .build(broadcast);
     await users.ready;
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setCredentials('dashadmin', 'dashpass')
         .setJwtSecret('test-secret')
         .setAuthProvider(users.serverAuth)
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
     admin.logBuffer.restoreConsole();
-    cli.mountPlugin(new CliJobsBuilder().build());
+    cli.mountPlugin(new QdJobsBuilder().build());
     cli.mountPlugin(admin);
     cli.mountPlugin(users);
 
@@ -161,15 +161,15 @@ describe('B1: server protection', () => {
             ['get', `${V1}/commands`],
             ['post', `${V1}/execute`],
             ['post', `${V1}/execute/stream`],
-            ['post', '/api/qcli/execute'],
-            ['get', '/api/qcli/commands'],
-            ['get', '/api/qcli/fs/ls?path=/'],
-            ['post', '/api/qcli/fs/mkdir'],
+            ['post', '/api/qd/execute'],
+            ['get', '/api/qd/commands'],
+            ['get', '/api/qd/fs/ls?path=/'],
+            ['post', '/api/qd/fs/mkdir'],
             ['get', `${V1}/jobs`],
-            ['get', '/api/qcli/data-explorer/sources'],
+            ['get', '/api/qd/data-explorer/sources'],
             ['get', `${V1}/status`],
-            ['get', '/API/V1/QCLI/commands'],
-            ['get', '/api//v1/qcli/commands'],
+            ['get', '/API/V1/QD/commands'],
+            ['get', '/api//v1/qd/commands'],
         ];
         for (const [method, path] of cases) {
             const res = await (request(app) as any)[method](path).send({ command: 'echo' });
@@ -179,7 +179,7 @@ describe('B1: server protection', () => {
     });
 
     it('keeps login, version discovery and capabilities public', async () => {
-        for (const path of ['/api/qcli/versions', `${V1}/version`, `${V1}/capabilities`]) {
+        for (const path of ['/api/qd/versions', `${V1}/version`, `${V1}/capabilities`]) {
             expect((await request(app).get(path)).status, path).toBe(200);
         }
         expect((await request(app).post(`${V1}/sessions`).send({ username: 'root', password: ROOT_PASS })).status).toBe(201);
@@ -211,18 +211,18 @@ describe('B1: server protection', () => {
     });
 
     it('fs read needs files:read, fs write needs files:write', async () => {
-        expect((await request(app).get('/api/qcli/fs/ls?path=/').set(bearer(plain))).status).toBe(403);
-        const ls = await request(app).get('/api/qcli/fs/ls?path=/').set(bearer(files));
+        expect((await request(app).get('/api/qd/fs/ls?path=/').set(bearer(plain))).status).toBe(403);
+        const ls = await request(app).get('/api/qd/fs/ls?path=/').set(bearer(files));
         expect([200, 404]).toContain(ls.status);
-        expect((await request(app).post('/api/qcli/fs/mkdir').set(bearer(files)).send({ path: '/x' })).status).toBe(403);
-        expect((await request(app).delete('/api/qcli/fs/rm?path=/x').set(bearer(files))).status).toBe(403);
-        const mk = await request(app).post('/api/qcli/fs/mkdir').set(bearer(root)).send({ path: '/x' });
+        expect((await request(app).post('/api/qd/fs/mkdir').set(bearer(files)).send({ path: '/x' })).status).toBe(403);
+        expect((await request(app).delete('/api/qd/fs/rm?path=/x').set(bearer(files))).status).toBe(403);
+        const mk = await request(app).post('/api/qd/fs/mkdir').set(bearer(root)).send({ path: '/x' });
         expect(mk.status).not.toBe(401);
         expect(mk.status).not.toBe(403);
     });
 
     it('data explorer needs data:query; jobs read/manage need jobs:read / jobs:manage', async () => {
-        expect((await request(app).get('/api/qcli/data-explorer/sources').set(bearer(plain))).status).toBe(403);
+        expect((await request(app).get('/api/qd/data-explorer/sources').set(bearer(plain))).status).toBe(403);
         expect((await request(app).get(`${V1}/jobs`).set(bearer(plain))).status).toBe(403);
         expect((await request(app).post(`${V1}/jobs/x/trigger`).set(bearer(plain))).status).toBe(403);
         expect((await request(app).get(`${V1}/jobs`).set(bearer(root))).status).toBe(200);
@@ -230,7 +230,7 @@ describe('B1: server protection', () => {
 
     it('exports requireAuth / requirePermission guards for host routes', async () => {
         const host = express();
-        host.get('/mine', h.users.requireAuth(), (req, res) => res.json({ user: req.qcliAuth!.user.name }));
+        host.get('/mine', h.users.requireAuth(), (req, res) => res.json({ user: req.qdAuth!.user.name }));
         host.get('/deploy', h.users.requirePermission('deploy:run'), (_req, res) => res.json({ ok: true }));
         expect((await request(host).get('/mine')).status).toBe(401);
         expect((await request(host).get('/mine').set(bearer(plain))).body).toEqual({ user: 'plain' });
@@ -239,23 +239,23 @@ describe('B1: server protection', () => {
     });
 
     it('CORS only for allowed origins', async () => {
-        const ok = await request(app).get('/api/qcli/versions').set('Origin', ORIGIN);
+        const ok = await request(app).get('/api/qd/versions').set('Origin', ORIGIN);
         expect(ok.headers['access-control-allow-origin']).toBe(ORIGIN);
-        const port = await request(app).get('/api/qcli/versions').set('Origin', 'http://127.0.0.1:5555');
+        const port = await request(app).get('/api/qd/versions').set('Origin', 'http://127.0.0.1:5555');
         expect(port.headers['access-control-allow-origin']).toBe('http://127.0.0.1:5555');
-        const bad = await request(app).get('/api/qcli/versions').set('Origin', 'https://evil.example');
+        const bad = await request(app).get('/api/qd/versions').set('Origin', 'https://evil.example');
         expect(bad.headers['access-control-allow-origin']).toBeUndefined();
     });
 });
 
 describe('B1: without the users plugin (or protectServer: false) the server stays open', () => {
     it('anonymous execute works without the users plugin; CORS is off by default', async () => {
-        const { app } = createCliServer({ configure: (b) => b.addProcessor(proc('echo')) });
+        const { app } = createQdServer({ configure: (b) => b.addProcessor(proc('echo')) });
         expect((await request(app).post(`${V1}/execute`).send({ command: 'echo' })).status).toBe(200);
-        const res = await request(app).get('/api/qcli/versions').set('Origin', ORIGIN);
+        const res = await request(app).get('/api/qd/versions').set('Origin', ORIGIN);
         expect(res.headers['access-control-allow-origin']).toBeUndefined();
-        const permissive = createCliServer({ cors: true });
-        expect((await request(permissive.app).get('/api/qcli/versions').set('Origin', ORIGIN)).headers['access-control-allow-origin']).toBe('*');
+        const permissive = createQdServer({ cors: true });
+        expect((await request(permissive.app).get('/api/qd/versions').set('Origin', ORIGIN)).headers['access-control-allow-origin']).toBe('*');
     });
 
     it('protectServer: false leaves server routes open', async () => {
@@ -272,7 +272,7 @@ describe('B1: without the users plugin (or protectServer: false) the server stay
 
 describe('B1: server auth gate errors', () => {
     function gated(error: unknown) {
-        return createCliServer({
+        return createQdServer({
             configure: (b) => b.addProcessor(proc('echo')),
             auth: {
                 protectServer: true,
@@ -312,7 +312,7 @@ describe('B1: server auth gate errors', () => {
 
     describe("the users plugin's requireAuth / requirePermission guards", () => {
         const guarded = (error: unknown) => {
-            const users = new CliUsersBuilder()
+            const users = new QdUsersBuilder()
                 .setAuthAdapter(() => {
                     throw error;
                 })
@@ -376,17 +376,17 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
     });
 
     it('events socket requires a ticket; tickets are single-use', async () => {
-        expect((await connect(h.port, '/ws/v1/qcli/events')).status).toBe(401);
-        expect((await connect(h.port, '/ws/v1/qcli/events?ticket=deadbeef')).status).toBe(401);
+        expect((await connect(h.port, '/ws/v1/qd/events')).status).toBe(401);
+        expect((await connect(h.port, '/ws/v1/qd/events?ticket=deadbeef')).status).toBe(401);
         // bearer tokens are not accepted in the query string
-        expect((await connect(h.port, `/ws/v1/qcli/events?token=${plain.token}`)).status).toBe(401);
-        expect((await connect(h.port, `/ws/v1/qcli/events?ticket=${plain.token}`)).status).toBe(401);
+        expect((await connect(h.port, `/ws/v1/qd/events?token=${plain.token}`)).status).toBe(401);
+        expect((await connect(h.port, `/ws/v1/qd/events?ticket=${plain.token}`)).status).toBe(401);
 
         const t = await ticket(app, plain.token);
-        const first = await connect(h.port, `/ws/v1/qcli/events?ticket=${t}`);
+        const first = await connect(h.port, `/ws/v1/qd/events?ticket=${t}`);
         expect(first.ws).toBeDefined();
         first.ws!.close();
-        expect((await connect(h.port, `/ws/v1/qcli/events?ticket=${t}`)).status).toBe(401);
+        expect((await connect(h.port, `/ws/v1/qd/events?ticket=${t}`)).status).toBe(401);
     });
 
     it('expired tickets are rejected', async () => {
@@ -404,33 +404,33 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
         const s = await login(app, 'plain', 'plainpass');
         const t = await ticket(app, s.token);
         await request(app).delete(`${V1}/sessions/current`).set(bearer(s.token)).expect(204);
-        expect((await connect(h.port, `/ws/v1/qcli/events?ticket=${t}`)).status).toBe(401);
+        expect((await connect(h.port, `/ws/v1/qd/events?ticket=${t}`)).status).toBe(401);
     });
 
     it('checks the Origin of every upgrade', async () => {
         const t = await ticket(app, plain.token);
-        expect((await connect(h.port, `/ws/v1/qcli/events?ticket=${t}`, { Origin: 'https://evil.example' })).status).toBe(403);
+        expect((await connect(h.port, `/ws/v1/qd/events?ticket=${t}`, { Origin: 'https://evil.example' })).status).toBe(403);
         const t2 = await ticket(app, plain.token);
-        const ok = await connect(h.port, `/ws/v1/qcli/events?ticket=${t2}`, { Origin: ORIGIN });
+        const ok = await connect(h.port, `/ws/v1/qd/events?ticket=${t2}`, { Origin: ORIGIN });
         expect(ok.ws).toBeDefined();
         ok.ws!.close();
-        expect((await connect(h.port, '/ws/v1/qcli/logs', { Origin: 'https://evil.example' })).status).toBe(403);
+        expect((await connect(h.port, '/ws/v1/qd/logs', { Origin: 'https://evil.example' })).status).toBe(403);
     });
 
     it('logs socket requires logs:read; shell requires shell:execute', async () => {
-        expect((await connect(h.port, '/ws/v1/qcli/logs')).status).toBe(401);
-        expect((await connect(h.port, `/ws/v1/qcli/logs?ticket=${await ticket(app, plain.token)}`)).status).toBe(403);
-        const logs = await connect(h.port, `/ws/v1/qcli/logs?ticket=${await ticket(app, root.token)}`);
+        expect((await connect(h.port, '/ws/v1/qd/logs')).status).toBe(401);
+        expect((await connect(h.port, `/ws/v1/qd/logs?ticket=${await ticket(app, plain.token)}`)).status).toBe(403);
+        const logs = await connect(h.port, `/ws/v1/qd/logs?ticket=${await ticket(app, root.token)}`);
         expect(logs.ws).toBeDefined();
         logs.ws!.close();
 
         // Shell refusals are accept-then-close (C5) so browsers can read them
-        expect(await closeOf(h.port, '/ws/v1/qcli/shell')).toEqual({ code: 4401, reason: 'login required' });
-        expect(await closeOf(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, plain.token)}&cmd=id`)).toEqual({
+        expect(await closeOf(h.port, '/ws/v1/qd/shell')).toEqual({ code: 4401, reason: 'login required' });
+        expect(await closeOf(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, plain.token)}&cmd=id`)).toEqual({
             code: 4403,
             reason: 'forbidden',
         });
-        const shell = await connect(h.port, `/ws/v1/qcli/shell?ticket=${await ticket(app, root.token)}&cmd=sleep%205`);
+        const shell = await connect(h.port, `/ws/v1/qd/shell?ticket=${await ticket(app, root.token)}&cmd=sleep%205`);
         expect(shell.ws).toBeDefined();
         await waitFor(() => shell.messages.some((m) => m.type === 'ready'));
         shell.ws!.terminate();
@@ -438,9 +438,9 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
 
     it('session-kicked goes only to the affected user, and closes that session socket', async () => {
         const victim = await login(app, 'plain', 'plainpass');
-        const victimWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, victim.token)}`);
-        const otherPlainWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, plain.token)}`);
-        const rootWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, root.token)}`);
+        const victimWs = await connect(h.port, `/ws/v1/qd/events?ticket=${await ticket(app, victim.token)}`);
+        const otherPlainWs = await connect(h.port, `/ws/v1/qd/events?ticket=${await ticket(app, plain.token)}`);
+        const rootWs = await connect(h.port, `/ws/v1/qd/events?ticket=${await ticket(app, root.token)}`);
         let closeCode = 0;
         let closeReason = '';
         victimWs.ws!.on('close', (code, reason) => ((closeCode = code), (closeReason = reason.toString())));
@@ -463,8 +463,8 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
     });
 
     it('log events reach only sockets with logs:read', async () => {
-        const plainWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, plain.token)}`);
-        const rootWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, root.token)}`);
+        const plainWs = await connect(h.port, `/ws/v1/qd/events?ticket=${await ticket(app, plain.token)}`);
+        const rootWs = await connect(h.port, `/ws/v1/qd/events?ticket=${await ticket(app, root.token)}`);
         h.cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog').add('test', [
             { type: 'hello', description: 'hello', group: 'Test', audience: 'authenticated' },
         ]);
@@ -481,7 +481,7 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
         const off = await startHarness();
         try {
             const r = await login(off.cli.app, 'root', ROOT_PASS);
-            expect(await closeOf(off.port, `/ws/v1/qcli/shell?ticket=${await ticket(off.cli.app, r.token)}`)).toEqual({
+            expect(await closeOf(off.port, `/ws/v1/qd/shell?ticket=${await ticket(off.cli.app, r.token)}`)).toEqual({
                 code: 4404,
                 reason: 'shell disabled',
             });

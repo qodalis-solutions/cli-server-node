@@ -1,22 +1,22 @@
-# @qodalis/cli-server-plugin-jobs
+# @qodalis/server-plugin-jobs
 
-Background job scheduling plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides cron and interval-based job scheduling, execution history, retry policies, and a REST API for management.
+Background job scheduling plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Provides cron and interval-based job scheduling, execution history, retry policies, and a REST API for management.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-jobs
+npm install @qodalis/server-plugin-jobs
 ```
 
 ## Quick Start
 
-1. Implement `ICliJob`:
+1. Implement `IQdJob`:
 
 ```typescript
-import { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
+import { IQdJob, IQdJobExecutionContext } from '@qodalis/server-abstractions';
 
-export class HealthCheckJob implements ICliJob {
-    async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+export class HealthCheckJob implements IQdJob {
+    async executeAsync(context: IQdJobExecutionContext, signal: AbortSignal): Promise<void> {
         context.logger.info('Running health check...');
         // your logic here
         context.logger.info('Health check passed');
@@ -27,9 +27,9 @@ export class HealthCheckJob implements ICliJob {
 2. Build the plugin and mount it:
 
 ```typescript
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 
-const jobsPlugin = new CliJobsBuilder()
+const jobsPlugin = new QdJobsBuilder()
     .addJob(new HealthCheckJob(), {
         name: 'health-check',
         description: 'Periodic health check',
@@ -39,7 +39,7 @@ const jobsPlugin = new CliJobsBuilder()
     })
     .build(); // mountPlugin hands it the server's event bus; or build(eventBus)
 
-// Using createCliServer:
+// Using createQdServer:
 mountPlugin(jobsPlugin);
 
 // Or on an existing Express app:
@@ -50,7 +50,7 @@ await jobsPlugin.scheduler.start();
 
 ## Events
 
-Job events are published on the server's event bus (`createCliServer().eventBus`) with audience `jobs:read`, and
+Job events are published on the server's event bus (`createQdServer().eventBus`) with audience `jobs:read`, and
 reach the events WebSocket as flat messages (`{ "type": "job:completed", "timestamp": "…", "jobId", "executionId", "duration" }`):
 
 | Type | Fields | Published by |
@@ -93,7 +93,7 @@ scheduler's `setEventBus(bus)`, `eventBus` and `publishEvent(type, data)` are pu
 The scheduler keeps every run unless history retention is configured (opt-in, off by default). Set it on the plugin:
 
 ```typescript
-const jobsPlugin = new CliJobsBuilder({
+const jobsPlugin = new QdJobsBuilder({
     history: {
         maxAge: '30d',            // delete runs older than this
         maxRunsPerJob: 500,       // keep at most this many runs per job (the newest)
@@ -107,7 +107,7 @@ const jobsPlugin = new CliJobsBuilder({
     .build();
 ```
 
-`setHistory({ ... })` on the builder does the same, and `new CliJobScheduler(storage, { history })` for a scheduler
+`setHistory({ ... })` on the builder does the same, and `new QdJobScheduler(storage, { history })` for a scheduler
 of your own. Durations are interval strings (`30s`, `5m`, `6h`, `30d`) or milliseconds; counts are integers >= 1;
 an invalid value throws when the plugin is built or the job registered.
 
@@ -135,7 +135,7 @@ by `mountPlugin`): section `history` with `maxAge`, `maxRunsPerJob`, `failedMaxA
 (durations such as `30d`, counts >= 1; empty keeps every run) and `pruneInterval` (read-only). A change applies to the
 next prune (`scheduler.setHistoryDefaults(limits)`, which also registers and starts `jobs:prune-history` when no
 retention was set before) and is kept in the server's config store, so it survives a restart with a file, database or
-Redis store. Jobs with their own `history` options keep them. `new CliJobsBuilder().setConfigStore(store)` gives the
+Redis store. Jobs with their own `history` options keep them. `new QdJobsBuilder().setConfigStore(store)` gives the
 provider a store of its own instead of the server's default one (the host's `config.stores.jobs` still wins).
 
 ```text
@@ -171,7 +171,7 @@ it is later than their start, else at their start. No events are published for t
 
 ## REST API
 
-All endpoints are mounted at the plugin's built-in prefix (`/api/v1/qcli/jobs`). A server with this plugin announces the server-side filters of `/stats` and `/executions` in `GET /api/v1/qcli/capabilities` as `jobs: { filters: ["search", "status", "tag", "group"] }`, which the Console reads before it sends filters instead of job ids.
+All endpoints are mounted at the plugin's built-in prefix (`/api/v1/qd/jobs`). A server with this plugin announces the server-side filters of `/stats` and `/executions` in `GET /api/v1/qd/capabilities` as `jobs: { filters: ["search", "status", "tag", "group"] }`, which the Console reads before it sends filters instead of job ids.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -195,8 +195,8 @@ All endpoints are mounted at the plugin's built-in prefix (`/api/v1/qcli/jobs`).
 The execution context has a `logger`, the run's own `properties` (saved with the execution whatever its outcome, returned by the history API, `/executions` and the `jobs_history` MCP tool) and `discard()`, which leaves a completed run out of the history (a frequent job that found nothing to do; failed runs are always kept):
 
 ```typescript
-class DigestJob implements ICliJob {
-    async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal) {
+class DigestJob implements IQdJob {
+    async executeAsync(context: IQdJobExecutionContext, signal: AbortSignal) {
         const due = await findDueDigests();
         if (due.length === 0) return context.discard();
         context.properties.sent = await sendAll(due, signal);
@@ -204,14 +204,14 @@ class DigestJob implements ICliJob {
 }
 ```
 
-`plugin.scheduler` (`ICliJobScheduler`) is for the host's own code: `jobs` (the registrations by id), `triggerAsync`, `pauseAsync`, `resumeAsync`, `stopJobAsync`, `cancelCurrentAsync`, `updateOptionsAsync`, `queryExecutions`, `deleteExecutionAsync` and `deleteExecutionsAsync` (the delete endpoints above; the bulk delete pages through the job's runs and deletes each finished one, the default `deleteFinishedJobExecutions` gives other schedulers).
+`plugin.scheduler` (`IQdJobScheduler`) is for the host's own code: `jobs` (the registrations by id), `triggerAsync`, `pauseAsync`, `resumeAsync`, `stopJobAsync`, `cancelCurrentAsync`, `updateOptionsAsync`, `queryExecutions`, `deleteExecutionAsync` and `deleteExecutionsAsync` (the delete endpoints above; the bulk delete pages through the job's runs and deletes each finished one, the default `deleteFinishedJobExecutions` gives other schedulers).
 
 ## Custom Storage
 
-By default, execution history is stored in memory. Provide a custom `ICliJobStorageProvider` for persistence (implement the optional `deleteExecution` so runs can be deleted, and so `context.discard()` works; without it the delete endpoints answer 501):
+By default, execution history is stored in memory. Provide a custom `IQdJobStorageProvider` for persistence (implement the optional `deleteExecution` so runs can be deleted, and so `context.discard()` works; without it the delete endpoints answer 501):
 
 ```typescript
-const plugin = new CliJobsBuilder()
+const plugin = new QdJobsBuilder()
     .setStorageProvider(new MyDatabaseStorageProvider())
     .addJob(new HealthCheckJob(), { name: 'health-check', interval: '30s' })
     .build();
@@ -224,9 +224,9 @@ Lists may leave the log entries out: `JobExecutionQuery.includeLogs` (default fa
 ## Console page
 
 The Qodalis Console's Jobs page is `@qodalis/console-module-jobs`, copied into this package at build
-(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/jobs/dist`, else `cli-server-dashboard/modules/jobs/dist`,
-else the npm package under its new or old name, `@qodalis/cli-dashboard-module-jobs`) and served at `/qcli/modules/jobs` (outside the API, so the Console loads it without a token); it shows for
-users with `jobs:read`. The page also brings the Overview's job cards (active jobs, runs of the last 24 hours, failing jobs under "Needs attention") and command palette entries (jump to a job, search the jobs). `new CliJobsBuilder().setConsoleDir(dir)` serves another build, `setConsoleDir(false)` leaves the page out.
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/jobs/dist`,
+else the npm package) and served at `/qd/modules/jobs` (outside the API, so the Console loads it without a token); it shows for
+users with `jobs:read`. The page also brings the Overview's job cards (active jobs, runs of the last 24 hours, failing jobs under "Needs attention") and command palette entries (jump to a job, search the jobs). `new QdJobsBuilder().setConsoleDir(dir)` serves another build, `setConsoleDir(false)` leaves the page out.
 
 ## Terminal commands
 
@@ -292,17 +292,17 @@ notify_on_failure: true
 ```
 
 - **Kinds** (`run.type`): `command` (commands in order, `continue_on_error`), `http` (`method`, `url`, `headers`, `body`, `expect_status`; guarded against private addresses, `httpAllowedHosts`), `flow` (starts a published flow and waits for it; needs the flows plugin, cancelling the job run cancels the flow run) and, with the flows plugin, **any action**: `action.notify`, `action.publishEvent` (source `jobs`, the execution id as correlation id), every plugin, host and custom action step (`messaging.send`, `jobs.trigger`, `custom.<name>`, ...) whose ports are `out` or `out` and `error`; never a trigger or control step, and not `action.command`/`action.http` (they are the kinds `command` and `http`). Its settings go under `with`; the job's `permissions` must cover what the type needs.
-- **Parameters** (`params`): the shared parameter list (`name`, `title`, `description`, `type` string|text|number|boolean|select|json, `required`, `default`, `options`). `POST /jobs/{id}/trigger`, `POST /jobs/definitions/{id}/test`, `jobs trigger <id> --params <json>`, `jobs definitions test <name> --params <json>` and the MCP tools `jobs_trigger` and `jobs_definitions_test` take `{ params }` (400 `invalid_input` with the field; defaults fill the rest); a scheduled, interval or event run uses the defaults, so a required parameter without a default on such a job is an issue at save. The run's properties record the values. A code job may declare `params` (`ICliJob.params`) and gets the checked values in `context.params`; `GET /jobs` carries `params` so the Console can build the trigger form.
+- **Parameters** (`params`): the shared parameter list (`name`, `title`, `description`, `type` string|text|number|boolean|select|json, `required`, `default`, `options`). `POST /jobs/{id}/trigger`, `POST /jobs/definitions/{id}/test`, `jobs trigger <id> --params <json>`, `jobs definitions test <name> --params <json>` and the MCP tools `jobs_trigger` and `jobs_definitions_test` take `{ params }` (400 `invalid_input` with the field; defaults fill the rest); a scheduled, interval or event run uses the defaults, so a required parameter without a default on such a job is an issue at save. The run's properties record the values. A code job may declare `params` (`IQdJob.params`) and gets the checked values in `context.params`; `GET /jobs` carries `params` so the Console can build the trigger form.
 - **Templates**: every text of `run` (not keys) is a template of the shared expression language over `{ params, job: { id, name }, run: { id }, event?, secrets? }` (`event` for an `on_event` job: `type`, `data`, `id`; `secrets` only with the flows plugin, masked in the log). It works without the flows plugin; a kind `flow` passes its templated `input`; `jobs.trigger` takes `params` for the job it starts.
 - **When**: exactly one of `schedule` (cron, `time_zone`), `interval` (at least `10s`) or `on_event` (an event type or `namespace:*`, with an optional `filter` expression, which needs the flows plugin). None of them: manual only.
 - **Identity and permissions**: a run executes as `job:<name>` with exactly the `permissions` listed. Saving needs `jobs:edit` (testing a definition and triggering need `jobs:manage`), and an editor cannot grant a permission they lack (403 `permission_escalation`). Files and the system are trusted.
 - **Versions**: every save is a version (`definitionVersion` is recorded on each run); `expectedRevision` guards against lost updates (409 `conflict` with the current `revision`); a version can be restored (saved as a new one).
-- **Storage**: `<dataDir>/jobs/definitions.json` (atomic writes) or, with the `database` setting (a SQL connection; empty: the default SQL connection, `none`: the file; or `useDatabase`/`useConnection`), the tables `QcliJobDefinitions` and `QcliJobDefinitionVersions` (migration source `qcli-jobs`).
+- **Storage**: `<dataDir>/jobs/definitions.json` (atomic writes) or, with the `database` setting (a SQL connection; empty: the default SQL connection, `none`: the file; or `useDatabase`/`useConnection`), the tables `QdJobDefinitions` and `QdJobDefinitionVersions` (migration source `qd-jobs`).
 - **Files**: `addJobFiles(globs)`, `addJobDirectory(dir)`, `addPackageJobs`, or the settings `definitionFiles` / `definitionDirectory` (relative to the data directory). A broken file keeps the last good job and raises the attention item `jobs.source` and the notification `jobs:source:<id>`; a removed file unregisters the job and keeps its history.
 - **Notifications**: `notify_on_failure` raises `jobs:failed:<name>` after the last attempt and resolves it on the next good run.
 - **Scheduler limits**: runtime jobs default to no retry, always have a timeout (default `5m`, at most `24h`), and `on_event` jobs are started by the event bus through the scheduler's manual trigger. The test route runs the job once directly (not in the history, no retries or overlap policy).
 
-### Definitions API (`/api/v1/qcli/jobs/definitions`)
+### Definitions API (`/api/v1/qd/jobs/definitions`)
 
 | Method | Path | Permission | Answer |
 |---|---|---|---|

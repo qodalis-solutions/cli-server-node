@@ -2,7 +2,7 @@
  * SQL Server catalog queries and the shaping of their rows into data explorer objects, fields, indexes and
  * references. Every query takes the schema (`@p1`) and the table (`@p2`) as bound parameters; nothing is spliced.
  */
-import { accessLevelsOf, referentialRuleOf } from '@qodalis/cli-server-abstractions';
+import { accessLevelsOf, referentialRuleOf } from '@qodalis/server-abstractions';
 import type {
     DataExplorerAccessObject,
     DataExplorerAccessResult,
@@ -15,7 +15,7 @@ import type {
     DataExplorerProperty,
     DataExplorerReference,
     DataExplorerSchemaTable,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /** Tables of this schema keep their bare name; the tables of every other schema are named `schema.table`. */
 export const DEFAULT_SCHEMA = 'dbo';

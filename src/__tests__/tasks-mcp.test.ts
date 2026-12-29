@@ -28,7 +28,7 @@ async function start(store: 'memory' | 'sql' = 'memory', mcp: boolean | { readOn
     await w.api('post', '/projects/RB/labels', 'ann', { name: 'Bug' }).expect(201);
     let id = 1;
     const rpc = (method: string, params: unknown, who?: string) => {
-        const r = request(w.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
+        const r = request(w.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
         if (who) r.set('Authorization', `Bearer ${w.tokens[who]}`);
         return r.send({ jsonrpc: '2.0', id: id++, method, params });
     };
@@ -183,7 +183,7 @@ describe('tasks MCP tools', () => {
 describe('the MCP tools without a protected server', () => {
     it('a server without sign-in answers as the system', async () => {
         const w: TasksWorld = await startWorld({ anonymous: true, server: { mcp: true } });
-        const rpc = (name: string, args: object) => request(w.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+        const rpc = (name: string, args: object) => request(w.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
         await w.api('post', '/projects', undefined, { key: 'RB', name: 'RateBell' }).expect(201);
         const created = (await rpc('tasks_create', { project: 'RB', title: 'Anyone' })).body.result;
         expect(created.isError).toBe(false);

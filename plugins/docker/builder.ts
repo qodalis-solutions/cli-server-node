@@ -1,16 +1,16 @@
 import type { Router } from 'express';
-import type { CliChoiceRegistration, FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration, FlowStepType } from '@qodalis/server-abstractions';
 import { createDockerChoices } from './choices';
 import {
-    CLI_INSTALLED_PLUGIN,
+    QD_INSTALLED_PLUGIN,
     type AuditEntry,
-    type CliConsoleModulePage,
-    type CliInstalledPlugin,
-    type CliPluginSocket,
-    type ICliCache,
-    type ICliEventBus,
+    type QdConsoleModulePage,
+    type QdInstalledPlugin,
+    type QdPluginSocket,
+    type IQdCache,
+    type IQdEventBus,
     type ICliModule,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { createDockerFlowSteps } from './flow-steps';
 import { createDockerController, DOCKER_PREFIX, DockerPermissions } from './controller';
 import { dockerConsolePage } from './console-page';
@@ -20,7 +20,7 @@ import { createDockerModule } from './commands';
 import { DockerMcpToolProvider } from './mcp';
 import { createExecSocket } from './exec-socket';
 import { DOCKER_EVENTS } from './events';
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { QdEventDeclaration } from '@qodalis/server-abstractions';
 
 /** The permissions the plugin adds to the server's catalog. */
 export const DOCKER_PERMISSION_ENTRIES = [
@@ -30,7 +30,7 @@ export const DOCKER_PERMISSION_ENTRIES = [
     { name: DockerPermissions.Admin, description: 'Remove containers and images, prune, create and remove volumes and networks', group: 'Docker' },
 ];
 
-export interface CliDockerPluginResult {
+export interface QdDockerPluginResult {
     prefix: typeof DOCKER_PREFIX;
     router: Router;
     /** `docker:read` / `docker:manage` on the prefix, `docker:exec` on `/exec`, `docker:admin` on `/admin`. */
@@ -38,17 +38,17 @@ export interface CliDockerPluginResult {
     /** The `docker` terminal commands. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
-    events: CliEventDeclaration[];
-    /** The Qodalis Console's Docker page and Overview card (`/qcli/modules/docker`), when a build is found. */
-    consolePages: CliConsoleModulePage[];
+    installedPlugin: QdInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qd/events/catalog`) when mounted. */
+    events: QdEventDeclaration[];
+    /** The Qodalis Console's Docker page and Overview card (`/qd/modules/docker`), when a build is found. */
+    consolePages: QdConsoleModulePage[];
     /** The choice providers `docker.hosts` and `docker.containers` (registered by `mountPlugin`). */
-    choices: CliChoiceRegistration[];
+    choices: QdChoiceRegistration[];
     /** The `docker_*` MCP tools. */
     mcpProviders: DockerMcpToolProvider[];
-    /** The exec WebSocket (`/ws/v1/qcli/docker/exec`). */
-    sockets: CliPluginSocket[];
+    /** The exec WebSocket (`/ws/v1/qd/docker/exec`). */
+    sockets: QdPluginSocket[];
     /** Only `docker:admin` sees the log and message of a compose operation in the `docker:operation` event. */
     eventPersonalizers: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
     /** Kills the compose processes that are running (the server is stopping) and waits for the running operations to end. */
@@ -57,24 +57,24 @@ export interface CliDockerPluginResult {
     service: DockerService;
     /** Shared with the flows plugin as the service `flows.steps:docker`. */
     flowSteps: { plugin: 'docker'; steps: FlowStepType[] };
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** Receives the server's plugin services when mounted: each Docker host is listed in the health list (`docker:<host>`). */
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** The server's cache, the namespace `docker`, given when the plugin is mounted: the compose-version check is kept in its `local` side (contract 35.5). */
-    setCache(cache: ICliCache): void;
-    [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
+    setCache(cache: IQdCache): void;
+    [QD_INSTALLED_PLUGIN]: QdInstalledPlugin;
 }
 
 /**
  * The Docker plugin: containers, images, compose stacks, volumes and networks through the Docker Engine API, in the
- * Console, the terminal (`docker`), MCP and the API at `/api/v1/qcli/docker`, with an interactive exec socket.
+ * Console, the terminal (`docker`), MCP and the API at `/api/v1/qd/docker`, with an interactive exec socket.
  *
  * @example
  * ```ts
- * mountPlugin(new CliDockerBuilder().setSettings(() => ({ endpoint: 'unix:///var/run/docker.sock', ... })).build());
+ * mountPlugin(new QdDockerBuilder().setSettings(() => ({ endpoint: 'unix:///var/run/docker.sock', ... })).build());
  * ```
  */
-export class CliDockerBuilder {
+export class QdDockerBuilder {
     private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, composeHosts: ['local'], composeEnv: [], bindMounts: [], allowPrivileged: false });
     private _audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     private _consoleDir?: string | false;
@@ -89,7 +89,7 @@ export class CliDockerBuilder {
     private _composeTimeoutMs?: number;
     private _composeDownTimeoutMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
-    private _eventBus?: ICliEventBus;
+    private _eventBus?: IQdEventBus;
     private _sampler?: boolean;
 
     /** The settings, read on every call (a function reading the plugin's config provider). */
@@ -135,7 +135,7 @@ export class CliDockerBuilder {
         return this;
     }
 
-    build(): CliDockerPluginResult {
+    build(): QdDockerPluginResult {
         const service = new DockerService({
             settings: this._settings,
             audit: this._audit ? (entry) => this._audit!(entry) : undefined,
@@ -184,7 +184,7 @@ export class CliDockerBuilder {
                 service.cache = cache;
                 service.registerCaches(cache);
             },
-            [CLI_INSTALLED_PLUGIN]: dockerInstalledPlugin,
+            [QD_INSTALLED_PLUGIN]: dockerInstalledPlugin,
         };
     }
 }

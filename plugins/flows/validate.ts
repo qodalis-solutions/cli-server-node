@@ -1,4 +1,4 @@
-import { missingPermissions, validateActors, validateParameters } from '@qodalis/cli-server-abstractions';
+import { missingPermissions, validateActors, validateParameters } from '@qodalis/server-abstractions';
 import {
     MAX_DEFINITION_BYTES,
     MAX_EDGES,

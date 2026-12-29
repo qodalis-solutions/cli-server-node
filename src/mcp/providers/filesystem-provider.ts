@@ -1,5 +1,5 @@
-import { IFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliServerPermissions as P } from '../../auth/cli-server-auth';
+import { IFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 export const FS_READ_DEFAULT_MAX_BYTES = 262_144;
@@ -51,7 +51,7 @@ function decodeText(buf: Buffer): string | undefined {
 
 /**
  * Filesystem tools over the same storage provider (and path checks) as
- * `/api/qcli/fs`: `fs_list`, `fs_stat`, `fs_read` (`files:read`), `fs_write`,
+ * `/api/qd/fs`: `fs_list`, `fs_stat`, `fs_read` (`files:read`), `fs_write`,
  * `fs_mkdir`, `fs_delete` (`files:write`).
  */
 export class FilesystemMcpToolProvider implements McpToolProvider {

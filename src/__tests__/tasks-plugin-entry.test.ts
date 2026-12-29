@@ -7,16 +7,16 @@ import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
 import * as tasksEntry from '../../plugins/tasks/plugin';
-import type { CliDatabases } from '../../plugins/databases/index';
-import { CliTasksBuilder, TasksService } from '../../plugins/tasks/index';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import type { QdDatabases } from '../../plugins/databases/index';
+import { QdTasksBuilder, TasksService } from '../../plugins/tasks/index';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 
 const ROOT = resolve(__dirname, '..', '..');
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const T = `${V1}/tasks`;
 const PASS = 'rootpass1';
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(async () => {
     for (const s of servers.splice(0)) {
         await s.restart?.shutdown?.().catch(() => undefined);
@@ -32,19 +32,19 @@ afterEach(async () => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-tasks-entry-'));
+    const dir = mkdtempSync(join(base, 'qd-tasks-entry-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(configure: (b: any) => void, options: CliServerOptions = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure, ...options });
+async function start(configure: (b: any) => void, options: QdServerOptions = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure, ...options });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
 }
 
-const login = async (cli: CliServerResult): Promise<string> => (await request(cli.app).post(`${V1}/sessions`).send({ username: 'root', password: PASS })).body.token;
+const login = async (cli: QdServerResult): Promise<string> => (await request(cli.app).post(`${V1}/sessions`).send({ username: 'root', password: PASS })).body.token;
 
 describe('tasks plugin entry', () => {
     it('needs the users and databases plugins: alone it does not load, and says what is missing', async () => {
@@ -105,7 +105,7 @@ describe('tasks plugin entry', () => {
         const token = await login(cli);
         const auth = { Authorization: `Bearer ${token}` };
         const migrations = (await request(cli.app).get(`${V1}/databases/local/migrations`).set(auth)).body;
-        expect(migrations.sources).toContain('qcli-tasks');
+        expect(migrations.sources).toContain('qd-tasks');
         await request(cli.app).post(`${T}/projects`).set(auth).send({ key: 'RB', name: 'RateBell' }).expect(201);
         const task = await request(cli.app).post(`${T}/tasks`).set(auth).send({ project: 'RB', title: 'In the database' });
         expect(task.body.ref).toBe('RB-1');
@@ -118,9 +118,9 @@ describe('tasks plugin entry', () => {
         const reminders = (await request(cli.app).get(`${V1}/jobs/tasks.reminders`).set(auth)).body;
         expect(reminders).toMatchObject({ id: 'tasks.reminders', schedule: '0 8 * * *', timeZone: 'Europe/Chisinau', group: 'tasks' });
         // the tables are the ones of section 4
-        const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
+        const databases = cli.builder.pluginServices.get<QdDatabases>('databases')!;
         const tables = (await databases.database('local')!.connection.session((db) => db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'"))).map((r) => r.name);
-        for (const t of ['QcliTasksProjects', 'QcliTasksMembers', 'QcliTasksStatuses', 'QcliTasksLabels', 'QcliTasksTasks', 'QcliTasksAssignees', 'QcliTasksTaskLabels', 'QcliTasksComments', 'QcliTasksActivity', 'QcliTasksWatchers', 'QcliTasksMentions', 'QcliTasksReminderRuns']) expect(tables, t).toContain(t);
+        for (const t of ['QdTasksProjects', 'QdTasksMembers', 'QdTasksStatuses', 'QdTasksLabels', 'QdTasksTasks', 'QdTasksAssignees', 'QdTasksTaskLabels', 'QdTasksComments', 'QdTasksActivity', 'QdTasksWatchers', 'QdTasksMentions', 'QdTasksReminderRuns']) expect(tables, t).toContain(t);
     });
 
     it('the time zone option: the zone of the days and of the reminders job; a name that is not a time zone is ignored with a warning (the zone of the server is used)', async () => {
@@ -162,7 +162,7 @@ describe('the builder and its background work', () => {
         const registered: Array<{ id: unknown; schedule: unknown }> = [];
         const jobs: Array<(ctx: { properties: Record<string, unknown>; logger: { info(m: string): void } }) => Promise<void>> = [];
         const unregistered: string[] = [];
-        const plugin = new CliTasksBuilder()
+        const plugin = new QdTasksBuilder()
             .useMemory()
             .setScheduler({
                 register: (job, options) => {
@@ -188,7 +188,7 @@ describe('the builder and its background work', () => {
 
     it('background(false) registers nothing', async () => {
         let called = false;
-        const plugin = new CliTasksBuilder().useMemory().background(false).setScheduler({ register: () => ((called = true), 'x') }).build();
+        const plugin = new QdTasksBuilder().useMemory().background(false).setScheduler({ register: () => ((called = true), 'x') }).build();
         await plugin.ready;
         await new Promise((r) => setTimeout(r, 10));
         expect(called).toBe(false);

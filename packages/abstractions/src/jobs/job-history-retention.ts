@@ -22,13 +22,13 @@ export interface JobHistoryLimits {
 }
 
 /** The jobs plugin's history retention (opt-in): the limits of every job, and how often to prune. */
-export interface CliJobsHistoryOptions extends JobHistoryLimits {
+export interface QdJobsHistoryOptions extends JobHistoryLimits {
     /** How often the `jobs:prune-history` job runs. Default 1 day. */
     pruneInterval?: JobDuration;
 }
 
 /** A job's own history limits: a set field replaces the global one for that job. */
-export interface CliJobHistoryOptions extends JobHistoryLimits {
+export interface QdJobHistoryOptions extends JobHistoryLimits {
     /** Keep every run of this job, whatever the limits. */
     keepAll?: boolean;
 }
@@ -41,7 +41,7 @@ export interface JobHistoryRule {
     failedMaxRuns?: number;
 }
 
-/** What {@link ICliJobStorageProvider.pruneHistory} deletes. */
+/** What {@link IQdJobStorageProvider.pruneHistory} deletes. */
 export interface JobHistoryRetention {
     /** The time the age limits count from. */
     now: Date;

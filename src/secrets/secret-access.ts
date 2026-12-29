@@ -1,7 +1,7 @@
-import type { CliSecretAction, CliSecretRule } from '@qodalis/cli-server-abstractions';
+import type { QdSecretAction, QdSecretRule } from '@qodalis/server-abstractions';
 
 /** What a rule that lists an action also gives (spec 1b.4; the `implies` table of the fixture). */
-export const SECRET_ACTION_IMPLIES: Readonly<Record<CliSecretAction, readonly CliSecretAction[]>> = {
+export const SECRET_ACTION_IMPLIES: Readonly<Record<QdSecretAction, readonly QdSecretAction[]>> = {
     use: ['use'],
     read: ['read'],
     reveal: ['read', 'reveal'],
@@ -30,7 +30,7 @@ export type SecretSubject = SecretPerson | SecretMachine;
 /** One level of the chain a secret's rules come from: the secret itself, then each folder above it. */
 export interface SecretLevel {
     path: string;
-    rules: readonly CliSecretRule[];
+    rules: readonly QdSecretRule[];
     inherit: boolean;
 }
 
@@ -53,10 +53,10 @@ export function effectiveLevels(levels: readonly SecretLevel[]): SecretLevel[] {
     return out;
 }
 
-const grants = (rule: CliSecretRule, action: CliSecretAction): boolean => rule.actions.some((a) => SECRET_ACTION_IMPLIES[a]?.includes(action));
-const isPersonRule = (rule: CliSecretRule): boolean => rule.subject.kind === 'user' || rule.subject.kind === 'group' || rule.subject.kind === 'token';
+const grants = (rule: QdSecretRule, action: QdSecretAction): boolean => rule.actions.some((a) => SECRET_ACTION_IMPLIES[a]?.includes(action));
+const isPersonRule = (rule: QdSecretRule): boolean => rule.subject.kind === 'user' || rule.subject.kind === 'group' || rule.subject.kind === 'token';
 
-function matchesPerson(rule: CliSecretRule, person: SecretPerson): boolean {
+function matchesPerson(rule: QdSecretRule, person: SecretPerson): boolean {
     const { kind, id } = rule.subject;
     if (kind === 'user') return (person.userId !== undefined && person.userId === id) || (person.userName !== undefined && person.userName === id);
     if (kind === 'group') return !!person.groups?.includes(id);
@@ -69,7 +69,7 @@ function matchesPerson(rule: CliSecretRule, person: SecretPerson): boolean {
  * (ordered from the secret up). Every path (routes, commands, scoped views, settings, connections, flows, choices, lists and counts, export)
  * asks this function; nothing else decides.
  */
-export function evaluateSecretAccess(input: { levels: readonly SecretLevel[]; subject: SecretSubject; action: CliSecretAction; owner?: string | null; managed?: boolean }): SecretAccessDecision {
+export function evaluateSecretAccess(input: { levels: readonly SecretLevel[]; subject: SecretSubject; action: QdSecretAction; owner?: string | null; managed?: boolean }): SecretAccessDecision {
     const levels = effectiveLevels(input.levels);
     const effective = levels.map((l) => l.path);
     const { subject, action } = input;
@@ -104,10 +104,10 @@ const RULE_KINDS = ['user', 'group', 'plugin', 'flow', 'token'];
 const RULE_ACTIONS = ['use', 'read', 'reveal', 'write', 'admin'];
 
 /** Checks the rules of a write: an array of at most 100 rules, each with a known kind, an id of 1 to 200 characters and known actions. Returns the problem, or the clean rules. */
-export function checkSecretRules(value: unknown): { problem: string } | { rules: CliSecretRule[] } {
+export function checkSecretRules(value: unknown): { problem: string } | { rules: QdSecretRule[] } {
     if (!Array.isArray(value)) return { problem: 'rules is a list' };
     if (value.length > 100) return { problem: 'at most 100 rules' };
-    const out: CliSecretRule[] = [];
+    const out: QdSecretRule[] = [];
     for (const [i, raw] of value.entries()) {
         const rule = raw as { subject?: { kind?: unknown; id?: unknown }; actions?: unknown };
         const kind = rule?.subject?.kind;
@@ -115,8 +115,8 @@ export function checkSecretRules(value: unknown): { problem: string } | { rules:
         if (typeof kind !== 'string' || !RULE_KINDS.includes(kind)) return { problem: `rules.${i}.subject.kind is one of ${RULE_KINDS.join(', ')}` };
         if (typeof id !== 'string' || id.length < 1 || id.length > 200 || /[\u0000-\u001f]/.test(id)) return { problem: `rules.${i}.subject.id is a name of 1 to 200 characters` };
         if (!Array.isArray(rule.actions) || rule.actions.length === 0 || rule.actions.some((a) => typeof a !== 'string' || !RULE_ACTIONS.includes(a))) return { problem: `rules.${i}.actions lists some of ${RULE_ACTIONS.join(', ')}` };
-        const actions = RULE_ACTIONS.filter((a) => (rule.actions as string[]).includes(a)) as CliSecretAction[];
-        out.push({ subject: { kind: kind as CliSecretRule['subject']['kind'], id }, actions });
+        const actions = RULE_ACTIONS.filter((a) => (rule.actions as string[]).includes(a)) as QdSecretAction[];
+        out.push({ subject: { kind: kind as QdSecretRule['subject']['kind'], id }, actions });
     }
     return { rules: out };
 }

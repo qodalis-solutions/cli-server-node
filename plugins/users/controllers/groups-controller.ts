@@ -1,4 +1,4 @@
-import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging } from '@qodalis/server-abstractions';
 import { Router, Request, Response } from 'express';
 import { DirectoryService, bodyOf, callerOf } from '../services/directory-service';
 import { toUserJson } from '../services/auth-service';

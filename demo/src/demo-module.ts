@@ -1,4 +1,4 @@
-import { CliModule, ICliCommandProcessor } from '@qodalis/cli-server-node';
+import { CliModule, ICliCommandProcessor } from '@qodalis/server-node';
 import { CliEchoCommandProcessor } from './processors/cli-echo-command-processor';
 import { CliStatusCommandProcessor } from './processors/cli-status-command-processor';
 import { CliTimeCommandProcessor } from './processors/cli-time-command-processor';

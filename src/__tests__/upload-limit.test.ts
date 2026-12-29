@@ -1,13 +1,13 @@
 /**
- * `POST /api/qcli/fs/upload` buffers the file in memory: it is bounded by
+ * `POST /api/qd/fs/upload` buffers the file in memory: it is bounded by
  * `maxUploadBytes` (default 100 MiB), and oversize uploads are a JSON 413.
  */
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { createFilesystemRouter } from '../controllers/filesystem-controller';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { DEFAULT_MAX_UPLOAD_BYTES } from '../filesystem';
 
 function appWith(provider: InMemoryFileStorageProvider, maxUploadBytes?: number) {
@@ -66,18 +66,18 @@ describe('filesystem upload limit', () => {
         expect(() => createFilesystemRouter(new InMemoryFileStorageProvider(), { maxUploadBytes: 0 })).toThrow(/maxUploadBytes/);
     });
 
-    it('is configured through setFileStorageProvider(provider, { maxUploadBytes }) on createCliServer', async () => {
+    it('is configured through setFileStorageProvider(provider, { maxUploadBytes }) on createQdServer', async () => {
         const provider = new InMemoryFileStorageProvider();
-        const { app } = createCliServer({
+        const { app } = createQdServer({
             configure: (b) => b.setFileStorageProvider(provider, { maxUploadBytes: 10 }),
         });
         const res = await request(app)
-            .post('/api/qcli/fs/upload')
+            .post('/api/qd/fs/upload')
             .field('path', '/big.txt')
             .attach('file', Buffer.alloc(11, 65), 'big.txt');
         expect(res.status).toBe(413);
         const ok = await request(app)
-            .post('/api/qcli/fs/upload')
+            .post('/api/qd/fs/upload')
             .field('path', '/ok.txt')
             .attach('file', Buffer.alloc(10, 65), 'ok.txt');
         expect(ok.status).toBe(200);

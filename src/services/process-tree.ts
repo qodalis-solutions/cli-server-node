@@ -19,7 +19,7 @@ export const PROCESS_TREE_KILL_GRACE_MS = 1000;
  * it, so processes that escaped the tree (re-parented to init, new session) are
  * still found on cleanup unless they deliberately unset it.
  */
-export const SHELL_ID_ENV = 'QCLI_SHELL_ID';
+export const SHELL_ID_ENV = 'QD_SHELL_ID';
 
 /** A fresh, unguessable shell marker value (128-bit hex). */
 export function newShellId(): string {
@@ -28,7 +28,7 @@ export function newShellId(): string {
 
 const SHELL_ID_RE = /^[0-9a-f]{32}$/;
 
-/** Linux: does a NUL-separated `/proc/<pid>/environ` contain exactly `QCLI_SHELL_ID=<id>`? */
+/** Linux: does a NUL-separated `/proc/<pid>/environ` contain exactly `QD_SHELL_ID=<id>`? */
 export function environHasShellId(environ: string, shellId: string): boolean {
     const wanted = `${SHELL_ID_ENV}=${shellId}`;
     return environ.split('\0').some((entry) => entry === wanted);
@@ -36,7 +36,7 @@ export function environHasShellId(environ: string, shellId: string): boolean {
 
 /**
  * macOS / BSD: does a `ps -E -o command=` line (command line followed by the
- * environment, space separated) contain `QCLI_SHELL_ID=<id>` as a whole token?
+ * environment, space separated) contain `QD_SHELL_ID=<id>` as a whole token?
  */
 export function psLineHasShellId(line: string, shellId: string): boolean {
     const wanted = ` ${SHELL_ID_ENV}=${shellId}`;
@@ -79,7 +79,7 @@ function markedFromPs(shellId: string): number[] {
     return found;
 }
 
-/** PIDs of every process whose environment carries `QCLI_SHELL_ID=<shellId>`. */
+/** PIDs of every process whose environment carries `QD_SHELL_ID=<shellId>`. */
 export function findMarkedProcesses(shellId: string): number[] {
     if (!SHELL_ID_RE.test(shellId)) return [];
     try {
@@ -168,7 +168,7 @@ function treeSeeds(table: ProcessEntry[], rootPid: number): number[] {
  * every descendant of those — including background jobs that interactive
  * shells move to their own process groups and `setsid`/`nohup` children — and,
  * when `shellId` is given, every process carrying the shell's
- * `QCLI_SHELL_ID` marker (and their descendants), which also catches processes
+ * `QD_SHELL_ID` marker (and their descendants), which also catches processes
  * re-parented to init in a new session. Never includes `rootPid` itself, the
  * server process or the server's process group.
  */

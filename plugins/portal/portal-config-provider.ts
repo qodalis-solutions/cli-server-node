@@ -1,4 +1,4 @@
-import { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider } from '@qodalis/server-abstractions';
 import { MAX_FOOTER_LINKS, validateFooterLinks, validateLogo, validateName, type PortalLink, type PortalThemeMode } from './portal-options';
 
 /** The portal's branding that `config set portal.branding.<key>` changes (the theme colours stay in code). */
@@ -12,7 +12,7 @@ export interface PortalBranding {
 
 /** What the read-only `site` section shows. */
 export interface PortalSiteFacts {
-    /** The mount (`/qcli/portal`). */
+    /** The mount (`/qd/portal`). */
     path: string;
     siteFound: boolean;
     /** The sections added (`docs`, `api`), in the order added. */
@@ -43,8 +43,8 @@ export function footerLinksError(value: unknown): string | undefined {
  * the builder's values are the defaults and every change is in the next `/portal.json`. Where the
  * portal is mounted and whether its site was found are read-only (`site`).
  */
-export function createPortalConfigProvider(defaults: PortalBranding, current: PortalBranding, site: PortalSiteFacts): CliStoredConfigProvider {
-    return new CliStoredConfigProvider({
+export function createPortalConfigProvider(defaults: PortalBranding, current: PortalBranding, site: PortalSiteFacts): QdStoredConfigProvider {
+    return new QdStoredConfigProvider({
         id: 'portal',
         title: 'Portal',
         description: 'Branding of the documentation portal (/portal.json)',

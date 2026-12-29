@@ -1,1 +1,1 @@
-export { CliBuilder } from './cli-builder';
+export { QdBuilder } from './qd-builder';

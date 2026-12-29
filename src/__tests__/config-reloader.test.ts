@@ -1,10 +1,10 @@
 /** Settings catch up (contract 36): a failed reload is tried again with a backoff, and a copy compares its sections' versions with the store on a timer. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InMemoryConfigStore, type CliConfigStoredSection, type CliConfigValue, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
+import { InMemoryConfigStore, type QdConfigStoredSection, type QdConfigValue, type IQdConfigStore } from '@qodalis/server-abstractions';
 import { ConfigReloader } from '../config/config-reloader';
 
 /** A provider of one section that holds a version, as the stored providers do. */
-function fakeProvider(store: ICliConfigStore, held: { v: number }, options: { failures?: { n: number } } = {}) {
+function fakeProvider(store: IQdConfigStore, held: { v: number }, options: { failures?: { n: number } } = {}) {
     const calls: string[] = [];
     return {
         calls,
@@ -30,7 +30,7 @@ function fakeProvider(store: ICliConfigStore, held: { v: number }, options: { fa
     };
 }
 
-function rig(store: ICliConfigStore, held: { v: number }, failures?: { n: number }) {
+function rig(store: IQdConfigStore, held: { v: number }, failures?: { n: number }) {
     const { provider, calls } = fakeProvider(store, held, { failures });
     const health = { ok: vi.fn(), failing: vi.fn() };
     const warn = vi.fn();
@@ -160,4 +160,4 @@ describe('ConfigReloader catch-up', () => {
     });
 });
 
-type Unused = CliConfigStoredSection | CliConfigValue;
+type Unused = QdConfigStoredSection | QdConfigValue;

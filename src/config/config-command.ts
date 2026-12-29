@@ -1,24 +1,24 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliConfigPermissions,
+    QdConfigPermissions,
     CliProcessCommand,
-    cliConfigContext,
+    qdConfigContext,
     col,
-    describeCliConfigStoreLine,
-    describeCliConfigStoreName,
-    getCliCaller,
+    describeQdConfigStoreLine,
+    describeQdConfigStoreName,
+    getQdCaller,
     getPositionals,
-    isCliConfigError,
-    parseCliConfigInput,
-    type CliConfigEntryView,
-    type CliConfigProviderView,
-    type CliConfigSectionView,
-    type CliConfigValue,
+    isQdConfigError,
+    parseQdConfigInput,
+    type QdConfigEntryView,
+    type QdConfigProviderView,
+    type QdConfigSectionView,
+    type QdConfigValue,
     type ICliCommandProcessor,
-    type ICliConfigService,
+    type IQdConfigService,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /**
  * `--expected-version`: the section version a change is based on. Not `--version`: the web CLI answers that global
@@ -33,19 +33,19 @@ function expectedVersionOf(command: CliProcessCommand): string | undefined {
 
 /** The caller of the command (protected servers), as a config context. */
 function contextOf() {
-    const caller = getCliCaller();
-    return cliConfigContext(caller ? { userId: caller.userId, userName: caller.userName, permissions: caller.permissions } : undefined, 'terminal');
+    const caller = getQdCaller();
+    return qdConfigContext(caller ? { userId: caller.userId, userName: caller.userName, permissions: caller.permissions } : undefined, 'terminal');
 }
 
 /** A value as printed: strings as they are, anything else as JSON; secrets as set / not set. */
-export function formatConfigValue(entry: Pick<CliConfigEntryView, 'value' | 'sensitive' | 'isSet'>): string {
+export function formatConfigValue(entry: Pick<QdConfigEntryView, 'value' | 'sensitive' | 'isSet'>): string {
     if (entry.sensitive) return entry.isSet ? '(set)' : '(not set)';
     if (entry.value === null || entry.value === undefined) return '(none)';
     return typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
 }
 
 function errorText(err: unknown): string {
-    if (isCliConfigError(err)) {
+    if (isQdConfigError(err)) {
         const lines = [`Error: ${err.message}${err.version !== undefined ? ` (current version ${err.version})` : ''}`];
         for (const [key, message] of Object.entries(err.errors ?? {})) lines.push(`  ${key}: ${message}`);
         return lines.join('\n');
@@ -54,8 +54,8 @@ function errorText(err: unknown): string {
 }
 
 interface ConfigPath {
-    provider: CliConfigProviderView;
-    section?: CliConfigSectionView;
+    provider: QdConfigProviderView;
+    section?: QdConfigSectionView;
     /** The rest after the section: the key (may contain dots). */
     key?: string;
 }
@@ -64,7 +64,7 @@ interface ConfigPath {
  * Resolves `provider[.section[.key]]`: the provider id has no dots; the section is the longest
  * section id the rest starts with (ids and keys may contain dots).
  */
-async function resolvePath(service: ICliConfigService, path: string): Promise<ConfigPath> {
+async function resolvePath(service: IQdConfigService, path: string): Promise<ConfigPath> {
     const [providerId, ...restParts] = path.split('.');
     const provider = await service.get(providerId, contextOf());
     const rest = restParts.join('.');
@@ -78,12 +78,12 @@ async function resolvePath(service: ICliConfigService, path: string): Promise<Co
 }
 
 /** A section's title: `cors.cors  CORS  (version 3)`, `(read-only)` without a version. */
-function sectionTitle(provider: string, section: CliConfigSectionView): string {
+function sectionTitle(provider: string, section: QdConfigSectionView): string {
     return `${provider}.${section.id}${section.title !== section.id ? `  ${section.title}` : ''}${section.version !== null ? `  (version ${section.version})` : '  (read-only)'}`;
 }
 
 /** A section as a panel: a table Key, Value, Type, Source, Mutable (bool), Restart (bool); `(no settings)` when empty. */
-function writeSection(out: ICliOutput, provider: string, section: CliConfigSectionView): void {
+function writeSection(out: ICliOutput, provider: string, section: QdConfigSectionView): void {
     out.panel(sectionTitle(provider, section), (inner) => {
         if (section.entries.length === 0) return inner.text('(no settings)');
         inner.table(
@@ -95,7 +95,7 @@ function writeSection(out: ICliOutput, provider: string, section: CliConfigSecti
 }
 
 /** One setting: a heading (its path), a typed key-value, the action Reset when it can change. */
-function writeEntry(out: ICliOutput, provider: string, section: CliConfigSectionView, e: CliConfigEntryView): void {
+function writeEntry(out: ICliOutput, provider: string, section: QdConfigSectionView, e: QdConfigEntryView): void {
     const path = `${provider}.${section.id}.${e.key}`;
     out.heading(path, { icon: e.sensitive ? 'key' : undefined });
     const v = e.validation;
@@ -133,9 +133,9 @@ function writeError(out: ICliOutput, err: unknown): number {
 class ConfigListProcessor extends CliCommandProcessor {
     command = 'list';
     description = 'Lists the config providers, the store each saves changes to, and their sections';
-    requiredPermissions = [CliConfigPermissions.Read];
+    requiredPermissions = [QdConfigPermissions.Read];
 
-    constructor(private readonly service: ICliConfigService) {
+    constructor(private readonly service: IQdConfigService) {
         super();
     }
 
@@ -146,7 +146,7 @@ class ConfigListProcessor extends CliCommandProcessor {
     async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const providers = await this.service.list(contextOf());
-            out.keyValue([{ key: 'Default store', value: describeCliConfigStoreLine(this.service.describeDefaultStore()) }]);
+            out.keyValue([{ key: 'Default store', value: describeQdConfigStoreLine(this.service.describeDefaultStore()) }]);
             if (providers.length === 0) {
                 out.info('No config providers.');
                 return 0;
@@ -154,7 +154,7 @@ class ConfigListProcessor extends CliCommandProcessor {
             const rows: unknown[][] = [];
             const commands: string[] = [];
             for (const p of providers) {
-                const store = p.store ? describeCliConfigStoreName(p.store) : '';
+                const store = p.store ? describeQdConfigStoreName(p.store) : '';
                 const from = p.storage?.sources?.length ? p.storage.sources.join(', ') : '';
                 const sections = p.sections.length ? p.sections : [undefined];
                 for (const s of sections) {
@@ -179,13 +179,13 @@ class ConfigGetProcessor extends CliCommandProcessor {
     description = 'Shows a provider, a section or one setting: config get <provider>[.<section>[.<key>]]';
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [CliConfigPermissions.Read];
+    requiredPermissions = [QdConfigPermissions.Read];
     examples = [
         { command: 'config get cors', description: 'Every section of the cors provider' },
         { command: 'config get cors.cors.allowedOrigins', description: 'One setting with its default, source and rules' },
     ];
 
-    constructor(private readonly service: ICliConfigService) {
+    constructor(private readonly service: IQdConfigService) {
         super();
     }
 
@@ -223,7 +223,7 @@ class ConfigSetProcessor extends CliCommandProcessor {
     description = 'Changes a setting: config set <provider>.<section>.<key> <value> [--expected-version v]';
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [CliConfigPermissions.Write];
+    requiredPermissions = [QdConfigPermissions.Write];
     parameters = [expectedVersionParam];
     examples = [
         { command: 'config set cors.cors.allowedOrigins https://app.example.com,http://localhost:*', description: 'A list: comma-separated or a JSON array' },
@@ -231,7 +231,7 @@ class ConfigSetProcessor extends CliCommandProcessor {
         { command: 'config set custom.custom.motd "Hello there"', description: 'A free key of the custom provider' },
     ];
 
-    constructor(private readonly service: ICliConfigService) {
+    constructor(private readonly service: IQdConfigService) {
         super();
     }
 
@@ -244,14 +244,14 @@ class ConfigSetProcessor extends CliCommandProcessor {
             if (!section || !key) return writeError(out, new Error('name a setting: <provider>.<section>.<key>'));
             const text = words.join(' ');
             const entry = section.entries.find((e) => e.key === key);
-            let value: CliConfigValue;
+            let value: QdConfigValue;
             try {
                 if (entry) {
-                    value = parseCliConfigInput(entry.type, text);
+                    value = parseQdConfigInput(entry.type, text);
                 } else {
                     // A new key of a free section: JSON when it parses (numbers, booleans, lists), else the text
                     try {
-                        value = JSON.parse(text) as CliConfigValue;
+                        value = JSON.parse(text) as QdConfigValue;
                     } catch {
                         value = text;
                     }
@@ -278,11 +278,11 @@ class ConfigResetProcessor extends CliCommandProcessor {
     description = 'Resets a setting to its default (clears a secret, removes a free key): config reset <provider>.<section>.<key>';
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [CliConfigPermissions.Write];
+    requiredPermissions = [QdConfigPermissions.Write];
     parameters = [expectedVersionParam];
     examples = [{ command: 'config reset cors.cors.allowedOrigins', description: 'Back to the origins the server was started with' }];
 
-    constructor(private readonly service: ICliConfigService) {
+    constructor(private readonly service: IQdConfigService) {
         super();
     }
 
@@ -315,11 +315,11 @@ export class CliConfigCommandProcessor extends CliCommandProcessor {
     description = "The server's configuration: list providers, show, change and reset settings";
     module = 'config';
     icon = '⚙️';
-    requiredPermissions = [CliConfigPermissions.Read];
+    requiredPermissions = [QdConfigPermissions.Read];
     processors: ICliCommandProcessor[];
     private readonly list: ConfigListProcessor;
 
-    constructor(service: ICliConfigService) {
+    constructor(service: IQdConfigService) {
         super();
         this.list = new ConfigListProcessor(service);
         this.processors = [this.list, new ConfigGetProcessor(service), new ConfigSetProcessor(service), new ConfigResetProcessor(service)];

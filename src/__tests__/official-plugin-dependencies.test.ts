@@ -6,27 +6,27 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
-import { CLI_PLUGIN_LOAD_ORDER, resolvePluginDependencies, satisfiesPluginVersionRange, type CliPluginEntry, type CliPluginGraphNode } from '@qodalis/cli-server-abstractions';
+import { QD_PLUGIN_LOAD_ORDER, resolvePluginDependencies, satisfiesPluginVersionRange, type QdPluginEntry, type QdPluginGraphNode } from '@qodalis/server-abstractions';
 
 const PLUGINS = resolve(__dirname, '..', '..', 'plugins');
 
 /** Every official plugin with an entry: its id, order, version and declarations. */
-async function officialSet(): Promise<CliPluginGraphNode[]> {
-    const nodes: CliPluginGraphNode[] = [];
+async function officialSet(): Promise<QdPluginGraphNode[]> {
+    const nodes: QdPluginGraphNode[] = [];
     for (const name of readdirSync(PLUGINS).sort()) {
         const file = ['plugin.ts', 'src/plugin.ts'].map((f) => join(PLUGINS, name, f)).find(existsSync);
         if (!file) continue;
-        const entry = (await import(file)) as CliPluginEntry;
+        const entry = (await import(file)) as QdPluginEntry;
         if (!entry.plugin) continue;
         const pkg = JSON.parse(readFileSync(join(PLUGINS, name, 'package.json'), 'utf8')) as { version: string };
         const { id, requires, optional, requiresCapability, provides } = entry.plugin;
-        nodes.push({ id, version: pkg.version, order: entry.order ?? CLI_PLUGIN_LOAD_ORDER.DEFAULT, source: 'code', requires, optional, requiresCapability, provides });
+        nodes.push({ id, version: pkg.version, order: entry.order ?? QD_PLUGIN_LOAD_ORDER.DEFAULT, source: 'code', requires, optional, requiresCapability, provides });
     }
     return nodes;
 }
 
 /** The order before dependencies: by `order`, stable. */
-const legacy = (nodes: CliPluginGraphNode[]) =>
+const legacy = (nodes: QdPluginGraphNode[]) =>
     nodes
         .map((n, i) => ({ n, i }))
         .sort((a, b) => (a.n.order ?? 50) - (b.n.order ?? 50) || a.i - b.i)

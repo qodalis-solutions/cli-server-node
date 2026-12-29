@@ -14,7 +14,7 @@ describe('a body that is not JSON', () => {
 
     it('leaves the answer of the other routes as it was', async () => {
         const w = await startWorld({ users: { ann: ['tasks:use'] } });
-        const res = await (await import('supertest')).default(w.cli.app).post('/api/v1/qcli/sessions').set('Content-Type', 'application/json').send('{nope');
+        const res = await (await import('supertest')).default(w.cli.app).post('/api/v1/qd/sessions').set('Content-Type', 'application/json').send('{nope');
         expect(res.status).toBe(400);
         expect(res.body).toEqual({ error: 'invalid JSON body' });
     });

@@ -1,4 +1,4 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputAction, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputAction, type ICliOutput } from '@qodalis/server-abstractions';
 import { PLUGIN_STATUS_TONES } from './admin-plugin-deps-command';
 import { ConsoleMarketplaceError } from '../services/console-marketplace';
 import {

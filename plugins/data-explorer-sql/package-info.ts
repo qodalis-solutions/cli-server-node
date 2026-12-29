@@ -2,13 +2,13 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 
 // Declared here rather than imported, so the package builds and runs against earlier
-// @qodalis/cli-server-abstractions versions (same global symbol and shape as there).
+// @qodalis/server-abstractions versions (same global symbol and shape as there).
 
-/** Key under which a class carries the package it belongs to (`CLI_INSTALLED_PLUGIN`). */
-export const CLI_INSTALLED_PLUGIN: unique symbol = Symbol.for('qodalis.cli.installedPlugin');
+/** Key under which a class carries the package it belongs to (`QD_INSTALLED_PLUGIN`). */
+export const QD_INSTALLED_PLUGIN: unique symbol = Symbol.for('qodalis.server.installedPlugin');
 
-/** A server plugin package, as listed among the server's installed plugins (`CliInstalledPlugin`). */
-export interface CliInstalledPlugin {
+/** A server plugin package, as listed among the server's installed plugins (`QdInstalledPlugin`). */
+export interface QdInstalledPlugin {
     id: string;
     name: string;
     version?: string;
@@ -17,7 +17,7 @@ export interface CliInstalledPlugin {
     icon?: string;
 }
 
-const PACKAGE_NAME = '@qodalis/cli-server-plugin-data-explorer-sql';
+const PACKAGE_NAME = '@qodalis/server-plugin-data-explorer-sql';
 
 function readPackage(): { version?: string; description?: string } {
     for (let dir = __dirname; ; dir = dirname(dir)) {
@@ -37,7 +37,7 @@ function readPackage(): { version?: string; description?: string } {
 const pkg = readPackage();
 
 /** This package, as listed among the server's installed plugins. */
-export const dataExplorerSqlInstalledPlugin: CliInstalledPlugin = {
+export const dataExplorerSqlInstalledPlugin: QdInstalledPlugin = {
     id: PACKAGE_NAME,
     name: 'DataExplorer.Sql',
     version: pkg.version,

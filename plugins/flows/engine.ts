@@ -1,11 +1,11 @@
-import { FlowStepError, type CliPluginLogger, type FlowContext, type FlowStepContext, type FlowStepEvents, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { cliEventBusWithSource, markFlowCaller } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type QdPluginLogger, type FlowContext, type FlowStepContext, type FlowStepEvents, type FlowStepResult, type IQdEventBus } from '@qodalis/server-abstractions';
+import { qdEventBusWithSource, markFlowCaller } from '@qodalis/server-abstractions';
 import { CompiledCache, compileDefinition, type CompiledGraph, type CompiledNode } from './compile';
 import { TRIGGER_NODE_ID } from './model';
 import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkRenderedConfig } from './steps/check-config';
 import type { FlowStepRegistry } from './steps/registry';
-import { missingPermissions } from '@qodalis/cli-server-abstractions';
+import { missingPermissions } from '@qodalis/server-abstractions';
 import { describeWait } from './waiting';
 import { DEBUG_PAUSE_MS, evaluationsOf, newTrace, sealTrace, MAX_TRACE_VARS_BYTES } from './trace';
 import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore, FlowWaitKind, FlowDebugState, FlowStepTrace } from './store';
@@ -47,8 +47,8 @@ export interface FlowEngineOptions {
     registry: FlowStepRegistry;
     compiled: CompiledCache;
     clock: () => Date;
-    eventBus: ICliEventBus;
-    logger?: CliPluginLogger;
+    eventBus: IQdEventBus;
+    logger?: QdPluginLogger;
     settings: { maxRunSeconds: number; maxRunDays?: number; maxRunSteps?: number; workerIntervalMs?: number };
     /**
      * A run ended: told only for runs that can have something to clean up (a graph with a task or subflow step, or a run
@@ -143,13 +143,13 @@ const nodeKinds = (graph: CompiledGraph, registry: FlowStepRegistry): { task: bo
 
 export class FlowEngine {
     private readonly store: FlowsStore;
-    private readonly bus: ICliEventBus;
+    private readonly bus: IQdEventBus;
     private readonly timer: FlowTimer;
     private readonly compiling = new Map<string, Promise<CompiledGraph | undefined>>();
 
     constructor(private readonly options: FlowEngineOptions) {
         this.store = options.store;
-        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+        this.bus = qdEventBusWithSource(options.eventBus, 'flows');
         this.timer = options.timer ?? REAL_TIMER;
     }
 

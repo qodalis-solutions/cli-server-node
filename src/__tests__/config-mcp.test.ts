@@ -4,16 +4,16 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdStoredConfigProvider } from '@qodalis/server-abstractions';
 
-const MCP = '/api/qcli/mcp';
-const V1 = '/api/v1/qcli';
+const MCP = '/api/qd/mcp';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 
 function app() {
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'app',
         title: 'App',
         sections: [
@@ -29,18 +29,18 @@ function app() {
 }
 
 let rpcId = 0;
-async function rpc(cli: CliServerResult, method: string, params: Record<string, unknown> = {}, token?: string) {
+async function rpc(cli: QdServerResult, method: string, params: Record<string, unknown> = {}, token?: string) {
     const req = request(cli.app).post(MCP);
     if (token) req.set('Authorization', `Bearer ${token}`);
     const res = await req.send({ jsonrpc: '2.0', id: ++rpcId, method, params });
     return res.body;
 }
-const call = (cli: CliServerResult, name: string, args: Record<string, unknown> = {}, token?: string) => rpc(cli, 'tools/call', { name, arguments: args }, token);
+const call = (cli: QdServerResult, name: string, args: Record<string, unknown> = {}, token?: string) => rpc(cli, 'tools/call', { name, arguments: args }, token);
 
 describe('config MCP tools (open server)', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     beforeAll(() => {
-        cli = createCliServer({ mcp: true, allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
+        cli = createQdServer({ mcp: true, allowAnonymousAdmin: true, configure: (b) => b.addConfigProvider(app()) });
     });
 
     it('lists the three tools with permissions-free schemas and read-only hints', async () => {
@@ -112,7 +112,7 @@ describe('config MCP tools (open server)', () => {
     });
 
     it('config_set is refused when the endpoint is read-only', async () => {
-        const ro = createCliServer({ mcp: { readOnly: true }, configure: (b) => b.addConfigProvider(app()) });
+        const ro = createQdServer({ mcp: { readOnly: true }, configure: (b) => b.addConfigProvider(app()) });
         const names = (await rpc(ro, 'tools/list')).result.tools.map((t: any) => t.name);
         expect(names).toEqual(expect.arrayContaining(['config_list', 'config_get']));
         expect(names).not.toContain('config_set');
@@ -127,21 +127,21 @@ describe('config MCP tools (open server)', () => {
 });
 
 describe('config MCP tools (protected server)', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
     const tokens: Record<string, string> = {};
 
     beforeAll(async () => {
-        cli = createCliServer({
+        cli = createQdServer({
             mcp: true,
             configure: (b) => {
                 b.addConfigProvider(app());
                 b.addConfigProvider(
-                    new CliStoredConfigProvider({ id: 'vault', title: 'Vault', requiredPermission: 'vault:admin', sections: [{ id: 's', settings: [{ key: 'k', type: 'string' }] }] }),
+                    new QdStoredConfigProvider({ id: 'vault', title: 'Vault', requiredPermission: 'vault:admin', sections: [{ id: 's', settings: [{ key: 'k', type: 'string' }] }] }),
                 );
             },
         });
-        users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await users.ready;
         cli.mountPlugin(users);
         const login = async (username: string, password: string) => (await request(cli.app).post(`${V1}/sessions`).send({ username, password })).body.token as string;

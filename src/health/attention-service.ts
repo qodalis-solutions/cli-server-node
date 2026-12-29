@@ -1,12 +1,12 @@
 import {
-    CliAttentionItem,
-    CliAttentionItemInput,
-    CliAttentionResult,
-    ICliAttentionProvider,
-    ICliAttentionService,
-    ICliCache,
-    ICliServiceHealth,
-} from '@qodalis/cli-server-abstractions';
+    QdAttentionItem,
+    QdAttentionItemInput,
+    QdAttentionResult,
+    IQdAttentionProvider,
+    IQdAttentionService,
+    IQdCache,
+    IQdServiceHealth,
+} from '@qodalis/server-abstractions';
 
 /** A contributor that takes longer is skipped. */
 export const ATTENTION_PROVIDER_TIMEOUT_MS = 5000;
@@ -26,20 +26,20 @@ export interface AttentionServiceOptions {
  * Aggregates the contributors' items: errors first, then newest first. A contributor that throws or takes over
  * `timeoutMs` is skipped and listed as a warning "<name> could not be checked". Cached per process.
  */
-export class CliAttentionService implements ICliAttentionService {
-    private readonly providers: ICliAttentionProvider[] = [];
+export class QdAttentionService implements IQdAttentionService {
+    private readonly providers: IQdAttentionProvider[] = [];
     private readonly timeoutMs: number;
     private readonly cacheMs: number;
     private readonly now: () => number;
-    private cache?: { at: number; result: CliAttentionResult };
-    private inflight?: Promise<CliAttentionResult>;
-    private cacheOf?: () => ICliCache | undefined;
+    private cache?: { at: number; result: QdAttentionResult };
+    private inflight?: Promise<QdAttentionResult>;
+    private cacheOf?: () => IQdCache | undefined;
 
     /**
      * Keeps the list in the cache (`cache.local`, the namespace `attention`; about this machine's health, so never shared) instead of in this object:
      * `getOrCreate` is the single flight, a registration or a forced read drops it (contract 35.5).
      */
-    useCache(cache: () => ICliCache | undefined): void {
+    useCache(cache: () => IQdCache | undefined): void {
         this.cacheOf = cache;
     }
 
@@ -49,17 +49,17 @@ export class CliAttentionService implements ICliAttentionService {
         this.now = options.now ?? Date.now;
     }
 
-    register(provider: ICliAttentionProvider): void {
+    register(provider: IQdAttentionProvider): void {
         this.providers.push(provider);
         this.cache = undefined;
         void this.cacheOf?.()?.delete(ATTENTION_CACHE_KEY).catch(() => undefined);
     }
 
-    async collectAsync(force = false): Promise<CliAttentionResult> {
+    async collectAsync(force = false): Promise<QdAttentionResult> {
         const kept = this.cacheOf?.();
         if (kept) {
             if (force) await kept.delete(ATTENTION_CACHE_KEY);
-            return kept.getOrCreate<CliAttentionResult>(ATTENTION_CACHE_KEY, () => this.collect(), { ttl: this.cacheMs / 1000 });
+            return kept.getOrCreate<QdAttentionResult>(ATTENTION_CACHE_KEY, () => this.collect(), { ttl: this.cacheMs / 1000 });
         }
         if (!force && this.cache && this.now() - this.cache.at < this.cacheMs) return this.cache.result;
         if (!force && this.inflight) return this.inflight;
@@ -75,7 +75,7 @@ export class CliAttentionService implements ICliAttentionService {
         }
     }
 
-    private async collect(): Promise<CliAttentionResult> {
+    private async collect(): Promise<QdAttentionResult> {
         const lists = await Promise.all(this.providers.map((p) => this.read(p)));
         const items = lists.flat();
         // Errors first, then newest first (no time last); the sort is stable
@@ -83,7 +83,7 @@ export class CliAttentionService implements ICliAttentionService {
         return { items, generatedAt: new Date(this.now()).toISOString() };
     }
 
-    private async read(provider: ICliAttentionProvider): Promise<CliAttentionItem[]> {
+    private async read(provider: IQdAttentionProvider): Promise<QdAttentionItem[]> {
         const controller = new AbortController();
         let timer: NodeJS.Timeout | undefined;
         try {
@@ -112,8 +112,8 @@ export class CliAttentionService implements ICliAttentionService {
 }
 
 /** The item as served: the unset optional fields (null or undefined) left out, `source` always there. */
-function normalize(i: CliAttentionItemInput, source: string): CliAttentionItem {
-    const item: CliAttentionItem = { id: i.id, level: i.level, title: i.title, source: '' };
+function normalize(i: QdAttentionItemInput, source: string): QdAttentionItem {
+    const item: QdAttentionItem = { id: i.id, level: i.level, title: i.title, source: '' };
     if (i.detail != null) item.detail = i.detail;
     if (i.count != null) item.count = i.count;
     if (i.time != null) item.time = i.time;
@@ -122,13 +122,13 @@ function normalize(i: CliAttentionItemInput, source: string): CliAttentionItem {
     return item;
 }
 
-function timeOf(item: CliAttentionItem): number {
+function timeOf(item: QdAttentionItem): number {
     const t = item.time ? Date.parse(item.time) : NaN;
     return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
 }
 
 /** The built-in contributor of the outside services: one `error` item per failing service. */
-export function serviceAttentionProvider(health: ICliServiceHealth): ICliAttentionProvider {
+export function serviceAttentionProvider(health: IQdServiceHealth): IQdAttentionProvider {
     return {
         name: 'services',
         getAsync: () =>

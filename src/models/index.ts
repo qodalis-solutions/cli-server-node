@@ -1,3 +1,3 @@
-export { CliServerOutput } from './cli-server-output';
-export { CliServerResponse } from './cli-server-response';
-export { CliServerCommandDescriptor, CliServerCommandParameterDescriptorDto, CliServerCommandExampleDto } from './cli-server-command-descriptor';
+export { CliServerOutput } from './qd-server-output';
+export { QdServerResponse } from './qd-server-response';
+export { CliServerCommandDescriptor, CliServerCommandParameterDescriptorDto, CliServerCommandExampleDto } from './qd-server-command-descriptor';

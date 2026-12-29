@@ -10,7 +10,7 @@ import {
     NotADirectoryError,
     IsADirectoryError,
 } from '../errors';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-abstractions';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-abstractions';
 import { filesystemInstalledPlugin } from '../package-info';
 
 /** Configuration for the OS file storage provider. */
@@ -25,7 +25,7 @@ export interface OsProviderOptions {
  */
 export class OsFileStorageProvider implements IFileStorageProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = filesystemInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = filesystemInstalledPlugin;
 
     readonly name = 'os';
     private readonly allowedPaths: string[];

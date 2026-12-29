@@ -1,4 +1,4 @@
-import { hasCliPermission, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { DockerError } from './engine';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
@@ -11,14 +11,14 @@ export const DockerPermissions = {
     Admin: 'docker:admin',
 } as const;
 
-export const DOCKER_PREFIX = '/api/v1/qcli/docker';
+export const DOCKER_PREFIX = '/api/v1/qd/docker';
 
 /** The signed-in caller of a request (protected servers), for the audit log and the operations. */
 export function callerOf(req: Request): DockerCaller {
-    const auth = (req as Request & { qcliServerAuth?: { userName?: string; permissions?: string[] } }).qcliServerAuth;
+    const auth = (req as Request & { qdServerAuth?: { userName?: string; permissions?: string[] } }).qdServerAuth;
     const name = auth?.userName;
     // without an identity (a server that is not protected, allowUnprotected) the caller can do everything
-    return { ...(name ? { name } : {}), signedIn: !!auth, admin: auth ? hasCliPermission(auth.permissions, DockerPermissions.Admin) : true };
+    return { ...(name ? { name } : {}), signedIn: !!auth, admin: auth ? hasQdPermission(auth.permissions, DockerPermissions.Admin) : true };
 }
 
 export const CROSS_SITE_TEXT = 'cross-site requests are refused';
@@ -52,7 +52,7 @@ function whole(value: unknown, name: string): number | undefined {
 }
 
 /**
- * The Docker API (mounted at `/api/v1/qcli/docker`; the permission of each route is in the contract):
+ * The Docker API (mounted at `/api/v1/qd/docker`; the permission of each route is in the contract):
  * reads (`docker:read`), container, image and stack actions (`docker:manage`), `POST /exec/:id` (`docker:exec`) and
  * removals, pruning, volumes and networks under `/admin` (`docker:admin`). Errors answer `{ error }`.
  */

@@ -8,7 +8,7 @@ import express, { Request } from 'express';
 import request from 'supertest';
 import { createHash } from 'crypto';
 import {
-    CliUsersBuilder,
+    QdUsersBuilder,
     User,
     AuthAdapter,
     AuthService,
@@ -100,7 +100,7 @@ describe('B3: privilege escalation', () => {
 describe('B4: default credentials and password policy', () => {
     it('generates a random root password, logs it once, and forces a change', async () => {
         const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-        const plugin = new CliUsersBuilder().build();
+        const plugin = new QdUsersBuilder().build();
         await plugin.ready;
         const messages = stderr.mock.calls.map((c) => String(c[0]));
         stderr.mockRestore();
@@ -138,7 +138,7 @@ describe('B4: default credentials and password policy', () => {
 
     it('explicit weak defaultAdminPassword: no flag, but a warning', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const plugin = new CliUsersBuilder().setDefaultAdminPassword('admin').build();
+        const plugin = new QdUsersBuilder().setDefaultAdminPassword('admin').build();
         await plugin.ready;
         const messages = warn.mock.calls.map((c) => String(c[0]));
         warn.mockRestore();
@@ -500,7 +500,7 @@ describe('B9: CSRF', () => {
     const adapter: AuthAdapter = (req: Request) => (req.headers.cookie?.includes('sid=ok') ? { user: admin, isAdmin: true } : null);
 
     it('state-changing adapter requests need an allowed Origin or a bearer header', async () => {
-        const plugin = new CliUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([ORIGIN]).build();
+        const plugin = new QdUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([ORIGIN]).build();
         await plugin.ready;
         const app = express();
         app.use(plugin.prefix, plugin.router);

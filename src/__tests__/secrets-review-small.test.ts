@@ -5,9 +5,9 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { CliSecretRecord, CliSecretFolderRecord, ICliSecretStore } from '@qodalis/cli-server-abstractions';
-import { awsSecretsBackend, awsSettingDefinitions, signV4 } from '@qodalis/cli-server-plugin-secrets-aws';
-import { CliSecrets } from '../secrets/cli-secrets';
+import type { QdSecretRecord, QdSecretFolderRecord, IQdSecretStore } from '@qodalis/server-abstractions';
+import { awsSecretsBackend, awsSettingDefinitions, signV4 } from '@qodalis/server-plugin-secrets-aws';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { buildRestore } from '../secrets/secrets-transfer';
@@ -66,7 +66,7 @@ describe('AWS (10a, 10b)', () => {
 });
 
 /** A store that dies after a number of writes: nothing more reaches it, as when the process is gone. */
-class DyingStore implements ICliSecretStore {
+class DyingStore implements IQdSecretStore {
     readonly shared = false;
     writes = 0;
     limit = Infinity;
@@ -76,22 +76,22 @@ class DyingStore implements ICliSecretStore {
     }
     list() { return this.inner.list(); }
     get(k: string) { return this.inner.get(k); }
-    async put(r: CliSecretRecord, v?: number) { this.tick(); return this.inner.put(r, v); }
+    async put(r: QdSecretRecord, v?: number) { this.tick(); return this.inner.put(r, v); }
     async delete(k: string) { this.tick(); return this.inner.delete(k); }
     listFolders() { return this.inner.listFolders!(); }
-    async putFolder(f: CliSecretFolderRecord) { this.tick(); return this.inner.putFolder!(f); }
+    async putFolder(f: QdSecretFolderRecord) { this.tick(); return this.inner.putFolder!(f); }
     async deleteFolder(p: string) { this.tick(); return this.inner.deleteFolder!(p); }
 }
 
 describe('a folder rename that is cut short (10c)', () => {
     it('leaves, after a restart, every secret under the old name or every one under the new, after a stop at each write', async () => {
-        const keys = () => loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
+        const keys = () => loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
         for (let stopAfter = 0; stopAfter < 40; stopAfter++) {
-            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-rename-'));
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-rename-'));
             closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
             const file = path.join(dir, 'secrets.json');
             const dying = new DyingStore(new JsonFileSecretStore(file));
-            const first = new CliSecrets({ store: dying, keys: keys(), logger } as never);
+            const first = new QdSecrets({ store: dying, keys: keys(), logger } as never);
             await first.start();
             await first.set('old/a', 'value-of-a-123456');
             await first.set('old/b', 'value-of-b-123456');
@@ -100,7 +100,7 @@ describe('a folder rename that is cut short (10c)', () => {
             dying.limit = stopAfter;
             const result = await first.renameFolder('old', 'new').then(() => 'done', () => 'cut');
             first.stop();
-            const again = new CliSecrets({ store: new JsonFileSecretStore(file), keys: keys(), logger } as never);
+            const again = new QdSecrets({ store: new JsonFileSecretStore(file), keys: keys(), logger } as never);
             await again.start();
             const names = (await again.list({})).items.map((i) => i.name).sort();
             const folders = again.folderRecords().map((f) => f.path).filter((p) => !p.startsWith('$'));
@@ -117,10 +117,10 @@ describe('a folder rename that is cut short (10c)', () => {
 
 describe('deleting a version (10d)', () => {
     it('publishes the change and tells the listeners, like its siblings', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-delver-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-delver-'));
         closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
         const published: string[] = [];
-        const s = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger, publish: (name: string, change: string, kind?: string) => void published.push(`${name}:${change}:${kind}`) } as never);
+        const s = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger, publish: (name: string, change: string, kind?: string) => void published.push(`${name}:${change}:${kind}`) } as never);
         await s.start();
         await s.set('a/b', 'first-value-123456');
         await s.set('a/b', 'second-value-12345');
@@ -136,9 +136,9 @@ describe('deleting a version (10d)', () => {
 
 describe('a restore file with odd rows (10e)', () => {
     it('answers an invalid row for a description or owner that is not text', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-restore-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-restore-'));
         closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-        const s = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
+        const s = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
         await s.start();
         const view = s.forCaller({ kind: 'person', admin: true });
         const plan = await buildRestore(view, [

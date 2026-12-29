@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-identity-github",
-    "version": "3.0.0",
-    "description": "GitHub sign-in (OAuth with PKCE) for the Qodalis CLI server identity plugin: Continue with GitHub, optional organization allow-list",
+    "name": "@qodalis/server-plugin-identity-github",
+    "version": "3.1.0",
+    "description": "GitHub sign-in (OAuth with PKCE) for the Qodalis server identity plugin: Continue with GitHub, optional organization allow-list",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -20,21 +20,21 @@
         "oauth",
         "sso",
         "sign-in",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/identity-github"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "peerDependencies": {
-        "@qodalis/cli-server-plugin-identity": "^1.0.0-beta.54 || ^3.0.0"
+        "@qodalis/server-plugin-identity": "^3.1.0"
     },
     "devDependencies": {
         "typescript": "^5.6.0"
@@ -54,7 +54,7 @@
                 {
                     "key": "clientId",
                     "label": "Client ID",
-                    "description": "Of the GitHub OAuth app (callback: <server>/api/v1/qcli/identity/github/callback)",
+                    "description": "Of the GitHub OAuth app (callback: <server>/api/v1/qd/identity/github/callback)",
                     "type": "string",
                     "default": ""
                 },

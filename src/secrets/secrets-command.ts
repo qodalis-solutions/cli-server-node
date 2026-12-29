@@ -1,15 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-    CLI_SECRET_MAX_LARGE_BYTES,
-    CLI_SECRET_ON_EXPIRY,
-    CLI_SECRET_STATUSES,
-    CLI_SECRET_TYPES,
+    QD_SECRET_MAX_LARGE_BYTES,
+    QD_SECRET_ON_EXPIRY,
+    QD_SECRET_STATUSES,
+    QD_SECRET_TYPES,
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliSecretError,
-    CliSecretMountError,
-    type CliSecretMountInfo,
+    QdSecretError,
+    QdSecretMountError,
+    type QdSecretMountInfo,
     CliPromptUnavailableError,
     SecretFieldsError,
     col,
@@ -18,21 +18,21 @@ import {
     isValidSecretName,
     secretKey,
     splitSecretKey,
-    CLI_SECRET_ACTIONS,
+    QD_SECRET_ACTIONS,
     type CliProcessCommand,
-    type CliSecretAction,
-    type CliSecretRule,
-    type CliSecretInfo,
-    type CliSecretPut,
-    type CliSecretStatus,
-    type CliSecretType,
+    type QdSecretAction,
+    type QdSecretRule,
+    type QdSecretInfo,
+    type QdSecretPut,
+    type QdSecretStatus,
+    type QdSecretType,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateKind, type SecretGenerateOptions } from './secret-generate';
-import { getCliCaller } from '../auth/cli-caller';
+import { getQdCaller } from '../auth/qd-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
-import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, auditTransferItems, secretAuditActivity, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
+import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, auditTransferItems, secretAuditActivity, secretAuditEntry, type QdSecretsApiOptions } from './secrets-controller';
 import type { SecretPerson } from './secret-access';
 import { SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
 import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type TransferPlan, type TransferRow } from './secrets-transfer';
@@ -49,13 +49,13 @@ const intArg = (command: CliProcessCommand, name: string, fallback: number, max:
 };
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
 const flag = (command: CliProcessCommand, name: string): boolean => command.args?.[name] === true || command.args?.[name] === 'true';
-const audit = (options: CliSecretsApiOptions, event: string, details: string): void => {
-    void options.audit?.(secretAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
+const audit = (options: QdSecretsApiOptions, event: string, details: string): void => {
+    void options.audit?.(secretAuditEntry(event, getQdCaller()?.userName ?? 'anonymous', details));
 };
 /** Writes the entry and waits; false when the audit store refused it (the caller then returns nothing). */
-const auditNow = async (options: CliSecretsApiOptions, event: string, details: string): Promise<boolean> => {
+const auditNow = async (options: QdSecretsApiOptions, event: string, details: string): Promise<boolean> => {
     try {
-        await options.audit?.(secretAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
+        await options.audit?.(secretAuditEntry(event, getQdCaller()?.userName ?? 'anonymous', details));
         return true;
     } catch {
         return false;
@@ -63,7 +63,7 @@ const auditNow = async (options: CliSecretsApiOptions, event: string, details: s
 };
 /** The error of the vault as one line. */
 const vaultError = (out: ICliOutput, err: unknown): number => {
-    if (err instanceof CliSecretError || err instanceof CliPromptUnavailableError || err instanceof CliSecretMountError) return fail(out, err.message);
+    if (err instanceof QdSecretError || err instanceof CliPromptUnavailableError || err instanceof QdSecretMountError) return fail(out, err.message);
     throw err;
 };
 const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string, allowEnv = true): string | undefined => {
@@ -96,13 +96,13 @@ const envArg = (command: CliProcessCommand, out: ICliOutput): string | undefined
 };
 const envParam = new CliCommandParameterDescriptor('env', 'The value of this environment (dev, staging, prod, ...) instead of the base value', false, 'string');
 /** The caller of the command as the rules of the vault judge them. */
-const personOf = (options: CliSecretsApiOptions): SecretPerson => {
+const personOf = (options: QdSecretsApiOptions): SecretPerson => {
     if (options.callerPerson) return options.callerPerson();
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     return { kind: 'person', ...(caller?.userId ? { userId: caller.userId } : {}), ...(caller?.userName ? { userName: caller.userName } : {}), ...(caller?.groups ? { groups: caller.groups } : {}), ...(caller?.tokenId ? { tokenId: caller.tokenId } : {}), admin: true };
 };
 /** The vault as the person of this command sees it. */
-const view = (options: CliSecretsApiOptions) => options.secrets.forCaller(personOf(options));
+const view = (options: QdSecretsApiOptions) => options.secrets.forCaller(personOf(options));
 const nameParam = new CliCommandParameterDescriptor('name', 'The secret name (a path such as prod/db/password)', true, 'string');
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the answer as JSON (what the API answers)', false, 'boolean');
 
@@ -110,26 +110,26 @@ const jsonParam = new CliCommandParameterDescriptor('json', 'Print the answer as
 const fieldsText = (names: readonly string[]): string => (names.length ? names.join(', ') : '');
 
 /** A secret as the JSON of `--json`: the metadata the API lists, never a value. */
-const infoJson = (info: CliSecretInfo, uses: { settings: number; connections: number }) => ({ ...info, usedBy: uses });
-const counts = (options: CliSecretsApiOptions, name: string) => {
+const infoJson = (info: QdSecretInfo, uses: { settings: number; connections: number }) => ({ ...info, usedBy: uses });
+const counts = (options: QdSecretsApiOptions, name: string) => {
     const uses = options.usedBy(name);
     return { settings: uses.filter((u) => u.kind === 'setting').length, connections: uses.filter((u) => u.kind === 'connection').length };
 };
 
 /** A file the commands read a value from: a name inside `<dataDir>/secrets-input`, never a path elsewhere on the server. */
-function readInputFile(options: CliSecretsApiOptions, name: string): Buffer {
+function readInputFile(options: QdSecretsApiOptions, name: string): Buffer {
     const dir = options.inputDir;
-    if (!dir) throw new CliSecretError('invalid', 'reading a file is not available on this server');
+    if (!dir) throw new QdSecretError('invalid', 'reading a file is not available on this server');
     if (!name || path.isAbsolute(name) || name.split(/[\\/]/).includes('..') || name.includes('\0')) {
-        throw new CliSecretError('invalid', 'the file is a name inside the secrets-input folder of the data folder (no absolute path, no ..)');
+        throw new QdSecretError('invalid', 'the file is a name inside the secrets-input folder of the data folder (no absolute path, no ..)');
     }
     const base = fs.existsSync(dir) ? fs.realpathSync(dir) : undefined;
     const file = base ? path.join(base, name) : undefined;
-    if (!base || !file || !fs.existsSync(file)) throw new CliSecretError('invalid', `no file ${printable(name)} in the secrets-input folder`);
+    if (!base || !file || !fs.existsSync(file)) throw new QdSecretError('invalid', `no file ${printable(name)} in the secrets-input folder`);
     const real = fs.realpathSync(file);
-    if (real !== base && !real.startsWith(base + path.sep)) throw new CliSecretError('invalid', 'the file is a name inside the secrets-input folder of the data folder (no absolute path, no ..)');
+    if (real !== base && !real.startsWith(base + path.sep)) throw new QdSecretError('invalid', 'the file is a name inside the secrets-input folder of the data folder (no absolute path, no ..)');
     const stat = fs.statSync(real);
-    if (!stat.isFile() || stat.size > CLI_SECRET_MAX_LARGE_BYTES * 2) throw new CliSecretError('invalid', `${printable(name)} is not a file of a size a secret can hold`);
+    if (!stat.isFile() || stat.size > QD_SECRET_MAX_LARGE_BYTES * 2) throw new QdSecretError('invalid', `${printable(name)} is not a file of a size a secret can hold`);
     return fs.readFileSync(real);
 }
 
@@ -144,7 +144,7 @@ function fieldSpecs(command: CliProcessCommand): Array<{ name: string; file?: st
 }
 
 /** The vault, once it started (the command is registered before the settings store settles). */
-type VaultOptions = () => CliSecretsApiOptions | undefined;
+type VaultOptions = () => QdSecretsApiOptions | undefined;
 
 abstract class SecretsProcessor extends CliCommandProcessor {
     constructor(private readonly vault: VaultOptions) {
@@ -160,7 +160,7 @@ abstract class SecretsProcessor extends CliCommandProcessor {
         return this.run(command, out, options);
     }
 
-    protected abstract run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number>;
+    protected abstract run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number>;
 }
 
 class SecretsListProcessor extends SecretsProcessor {
@@ -170,21 +170,21 @@ class SecretsListProcessor extends SecretsProcessor {
     parameters = [
         envParam,
         new CliCommandParameterDescriptor('folder', 'Only the secrets in this folder and below (`$settings` and `$connections`: the managed ones)', false, 'string'),
-        new CliCommandParameterDescriptor('type', `Only secrets of this type (${CLI_SECRET_TYPES.join(', ')})`, false, 'string'),
+        new CliCommandParameterDescriptor('type', `Only secrets of this type (${QD_SECRET_TYPES.join(', ')})`, false, 'string'),
         new CliCommandParameterDescriptor('owner', 'Only the secrets of this plugin (`none`: the shared ones)', false, 'string'),
-        new CliCommandParameterDescriptor('status', `Only secrets in this state (${CLI_SECRET_STATUSES.join(', ')})`, false, 'string'),
+        new CliCommandParameterDescriptor('status', `Only secrets in this state (${QD_SECRET_STATUSES.join(', ')})`, false, 'string'),
         new CliCommandParameterDescriptor('never-used', 'Only secrets nothing used in the last 90 days', false, 'boolean'),
         new CliCommandParameterDescriptor('q', 'Only names or descriptions containing this text', false, 'string'),
         new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1),
         new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const owner = text(command, 'owner');
         const type = text(command, 'type');
-        if (type !== undefined && !CLI_SECRET_TYPES.includes(type as CliSecretType)) return fail(out, `type is one of ${CLI_SECRET_TYPES.join(', ')}`);
+        if (type !== undefined && !QD_SECRET_TYPES.includes(type as QdSecretType)) return fail(out, `type is one of ${QD_SECRET_TYPES.join(', ')}`);
         const status = text(command, 'status');
-        if (status !== undefined && !CLI_SECRET_STATUSES.includes(status as CliSecretStatus)) return fail(out, `status is one of ${CLI_SECRET_STATUSES.join(', ')}`);
+        if (status !== undefined && !QD_SECRET_STATUSES.includes(status as QdSecretStatus)) return fail(out, `status is one of ${QD_SECRET_STATUSES.join(', ')}`);
         const folder = typeof command.args?.folder === 'string' ? command.args.folder.replace(/^\/+|\/+$/g, '') : undefined;
         const env = envArg(command, out);
         if (env === null) return 1;
@@ -194,9 +194,9 @@ class SecretsListProcessor extends SecretsProcessor {
             size: intArg(command, 'size', 20, 100),
             ...(text(command, 'q') ? { q: text(command, 'q') } : {}),
             ...(owner !== undefined ? { owner: owner === 'none' ? null : owner } : {}),
-            ...(type !== undefined ? { type: type as CliSecretType } : {}),
+            ...(type !== undefined ? { type: type as QdSecretType } : {}),
             ...(folder !== undefined ? { folder } : {}),
-            ...(status !== undefined ? { status: status as CliSecretStatus } : {}),
+            ...(status !== undefined ? { status: status as QdSecretStatus } : {}),
             ...(flag(command, 'never-used') ? { neverUsed: true } : {}),
         });
         if (flag(command, 'json')) {
@@ -221,7 +221,7 @@ class SecretsStatusProcessor extends SecretsProcessor {
     description = 'The vault: where the master key comes from, unreadable secrets, plain-text settings';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         // What the route tells: the unreadable secrets this person may see
         const s = view(options).status();
         const plain = await options.plainTextSettings();
@@ -239,9 +239,9 @@ class SecretsStatusProcessor extends SecretsProcessor {
             'Need a rekey': String(s.needsRekey),
             'Plain-text settings': String(plain.length),
         });
-        if (s.keySource === 'generated') out.warning('The master key is kept in secrets.key next to the data it protects: set QCLI_SECRETS_KEY to keep it elsewhere.');
-        if (!s.writable) out.warning('The vault is read-only: set QCLI_SECRETS_KEY.');
-        if (s.unreadable) out.warning(`${s.unreadable} secret(s) cannot be read with this server's keys (QCLI_SECRETS_KEY_PREVIOUS may hold the key they need).`);
+        if (s.keySource === 'generated') out.warning('The master key is kept in secrets.key next to the data it protects: set QD_SECRETS_KEY to keep it elsewhere.');
+        if (!s.writable) out.warning('The vault is read-only: set QD_SECRETS_KEY.');
+        if (s.unreadable) out.warning(`${s.unreadable} secret(s) cannot be read with this server's keys (QD_SECRETS_KEY_PREVIOUS may hold the key they need).`);
         return 0;
     }
 }
@@ -254,20 +254,20 @@ class SecretsSetProcessor extends SecretsProcessor {
     parameters = [
         envParam,
         nameParam,
-        new CliCommandParameterDescriptor('type', `The type of a new secret: ${CLI_SECRET_TYPES.join(', ')} (default text)`, false, 'string'),
+        new CliCommandParameterDescriptor('type', `The type of a new secret: ${QD_SECRET_TYPES.join(', ')} (default text)`, false, 'string'),
         new CliCommandParameterDescriptor('field', 'A field of a login, keyvalue or certificate secret: its name (asked without echo) or name=@file (a file of the secrets-input folder); several with commas', false, 'string'),
         new CliCommandParameterDescriptor('file', 'Read the value (text), the document (json) or the content (file) from this file of the secrets-input folder of the data folder', false, 'string'),
         new CliCommandParameterDescriptor('description', 'What the secret is for', false, 'string'),
         new CliCommandParameterDescriptor('comment', 'Why the value changes (kept with the version)', false, 'string'),
         new CliCommandParameterDescriptor('expires', 'When the secret expires (2027-01-31 or 2027-01-31T12:00:00Z); none removes the date', false, 'string'),
         new CliCommandParameterDescriptor('rotate-every-days', 'It should be rotated at least this often (1 to 3650); none removes it', false, 'string'),
-        new CliCommandParameterDescriptor('on-expiry', `What an expired secret does: ${CLI_SECRET_ON_EXPIRY.join(' (still resolves) or ')} (unresolved)`, false, 'string'),
+        new CliCommandParameterDescriptor('on-expiry', `What an expired secret does: ${QD_SECRET_ON_EXPIRY.join(' (still resolves) or ')} (unresolved)`, false, 'string'),
         new CliCommandParameterDescriptor('value', 'Text secrets only. WARNING: the terminal history keeps it. Leave it out to be asked without echo or give --file', false, 'string'),
         jsonParam,
     ];
 
     /** The content of the write: from `--field`s, `--file`, `--value` or a prompt. */
-    private async content(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions, name: string, type: CliSecretType): Promise<Pick<CliSecretPut, 'value' | 'fields'> | undefined> {
+    private async content(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions, name: string, type: QdSecretType): Promise<Pick<QdSecretPut, 'value' | 'fields'> | undefined> {
         const file = text(command, 'file');
         const specs = fieldSpecs(command);
         if (type === 'text') {
@@ -297,7 +297,7 @@ class SecretsSetProcessor extends SecretsProcessor {
             try {
                 return { fields: { $: JSON.parse(readInputFile(options, file).toString('utf8')) } };
             } catch (err) {
-                if (err instanceof CliSecretError) throw err;
+                if (err instanceof QdSecretError) throw err;
                 fail(out, `${printable(file)} does not hold a JSON document`);
                 return undefined;
             }
@@ -333,21 +333,21 @@ class SecretsSetProcessor extends SecretsProcessor {
         return { fields };
     }
 
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets set <name> [--type <type>] [--field <name>[,<name>]] [--file <name>] [--description <text>]');
         if (!name) return 1;
         const existing = await view(options).describe(name);
         if (existing?.managed) return fail(out, `${printable(name)} is managed by the server: change the setting or connection it belongs to`);
         try {
             const askedType = text(command, 'type');
-            if (askedType !== undefined && !CLI_SECRET_TYPES.includes(askedType as CliSecretType)) return fail(out, `type is one of ${CLI_SECRET_TYPES.join(', ')}`);
-            const type = (askedType as CliSecretType | undefined) ?? existing?.type ?? 'text';
+            if (askedType !== undefined && !QD_SECRET_TYPES.includes(askedType as QdSecretType)) return fail(out, `type is one of ${QD_SECRET_TYPES.join(', ')}`);
+            const type = (askedType as QdSecretType | undefined) ?? existing?.type ?? 'text';
             const description = text(command, 'description');
             const comment = text(command, 'comment');
             const expires = text(command, 'expires');
             const every = text(command, 'rotate-every-days');
             const onExpiry = text(command, 'on-expiry');
-            if (onExpiry !== undefined && !CLI_SECRET_ON_EXPIRY.includes(onExpiry as never)) return fail(out, `on-expiry is one of ${CLI_SECRET_ON_EXPIRY.join(', ')}`);
+            if (onExpiry !== undefined && !QD_SECRET_ON_EXPIRY.includes(onExpiry as never)) return fail(out, `on-expiry is one of ${QD_SECRET_ON_EXPIRY.join(', ')}`);
             if (every !== undefined && every !== 'none' && !/^\d+$/.test(every)) return fail(out, 'rotate-every-days is a whole number of days (1 to 3650) or none');
             const dates = {
                 ...(expires !== undefined ? { expiresAt: expires === 'none' ? null : expires } : {}),
@@ -363,7 +363,7 @@ class SecretsSetProcessor extends SecretsProcessor {
                 ...(askedType !== undefined || !existing ? { type } : {}),
                 ...(description !== undefined ? { description } : {}),
                 ...(comment !== undefined ? { comment } : {}),
-                by: getCliCaller()?.userName ?? 'anonymous',
+                by: getQdCaller()?.userName ?? 'anonymous',
             });
             audit(options, existing ? 'secrets.set' : 'secrets.create', name);
             if (flag(command, 'json')) out.text(JSON.stringify(infoJson(info, counts(options, name))));
@@ -382,7 +382,7 @@ class SecretsRmProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
     parameters = [envParam, nameParam, new CliCommandParameterDescriptor('force', 'Delete although it is used', false, 'boolean')];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets rm <name> [--force]');
         if (!name) return 1;
         const existing = await view(options).describe(name);
@@ -413,7 +413,7 @@ class SecretsRevealProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('field', 'One field of a typed secret (a json secret takes a dot path)', false, 'string'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets reveal <name> --reason <text> [--field <name>]');
         if (!name) return 1;
         const reason = (text(command, 'reason') ?? '').trim();
@@ -424,7 +424,7 @@ class SecretsRevealProcessor extends SecretsProcessor {
         if (!view(options).can(name, 'reveal')) return fail(out, `you may not reveal ${printable(splitSecretKey(name).name)}`);
         const limit = options.revealLimit;
         if (limit) {
-            const key = getCliCaller()?.userName ?? 'anonymous';
+            const key = getQdCaller()?.userName ?? 'anonymous';
             if (limit.reserve(key) === undefined) return fail(out, 'too many reveals: wait a moment');
         }
         const value = await view(options).get(name, field, true);
@@ -443,7 +443,7 @@ class SecretsVersionsProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
     parameters = [envParam, nameParam, new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1), new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20), jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets versions <name>');
         if (!name) return 1;
         try {
@@ -470,7 +470,7 @@ class SecretsRestoreProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
     parameters = [envParam, nameParam, new CliCommandParameterDescriptor('version', 'The version to restore', true, 'number'), jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets restore <name> --version <n>');
         if (!name) return 1;
         const raw = command.args?.version;
@@ -480,7 +480,7 @@ class SecretsRestoreProcessor extends SecretsProcessor {
         if (!existing) return fail(out, `no secret ${printable(name)}`);
         if (existing.managed) return fail(out, `${printable(name)} is managed by the server`);
         try {
-            const info = await view(options).restore(name, version, { by: getCliCaller()?.userName ?? 'anonymous' });
+            const info = await view(options).restore(name, version, { by: getQdCaller()?.userName ?? 'anonymous' });
             audit(options, 'secrets.restore', `${name} v${version}`);
             if (flag(command, 'json')) out.text(JSON.stringify(infoJson(info, counts(options, name))));
             else out.success(`Restored ${printable(name)} from version ${version} as version ${info.version}.`);
@@ -560,7 +560,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('comment', 'Why (kept with the version)', false, 'string'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets rotate <name> [--generate <kind>] [--field <name>] [--file <name>] [--comment <text>]');
         if (!name) return 1;
         const existing = await view(options).describe(name);
@@ -579,7 +579,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
                 ...(kind !== undefined ? { generate: generateOptions(command, kind) } : { value }),
                 ...(text(command, 'field') ? { field: text(command, 'field') } : {}),
                 ...(text(command, 'comment') ? { comment: text(command, 'comment') } : {}),
-                by: getCliCaller()?.userName ?? 'anonymous',
+                by: getQdCaller()?.userName ?? 'anonymous',
             });
             audit(options, 'secrets.rotate', name);
             if (flag(command, 'json')) out.text(JSON.stringify(infoJson(info, counts(options, name))));
@@ -605,7 +605,7 @@ class SecretsActivityProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets activity <name> [--kind audit|usage]');
         if (!name) return 1;
         const kind = text(command, 'kind');
@@ -639,7 +639,7 @@ class SecretsMigrateProcessor extends SecretsProcessor {
     command = 'migrate';
     description = 'Moves the secret settings that hold plain text into the vault (safe to repeat)';
     requiredPermissions = [SECRETS_ADMIN];
-    async run(_command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(_command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         try {
             const result = await options.migrate();
             audit(options, 'secrets.migrate', `${result.moved} moved, ${result.failed} failed`);
@@ -656,7 +656,7 @@ class SecretsRekeyProcessor extends SecretsProcessor {
     command = 'rekey';
     description = 'Wraps the data keys of the secrets under the current master key (values are not re-encrypted)';
     requiredPermissions = [SECRETS_ADMIN];
-    async run(_command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(_command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         try {
             const result = await options.secrets.rekey();
             audit(options, 'secrets.rekey', `${result.rewrapped} re-wrapped, ${result.unreadable} unreadable`);
@@ -673,11 +673,11 @@ class SecretsRekeyProcessor extends SecretsProcessor {
  * `reveal` prints a value. `set` asks for the value without echo when the terminal can; otherwise `--value` (the history keeps it).
  */
 /** `--rule user:ann=read,write` (repeatable): who and which actions. */
-function parseRules(command: CliProcessCommand, out: ICliOutput): CliSecretRule[] | undefined | null {
+function parseRules(command: CliProcessCommand, out: ICliOutput): QdSecretRule[] | undefined | null {
     const raw = command.args?.rule;
     const list = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []).flatMap((v) => String(v).split(';')).map((v) => v.trim()).filter(Boolean);
     if (!list.length) return undefined;
-    const rules: CliSecretRule[] = [];
+    const rules: QdSecretRule[] = [];
     for (const entry of list) {
         const eq = entry.lastIndexOf('=');
         const colon = entry.indexOf(':');
@@ -685,17 +685,17 @@ function parseRules(command: CliProcessCommand, out: ICliOutput): CliSecretRule[
             fail(out, `a rule is kind:id=action[,action] (for example user:ann=read,write), not ${printable(entry)}`);
             return null;
         }
-        rules.push({ subject: { kind: entry.slice(0, colon) as never, id: entry.slice(colon + 1, eq) }, actions: entry.slice(eq + 1).split(',').map((a) => a.trim()).filter(Boolean) as CliSecretAction[] });
+        rules.push({ subject: { kind: entry.slice(0, colon) as never, id: entry.slice(colon + 1, eq) }, actions: entry.slice(eq + 1).split(',').map((a) => a.trim()).filter(Boolean) as QdSecretAction[] });
     }
     return rules;
 }
 const ruleParams = [
-    new CliCommandParameterDescriptor('rule', `A rule kind:id=action[,action] (kind: user, group, token, plugin, flow; actions: ${CLI_SECRET_ACTIONS.join(', ')}); several separated by ; (or repeated); replaces the rules`, false, 'string'),
+    new CliCommandParameterDescriptor('rule', `A rule kind:id=action[,action] (kind: user, group, token, plugin, flow; actions: ${QD_SECRET_ACTIONS.join(', ')}); several separated by ; (or repeated); replaces the rules`, false, 'string'),
     new CliCommandParameterDescriptor('clear', 'Remove all rules', false, 'boolean'),
     new CliCommandParameterDescriptor('inherit', 'The rules of the folders above still count (default)', false, 'boolean'),
     new CliCommandParameterDescriptor('no-inherit', 'Only these rules count: the rules above are cut off', false, 'boolean'),
 ];
-const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<CliSecretRule & { origin: { kind: string; path: string } }> }): void => {
+const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<QdSecretRule & { origin: { kind: string; path: string } }> }): void => {
     if (!access.rules.length) out.info(access.inherit ? 'No rules apply: the permissions decide.' : 'No rules apply, and the rules above are cut off.');
     else out.table(access.rules.map((r) => [`${r.subject.kind}:${printable(r.subject.id)}`, r.actions.join(', '), `${r.origin.kind} ${printable(r.origin.path)}`]), [col.code('Who'), col.text('Actions'), col.text('From')]);
     if (!access.inherit) out.info('The rules of the folders above do not apply here.');
@@ -706,7 +706,7 @@ class SecretsFoldersProcessor extends SecretsProcessor {
     description = 'Lists the folders: how many secrets each holds (only what you may read)';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const managed = options.secrets.managedCounts();
         const items = [...view(options).folders(), { path: '$settings', count: managed.settings, builtin: 'settings' }, { path: '$connections', count: managed.connections, builtin: 'connections' }];
         if (flag(command, 'json')) {
@@ -719,7 +719,7 @@ class SecretsFoldersProcessor extends SecretsProcessor {
 }
 
 /** What a folder is, as the API shows it. */
-const folderDetail = (options: CliSecretsApiOptions, path: string) => {
+const folderDetail = (options: QdSecretsApiOptions, path: string) => {
     const record = options.secrets.folderRecords().find((f) => f.path === path);
     const listed = view(options).folders().find((f) => f.path === path);
     if (!record && !listed) return undefined;
@@ -740,7 +740,7 @@ class SecretsFolderProcessor extends SecretsProcessor {
         ...ruleParams,
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
         if (!path) return fail(out, 'usage: secrets folder <path> [--description <text>] [--rule kind:id=actions] [--clear] [--no-inherit]');
         const rules = parseRules(command, out);
@@ -791,7 +791,7 @@ class SecretsFolderRmProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('path', 'The folder', true, 'string')];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
         if (!path) return fail(out, 'usage: secrets folder-rm <path>');
         const person = personOf(options);
@@ -814,7 +814,7 @@ class SecretsFolderRenameProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('path', 'The folder', true, 'string'), new CliCommandParameterDescriptor('to', 'The new path', true, 'string'), jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
         const to = (text(command, 'to') ?? '').replace(/^\/+|\/+$/g, '');
         if (!path || !to) return fail(out, 'usage: secrets folder-rename <path> --to <new path>');
@@ -841,7 +841,7 @@ class SecretsRulesProcessor extends SecretsProcessor {
     /** True for `rules-set`, which changes the rules. */
     protected readonly writes: boolean = false;
     parameters = [nameParam, ...ruleParams, jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets rules <name> [--rule kind:id=actions] [--clear] [--no-inherit]', false);
         if (!name) return 1;
         const rules = parseRules(command, out);
@@ -885,19 +885,19 @@ class SecretsAccessProcessor extends SecretsProcessor {
         envParam,
         nameParam,
         new CliCommandParameterDescriptor('check', 'Ask for one subject: user:ann, group:dev, token:<id>, plugin:<id>, flow:<id>', false, 'string'),
-        new CliCommandParameterDescriptor('action', `The action asked about: ${CLI_SECRET_ACTIONS.join(', ')} (default read)`, false, 'string'),
+        new CliCommandParameterDescriptor('action', `The action asked about: ${QD_SECRET_ACTIONS.join(', ')} (default read)`, false, 'string'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets access <name> [--check <kind:id>] [--action <action>]');
         if (!name) return 1;
         try {
             const check = text(command, 'check');
             if (check !== undefined) {
                 const action = text(command, 'action') ?? 'read';
-                if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return fail(out, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`);
+                if (!(QD_SECRET_ACTIONS as readonly string[]).includes(action)) return fail(out, `action is one of ${QD_SECRET_ACTIONS.join(', ')}`);
                 // The route's decision: not found for a secret that is hidden or not there (an administrator may check a name that is not there yet)
-                const checked = view(options).checkAccess(name, check, action as CliSecretAction);
+                const checked = view(options).checkAccess(name, check, action as QdSecretAction);
                 if (!checked) return fail(out, `no secret ${printable(name)}`);
                 const answer = { name, action, ...checked };
                 if (flag(command, 'json')) out.text(JSON.stringify(answer));
@@ -920,7 +920,7 @@ class SecretsEnvsProcessor extends SecretsProcessor {
     description = 'The environment this server runs in and the environments a secret can have a value for';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const answer = { environment: options.secrets.environment ?? null, environments: options.secrets.knownEnvironments() };
         if (flag(command, 'json')) out.text(JSON.stringify(answer));
         else {
@@ -944,7 +944,7 @@ const namesArg = (command: CliProcessCommand): string[] | undefined => {
     return raw ? raw.split(',').map((n) => n.trim()).filter(Boolean) : undefined;
 };
 /** The passphrase of an export or a restore: from a file of the secrets-input folder or a prompt, never an argument. */
-async function passphraseOf(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<string | undefined> {
+async function passphraseOf(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<string | undefined> {
     const file = text(command, 'passphrase-file');
     if (file !== undefined) return readInputFile(options, file).toString('utf8').replace(/\r?\n$/, '');
     if (!out.interactive) {
@@ -961,7 +961,7 @@ async function passphraseOf(command: CliProcessCommand, out: ICliOutput, options
 /** Takes a slot of a limit the router shares; false (after an error line) when there is none. */
 const slotOf = (out: ICliOutput, limit: { reserve(key: string): unknown; retryAfterMs(key: string): number } | undefined, what: string): boolean => {
     if (!limit) return true;
-    const key = getCliCaller()?.userName ?? 'anonymous';
+    const key = getQdCaller()?.userName ?? 'anonymous';
     if (limit.reserve(key) !== undefined) return true;
     fail(out, `too many ${what}: try again in ${Math.max(1, Math.ceil(limit.retryAfterMs(key) / 60_000))} minute(s)`);
     return false;
@@ -985,7 +985,7 @@ class SecretsImportProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('apply', 'Write the rows; without it only the preview is shown', false, 'boolean'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const file = text(command, 'file');
         if (!file) return fail(out, 'usage: secrets import --file <name> [--format env|json] [--folder <path>] [--env <name>] [--apply]');
         const env = envArg(command, out);
@@ -994,7 +994,7 @@ class SecretsImportProcessor extends SecretsProcessor {
             const content = readInputFile(options, file).toString('utf8');
             const format = text(command, 'format') ?? (file.toLowerCase().endsWith('.json') ? 'json' : 'env');
             const comment = text(command, 'comment');
-            const by = getCliCaller()?.userName ?? 'anonymous';
+            const by = getQdCaller()?.userName ?? 'anonymous';
             const plan = await buildImport(
                 view(options),
                 { format, content, ...(text(command, 'folder') ? { folder: text(command, 'folder') } : {}), ...(env ? { env } : {}), ...(text(command, 'type') ? { type: text(command, 'type') } : {}), ...(text(command, 'name') ? { name: text(command, 'name') } : {}), keepNames: flag(command, 'keep-names') },
@@ -1029,7 +1029,7 @@ class SecretsExportProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('history', 'Include the older versions', false, 'boolean'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const dir = options.inputDir;
         if (!dir) return fail(out, 'exporting to a file is not available on this server');
         try {
@@ -1049,8 +1049,8 @@ class SecretsExportProcessor extends SecretsProcessor {
             if (!itemsAudited) return fail(out, 'the export could not be audited, so the file is not written');
             fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
             const day = new Date().toISOString().slice(0, 10);
-            let name = `secrets-${day}.qcli`;
-            for (let i = 2; fs.existsSync(path.join(dir, name)); i++) name = `secrets-${day}-${i}.qcli`;
+            let name = `secrets-${day}.qd`;
+            for (let i = 2; fs.existsSync(path.join(dir, name)); i++) name = `secrets-${day}-${i}.qd`;
             fs.writeFileSync(path.join(dir, name), file, { mode: 0o600, flag: 'wx' });
             if (flag(command, 'json')) out.text(JSON.stringify({ count: items.length, skipped, file: name }));
             else out.success(`Exported ${items.length} secret(s) to ${name} in the secrets-input folder. Keep the passphrase: without it the file cannot be opened.`);
@@ -1073,7 +1073,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
         new CliCommandParameterDescriptor('apply', 'Write the rows; without it only the preview is shown', false, 'boolean'),
         jsonParam,
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const file = text(command, 'file');
         if (!file) return fail(out, 'usage: secrets restore-file --file <name> [--passphrase-file <name>] [--apply]');
         try {
@@ -1088,7 +1088,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
                 if (err instanceof SecretExportFileError) return fail(out, err.message);
                 throw err;
             }
-            const plan: TransferPlan = await buildRestore(view(options), itemsOfExport(plain).items, getCliCaller()?.userName ?? 'anonymous', text(command, 'comment'));
+            const plan: TransferPlan = await buildRestore(view(options), itemsOfExport(plain).items, getQdCaller()?.userName ?? 'anonymous', text(command, 'comment'));
             if (!flag(command, 'apply')) {
                 const counts = countRows(plan.rows);
                 if (flag(command, 'json')) out.text(JSON.stringify({ items: plan.rows, counts, overwrites: counts.update, total: plan.rows.length, historyRestored: false }));
@@ -1113,7 +1113,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
 
 // Mounts of external backends (spec 1b.8)
 
-const mountsOf = (options: CliSecretsApiOptions, out: ICliOutput) => {
+const mountsOf = (options: QdSecretsApiOptions, out: ICliOutput) => {
     if (options.mounts) return options.mounts;
     fail(out, 'this server has no mounts');
     return undefined;
@@ -1124,11 +1124,11 @@ class SecretsMountsProcessor extends SecretsProcessor {
     description = 'Lists the mounts: folders of the vault that hold the secrets of an external backend, with their state';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         // What the route tells: the mounts under folders this person may read, without their addresses and credentials
-        const shown: CliSecretMountInfo[] = [];
+        const shown: QdSecretMountInfo[] = [];
         for (const info of mounts.list({}).items) {
             const mine = await view(options).mountSeen(info);
             if (mine) shown.push(mine);
@@ -1151,7 +1151,7 @@ class SecretsMountBackendsProcessor extends SecretsProcessor {
     description = 'Lists the kinds of external vault this server can mount, with what each takes';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         const items = mounts.backends().map((b) => ({ id: b.id, title: b.title, capabilities: b.capabilities, fields: b.settings.map((f) => ({ key: f.key, type: f.type, required: f.validation?.required === true })) }));
@@ -1178,7 +1178,7 @@ const mountParams = [
 ];
 
 /** The settings of a mount from `--setting` and `--secret` (a credential is asked for without echo or read from a file, never taken from an argument). */
-async function mountSettings(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<Record<string, unknown> | undefined> {
+async function mountSettings(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<Record<string, unknown> | undefined> {
     const list = (name: string): string[] => {
         const raw = command.args?.[name];
         return (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []).flatMap((v) => String(v).split(',')).map((v) => v.trim()).filter(Boolean);
@@ -1231,7 +1231,7 @@ class SecretsMountAddProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('path', 'The folder to mount at (vault/prod)', true, 'string'), ...mountParams];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         const mountPath = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
@@ -1257,7 +1257,7 @@ class SecretsMountAddProcessor extends SecretsProcessor {
             else out.success(`Mounted ${printable(info.backend)} at ${printable(info.path)} as ${printable(info.id)}: ${info.state}, ${info.count} secret(s)${info.lastError ? ` (${printable(info.lastError)})` : ''}.`);
             return 0;
         } catch (err) {
-            if (err instanceof CliSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
+            if (err instanceof QdSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
             return vaultError(out, err);
         }
     }
@@ -1269,14 +1269,14 @@ class SecretsMountTestProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('mount', 'The id of a saved mount', false, 'string'), ...mountParams.map((p) => (p.name === 'backend' ? new CliCommandParameterDescriptor('backend', 'Without a saved mount: the kind of vault to try', false, 'string') : p))];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         const id = text(command, 'mount') ?? getPositionals(command)[0];
         const backend = text(command, 'backend');
         if (!id && !backend) return fail(out, 'usage: secrets mount-test <id>  or  secrets mount-test --backend <id> [--setting key=value] [--secret key]');
         const limit = options.mountTests;
-        const actor = getCliCaller()?.userName ?? 'anonymous';
+        const actor = getQdCaller()?.userName ?? 'anonymous';
         if (limit && limit.reserve(actor) === undefined) return fail(out, 'too many tests: try again in a minute');
         try {
             const settings = id ? undefined : await mountSettings(command, out, options);
@@ -1288,7 +1288,7 @@ class SecretsMountTestProcessor extends SecretsProcessor {
             else out.error(`Failed: ${printable(result.message ?? 'no answer')}`);
             return result.ok ? 0 : 1;
         } catch (err) {
-            if (err instanceof CliSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
+            if (err instanceof QdSecretMountError && err.fields) return fail(out, Object.entries(err.fields).map(([k, v]) => `${printable(k)} ${v}`).join('; '));
             return vaultError(out, err);
         }
     }
@@ -1300,7 +1300,7 @@ class SecretsMountRefreshProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('mount', 'The id of the mount', true, 'string'), jsonParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         const id = text(command, 'mount') ?? getPositionals(command)[0];
@@ -1324,7 +1324,7 @@ class SecretsMountRmProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
     parameters = [new CliCommandParameterDescriptor('mount', 'The id of the mount', true, 'string')];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
         const id = text(command, 'mount') ?? getPositionals(command)[0];

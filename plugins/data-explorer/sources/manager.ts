@@ -6,19 +6,19 @@
 import {
     DataExplorerSourceError,
     scrubSecrets,
-    type CliConnectionUse,
-    type CliPluginLogger,
-    type CliResolvedConnection,
-    type CliConnectionTestResult,
+    type QdConnectionUse,
+    type QdPluginLogger,
+    type QdResolvedConnection,
+    type QdConnectionTestResult,
     type DataExplorerMaskingMode,
     type DataExplorerProviderOptions,
     type DataExplorerSourceRecord,
     type DataExplorerSourceState,
     type DataExplorerSourceStore,
     type DataExplorerSourceType,
-    type ICliConnections,
+    type IQdConnections,
     type IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { MASKING_MODES } from '../data-explorer-policy';
 import type { DataExplorerRegistry } from '../data-explorer-registry';
 
@@ -50,14 +50,14 @@ export interface DataExplorerSourceInput {
 export interface DataExplorerSourceManagerOptions {
     registry: () => DataExplorerRegistry;
     store: DataExplorerSourceStore;
-    connections: ICliConnections;
+    connections: IQdConnections;
     types: () => DataExplorerSourceType[];
     policy: () => DataExplorerSourcePolicy | undefined;
     /** Stops the running requests of a source (it is changed or removed). */
     cancelRunning: (source: string) => void;
     /** May a caller who is not signed in use the permission (the rule of the routes, for the commands)? Unset: yes. */
     allowAnonymous?: (permission: string) => boolean;
-    logger: CliPluginLogger;
+    logger: QdPluginLogger;
 }
 
 /** The name pattern of a source (the one saved queries and permissions refer to). */
@@ -171,7 +171,7 @@ export class DataExplorerSourceManager {
     }
 
     /** Makes `message` safe to show: no secret of the connection, no URL with a credential. */
-    private scrub(message: string, resolved?: CliResolvedConnection): string {
+    private scrub(message: string, resolved?: QdResolvedConnection): string {
         let out = String(message ?? '');
         const secrets = new Set<string>();
         if (resolved) {
@@ -217,7 +217,7 @@ export class DataExplorerSourceManager {
     }
 
     /** What stops a source from opening, or undefined. */
-    private problem(record: DataExplorerSourceRecord): { message: string; resolved?: CliResolvedConnection; type?: DataExplorerSourceType } {
+    private problem(record: DataExplorerSourceRecord): { message: string; resolved?: QdResolvedConnection; type?: DataExplorerSourceType } {
         const connections = this.options.connections;
         const known = connections.get(record.connection);
         if (!known) return { message: `the connection ${record.connection} does not exist` };
@@ -283,7 +283,7 @@ export class DataExplorerSourceManager {
         }
     }
 
-    private usageOf(connection: string): CliConnectionUse[] {
+    private usageOf(connection: string): QdConnectionUse[] {
         return [...this.slots.values()].filter((s) => s.record.connection === connection).map((s) => ({ kind: 'source' as const, source: s.record.name }));
     }
 
@@ -530,10 +530,10 @@ export class DataExplorerSourceManager {
     }
 
     /** Opens a provider on the connection and runs the type's cheapest check, before anything is saved. Never throws. */
-    async test(input: { connection: string; type?: string }): Promise<CliConnectionTestResult> {
+    async test(input: { connection: string; type?: string }): Promise<QdConnectionTestResult> {
         const began = Date.now();
-        const done = (result: Omit<CliConnectionTestResult, 'latencyMs'>): CliConnectionTestResult => ({ ...result, latencyMs: Date.now() - began });
-        let resolved: CliResolvedConnection | undefined;
+        const done = (result: Omit<QdConnectionTestResult, 'latencyMs'>): QdConnectionTestResult => ({ ...result, latencyMs: Date.now() - began });
+        let resolved: QdResolvedConnection | undefined;
         let provider: IDataExplorerProvider | undefined;
         try {
             const name = text(input.connection);

@@ -1,11 +1,11 @@
 /**
- * `GET /api/v1/qcli/permissions` (users plugin): the permission catalog entries the
+ * `GET /api/v1/qd/permissions` (users plugin): the permission catalog entries the
  * caller holds, or every entry with `?all=true` and `users:read`.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult, USERS_PERMISSION_ENTRIES } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult, USERS_PERMISSION_ENTRIES } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, auth, createGroup, createTestServer, createUser, login } from './users-test-helpers';
 
 let plugins: UsersPluginResult[] = [];
@@ -15,10 +15,10 @@ afterEach(() => {
     plugins = [];
 });
 
-async function startServer(): Promise<{ cli: CliServerResult; plugin: UsersPluginResult }> {
-    const cli = createCliServer({});
+async function startServer(): Promise<{ cli: QdServerResult; plugin: UsersPluginResult }> {
+    const cli = createQdServer({});
     cli.builder.addPermissions([{ name: 'rates:read', description: 'Official exchange rates', group: 'Rates' }]);
-    const plugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setMinPasswordLength(4).setIpRateLimit(10_000).build();
+    const plugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setMinPasswordLength(4).setIpRateLimit(10_000).build();
     plugins.push(plugin);
     cli.mountPlugin(plugin);
     await plugin.ready;
@@ -116,17 +116,17 @@ describe('GET /permissions', () => {
     });
 
     it('a host registering a name the users plugin owns fails at mount', async () => {
-        const cli = createCliServer({ configure: (b) => b.addPermissions([{ name: 'users:read', description: 'x', group: 'g' }]) });
-        const plugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).build();
+        const cli = createQdServer({ configure: (b) => b.addPermissions([{ name: 'users:read', description: 'x', group: 'g' }]) });
+        const plugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).build();
         plugins.push(plugin);
         expect(() => cli.mountPlugin(plugin)).toThrow('permission already registered: users:read');
 
         // a collision on a later entry throws too, and adds nothing (all or nothing)
-        const cli2 = createCliServer({ configure: (b) => b.addPermissions([{ name: 'tokens:revoke', description: 'x', group: 'g' }]) });
-        const plugin2 = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).build();
+        const qd2 = createQdServer({ configure: (b) => b.addPermissions([{ name: 'tokens:revoke', description: 'x', group: 'g' }]) });
+        const plugin2 = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).build();
         plugins.push(plugin2);
-        expect(() => cli2.mountPlugin(plugin2)).toThrow('permission already registered: tokens:revoke');
-        expect(cli2.builder.permissions.find('users:read')).toBeUndefined();
+        expect(() => qd2.mountPlugin(plugin2)).toThrow('permission already registered: tokens:revoke');
+        expect(qd2.builder.permissions.find('users:read')).toBeUndefined();
     });
 
     it('attaching the same plugin to one catalog again neither throws nor duplicates', async () => {

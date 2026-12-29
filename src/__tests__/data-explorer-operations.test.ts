@@ -16,7 +16,7 @@ import {
     DataExplorerResult,
     DataExplorerResultSet,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 // The estimate of a write comes from the policy; one test replaces it to prove the executor checks the count query itself
 const hooks = vi.hoisted(() => ({ estimate: undefined as undefined | ((...args: unknown[]) => unknown) }));

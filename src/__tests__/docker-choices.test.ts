@@ -1,13 +1,13 @@
 /** The choice providers of the Docker plugin: `docker.hosts` and `docker.containers` (param `host`), for docker:read. */
 import { afterEach, describe, expect, it } from 'vitest';
-import { cliConfigContext } from '@qodalis/cli-server-abstractions';
+import { qdConfigContext } from '@qodalis/server-abstractions';
 import { startDocker, type DockerHarness } from './docker/docker-test-helpers';
 
 const harnesses: DockerHarness[] = [];
 afterEach(async () => {
     while (harnesses.length) await harnesses.pop()!.dispose();
 });
-const as = (permissions: string[]) => cliConfigContext({ permissions }, 'api');
+const as = (permissions: string[]) => qdConfigContext({ permissions }, 'api');
 const start = async (options: Parameters<typeof startDocker>[0] = {}) => {
     const h = await startDocker(options);
     harnesses.push(h);

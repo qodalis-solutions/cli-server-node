@@ -6,18 +6,18 @@
  * runs commands, `events.catalog` gives published events their audience. Other plugins add step types as the service
  * `flows.steps:<pluginId>` or through the shared `flows` service (`registerStep`).
  */
-import { addConfigHints, type CliNormalizedDeclaration, type CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
-import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { addConfigHints, type QdNormalizedDeclaration, type QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult, CliPluginCommandExecutor, FlowStepType, IQdNotifications } from '@qodalis/server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import { isAbsolute, resolve } from 'path';
 import { pluginStepsFromServices } from './plugin-steps';
 import { flowDirectory, flowFiles, pluginSourcesFromServices, type IFlowDefinitionSource } from './sources';
-import { CliFlowsBuilder, type FlowsPluginScheduler } from './builder';
+import { QdFlowsBuilder, type FlowsPluginScheduler } from './builder';
 import type { FlowsCaller } from './service';
 
-export const plugin: CliPluginEntryInfo = {
+export const plugin: QdPluginEntryInfo = {
     id: 'flows',
-    package: '@qodalis/cli-server-plugin-flows',
+    package: '@qodalis/server-plugin-flows',
     title: 'Flows',
     icon: '🔀',
     optional: { jobs: '*', databases: '*', messaging: '*' },
@@ -27,7 +27,7 @@ export const plugin: CliPluginEntryInfo = {
 /** After the databases, jobs and messaging plugins whose database, scheduler and steps it uses. */
 export const order = 60;
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -65,9 +65,9 @@ addConfigHints(settings, {
     maxParallelRuns: { group: 'Limits', unit: 'runs' },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     // A change of a definition setting rebuilds the sources made from the settings (set once the plugin is built)
     let onDefinitionSettings: (() => void) | undefined;
     const apply = () => onDefinitionSettings?.();
@@ -82,11 +82,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         const v = provider.value('settings', key);
         return (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
     };
-    const builder = new CliFlowsBuilder();
+    const builder = new QdFlowsBuilder();
     // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
     const named = text('database');
     const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
-    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    const databases = chosen ? context.services.get<QdDatabases>('databases') : undefined;
     if (chosen && !databases) {
         if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before flows, or empty the database setting');
         context.logger.warn('flows: the databases plugin is not loaded: flows stay in memory');
@@ -109,8 +109,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             cacheNamespaces: list('cacheNamespaces'),
         }))
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
-        .setEventCatalog(() => context.services.get<{ find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))
-        .setNotifications(() => context.notifications as ICliNotifications | undefined)
+        .setEventCatalog(() => context.services.get<{ find(type: string): (QdNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))
+        .setNotifications(() => context.notifications as IQdNotifications | undefined)
         .setSecretUse(() => context.services.get<(caller: FlowsCaller, name: string) => boolean>('flows.secretUse'))
         .setSecretService(() => context.services.get<{ get(name: string, flow?: { id: string; name?: string }): string | null | undefined }>('flows.secrets'))
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))
@@ -133,7 +133,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (context.options.secrets) builder.setSecrets(context.options.secrets as never);
     for (const step of (context.options.steps as FlowStepType[] | undefined) ?? []) builder.addStep(step);
     if (context.options.background === false) builder.background(false);
-    const configure = context.options.configure as ((builder: CliFlowsBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdFlowsBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     onDefinitionSettings = () => void result.sources.refreshSettingsSources().catch((err) => context.logger.warn(`flows: definition settings: ${String(err)}`));

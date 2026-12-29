@@ -1,16 +1,16 @@
 import {
-    CliSecretError,
+    QdSecretError,
     SecretFieldsError,
     SecretForbiddenError,
     SecretNotFoundError,
     isValidSecretEnvironment,
     secretKey,
-    type CliSecretPut,
-    type CliSecretType,
-} from '@qodalis/cli-server-abstractions';
-import type { CliSecretExportItem } from './cli-secrets';
+    type QdSecretPut,
+    type QdSecretType,
+} from '@qodalis/server-abstractions';
+import type { QdSecretExportItem } from './qd-secrets';
 import { entriesOfJson, importName, importNameProblem, parseEnv, SECRET_TRANSFER_MAX_CHARS, type ParsedEntries } from './secret-transfer';
-import type { CliSecretsView } from './secrets-view';
+import type { QdSecretsView } from './secrets-view';
 
 /** Import and restore: the preview rows and the chosen ones written (spec 1b.7). The answers hold no value. */
 
@@ -23,7 +23,7 @@ export interface TransferRow {
     environment?: string;
     action: TransferAction;
     reason?: string;
-    type: CliSecretType;
+    type: QdSecretType;
     /** The names of the fields (a keyvalue's keys, a login's fields); never a value. */
     fields: string[];
 }
@@ -38,7 +38,7 @@ export interface TransferCounts {
 export interface TransferPlan {
     rows: TransferRow[];
     /** What is written for a row that is `create` or `update`, by the row's index. */
-    writes: Map<number, { key: string; input: CliSecretPut }>;
+    writes: Map<number, { key: string; input: QdSecretPut }>;
 }
 
 export interface ImportBody {
@@ -64,11 +64,11 @@ export const countRows = (rows: readonly TransferRow[]): TransferCounts => {
 function reasonOf(err: unknown): string {
     if (err instanceof SecretNotFoundError || err instanceof SecretForbiddenError) return 'you may not write here';
     if (err instanceof SecretFieldsError) return Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join('; ');
-    if (err instanceof CliSecretError) return err.message;
+    if (err instanceof QdSecretError) return err.message;
     throw err;
 }
 
-async function judge(view: CliSecretsView, key: string, input: CliSecretPut): Promise<{ action: TransferAction; reason?: string; type: CliSecretType; fields: string[] }> {
+async function judge(view: QdSecretsView, key: string, input: QdSecretPut): Promise<{ action: TransferAction; reason?: string; type: QdSecretType; fields: string[] }> {
     try {
         const p = await view.previewPut(key, input);
         return { action: p.action, type: p.type, fields: p.fields };
@@ -100,13 +100,13 @@ export function checkImportBody(body: ImportBody): { format: 'env' | 'json'; con
 }
 
 /** The rows an import file makes (and what writing each would put): one per entry, or one for the whole file with `type: keyvalue`. */
-export async function buildImport(view: CliSecretsView, raw: ImportBody, by: string, comment?: string): Promise<TransferPlan> {
+export async function buildImport(view: QdSecretsView, raw: ImportBody, by: string, comment?: string): Promise<TransferPlan> {
     const body = checkImportBody(raw);
     const parsed: ParsedEntries = body.format === 'env' ? parseEnv(body.content) : entriesOfJson(body.content);
     const rows: TransferRow[] = [];
-    const writes = new Map<number, { key: string; input: CliSecretPut }>();
+    const writes = new Map<number, { key: string; input: QdSecretPut }>();
     const base = { by, ...(comment ? { comment } : {}) };
-    const add = (row: TransferRow, write?: { key: string; input: CliSecretPut }): void => {
+    const add = (row: TransferRow, write?: { key: string; input: QdSecretPut }): void => {
         if (write && row.action !== 'invalid') writes.set(rows.length, write);
         rows.push(row);
     };
@@ -119,7 +119,7 @@ export async function buildImport(view: CliSecretsView, raw: ImportBody, by: str
             add({ name, action: 'invalid', reason: 'the file has no entries', type: 'keyvalue', fields: [] });
         } else {
             const key = secretKey(name, body.env);
-            const input: CliSecretPut = { ...base, type: 'keyvalue', fields: Object.fromEntries(parsed.entries.map((e) => [e.key, e.value])) };
+            const input: QdSecretPut = { ...base, type: 'keyvalue', fields: Object.fromEntries(parsed.entries.map((e) => [e.key, e.value])) };
             const j = await judge(view, key, input);
             add({ name, ...(body.env ? { environment: body.env } : {}), ...j }, { key, input });
         }
@@ -143,7 +143,7 @@ export async function buildImport(view: CliSecretsView, raw: ImportBody, by: str
         }
         seen.add(name);
         const key = secretKey(name, body.env);
-        const input: CliSecretPut = { ...base, type: 'text', value: e.value };
+        const input: QdSecretPut = { ...base, type: 'text', value: e.value };
         const j = await judge(view, key, input);
         add({ name, ...(name.slice(name.lastIndexOf('/') + 1) !== e.key ? { originalName: e.key } : {}), ...(body.env ? { environment: body.env } : {}), ...j, fields: [] }, { key, input });
     }
@@ -151,15 +151,15 @@ export async function buildImport(view: CliSecretsView, raw: ImportBody, by: str
 }
 
 /** The rows of a restore file: what each record would do on this server. */
-export async function buildRestore(view: CliSecretsView, items: readonly CliSecretExportItem[], by: string, comment?: string): Promise<TransferPlan> {
+export async function buildRestore(view: QdSecretsView, items: readonly QdSecretExportItem[], by: string, comment?: string): Promise<TransferPlan> {
     const rows: TransferRow[] = [];
-    const writes = new Map<number, { key: string; input: CliSecretPut }>();
+    const writes = new Map<number, { key: string; input: QdSecretPut }>();
     // Bases are written before the values of their environments
     const ordered = [...items].sort((a, b) => (a.environment ? 1 : 0) - (b.environment ? 1 : 0));
     const creating = new Set<string>();
     for (const item of ordered) {
         const key = secretKey(String(item.name), item.environment);
-        const type = (item.type ?? 'text') as CliSecretType;
+        const type = (item.type ?? 'text') as QdSecretType;
         // A file is a document anyone can edit: what is not text where text belongs is a row that cannot be written, never a crash
         const odd = (item.description !== undefined && item.description !== null && typeof item.description !== 'string' ? 'description must be text' : undefined) ?? (item.owner !== undefined && item.owner !== null && typeof item.owner !== 'string' ? 'owner must be text' : undefined);
         if (odd) {
@@ -167,7 +167,7 @@ export async function buildRestore(view: CliSecretsView, items: readonly CliSecr
             continue;
         }
         const fields = item.fields && typeof item.fields === 'object' ? (item.fields as Record<string, unknown>) : {};
-        const input: CliSecretPut = {
+        const input: QdSecretPut = {
             by,
             ...(comment ? { comment } : {}),
             type,
@@ -202,7 +202,7 @@ export interface TransferResult {
  * Writes the chosen rows (by name: a name takes its environments with it; none: every row) all together. A chosen row that is invalid
  * stops everything: nothing is written. Throws {@link TransferRequestError} for a name no row has.
  */
-export async function applyTransfer(view: CliSecretsView, plan: TransferPlan, names: readonly string[] | undefined): Promise<TransferResult> {
+export async function applyTransfer(view: QdSecretsView, plan: TransferPlan, names: readonly string[] | undefined): Promise<TransferResult> {
     if (names !== undefined) {
         const known = new Set(plan.rows.map((r) => r.name));
         const unknown = names.filter((n) => !known.has(n));
@@ -224,7 +224,7 @@ export async function applyTransfer(view: CliSecretsView, plan: TransferPlan, na
 }
 
 /** The records of an export file's plain text, checked. Throws {@link TransferRequestError} when it is not what an export holds. */
-export function itemsOfExport(plain: string): { items: CliSecretExportItem[]; exportedAt?: string } {
+export function itemsOfExport(plain: string): { items: QdSecretExportItem[]; exportedAt?: string } {
     let doc: { format?: unknown; exportedAt?: unknown; items?: unknown };
     try {
         doc = JSON.parse(plain);
@@ -232,6 +232,6 @@ export function itemsOfExport(plain: string): { items: CliSecretExportItem[]; ex
         throw new TransferRequestError({ file: 'does not hold secrets' });
     }
     if (!doc || doc.format !== 1 || !Array.isArray(doc.items)) throw new TransferRequestError({ file: 'does not hold secrets' });
-    const items = (doc.items as unknown[]).filter((i): i is CliSecretExportItem => !!i && typeof i === 'object' && typeof (i as { name?: unknown }).name === 'string');
+    const items = (doc.items as unknown[]).filter((i): i is QdSecretExportItem => !!i && typeof i === 'object' && typeof (i as { name?: unknown }).name === 'string');
     return { items, ...(typeof doc.exportedAt === 'string' ? { exportedAt: doc.exportedAt } : {}) };
 }

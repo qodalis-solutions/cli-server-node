@@ -1,7 +1,7 @@
 /** Registered local caches (contract 35.4): listed under `stores` with kind `registered`, cleared by route and command, gone when the owner stops. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -11,13 +11,13 @@ afterEach(() => {
 });
 
 async function rig() {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     const audit: Array<Record<string, unknown>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
     const { plugin, tokens } = await protect(cli, { reader: ['cache:read', 'commands:execute'], manager: ['cache:read', 'cache:manage', 'commands:execute'] });
     closers.push(() => plugin.dispose());
     let graphs = ['SECRET-KEY-1', 'SECRET-KEY-2'];
-    const view = cli.cache.namespaceFor('demo', '@acme/cli-server-plugin-demo');
+    const view = cli.cache.namespaceFor('demo', '@acme/server-plugin-demo');
     const off = view.registerLocal({ name: 'demo.graphs', title: 'Compiled graphs', stats: () => ({ entries: graphs.length, bytes: 100, hits: 3, misses: 1 }), clear: () => void (graphs = []) });
     view.registerLocal({ name: 'demo.readonly', title: 'Only stats', stats: () => ({ entries: 5 }) });
     return { cli, tokens, audit, off, graphs: () => graphs };
@@ -41,14 +41,14 @@ describe('registered local caches', () => {
 
     it('a name is <plugin>.<what> and unique', async () => {
         const { cli } = await rig();
-        const view = cli.cache.namespaceFor('demo', '@acme/cli-server-plugin-demo');
+        const view = cli.cache.namespaceFor('demo', '@acme/server-plugin-demo');
         expect(() => view.registerLocal({ name: 'nodot', title: 't', stats: () => ({ entries: 0 }) })).toThrow(/<plugin>\.<what>/);
         expect(() => view.registerLocal({ name: 'demo.graphs', title: 't', stats: () => ({ entries: 0 }) })).toThrow(/already registered/);
     });
 
     it('a stats() that throws does not break the listing', async () => {
         const { cli, tokens } = await rig();
-        cli.cache.namespaceFor('demo', '@acme/cli-server-plugin-demo').registerLocal({ name: 'demo.broken', title: 'Broken', stats: () => { throw new Error('boom'); } });
+        cli.cache.namespaceFor('demo', '@acme/server-plugin-demo').registerLocal({ name: 'demo.broken', title: 'Broken', stats: () => { throw new Error('boom'); } });
         const list = await registered(cli, tokens.reader);
         expect(list.map((s) => s.id)).toEqual(['demo.broken', 'demo.graphs', 'demo.readonly']);
         expect(list[0]).toMatchObject({ entries: 0, bytes: 0, unavailable: true });
@@ -85,15 +85,15 @@ describe('registered local caches', () => {
         const { cli, tokens, off } = await rig();
         off();
         expect((await registered(cli, tokens.reader)).map((s) => s.id)).toEqual(['demo.readonly']);
-        cli.cache.unregisterOwner('@acme/cli-server-plugin-demo');
+        cli.cache.unregisterOwner('@acme/server-plugin-demo');
         expect(await registered(cli, tokens.reader)).toEqual([]);
         // the name is free again
-        cli.cache.namespaceFor('demo', '@acme/cli-server-plugin-demo').registerLocal({ name: 'demo.graphs', title: 'again', stats: () => ({ entries: 1 }) });
+        cli.cache.namespaceFor('demo', '@acme/server-plugin-demo').registerLocal({ name: 'demo.graphs', title: 'again', stats: () => ({ entries: 1 }) });
         expect((await registered(cli, tokens.reader)).map((s) => s.id)).toEqual(['demo.graphs']);
     });
 
     it('the plugin service and local views register too', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const service = cli.builder.pluginServices.get('cache') as { registerLocal(r: unknown): () => void } | undefined;
         const off = (service ?? cli.cache.local).registerLocal({ name: 'x.y', title: 'X', stats: () => ({ entries: 1 }) });
         expect((await cli.cache.storesStats()).map((s) => s.id)).toContain('x.y');

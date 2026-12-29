@@ -400,7 +400,7 @@ export interface ReportDefinitionSourceInfo {
     error?: string;
 }
 
-export interface ICliReports {
+export interface IQdReports {
     /** Adds (or replaces) a code report. */
     add(definition: Omit<ReportDefinition, 'origin' | 'version'> & Partial<Pick<ReportDefinition, 'origin' | 'version'>>): void;
     /** Adds a definition source (loaded at startup, or now when the plugin already started). */

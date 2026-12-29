@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { scrubSecrets } from '@qodalis/server-abstractions';
 
 /**
  * The one choke point of every JSON answer of the data explorer routes: an `error` text in the body (at the top, or in the

@@ -1,6 +1,6 @@
-import type { CliAttentionItemInput, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
-import { jobRunOutcome } from './cli-jobs-stats';
-import type { CliJobScheduler } from './cli-job-scheduler';
+import type { QdAttentionItemInput, IQdAttentionProvider } from '@qodalis/server-abstractions';
+import { jobRunOutcome } from './qd-jobs-stats';
+import type { QdJobScheduler } from './qd-job-scheduler';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Runs read at most (newest first). */
@@ -18,10 +18,10 @@ export function jobConsolePath(jobId: string): string {
  * job: count = failed runs, time = the newest failure, path = the job's Console page. The same rule as the Console's
  * Jobs module, whose item the Console drops when the server returns items with `source: "jobs"`.
  */
-export function createJobsAttentionProvider(scheduler: Pick<CliJobScheduler, 'queryExecutions'>, now: () => number = Date.now): ICliAttentionProvider {
+export function createJobsAttentionProvider(scheduler: Pick<QdJobScheduler, 'queryExecutions'>, now: () => number = Date.now): IQdAttentionProvider {
     return {
         name: 'jobs',
-        getAsync: async (): Promise<CliAttentionItemInput[]> => {
+        getAsync: async (): Promise<QdAttentionItemInput[]> => {
             const until = now();
             const page = await scheduler.queryExecutions({
                 since: new Date(until - DAY_MS),

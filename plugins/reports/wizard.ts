@@ -3,7 +3,7 @@
  * unless its flag of the same name was given, and without prompts (scripts, jobs, MCP) a missing required value is a
  * usage error naming the flag. Same permissions and validation as the API: the service is called with the caller.
  */
-import { col, type CliProcessCommand, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { col, type CliProcessCommand, type ICliOutput } from '@qodalis/server-abstractions';
 import {
     AGGREGATES,
     allFlags,

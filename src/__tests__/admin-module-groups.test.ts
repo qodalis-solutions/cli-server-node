@@ -5,14 +5,14 @@
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { CliAdminBuilder } from '../../plugins/admin';
+import { QdAdminBuilder } from '../../plugins/admin';
 import { ModuleRegistry } from '../../plugins/admin/services/module-registry';
 import { CliCommandRegistry } from '../services/cli-command-registry';
-import { CliEventSocketManager } from '../services/cli-event-socket-manager';
-import { CliBuilder } from '../extensions/cli-builder';
+import { QdEventSocketManager } from '../services/qd-event-socket-manager';
+import { QdBuilder } from '../extensions/qd-builder';
 import { ICliCommandProcessor } from '../abstractions/cli-command-processor';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { ICliModule } from '@qodalis/cli-server-abstractions';
+import { ICliModule } from '@qodalis/server-abstractions';
 
 function cmd(command: string, module?: string, icon?: string): ICliCommandProcessor {
     return {
@@ -28,7 +28,7 @@ function cmd(command: string, module?: string, icon?: string): ICliCommandProces
 
 function setup(modules: ICliModule[], standalone: ICliCommandProcessor[]) {
     const registry = new CliCommandRegistry();
-    const builder = new CliBuilder(registry);
+    const builder = new QdBuilder(registry);
     for (const p of standalone) builder.addProcessor(p);
     for (const m of modules) builder.addModule(m);
     return { registry, builder, modules: new ModuleRegistry(registry, builder) };
@@ -74,23 +74,23 @@ describe('ModuleRegistry command groups', () => {
 
     it('the admin plugin groups the host commands and returns icons', async () => {
         const registry = new CliCommandRegistry();
-        const builder = new CliBuilder(registry);
-        const plugin = new CliAdminBuilder()
+        const builder = new QdBuilder(registry);
+        const plugin = new QdAdminBuilder()
             .setCredentials('admin', 'pass')
             .setJwtSecret('secret')
-            .build({ registry, eventSocketManager: new CliEventSocketManager(), builder });
+            .build({ registry, eventSocketManager: new QdEventSocketManager(), builder });
         // Registered after the admin plugin: still listed
         builder.addProcessor(cmd('stats', 'shop', '📊'));
         builder.addModule({ name: 'shop', version: '1.0.0', description: 'Shop', author: DefaultLibraryAuthor, processors: [], icon: '🛒' });
         const app = express();
         app.use(express.json());
         app.use(plugin.prefix, plugin.router);
-        const token = (await request(app).post('/api/v1/qcli/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
+        const token = (await request(app).post('/api/v1/qd/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
         const auth = { Authorization: `Bearer ${token}` };
 
-        const list = await request(app).get('/api/v1/qcli/plugins').set(auth);
-        const shop = await request(app).get('/api/v1/qcli/plugins/SHOP').set(auth);
-        const missing = await request(app).get('/api/v1/qcli/plugins/nope').set(auth);
+        const list = await request(app).get('/api/v1/qd/plugins').set(auth);
+        const shop = await request(app).get('/api/v1/qd/plugins/SHOP').set(auth);
+        const missing = await request(app).get('/api/v1/qd/plugins/nope').set(auth);
 
         expect(list.body).toEqual([expect.objectContaining({ id: 'shop', icon: '🛒', processors: ['stats'] })]);
         expect(shop.status).toBe(200);

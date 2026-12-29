@@ -1,7 +1,7 @@
-import { FlowStepError, type CliNotificationSeverity, type FlowStepContext, type FlowStepResult, type ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type QdNotificationSeverity, type FlowStepContext, type FlowStepResult, type IQdNotifications } from '@qodalis/server-abstractions';
 
 export interface NotifyStepDeps {
-    notifications: () => ICliNotifications | undefined;
+    notifications: () => IQdNotifications | undefined;
 }
 
 /** `action.notify`: a system notification with the key `flows:<flowId>:<nodeId>`, so a second run updates it instead of adding one. */
@@ -15,7 +15,7 @@ export function createNotifyStep(deps: NotifyStepDeps): (ctx: FlowStepContext) =
             notifications.notify({
                 key,
                 kind: 'flows.notify',
-                severity: (typeof c.severity === 'string' && c.severity ? c.severity : 'info') as CliNotificationSeverity,
+                severity: (typeof c.severity === 'string' && c.severity ? c.severity : 'info') as QdNotificationSeverity,
                 title: String(c.title ?? ''),
                 message: String(c.message ?? ''),
                 ...(typeof c.link === 'string' && c.link ? { link: c.link } : {}),

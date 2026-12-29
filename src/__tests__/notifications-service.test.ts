@@ -3,13 +3,13 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'fs';
-import { CLI_NOTIFICATION_CHANGED_EVENT, type CliEvent } from '@qodalis/cli-server-abstractions';
-import { CliEventBus } from '../services';
-import { CliNotificationService, flushAllNotificationServices, type CliNotificationViewer } from '../notifications';
+import { QD_NOTIFICATION_CHANGED_EVENT, type QdEvent } from '@qodalis/server-abstractions';
+import { QdEventBus } from '../services';
+import { QdNotificationService, flushAllNotificationServices, type QdNotificationViewer } from '../notifications';
 
 const dirs: string[] = [];
 const temp = () => {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-notif-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-notif-'));
     dirs.push(d);
     return d;
 };
@@ -17,7 +17,7 @@ afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-const viewer = (userId: string, permissions: string[] = []): CliNotificationViewer => ({
+const viewer = (userId: string, permissions: string[] = []): QdNotificationViewer => ({
     userId,
     can: (p) => permissions.includes('*') || permissions.includes(p),
 });
@@ -26,13 +26,13 @@ const bob = viewer('bob');
 
 const input = (key: string, extra: Record<string, unknown> = {}) => ({ key, kind: 'test', severity: 'info' as const, title: `Title ${key}`, message: 'Details', ...extra });
 
-describe('CliNotificationService', () => {
+describe('QdNotificationService', () => {
     it('dedupes by key: the same key updates the notification, identical content changes nothing', () => {
-        const bus = new CliEventBus();
-        const events: CliEvent[] = [];
-        bus.subscribe(CLI_NOTIFICATION_CHANGED_EVENT, (e) => void events.push(e));
+        const bus = new QdEventBus();
+        const events: QdEvent[] = [];
+        bus.subscribe(QD_NOTIFICATION_CHANGED_EVENT, (e) => void events.push(e));
         let now = new Date('2026-11-26T10:00:00Z');
-        const s = new CliNotificationService({ eventBus: () => bus, now: () => now });
+        const s = new QdNotificationService({ eventBus: () => bus, now: () => now });
         const first = s.notify(input('a'));
         expect(first).toMatchObject({ key: 'a', kind: 'test', severity: 'info', title: 'Title a', read: false });
         expect(first.id).toMatch(/^n_[0-9a-f]{16}$/);
@@ -54,7 +54,7 @@ describe('CliNotificationService', () => {
     });
 
     it('resolve removes the notification of a key; resolveMissing keeps only the listed keys of a prefix', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         s.notify(input('update:a'));
         s.notify(input('update:b'));
         s.notify(input('other'));
@@ -67,7 +67,7 @@ describe('CliNotificationService', () => {
     });
 
     it('filters by requiredPermission', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         s.notify(input('public'));
         s.notify(input('admin', { requiredPermission: 'admin:access' }));
         expect(s.list(alice).items.map((n) => n.key).sort()).toEqual(['admin', 'public']);
@@ -81,7 +81,7 @@ describe('CliNotificationService', () => {
     });
 
     it('keeps the read state per user; read-all and dismiss affect only that user', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         const a = s.notify(input('a'));
         s.notify(input('b'));
         s.markRead(alice, a.id);
@@ -101,7 +101,7 @@ describe('CliNotificationService', () => {
     });
 
     it('a dismissed notification comes back when its content changes', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         const a = s.notify(input('a'));
         s.dismiss(alice, a.id);
         expect(s.list(alice).items).toHaveLength(0);
@@ -111,7 +111,7 @@ describe('CliNotificationService', () => {
 
     it('lists newest first and filters by severity and limit', () => {
         let t = Date.parse('2026-11-26T10:00:00Z');
-        const s = new CliNotificationService({ now: () => new Date((t += 1000)) });
+        const s = new QdNotificationService({ now: () => new Date((t += 1000)) });
         s.notify(input('a'));
         s.notify(input('b', { severity: 'error' }));
         s.notify(input('c'));
@@ -123,7 +123,7 @@ describe('CliNotificationService', () => {
 
     it('persists across a restart, read and dismissed state included', () => {
         const file = join(temp(), 'data', 'notifications.json');
-        const s1 = new CliNotificationService({ file });
+        const s1 = new QdNotificationService({ file });
         const a = s1.notify(input('a', { requiredPermission: 'admin:access', link: '/plugins', data: { n: 1 } }));
         const b = s1.notify(input('b'));
         s1.markRead(alice, a.id);
@@ -133,17 +133,17 @@ describe('CliNotificationService', () => {
         expect(saved.version).toBe(1);
         expect(saved.items).toHaveLength(2);
 
-        const s2 = new CliNotificationService({ file });
+        const s2 = new QdNotificationService({ file });
         expect(s2.list(alice).items.find((n) => n.key === 'a')).toMatchObject({ id: a.id, read: true, link: '/plugins', data: { n: 1 } });
         expect(s2.list(bob).items).toHaveLength(0);
         expect(s2.resolve('a')).toBe(true);
         s2.flush();
-        expect(new CliNotificationService({ file }).get('a')).toBeUndefined();
+        expect(new QdNotificationService({ file }).get('a')).toBeUndefined();
     });
 
     it('caps the list and drops notifications 30 days after their last change', () => {
         let now = new Date('2026-11-01T00:00:00Z');
-        const s = new CliNotificationService({ maxItems: 3, now: () => now });
+        const s = new QdNotificationService({ maxItems: 3, now: () => now });
         for (const k of ['a', 'b', 'c', 'd']) {
             now = new Date(now.getTime() + 60_000);
             s.notify(input(k));
@@ -159,18 +159,18 @@ describe('CliNotificationService', () => {
         const dir = temp();
         const bad = join(dir, 'bad.json');
         writeFileSync(bad, '{ not json');
-        expect(new CliNotificationService({ file: bad }).list(alice).items).toEqual([]);
+        expect(new QdNotificationService({ file: bad }).list(alice).items).toEqual([]);
         const partial = join(dir, 'partial.json');
         const now = new Date().toISOString();
         writeFileSync(
             partial,
             JSON.stringify({ version: 1, items: [{ id: 'n_1', key: 'ok', kind: 'k', severity: 'info', title: 'T', message: '', createdAt: now, updatedAt: now }, { key: 'broken' }] }),
         );
-        expect(new CliNotificationService({ file: partial }).list(alice).items.map((n) => n.key)).toEqual(['ok']);
+        expect(new QdNotificationService({ file: partial }).list(alice).items.map((n) => n.key)).toEqual(['ok']);
     });
 
     it('refuses invalid input', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         expect(() => s.notify(input('bad key with spaces'))).toThrow(/key/);
         expect(() => s.notify(input('k', { severity: 'fatal' }))).toThrow(/severity/);
         expect(() => s.notify(input('k', { title: '' }))).toThrow(/title/);
@@ -182,10 +182,10 @@ describe('CliNotificationService', () => {
     });
 
     it('publishes notification:changed with the item, to the permission or the user', async () => {
-        const bus = new CliEventBus({ catalog: () => ({ find: (type) => (type === CLI_NOTIFICATION_CHANGED_EVENT ? ({ type, source: 'core', audience: 'authenticated' } as never) : undefined) }) });
-        const events: CliEvent[] = [];
-        bus.subscribe(CLI_NOTIFICATION_CHANGED_EVENT, (e) => void events.push(e));
-        const s = new CliNotificationService({ eventBus: () => bus });
+        const bus = new QdEventBus({ catalog: () => ({ find: (type) => (type === QD_NOTIFICATION_CHANGED_EVENT ? ({ type, source: 'core', audience: 'authenticated' } as never) : undefined) }) });
+        const events: QdEvent[] = [];
+        bus.subscribe(QD_NOTIFICATION_CHANGED_EVENT, (e) => void events.push(e));
+        const s = new QdNotificationService({ eventBus: () => bus });
         const n = s.notify(input('a', { requiredPermission: 'admin:access' }));
         s.markRead(alice, n.id);
         s.resolve('a');
@@ -201,12 +201,12 @@ describe('CliNotificationService', () => {
     });
 });
 
-describe('CliNotificationService: limits per recipient', () => {
+describe('QdNotificationService: limits per recipient', () => {
     const to = (user: string) => ({ audienceUsers: [user] });
 
     it('keeps the newest 200 of each recipient, and a busy recipient does not push out the others or the notices for everyone', () => {
         let now = new Date('2026-12-27T08:00:00Z');
-        const s = new CliNotificationService({ now: () => now });
+        const s = new QdNotificationService({ now: () => now });
         const tick = () => (now = new Date(now.getTime() + 1000));
         s.notify(input('notice:1'));
         s.notify(input('notice:2'));
@@ -230,7 +230,7 @@ describe('CliNotificationService: limits per recipient', () => {
 
     it('keeps 500 addressed to everyone (maxItems), separately from the per-recipient limit', () => {
         let now = new Date('2026-12-27T08:00:00Z');
-        const s = new CliNotificationService({ now: () => now, maxItems: 5, maxItemsPerUser: 2 });
+        const s = new QdNotificationService({ now: () => now, maxItems: 5, maxItemsPerUser: 2 });
         for (let i = 0; i < 8; i++) {
             now = new Date(now.getTime() + 1000);
             s.notify(input(`e:${i}`));
@@ -240,7 +240,7 @@ describe('CliNotificationService: limits per recipient', () => {
     });
 
     it('the defaults are 200 per recipient and 500 for everyone', () => {
-        const s = new CliNotificationService();
+        const s = new QdNotificationService();
         for (let i = 0; i < 520; i++) s.notify(input(`e:${i}`));
         expect(s.list(alice).items).toHaveLength(500);
         for (let i = 0; i < 201; i++) s.notify(input(`u:${i}`, to('ann')));
@@ -249,7 +249,7 @@ describe('CliNotificationService: limits per recipient', () => {
 
     it('a notification for two people stays while one of them still keeps it', () => {
         let now = new Date('2026-12-27T08:00:00Z');
-        const s = new CliNotificationService({ now: () => now, maxItemsPerUser: 1 });
+        const s = new QdNotificationService({ now: () => now, maxItemsPerUser: 1 });
         s.notify(input('both', { audienceUsers: ['ann', 'bob'] }));
         now = new Date(now.getTime() + 1000);
         s.notify(input('ann-only', to('ann')));
@@ -258,12 +258,12 @@ describe('CliNotificationService: limits per recipient', () => {
     });
 });
 
-describe('CliNotificationService: saving', () => {
+describe('QdNotificationService: saving', () => {
     it('saves 250 ms after the first change waiting, once for several changes, off the call that changed it', () => {
         vi.useFakeTimers();
         try {
             const file = join(temp(), 'notifications.json');
-            const s = new CliNotificationService({ file });
+            const s = new QdNotificationService({ file });
             const keys = () => JSON.parse(readFileSync(file, 'utf8')).items.map((n: { key: string }) => n.key).sort();
             s.notify(input('a'));
             s.notify(input('b'));
@@ -287,7 +287,7 @@ describe('CliNotificationService: saving', () => {
 
     it('flush writes at once and cancels the pending save; nothing pending: it writes nothing', () => {
         const file = join(temp(), 'notifications.json');
-        const s = new CliNotificationService({ file });
+        const s = new QdNotificationService({ file });
         s.flush();
         expect(existsSync(file)).toBe(false);
         s.notify(input('a'));
@@ -299,7 +299,7 @@ describe('CliNotificationService: saving', () => {
         const file = join(temp(), 'notifications.json');
         const timeouts = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
         const before = timeouts();
-        const s = new CliNotificationService({ file });
+        const s = new QdNotificationService({ file });
         s.notify(input('a'));
         expect(timeouts()).toBe(before);
         s.flush();
@@ -307,7 +307,7 @@ describe('CliNotificationService: saving', () => {
 
     it('a service that was never flushed still writes when the process exits', () => {
         const file = join(temp(), 'notifications.json');
-        const s = new CliNotificationService({ file });
+        const s = new QdNotificationService({ file });
         s.notify(input('a'));
         expect(existsSync(file)).toBe(false);
         flushAllNotificationServices();
@@ -315,9 +315,9 @@ describe('CliNotificationService: saving', () => {
     });
 
     it('the server flushes the notifications when it shuts down', async () => {
-        const { createCliServer } = await import('../create-cli-server');
+        const { createQdServer } = await import('../create-qd-server');
         const file = join(temp(), 'notifications.json');
-        const cli = createCliServer({ notifications: { file } });
+        const cli = createQdServer({ notifications: { file } });
         cli.notifications.notify(input('a'));
         expect(existsSync(file)).toBe(false);
         await cli.restart.runHooks();

@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto';
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
-import { registerPluginHealth, splitShellWords, type CliPluginHealthHandle, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, splitShellWords, type QdPluginHealthHandle, type IQdCache } from '@qodalis/server-abstractions';
 import {
     COMPOSE_FILE_CAP,
     STACK_NAME,
@@ -337,7 +337,7 @@ export const unmanagedWarning = (container: string, stack: string): string =>
 export class DockerService {
     private readonly clients = new Map<string, { key: string; client: EngineClient }>();
     private healthServices?: { get<T = unknown>(name: string): T | undefined };
-    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
+    private readonly healthHandles = new Map<string, QdPluginHealthHandle>();
     private readonly operationRecords: OperationRecord[] = [];
     /** `<host>/<stack>` of the changes (up, down, write, delete) in progress. */
     private readonly stackReservations = new Set<string>();
@@ -1848,7 +1848,7 @@ export class DockerService {
     private unregisterCaches: Array<() => void> = [];
 
     /** Shows the folder checks on the Cache tab (contract 35.4): their count and hit rate, clearable on this copy; dropped by {@link dispose}. */
-    registerCaches(cache: ICliCache): void {
+    registerCaches(cache: IQdCache): void {
         for (const off of this.unregisterCaches.splice(0)) off();
         this.unregisterCaches.push(
             cache.registerLocal({ name: 'docker.folder-checks', title: 'Stack folder checks', stats: () => ({ entries: this.folderChecks.size, hits: this.folderCheckHits, misses: this.folderCheckMisses }), clear: () => this.folderChecks.clear() }),
@@ -1935,17 +1935,17 @@ export class DockerService {
         return this.rootComposeFile(name, roots);
     }
 
-    /** Whether a path lies in one of the plugin's private folders (the compose files of a run: `<dataDir>/tmp/...`, or `qcli-docker-*` under the system temporary folder). */
+    /** Whether a path lies in one of the plugin's private folders (the compose files of a run: `<dataDir>/tmp/...`, or `qd-docker-*` under the system temporary folder). */
     private isPrivatePath(path: string): boolean {
         const roots: string[] = [];
         if (this.options.dataDir) {
             const own = join(this.options.dataDir, 'tmp');
             roots.push(own, realOrText(own));
         }
-        for (const base of [tmpdir(), realOrText(tmpdir())]) roots.push(join(base, 'qcli-docker-'));
+        for (const base of [tmpdir(), realOrText(tmpdir())]) roots.push(join(base, 'qd-docker-'));
         const normalized = normalizeHostPath(path) ?? path;
-        // `<tmp>/qcli-docker-<random>/...` is a folder named by prefix, the others are folders
-        return roots.some((root) => (root.endsWith('qcli-docker-') ? normalized.startsWith(root) : isUnder(normalized, root)));
+        // `<tmp>/qd-docker-<random>/...` is a folder named by prefix, the others are folders
+        return roots.some((root) => (root.endsWith('qd-docker-') ? normalized.startsWith(root) : isUnder(normalized, root)));
     }
 
     /**
@@ -2116,7 +2116,7 @@ export class DockerService {
     }
 
     /** The server's cache, the namespace `docker` (given when the plugin is mounted); without it the check is kept in this object. */
-    cache?: ICliCache;
+    cache?: IQdCache;
     private composeCheck = new Map<string, { at: number; version?: string; error?: string }>();
     private composeChecking = new Map<string, Promise<void>>();
     private readonly composeProcesses = new Set<{ kill(): void }>();
@@ -2188,7 +2188,7 @@ export class DockerService {
     /** A new private folder (0700) for the compose files of one check or `up`: `<dataDir>/tmp/<random>`, never the system temporary folder. */
     private makePrivateDir(): string {
         // without a data folder (library use) a fresh 0700 folder straight under the system temporary folder, which only this user can open
-        if (!this.options.dataDir) return mkdtempSync(join(tmpdir(), 'qcli-docker-'));
+        if (!this.options.dataDir) return mkdtempSync(join(tmpdir(), 'qd-docker-'));
         const root = join(this.options.dataDir, 'tmp');
         mkdirSync(root, { recursive: true, mode: 0o700 });
         chmodSync(root, 0o700);
@@ -2772,7 +2772,7 @@ export class DockerService {
                     }
                     // the CLI is given the real path of the folder it works in
                     const realFolder = realpathSync(folder);
-                    temp = join(realFolder, `.qcli-${name}-${this.newId().replace(/[^a-z0-9]/gi, '').slice(0, 12)}.yaml`);
+                    temp = join(realFolder, `.qd-${name}-${this.newId().replace(/[^a-z0-9]/gi, '').slice(0, 12)}.yaml`);
                     writeFileSync(temp, content, { flag: 'wx', mode });
                     chmodSync(temp, mode);
                     const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${temp}`, 'config', '--quiet']);

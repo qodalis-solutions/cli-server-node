@@ -5,9 +5,9 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSourceInfo,
     DataExplorerSourceOrigin,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { createHash } from 'crypto';
-import { CliRefreshGate, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { QdRefreshGate, type IQdCache } from '@qodalis/server-abstractions';
 import { MASKING_MODES, canExport, canUseSource, filterSchema, isReadOnly, maskingMode } from './data-explorer-policy';
 import { capabilitiesOf, DataExplorerCapabilityExtras, kindOf, termsOf } from './data-explorer-capabilities';
 import { rowLimitOf } from './data-explorer-sets';
@@ -34,8 +34,8 @@ export type DataExplorerRegistryMeta = Pick<DataExplorerRegistryEntry, 'origin' 
 export class DataExplorerRegistry {
     private readonly _providers = new Map<string, DataExplorerRegistryEntry>();
     /** The server's cache (the namespace `data-explorer`): a source's schema is kept in it for {@link SCHEMA_CACHE_SECONDS}. */
-    schemaCache?: ICliCache;
-    private readonly refreshGate = new CliRefreshGate();
+    schemaCache?: IQdCache;
+    private readonly refreshGate = new QdRefreshGate();
 
     /** Register a provider under the name specified in its options. */
     register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions, meta: DataExplorerRegistryMeta = {}): void {

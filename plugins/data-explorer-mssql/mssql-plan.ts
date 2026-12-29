@@ -3,7 +3,7 @@
  * (the operators) matter, so a small tolerant scanner reads the tags instead of a full XML parser: the operators nest
  * in the XML as they nest in the plan, and the operator's own `Object` element names the table or index it reads.
  */
-import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/server-abstractions';
 
 const TAG = /<(\/?)([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
 const ATTRIBUTE = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;

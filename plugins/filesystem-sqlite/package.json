@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-filesystem-sqlite",
-    "version": "3.0.0",
-    "description": "SQLite-backed storage provider for Qodalis CLI server filesystem plugin",
+    "name": "@qodalis/server-plugin-filesystem-sqlite",
+    "version": "3.1.0",
+    "description": "SQLite-backed storage provider for Qodalis server filesystem plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,20 +18,20 @@
         "filesystem",
         "sqlite",
         "file-storage",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/filesystem-sqlite"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "^1.0.0-beta.29 || ^3.0.0",
-        "@qodalis/cli-server-plugin-filesystem": "^1.0.0-beta.2 || ^3.0.0",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0",
+        "@qodalis/server-abstractions": "^3.1.0",
+        "@qodalis/server-plugin-filesystem": "^3.1.0",
+        "@qodalis/server-plugin-databases": "^3.1.0",
         "better-sqlite3": "^13.0.3"
     },
     "devDependencies": {
@@ -62,9 +62,9 @@
                 {
                     "key": "tablePrefix",
                     "label": "Table prefix",
-                    "description": "Prepended to the table name (default Qcli)",
+                    "description": "Prepended to the table name (default Qd)",
                     "type": "string",
-                    "default": "Qcli",
+                    "default": "Qd",
                     "validation": {
                         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                     },

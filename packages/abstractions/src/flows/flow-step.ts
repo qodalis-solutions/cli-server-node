@@ -1,6 +1,6 @@
-import type { CliCaller } from '../cli-caller';
-import type { CliPluginLogger } from '../plugin-entry';
-import type { CliEvent } from '../events/cli-event';
+import type { QdCaller } from '../qd-caller';
+import type { QdPluginLogger } from '../plugin-entry';
+import type { QdEvent } from '../events/qd-event';
 
 /** A JSON Schema subset (section 7 of the flows contract): `type`, `properties`, `required`, `enum`, `format`, ranges. */
 export type FlowJsonSchema = Record<string, unknown>;
@@ -57,7 +57,7 @@ export interface FlowStepType {
      * `match` and `filter`). Returns the result that resumes the run (its port and output), or undefined to keep waiting. It is looked up by the
      * step type when the event arrives, so a wait survives a restart of the server.
      */
-    resolveWait?(event: CliEvent, wait: FlowParkedWait): Promise<FlowSignalResult | undefined> | FlowSignalResult | undefined;
+    resolveWait?(event: QdEvent, wait: FlowParkedWait): Promise<FlowSignalResult | undefined> | FlowSignalResult | undefined;
     /**
      * For a trigger type (group `trigger`) a plugin adds: starts runs from events. The type name may be `trigger.<name>` (the one place a plugin
      * uses that prefix). The flows plugin keeps its index of the published flows by the event types {@link FlowEventTriggerSpec.events} gives.
@@ -103,7 +103,7 @@ export interface FlowStepEvents {
 export interface FlowEventTriggerSpec {
     /** The event types (exact, or `ns:*`) a flow with this trigger config listens to; an empty list: none. */
     events(config: Record<string, unknown>): string[];
-    /** The most events deep (`CliEvent.hops`) that may still start a run; an event as deep or deeper is dropped and logged. Default: the flows plugin's limit. */
+    /** The most events deep (`QdEvent.hops`) that may still start a run; an event as deep or deeper is dropped and logged. Default: the flows plugin's limit. */
     maxHops?: number;
     /**
      * Decides whether one event (of a type {@link events} gave) starts a run of the flow, and with which input; undefined: it does not.
@@ -111,13 +111,13 @@ export interface FlowEventTriggerSpec {
      * permission, `not_member` for a project it is not a member of) starts nothing and is shown on the flow as its last trigger error; the message names only what
      * the flow's own config names, never data of the event.
      */
-    accept(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<FlowTriggerDecision | undefined> | FlowTriggerDecision | undefined;
+    accept(event: QdEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<FlowTriggerDecision | undefined> | FlowTriggerDecision | undefined;
     /**
      * A synchronous, pure test of the event against the flow's config, called before the flow is counted or admitted (overlap, queue limits, depth):
      * an event of another project never uses up the flow's slots. False: the event is none of this flow's business. Absent: every event of
      * {@link events} goes on to admission.
      */
-    matches?(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string }): boolean;
+    matches?(event: QdEvent, config: Record<string, unknown>, flow: { id: string; name: string }): boolean;
 }
 
 /** What a signal delivers to a waiting step: the port it leaves by, its output and variables. */
@@ -143,8 +143,8 @@ export interface FlowStepContext {
     signal: AbortSignal;
     /** The policy timeout of the node in milliseconds (a step that makes a call passes it on). */
     timeoutMs?: number;
-    caller: CliCaller;
-    logger: CliPluginLogger;
+    caller: QdCaller;
+    logger: QdPluginLogger;
     now(): Date;
     flow: { id: string; name: string; version: number };
     runId: string;

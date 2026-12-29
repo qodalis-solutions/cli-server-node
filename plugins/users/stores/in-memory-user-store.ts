@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { User, CreateUserDto, UpdateUserDto } from '../models';
-import { ICliUserStore } from './interfaces';
+import { IQdUserStore } from './interfaces';
 
 const clone = (u: User): User => ({ ...u, groups: [...u.groups] });
 
@@ -12,7 +12,7 @@ export interface InMemoryUserStoreOptions {
     newId?: (data: CreateUserDto) => string;
 }
 
-export class InMemoryUserStore implements ICliUserStore {
+export class InMemoryUserStore implements IQdUserStore {
     private users: Map<string, User> = new Map();
 
     constructor(private readonly options: InMemoryUserStoreOptions = {}) {}

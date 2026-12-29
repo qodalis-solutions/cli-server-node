@@ -7,11 +7,11 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Router } from 'express';
-import { postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { postgresConnection, sqliteConnection, type QdSqlConnection, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport, EVENTS_TABLES } from '../plugins/events-database/database-event-transport';
 import { RabbitEventTransport, RETRY_SUFFIXES } from '../plugins/events-rabbitmq/rabbit-event-transport';
-import { createCliServer, type CliServerResult } from '../src/create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../src/create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../plugins/flows/index';
 
 export interface Counter {
     statements: string[];
@@ -22,7 +22,7 @@ export interface Counter {
     reset(): void;
 }
 
-export function counting(inner: CliSqlConnection, keepStatements = true): { connection: CliSqlConnection } & Counter {
+export function counting(inner: QdSqlConnection, keepStatements = true): { connection: QdSqlConnection } & Counter {
     const statements: string[] = [];
     const kinds: Record<string, number> = {};
     const count = (sql: string): void => {
@@ -43,7 +43,7 @@ export function counting(inner: CliSqlConnection, keepStatements = true): { conn
             timings.set(key, entry);
         }
     };
-    const wrap = (session: CliSqlSession): CliSqlSession => ({
+    const wrap = (session: QdSqlSession): QdSqlSession => ({
         dialect: session.dialect,
         query: async (sql, params) => (count(sql), timed(sql, () => session.query(sql, params))),
         exec: async (script) => (count(script), session.exec(script)),
@@ -62,8 +62,8 @@ export function counting(inner: CliSqlConnection, keepStatements = true): { conn
 }
 
 export interface FlowsRig extends Counter {
-    cli: CliServerResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    flows: QdFlowsPluginResult;
     dir: string;
     publish(name: string, definition: object, enable?: boolean): Promise<{ id: string }>;
     /** Resolves when no run is queued, running or waiting; rejects after `timeoutMs`. */
@@ -80,24 +80,24 @@ export interface RigEvents {
     transport?: 'memory' | 'database' | 'rabbitmq';
     dialect?: 'sqlite' | 'postgres';
     url?: string;
-    /** RabbitMQ: the broker url (QCLI_TEST_RABBITMQ). */
+    /** RabbitMQ: the broker url (QD_TEST_RABBITMQ). */
     brokerUrl?: string;
     /** The database transport's batch window in ms (default 20, the contract's). */
     batchWindowMs?: number;
 }
 
-export async function startFlowsRig(options: { maxParallelRuns?: number; workerIntervalMs?: number; keepStatements?: boolean; configure?: (b: CliFlowsBuilder) => void; events?: RigEvents } = {}): Promise<FlowsRig> {
+export async function startFlowsRig(options: { maxParallelRuns?: number; workerIntervalMs?: number; keepStatements?: boolean; configure?: (b: QdFlowsBuilder) => void; events?: RigEvents } = {}): Promise<FlowsRig> {
     const dir = mkdtempSync(join(tmpdir(), 'flows-rig-'));
     const db = new Database(join(dir, 'flows.db'));
     db.pragma('journal_mode = WAL');
     const rec = counting(sqliteConnection(db), options.keepStatements ?? true);
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     // The events transport: memory, or a database of its own (its statements are counted apart from the flows')
     const eventCounter = counting(sqliteConnection(new Database(':memory:')), false);
     let closeEvents: () => Promise<void> = async () => undefined;
     if (options.events?.transport === 'database') {
-        let inner: CliSqlConnection;
-        let prefix = 'Qcli';
+        let inner: QdSqlConnection;
+        let prefix = 'Qd';
         if (options.events.dialect === 'postgres') {
             // eslint-disable-next-line @typescript-eslint/no-require-imports
             const { Pool } = require('pg') as typeof import('pg');
@@ -140,7 +140,7 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
             await again.close();
         };
     }
-    const b = new CliFlowsBuilder()
+    const b = new QdFlowsBuilder()
         .useConnection(rec.connection)
         .setConsoleDir(false)
         // As the demo does: published events have their declarations (a flow triggered by a scoped type must hold its permission)
@@ -175,7 +175,7 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
             for (;;) {
                 await flows.triggers.flush();
                 // Counted on the raw database: the listing of runs by status is itself a query worth measuring, not one to poll with
-                const open = (db.prepare("SELECT COUNT(*) AS n FROM \"QcliFlowRuns\" WHERE \"Status\" IN ('queued', 'running')").get() as { n: number }).n;
+                const open = (db.prepare("SELECT COUNT(*) AS n FROM \"QdFlowRuns\" WHERE \"Status\" IN ('queued', 'running')").get() as { n: number }).n;
                 // Over a database transport the events a group still has to deliver (the triggers of runs not started yet) count as open work
                 const undelivered = options.events?.transport && options.events.transport !== 'memory' ? (await cli.eventBus.transportStats()).groups.filter((g) => g.group === 'flows.triggers').reduce((n, g) => n + g.pending + g.inFlight, 0) : 0;
                 if (open === 0 && flows.triggers.queuedStarts === 0 && undelivered === 0) return;

@@ -1,7 +1,7 @@
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { FlowStepType } from '@qodalis/server-abstractions';
 
 /**
- * The demo host's own flow step, added with `CliFlowsBuilder.addStep`: `demo.roll_dice` rolls a die with `sides` sides
+ * The demo host's own flow step, added with `QdFlowsBuilder.addStep`: `demo.roll_dice` rolls a die with `sides` sides
  * (default 6) and answers `{ value }`. It is pure (no side effect), so the engine runs it inline.
  */
 export const rollDiceStep: FlowStepType = {
@@ -21,7 +21,7 @@ export const rollDiceStep: FlowStepType = {
     },
 };
 
-/** A flow written in code (`CliFlowsBuilder.addFlow`): read-only in the Console, origin `code`. */
+/** A flow written in code (`QdFlowsBuilder.addFlow`): read-only in the Console, origin `code`. */
 export const helloFromCodeFlow = {
     name: 'hello-from-code',
     title: 'Hello from code',

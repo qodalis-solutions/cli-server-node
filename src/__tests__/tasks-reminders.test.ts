@@ -1,12 +1,12 @@
 /**
  * The daily reminders (spec section 17): one digest per person per day ("2 tasks are due tomorrow, 1 is overdue") over the calendar days of the
  * tasks time zone, a due task is never "overdue" on its own day, the job runs once per day per deployment (the day is claimed in
- * `QcliTasksReminderRuns`), and who is left out (deleted, done, archived, disabled, without `tasks:use`, no longer a member).
+ * `QdTasksReminderRuns`), and who is left out (deleted, done, archived, disabled, without `tasks:use`, no longer a member).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import type { CliNotification } from '@qodalis/cli-server-abstractions';
-import { CliTasksBuilder, DEFAULT_TASKS_SETTINGS, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, CLEANUP_JOB_ID, type TasksSettings } from '../../plugins/tasks/index';
+import type { QdNotification } from '@qodalis/server-abstractions';
+import { QdTasksBuilder, DEFAULT_TASKS_SETTINGS, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, CLEANUP_JOB_ID, type TasksSettings } from '../../plugins/tasks/index';
 import { runCommand } from './command-test-helpers';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
 
@@ -17,12 +17,12 @@ const members = (...list: Array<[string, string]>) => ({ members: list.map(([sub
 const TEAM = members(['ann', 'admin'], ['bob', 'member'], ['cy', 'member'], ['dee', 'member']);
 
 /** The digests of a person, oldest first. */
-function digests(w: TasksWorld, who: string): CliNotification[] {
+function digests(w: TasksWorld, who: string): QdNotification[] {
     return w.cli.notifications.list({ userId: w.ids[who], can: () => true }).items.filter((n) => n.kind === 'tasks.reminders').reverse();
 }
 
 describe.each(['memory', 'sql'] as const)('the daily reminders (%s)', (store) => {
-    async function start(clock: { now: string }, timeZone = 'UTC', configure?: (b: CliTasksBuilder) => void) {
+    async function start(clock: { now: string }, timeZone = 'UTC', configure?: (b: QdTasksBuilder) => void) {
         const w = await startWorld({ store, users: PEOPLE, configure: (b) => (b.setClock(() => new Date(clock.now)).setTimeZone(timeZone), configure?.(b)) });
         await makeProject(w, 'ann');
         await w.api('put', '/projects/RB/members', 'ann', TEAM).expect(200);
@@ -156,7 +156,7 @@ describe.each(['memory', 'sql'] as const)('the daily reminders (%s)', (store) =>
         await w.api('delete', `/tasks/${gone.ref}?expectedVersion=${gone.version}`, 'ann').expect(204);
         // bob is removed from the private project, dee's account is disabled
         await w.api('put', '/projects/PR/members', 'ann', members(['ann', 'admin'], ['cy', 'member'], ['dee', 'member'])).expect(200);
-        await request(w.cli.app).put('/api/v1/qcli/users/dee').set('Authorization', `Bearer ${w.tokens.root}`).send({ disabled: true }).expect(200);
+        await request(w.cli.app).put('/api/v1/qd/users/dee').set('Authorization', `Bearer ${w.tokens.root}`).send({ disabled: true }).expect(200);
         await w.tasks.service.cache!.local.deleteByTag('directory');
         const result = await w.tasks.sendReminders();
         expect(result.notified).toBe(1);
@@ -177,7 +177,7 @@ describe.each(['memory', 'sql'] as const)('the daily reminders (%s)', (store) =>
         const w = await start(clock);
         await makeTask(w, 'ann', 'RB', { title: 'Soon', assignees: ['bob', 'cy'], dueAt: '2026-12-29' });
         const root = w.tokens.root;
-        await request(w.cli.app).put('/api/v1/qcli/groups/bobs').set('Authorization', `Bearer ${root}`).send({ permissions: ['commands:execute'] }).expect(200);
+        await request(w.cli.app).put('/api/v1/qd/groups/bobs').set('Authorization', `Bearer ${root}`).send({ permissions: ['commands:execute'] }).expect(200);
         await w.tasks.service.cache!.local.deleteByTag('directory');
         await w.tasks.sendReminders();
         expect([digests(w, 'bob').length, digests(w, 'cy').length]).toEqual([0, 1]);
@@ -202,7 +202,7 @@ describe.each(['memory', 'sql'] as const)('two copies of the server on one datab
         await w.api('put', '/projects/RB/members', 'ann', TEAM).expect(200);
         await makeTask(w, 'ann', 'RB', { title: 'Soon', assignees: ['bob'], dueAt: '2026-12-29' });
         // a second copy: its own service and notifications, the same store
-        const second = new CliTasksBuilder().background(false).useStore(w.tasks.store).setClock(() => new Date(clock.now)).setTimeZone('UTC').setDirectory(() => undefined).build();
+        const second = new QdTasksBuilder().background(false).useStore(w.tasks.store).setClock(() => new Date(clock.now)).setTimeZone('UTC').setDirectory(() => undefined).build();
         const copyNotes: string[] = [];
         second.setNotifications({ notify: (n: { key: string }) => (copyNotes.push(n.key), {} as never), resolve: () => false, resolveMissing: () => 0, get: () => undefined });
         const [a, b] = await Promise.all([w.tasks.sendReminders(), second.sendReminders()]);

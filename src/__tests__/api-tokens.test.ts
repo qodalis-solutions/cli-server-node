@@ -7,10 +7,10 @@ import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
-import { CliUsersBuilder, UsersPluginResult, hashToken, InMemoryApiTokenStore } from '../../plugins/users/index';
-import type { ApiToken, ICliApiTokenStore } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersPluginResult, hashToken, InMemoryApiTokenStore } from '../../plugins/users/index';
+import type { ApiToken, IQdApiTokenStore } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, auth, createGroup, createTestServer, createUser, login } from './users-test-helpers';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -20,13 +20,13 @@ async function createToken(app: any, token: string, body: Record<string, unknown
 }
 
 describe('API tokens: create', () => {
-    it('creates a token: 201 { token, apiToken } with a qcli_pat_ token and a view without secrets', async () => {
+    it('creates a token: 201 { token, apiToken } with a qd_pat_ token and a view without secrets', async () => {
         const { app, plugin } = await createTestServer();
         const root = await login(app, 'root', ROOT_PASS);
         const before = Date.now();
         const res = await createToken(app, root.token, { name: 'ci' });
         expect(res.status).toBe(201);
-        expect(res.body.token).toMatch(/^qcli_pat_[A-Za-z0-9_-]{43}$/);
+        expect(res.body.token).toMatch(/^qd_pat_[A-Za-z0-9_-]{43}$/);
         const view = res.body.apiToken;
         expect(view).toMatchObject({ name: 'ci', userId: root.userId, userName: 'root', lastUsedAt: null });
         expect(typeof view.id).toBe('string');
@@ -244,7 +244,7 @@ describe('API tokens: authentication', () => {
         const alice = await login(app, 'alice', 'alicepw');
         const t = (await createToken(app, alice.token, { name: 't', expiresInDays: 1 })).body;
 
-        expect((await request(app).get(`${BASE}/tokens`).set(auth('qcli_pat_unknown'))).status).toBe(401);
+        expect((await request(app).get(`${BASE}/tokens`).set(auth('qd_pat_unknown'))).status).toBe(401);
         expect((await request(app).get(`${BASE}/tokens`).set(auth(t.token))).status).toBe(200);
 
         await request(app).put(`${BASE}/users/alice`).set(auth(root.token)).send({ disabled: true }).expect(200);
@@ -328,7 +328,7 @@ describe('API tokens: authentication', () => {
 // ---------------------------------------------------------------- server
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
     server: http.Server;
     port: number;
@@ -347,11 +347,11 @@ afterEach(async () => {
 });
 
 async function startServer(): Promise<Harness> {
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowedOrigins: ['http://localhost:4300'],
         configure: (b) => b.addProcessor(new CliEchoCommandProcessor()),
     });
-    const users = new CliUsersBuilder()
+    const users = new QdUsersBuilder()
         .setDefaultAdminPassword(ROOT_PASS)
         .setIpRateLimit(10_000)
         .setMinPasswordLength(4)
@@ -388,13 +388,13 @@ describe('API tokens on the protected server', () => {
         const full = (await createToken(h.cli.app, root.token, { name: 'full' })).body;
         const noExec = (await createToken(h.cli.app, root.token, { name: 'ro', permissions: ['users:read'] })).body;
 
-        const ok = await request(h.cli.app).post('/api/qcli/execute').set(auth(full.token)).send({ command: 'echo', value: 'hi', chainCommands: [], args: {}, rawCommand: 'echo hi' });
+        const ok = await request(h.cli.app).post('/api/qd/execute').set(auth(full.token)).send({ command: 'echo', value: 'hi', chainCommands: [], args: {}, rawCommand: 'echo hi' });
         expect(ok.status).toBe(200);
         expect(ok.body.exitCode).toBe(0);
 
-        const denied = await request(h.cli.app).post('/api/qcli/execute').set(auth(noExec.token)).send({ command: 'echo', value: 'hi', chainCommands: [], args: {} });
+        const denied = await request(h.cli.app).post('/api/qd/execute').set(auth(noExec.token)).send({ command: 'echo', value: 'hi', chainCommands: [], args: {} });
         expect(denied.status).toBe(403);
-        expect((await request(h.cli.app).post('/api/qcli/execute').set(auth('qcli_pat_nope')).send({ command: 'echo' })).status).toBe(401);
+        expect((await request(h.cli.app).post('/api/qd/execute').set(auth('qd_pat_nope')).send({ command: 'echo' })).status).toBe(401);
     });
 
     it('serverAuth context carries tokenId (no sessionId)', async () => {
@@ -415,9 +415,9 @@ describe('API tokens on the protected server', () => {
         const ticket = async (token: string) =>
             (await request(h.cli.app).post(`${BASE}/sessions/ws-ticket`).set(auth(token)).expect(201)).body.ticket;
 
-        const events = await openSocket(h.port, `/ws/v1/qcli/events?ticket=${await ticket(t.token)}`);
-        const logs = await openSocket(h.port, `/ws/v1/qcli/logs?ticket=${await ticket(t.token)}`);
-        const survivor = await openSocket(h.port, `/ws/v1/qcli/events?ticket=${await ticket(other.token)}`);
+        const events = await openSocket(h.port, `/ws/v1/qd/events?ticket=${await ticket(t.token)}`);
+        const logs = await openSocket(h.port, `/ws/v1/qd/logs?ticket=${await ticket(t.token)}`);
+        const survivor = await openSocket(h.port, `/ws/v1/qd/events?ticket=${await ticket(other.token)}`);
 
         await request(h.cli.app).delete(`${BASE}/tokens/${t.apiToken.id}`).set(auth(root.token)).expect(204);
 
@@ -434,7 +434,7 @@ describe('API tokens on the protected server', () => {
         const alice = await login(h.cli.app, 'alice', 'alicepw');
         const t = (await createToken(h.cli.app, alice.token, { name: 't' })).body;
         const tk = (await request(h.cli.app).post(`${BASE}/sessions/ws-ticket`).set(auth(t.token)).expect(201)).body.ticket;
-        const events = await openSocket(h.port, `/ws/v1/qcli/events?ticket=${tk}`);
+        const events = await openSocket(h.port, `/ws/v1/qd/events?ticket=${tk}`);
         await request(h.cli.app).put(`${BASE}/users/alice`).set(auth(root.token)).send({ disabled: true }).expect(200);
         expect(await within(events.closed)).toEqual({ code: 4401, reason: 'session ended' });
     });
@@ -486,7 +486,7 @@ describe('API tokens: audience', () => {
             const { audience: _audience, ...rest } = t;
             return rest as ApiToken;
         };
-        const store: ICliApiTokenStore = {
+        const store: IQdApiTokenStore = {
             createToken: async (t) => strip(await inner.createToken(t))!,
             getTokenByHash: async (h) => strip(await inner.getTokenByHash(h)),
             getToken: async (id) => strip(await inner.getToken(id)),
@@ -495,8 +495,8 @@ describe('API tokens: audience', () => {
             deleteUserTokens: (userId) => inner.deleteUserTokens(userId),
             updateLastUsed: (id, at) => inner.updateLastUsed(id, at),
         };
-        const cli = createCliServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
-        const users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setApiTokenStore(store).build();
+        const cli = createQdServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+        const users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setApiTokenStore(store).build();
         await users.ready;
         cli.mountPlugin(users);
         try {
@@ -507,7 +507,7 @@ describe('API tokens: audience', () => {
             expect((await store.getToken(created.body.apiToken.id))!.audience).toBeUndefined();
             const list = await request(cli.app).get(`${BASE}/tokens`).set(auth(root.token));
             expect(list.body[0].audience).toBe('cli');
-            const commands = await request(cli.app).get('/api/v1/qcli/commands').set(auth(created.body.token));
+            const commands = await request(cli.app).get('/api/v1/qd/commands').set(auth(created.body.token));
             expect(commands.status).toBe(200);
             const perms = await request(cli.app).get(`${BASE}/permissions`).set(auth(created.body.token));
             expect(perms.status).toBe(200);

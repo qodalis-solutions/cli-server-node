@@ -1,4 +1,4 @@
-import { PagingError } from '@qodalis/cli-server-abstractions';
+import { PagingError } from '@qodalis/server-abstractions';
 import { TasksActions, normalizeKey, normalizeRef, personName } from './actions';
 import { callerFromAuth } from './controller';
 import { TasksError } from './errors';

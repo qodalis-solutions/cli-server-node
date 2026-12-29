@@ -1,24 +1,24 @@
-# @qodalis/cli-server-plugin-filesystem
+# @qodalis/server-plugin-filesystem
 
-Pluggable file storage plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Defines the `IFileStorageProvider` interface and ships two built-in providers: in-memory and OS filesystem.
+Pluggable file storage plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Defines the `IFileStorageProvider` interface and ships two built-in providers: in-memory and OS filesystem.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-filesystem
+npm install @qodalis/server-plugin-filesystem
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
+import { createQdServer } from '@qodalis/server-node';
 import {
     FileSystemModule,
     InMemoryFileStorageProvider,
     OsFileStorageProvider,
-} from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
 
-const { app } = createCliServer({
+const { app } = createQdServer({
     configure: (builder) => {
         builder.addModule(new FileSystemModule());
 
@@ -50,7 +50,7 @@ const { app } = createCliServer({
 
 The OS provider validates every path against the allowlist using `realpath` resolution, preventing symlink-based path traversal attacks.
 
-An allowed root itself can be listed and written into, but never removed, moved or used as a move target: `remove`, and `move` whose source or destination is an allowed root (after `realpath`, so a symlink to the root counts too), throw `PermissionDeniedError` (`403` on `DELETE /api/qcli/fs/rm`). Entries inside the root are unaffected.
+An allowed root itself can be listed and written into, but never removed, moved or used as a move target: `remove`, and `move` whose source or destination is an allowed root (after `realpath`, so a symlink to the root counts too), throw `PermissionDeniedError` (`403` on `DELETE /api/qd/fs/rm`). Entries inside the root are unaffected.
 
 ## IFileStorageProvider Interface
 
@@ -74,20 +74,20 @@ All providers implement the `IFileStorageProvider` interface:
 
 Implement `IFileStorageProvider` to create your own storage backend. See the companion packages for examples:
 
-- `@qodalis/cli-server-plugin-filesystem-json` -- JSON file persistence
-- `@qodalis/cli-server-plugin-filesystem-s3` -- Amazon S3 storage
-- `@qodalis/cli-server-plugin-filesystem-sqlite` -- SQLite database storage
+- `@qodalis/server-plugin-filesystem-json` -- JSON file persistence
+- `@qodalis/server-plugin-filesystem-s3` -- Amazon S3 storage
+- `@qodalis/server-plugin-filesystem-sqlite` -- SQLite database storage
 
 ## Console page
 
 The Qodalis Console's Filesystem page is `@qodalis/console-module-filesystem`, copied into this package at build
-(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/filesystem/dist`, else `cli-server-dashboard/modules/filesystem/dist`,
-else the npm package under its new or old name, `@qodalis/cli-dashboard-module-filesystem`) and served at `/qcli/modules/filesystem` (outside the API, so the Console loads it without a token); it shows for
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/filesystem/dist`,
+else the npm package) and served at `/qd/modules/filesystem` (outside the API, so the Console loads it without a token); it shows for
 users with `files:read`. The server registers it when a file storage provider is set (it serves the filesystem API). `builder.setConsoleModuleDir('filesystem', dir)` serves another build, `false` leaves the page out.
 
 ## Terminal commands
 
-No server-side command: the web CLI drives `/api/qcli/fs/*` (`files:read` for reading, `files:write` for changes on a
+No server-side command: the web CLI drives `/api/qd/fs/*` (`files:read` for reading, `files:write` for changes on a
 protected server) through [`@qodalis/cli-scp`](https://www.npmjs.com/package/@qodalis/cli-scp):
 
 | Command | Permission | Does |

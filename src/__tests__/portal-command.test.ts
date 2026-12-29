@@ -6,10 +6,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import path from 'path';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliDocsBuilder } from '@qodalis/cli-server-plugin-docs';
-import { CliPortalBuilder, PORTAL_SITE_NOT_FOUND, formatPortalStatus, type PortalPluginResult } from '@qodalis/cli-server-plugin-portal';
-import { InMemoryConfigStore } from '@qodalis/cli-server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdDocsBuilder } from '@qodalis/server-plugin-docs';
+import { QdPortalBuilder, PORTAL_SITE_NOT_FOUND, formatPortalStatus, type PortalPluginResult } from '@qodalis/server-plugin-portal';
+import { InMemoryConfigStore } from '@qodalis/server-abstractions';
 import { protect, runCommand } from './command-test-helpers';
 
 const SITE = path.join(__dirname, 'fixtures', 'portal-site');
@@ -25,36 +25,36 @@ afterEach(() => {
 interface Options {
     sections?: boolean;
     siteDir?: string;
-    configure?: (b: CliPortalBuilder) => void;
+    configure?: (b: QdPortalBuilder) => void;
 }
 
 /** A server with the portal (stand-in site), optionally the docs (3 pages) and public-api sections. */
-function start({ sections = true, siteDir = SITE, configure }: Options = {}): { cli: CliServerResult; portal: PortalPluginResult } {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+function start({ sections = true, siteDir = SITE, configure }: Options = {}): { cli: QdServerResult; portal: PortalPluginResult } {
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });
-    const builder = new CliPortalBuilder().setSiteDir(siteDir).setName('RateBell API').addFooterLink({ label: 'Terms', url: '/terms' });
+    const builder = new QdPortalBuilder().setSiteDir(siteDir).setName('RateBell API').addFooterLink({ label: 'Terms', url: '/terms' });
     configure?.(builder);
     if (sections) {
-        const docs = new CliDocsBuilder().addFolder(DOCS).build();
+        const docs = new QdDocsBuilder().addFolder(DOCS).build();
         cli.mountPlugin(docs);
         // the public-api plugin's section (the plugin itself needs the users plugin; portal.json only reads its section)
-        builder.addSection(docs).addSection({ portalSection: { kind: 'api', title: 'API reference', basePath: '/qcli/api' } });
+        builder.addSection(docs).addSection({ portalSection: { kind: 'api', title: 'API reference', basePath: '/qd/api' } });
     }
     const portal = builder.build();
     cli.mountPlugin(portal);
     return { cli, portal };
 }
 
-const portalJson = async (cli: CliServerResult) => (await request(cli.app).get('/qcli/portal/portal.json').expect(200)).body;
-// The config service (the admin plugin serves it as GET/PATCH /api/v1/qcli/config), as an open server's caller
+const portalJson = async (cli: QdServerResult) => (await request(cli.app).get('/qd/portal/portal.json').expect(200)).body;
+// The config service (the admin plugin serves it as GET/PATCH /api/v1/qd/config), as an open server's caller
 const context = { hasPermission: () => true, via: 'api' as const };
-const getSection = async (cli: CliServerResult, section: string) =>
+const getSection = async (cli: QdServerResult, section: string) =>
     (await cli.builder.config.get('portal', context)).sections.find((s) => s.id === section) as any;
 const entry = (section: any, key: string) => section.entries.find((e: any) => e.key === key);
-async function patch(cli: CliServerResult, changes: Record<string, unknown>, sectionId = 'branding'): Promise<{ status: number; body: any }> {
+async function patch(cli: QdServerResult, changes: Record<string, unknown>, sectionId = 'branding'): Promise<{ status: number; body: any }> {
     try {
         return { status: 200, body: await cli.builder.config.update('portal', sectionId, { changes: changes as any }, context) };
     } catch (err) {
@@ -63,7 +63,7 @@ async function patch(cli: CliServerResult, changes: Record<string, unknown>, sec
         return { status: e.status, body: { error: e.message, errors: e.errors } };
     }
 }
-const ok = async (cli: CliServerResult, changes: Record<string, unknown>) => {
+const ok = async (cli: QdServerResult, changes: Record<string, unknown>) => {
     const res = await patch(cli, changes);
     expect(res.body.errors).toBeUndefined();
     expect(res.status).toBe(200);
@@ -85,12 +85,12 @@ describe('portal config provider', () => {
     });
 
     it('branding: unset builder values default to Documentation, no logo, system, no links', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
-        cli.mountPlugin(new CliPortalBuilder().setSiteDir(SITE).build());
+        cli.mountPlugin(new QdPortalBuilder().setSiteDir(SITE).build());
         const branding = await getSection(cli, 'branding');
         expect(branding.entries.map((e: any) => e.value)).toEqual(['Documentation', null, 'system', []]);
     });
@@ -99,7 +99,7 @@ describe('portal config provider', () => {
         const { cli } = start();
         const site = await getSection(cli, 'site');
         expect(site.entries.map((e: any) => [e.key, e.value, e.mutable])).toEqual([
-            ['path', '/qcli/portal', false],
+            ['path', '/qd/portal', false],
             ['siteFound', true, false],
             ['sections', ['docs', 'api'], false],
         ]);
@@ -130,7 +130,7 @@ describe('portal config provider', () => {
                 { label: 'Status', url: '/status' },
             ],
         });
-        expect(json.docs).toEqual({ title: 'Guides', pages: '/qcli/docs/pages' });
+        expect(json.docs).toEqual({ title: 'Guides', pages: '/qd/docs/pages' });
         const branding = await getSection(cli, 'branding');
         expect(entry(branding, 'name')).toMatchObject({ value: 'Acme Docs', default: 'RateBell API', source: 'runtime' });
     });
@@ -138,12 +138,12 @@ describe('portal config provider', () => {
     it('values already in the config store override the defaults from startup', async () => {
         const store = new InMemoryConfigStore();
         await store.write('portal', 'branding', { name: 'Stored Name', themeMode: 'light', footerLinks: [{ label: 'Blog', url: '/blog' }] });
-        const cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.setConfigStore(store) });
+        const cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.setConfigStore(store) });
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
-        cli.mountPlugin(new CliPortalBuilder().setSiteDir(SITE).setName('RateBell API').build());
+        cli.mountPlugin(new QdPortalBuilder().setSiteDir(SITE).setName('RateBell API').build());
         await cli.builder.config.ready();
         expect(await portalJson(cli)).toMatchObject({ name: 'Stored Name', theme: { mode: 'light' }, footerLinks: [{ label: 'Blog', url: '/blog' }] });
         expect(entry(await getSection(cli, 'branding'), 'name')).toMatchObject({ value: 'Stored Name', default: 'RateBell API' });
@@ -214,14 +214,14 @@ describe('portal command', () => {
     it('portal and portal status: path, site, sections with the page count and the API, branding', async () => {
         const { cli } = start({ configure: (b) => b.setLogoUrl('/logo.svg') });
         const expected = [
-            'Portal: /qcli/portal',
+            'Portal: /qd/portal',
             'Site: found',
             'Source: setSiteDir',
             `Directory: ${SITE}`,
             'Sections',
             'Section | Title | Pages | URL',
-            'docs | Guides | 3 | /qcli/docs/pages',
-            'api | API reference |  | /qcli/api/openapi.json',
+            'docs | Guides | 3 | /qd/docs/pages',
+            'api | API reference |  | /qd/api/openapi.json',
             'Branding',
             'name: RateBell API',
             'logoUrl: /logo.svg',
@@ -244,7 +244,7 @@ describe('portal command', () => {
             {
                 type: 'key-value',
                 entries: [
-                    { key: 'Portal', value: '/qcli/portal' },
+                    { key: 'Portal', value: '/qd/portal' },
                     { key: 'Site', value: 'found', type: 'status', tones: { found: 'success', 'not found': 'error' } },
                     { key: 'Source', value: 'setSiteDir' },
                     { key: 'Directory', value: SITE },
@@ -261,8 +261,8 @@ describe('portal command', () => {
                     { key: 'url', title: 'URL', type: 'code' },
                 ],
                 rows: [
-                    ['docs', 'Guides', 3, '/qcli/docs/pages'],
-                    ['api', 'API reference', null, '/qcli/api/openapi.json'],
+                    ['docs', 'Guides', 3, '/qd/docs/pages'],
+                    ['api', 'API reference', null, '/qd/api/openapi.json'],
                 ],
             },
             { type: 'heading', text: 'Branding', level: 2 },
@@ -290,12 +290,12 @@ describe('portal command', () => {
     });
 
     it('without sections or footer links', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
-        cli.mountPlugin(new CliPortalBuilder().setSiteDir(SITE).setPath('/help').build());
+        cli.mountPlugin(new QdPortalBuilder().setSiteDir(SITE).setPath('/help').build());
         expect((await runCommand(cli, 'portal')).plain).toBe(
             [
                 'Portal: /help',
@@ -324,32 +324,32 @@ describe('portal command', () => {
             {
                 type: 'key-value',
                 entries: [
-                    { key: 'Portal', value: '/qcli/portal' },
+                    { key: 'Portal', value: '/qd/portal' },
                     { key: 'Site', value: 'not found', type: 'status', tones: { found: 'success', 'not found': 'error' } },
                 ],
             },
-            { type: 'callout', tone: 'warning', value: 'The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.' },
+            { type: 'callout', tone: 'warning', value: 'The portal is not served: install @qodalis/server-portal or call setSiteDir.' },
         ]);
         const text = (await runCommand(cli, 'portal')).plain;
         expect(text.split('\n').slice(0, 3)).toEqual([
-            'Portal: /qcli/portal',
+            'Portal: /qd/portal',
             'Site: not found',
-            'The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.',
+            'The portal is not served: install @qodalis/server-portal or call setSiteDir.',
         ]);
-        expect(text).toContain('docs | Guides | 3 | /qcli/docs/pages');
+        expect(text).toContain('docs | Guides | 3 | /qd/docs/pages');
         expect(entry(await getSection(cli, 'site'), 'siteFound').value).toBe(false);
         const json = JSON.parse((await runCommand(cli, 'portal --json')).text);
-        expect(json.site).toEqual({ path: '/qcli/portal', found: false, source: null, dir: null });
+        expect(json.site).toEqual({ path: '/qd/portal', found: false, source: null, dir: null });
     });
 
     it('formatPortalStatus (exported) still gives the former text', async () => {
         const { cli } = start();
         const status = JSON.parse((await runCommand(cli, 'portal --json')).text);
         expect(formatPortalStatus(status).split('\n').slice(0, 4)).toEqual([
-            'Portal: /qcli/portal',
+            'Portal: /qd/portal',
             `Site: found, setSiteDir (${SITE})`,
             'Sections:',
-            '  docs  Guides, 3 pages (/qcli/docs/pages)',
+            '  docs  Guides, 3 pages (/qd/docs/pages)',
         ]);
     });
 
@@ -362,9 +362,9 @@ describe('portal command', () => {
             logo: null,
             theme: { mode: 'dark', dark: {}, light: {} },
             footerLinks: [{ label: 'Terms', url: '/terms' }],
-            docs: { title: 'Guides', pages: '/qcli/docs/pages', pageCount: 3 },
-            api: { title: 'API reference', openapi: '/qcli/api/openapi.json', swagger: '/qcli/api/swagger' },
-            site: { path: '/qcli/portal', found: true, source: 'siteDir', dir: SITE },
+            docs: { title: 'Guides', pages: '/qd/docs/pages', pageCount: 3 },
+            api: { title: 'API reference', openapi: '/qd/api/openapi.json', swagger: '/qd/api/swagger' },
+            site: { path: '/qd/portal', found: true, source: 'siteDir', dir: SITE },
         });
         expect(JSON.parse((await runCommand(cli, 'portal status --json')).text)).toEqual(json);
         // byte for byte: one plain text, the status indented by 2, for v1 and v2 clients alike
@@ -385,11 +385,11 @@ describe('portal command', () => {
         expect((await runCommand(cli, 'portal', tokens.runner)).status).toBe(403);
         const ok = await runCommand(cli, 'portal status', tokens.reader);
         expect(ok.status).toBe(200);
-        expect(ok.plain.split('\n')[0]).toBe('Portal: /qcli/portal');
+        expect(ok.plain.split('\n')[0]).toBe('Portal: /qd/portal');
         expect((await runCommand(cli, 'portal', tokens.root)).plain).toContain('\nname: RateBell API\n');
         // changing the branding needs config:write
         expect((await runCommand(cli, 'config set portal.branding.name Nope', tokens.reader)).status).toBe(403);
         expect((await runCommand(cli, 'config set portal.branding.name Acme', tokens.root)).text).toBe('Updated portal.branding.name = Acme (version 1)');
-        expect((await request(cli.app).get('/qcli/portal/portal.json').expect(200)).body.name).toBe('Acme');
+        expect((await request(cli.app).get('/qd/portal/portal.json').expect(200)).body.name).toBe('Acme');
     });
 });

@@ -1,7 +1,7 @@
 /** Second review round: job search by tag, restore keeping status, source jobs paused/removed, ids, comment sort. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { CliJobsBuilder } from '../../plugins/jobs/cli-jobs-builder';
+import { QdJobsBuilder } from '../../plugins/jobs/qd-jobs-builder';
 import { ADMIN, PUBLIC, STORES, sleep, startContent, type Harness } from './content/content-test-helpers';
 
 const harnesses: Harness[] = [];
@@ -13,7 +13,7 @@ afterEach(async () => {
 
 describe('jobs search', () => {
     it('matches id, name, description, group and tags, ignoring case; group is case-insensitive', async () => {
-        const jobs = new CliJobsBuilder()
+        const jobs = new QdJobsBuilder()
             .addJob({ executeAsync: async () => {} }, { name: 'rates', description: 'Fetch', group: 'Finance', tags: ['Bank', 'daily'], interval: '999s' })
             .addJob({ executeAsync: async () => {} }, { name: 'news', group: 'Content', tags: ['feed'], interval: '999s' })
             .build();
@@ -21,7 +21,7 @@ describe('jobs search', () => {
         const express = (await import('express')).default;
         const app = express();
         app.use(jobs.prefix, jobs.router);
-        const names = async (q: string) => (await request(app).get(`/api/v1/qcli/jobs/stats?${q}`)).body.jobs.map((j: any) => j.jobName).sort();
+        const names = async (q: string) => (await request(app).get(`/api/v1/qd/jobs/stats?${q}`)).body.jobs.map((j: any) => j.jobName).sort();
         const ids = Object.fromEntries(jobs.scheduler.getAll().map((j) => [j.name, j.id]));
         for (const id of Object.values(ids)) {
             await (jobs.scheduler as any)._storage.saveExecution({ id: `e-${id}`, jobId: id, jobName: id, status: 'completed', startedAt: new Date().toISOString(), logs: [] });
@@ -92,7 +92,7 @@ describe.each(STORES)('review round 2 (%s)', (kind) => {
     });
 
     it("a disabled source's job is paused, resumed when enabled, and removed with the source", async () => {
-        const jobs = new CliJobsBuilder().build();
+        const jobs = new QdJobsBuilder().build();
         stops.push(() => jobs.scheduler.stop());
         const h = await startContent(kind, { jobs: jobs.scheduler as any, configure: (b) => b.addSource({ id: 'off', feedUrl: 'https://f.example/off.xml', enabled: false }).addSource({ id: 'on', feedUrl: 'https://f.example/on.xml' }) });
         harnesses.push(h);

@@ -2,23 +2,23 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { CliDataExplorerRequest, DataExplorerCaller, DataExplorerResult, ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
-import { CliDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliReportsBuilder, REPORTS_TABLES, type CliReportsPluginResult, type ReportDefinition, type ReportsJobScheduler, type ReportsMessaging } from '../../../plugins/reports/index';
-import { createCliServer, type CliServerResult } from '../../create-cli-server';
+import type { QdDataExplorerRequest, DataExplorerCaller, DataExplorerResult, IQdDataExplorerService } from '@qodalis/server-abstractions';
+import { QdDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdReportsBuilder, REPORTS_TABLES, type QdReportsPluginResult, type ReportDefinition, type ReportsJobScheduler, type ReportsMessaging } from '../../../plugins/reports/index';
+import { createQdServer, type QdServerResult } from '../../create-qd-server';
 
-export const ADMIN = '/api/v1/qcli/reports';
-export const FILES = '/api/qcli/reports/files';
-export const MCP = '/api/qcli/mcp';
+export const ADMIN = '/api/v1/qd/reports';
+export const FILES = '/api/qd/reports/files';
+export const MCP = '/api/qd/mcp';
 
 /** Memory and SQLite always; PostgreSQL and MySQL when `REPORTS_TEST_PG` / `REPORTS_TEST_MYSQL` hold a connection string. */
 export const STORES = ['memory', 'sqlite', ...(process.env.REPORTS_TEST_PG ? (['postgres'] as const) : []), ...(process.env.REPORTS_TEST_MYSQL ? (['mysql'] as const) : [])] as ReadonlyArray<'memory' | 'sqlite' | 'postgres' | 'mysql'>;
 export type StoreKind = 'memory' | 'sqlite' | 'postgres' | 'mysql';
 
 /** A data explorer service of the test: two sources, `secret` needs `data:secret`; every query is recorded and answered by `answer`. */
-export class FakeExplorer implements ICliDataExplorerService {
-    readonly calls: CliDataExplorerRequest[] = [];
-    answer: (request: CliDataExplorerRequest) => Partial<DataExplorerResult> = () => ({ columns: ['day', 'amount'], rows: [['2026-12-14T10:00:00Z', 10], ['2026-12-15T10:00:00Z', 5]] });
+export class FakeExplorer implements IQdDataExplorerService {
+    readonly calls: QdDataExplorerRequest[] = [];
+    answer: (request: QdDataExplorerRequest) => Partial<DataExplorerResult> = () => ({ columns: ['day', 'amount'], rows: [['2026-12-14T10:00:00Z', 10], ['2026-12-15T10:00:00Z', 5]] });
     sources() {
         return [
             { name: 'main', language: 'sql' as const, dialect: 'sqlite' as const, readOnly: true, description: '' },
@@ -29,7 +29,7 @@ export class FakeExplorer implements ICliDataExplorerService {
     async schema(name: string) {
         return { source: name, tables: [{ name: 'orders', type: 'table', columns: [{ name: 'id', type: 'integer', nullable: false, primaryKey: true }, { name: 'total', type: 'numeric', nullable: false, primaryKey: false }, { name: 'created_at', type: 'timestamp with time zone', nullable: false, primaryKey: false }] }] };
     }
-    async execute(request: CliDataExplorerRequest): Promise<DataExplorerResult> {
+    async execute(request: QdDataExplorerRequest): Promise<DataExplorerResult> {
         this.calls.push(request);
         const part = this.answer(request);
         const rows = part.rows ?? [];
@@ -101,8 +101,8 @@ export const sampleReport = (over: Partial<ReportDefinition> & Record<string, un
 });
 
 export interface Harness {
-    cli: CliServerResult;
-    plugin: CliReportsPluginResult;
+    cli: QdServerResult;
+    plugin: QdReportsPluginResult;
     explorer: FakeExplorer;
     scheduler?: FakeScheduler;
     clock: { now: Date };
@@ -113,8 +113,8 @@ export interface Harness {
 }
 
 export interface HarnessOptions {
-    configure?: (builder: CliReportsBuilder, h: { explorer: FakeExplorer; dir: string }) => void;
-    server?: Parameters<typeof createCliServer>[0];
+    configure?: (builder: QdReportsBuilder, h: { explorer: FakeExplorer; dir: string }) => void;
+    server?: Parameters<typeof createQdServer>[0];
     scheduler?: boolean;
     messaging?: ReportsMessaging;
     noExplorer?: boolean;
@@ -123,13 +123,13 @@ export interface HarnessOptions {
 
 /** A server with the reports plugin on the store of `kind`, a fake data explorer, a controllable clock and a recording audit. */
 export async function startReports(kind: StoreKind = 'memory', options: HarnessOptions = {}): Promise<Harness> {
-    const cli = createCliServer(options.server ?? {});
+    const cli = createQdServer(options.server ?? {});
     const clock = { now: new Date('2026-12-19T10:30:00.000Z') };
     const audit: Array<Record<string, any>> = [];
     const explorer = new FakeExplorer();
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-reports-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-reports-'));
     const scheduler = options.scheduler ? new FakeScheduler() : undefined;
-    const builder = new CliReportsBuilder()
+    const builder = new QdReportsBuilder()
         .setClock(() => clock.now)
         .setAudit(async (entry) => {
             audit.push(entry);
@@ -157,7 +157,7 @@ export async function startReports(kind: StoreKind = 'memory', options: HarnessO
     }
     if (kind === 'sqlite') {
         db = new Database(':memory:');
-        builder.useDatabase(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build(), 'main');
+        builder.useDatabase(new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build(), 'main');
     }
     options.configure?.(builder, { explorer, dir });
     const plugin = builder.build();

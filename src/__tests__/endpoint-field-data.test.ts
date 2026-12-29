@@ -4,10 +4,10 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { awsSecretsBackend } from '@qodalis/cli-server-plugin-secrets-aws';
-import { azureKeyVaultBackend } from '@qodalis/cli-server-plugin-secrets-azure';
-import { hashicorpVaultBackend } from '@qodalis/cli-server-plugin-secrets-hashicorp';
-import { createCliServer } from '../create-cli-server';
+import { awsSecretsBackend } from '@qodalis/server-plugin-secrets-aws';
+import { azureKeyVaultBackend } from '@qodalis/server-plugin-secrets-azure';
+import { hashicorpVaultBackend } from '@qodalis/server-plugin-secrets-hashicorp';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 import fixture from './fixtures/2026-12-28-connections-and-secrets-vectors.json';
 
@@ -19,8 +19,8 @@ afterEach(() => {
 type Field = { key: string; endpoint?: boolean; group?: string; visibleWhen?: unknown };
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-endpoint-fields-'));
-    const cli = createCliServer({ dataDir });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-endpoint-fields-'));
+    const cli = createQdServer({ dataDir });
     cli.builder.addSecretBackend(hashicorpVaultBackend());
     cli.builder.addSecretBackend(awsSecretsBackend());
     cli.builder.addSecretBackend(azureKeyVaultBackend());

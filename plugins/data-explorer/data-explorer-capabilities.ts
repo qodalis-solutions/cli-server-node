@@ -5,7 +5,7 @@ import {
     DataExplorerLanguage,
     DataExplorerProviderOptions,
     DataExplorerTerms,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type { DataExplorerRegistryEntry } from './data-explorer-registry';
 import { canExport } from './data-explorer-policy';
 

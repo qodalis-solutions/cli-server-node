@@ -20,9 +20,9 @@ import {
     bindNamedParameters,
     declaredNames,
     hasParameters,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import * as sql from 'mssql';
-import { CLI_INSTALLED_PLUGIN, dataExplorerMssqlInstalledPlugin } from './package-info';
+import { QD_INSTALLED_PLUGIN, dataExplorerMssqlInstalledPlugin } from './package-info';
 import {
     ACCESS_DATABASE_PERMISSIONS_SQL,
     ACCESS_GRANTS_SQL,
@@ -55,7 +55,7 @@ import {
     STATS_SQL,
 } from './mssql-catalog';
 import { planTreeOf } from './mssql-plan';
-import { sqlReadingFor, tokenizeSql } from '@qodalis/cli-server-abstractions';
+import { sqlReadingFor, tokenizeSql } from '@qodalis/server-abstractions';
 
 /** Connection configuration for the MSSQL data explorer provider. */
 export interface MssqlConnectionOptions {
@@ -70,7 +70,7 @@ export const EXPORT_CHUNK_ROWS = 500;
 const ESTIMATE_FROM_ROWS = 10_000;
 
 /** The alias of the browsed table in a statement that casts its decimal columns. */
-const BROWSE_ALIAS = 'qcli_t';
+const BROWSE_ALIAS = 'qd_t';
 
 /** Words that start a T-SQL statement or clause that continues one: a text that holds none of them after its `SELECT` is one query. */
 const STATEMENT_STARTERS = new Set([
@@ -144,7 +144,7 @@ type ChunkHandler = (columns: string[], rows: unknown[][]) => Promise<void>;
 /** Data explorer provider for Microsoft SQL Server using the mssql package. */
 export class MssqlDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerMssqlInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerMssqlInstalledPlugin;
 
     /**
      * Browse by page and sort, named parameters. Cancel is `database`: a running request is stopped with

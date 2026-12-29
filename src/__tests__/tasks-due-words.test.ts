@@ -71,7 +71,7 @@ describe.each(['memory', 'sql'] as const)('due words through the routes and tool
         let id = 1;
         const call = async (name: string, args: object) => {
             const r = await request(w.cli.app)
-                .post('/api/qcli/mcp')
+                .post('/api/qd/mcp')
                 .set('Content-Type', 'application/json')
                 .set('Accept', 'application/json, text/event-stream')
                 .set('Authorization', `Bearer ${w.tokens.ann}`)

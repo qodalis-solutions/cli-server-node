@@ -1,4 +1,4 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputAction, type ICliCommandProcessor, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputAction, type ICliCommandProcessor, type ICliOutput } from '@qodalis/server-abstractions';
 import { CONSOLE_INSTALL_PERMISSION, ConsoleMarketplace, ConsoleMarketplaceError, type ConsolePluginInfo } from '../services/console-marketplace';
 import { CONSOLE_PLUGINS_CONFIG_PROVIDER_ID } from '../services/console-plugin-config';
 import { STORE_STATUS_TONES, confirmed, json, jsonParam, storeCall, terminalActor, underProgress, writeActions, yesParam } from './admin-output';
@@ -405,11 +405,9 @@ class AdminConsoleConfigProcessor extends CliCommandProcessor {
     }
 }
 
-/** `admin console [list|search|info|config|install|update|remove]` (alias `admin dashboard`). */
+/** `admin console [list|search|info|config|install|update|remove]`. */
 export class AdminConsoleProcessor extends CliCommandProcessor {
     command = 'console';
-    /** `admin dashboard ...`, the command's name before the rename, still works. */
-    aliases = ['dashboard'];
     description = 'Console plugins from the plugin store: list the installed ones, search, info, config, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];

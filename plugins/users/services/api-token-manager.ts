@@ -1,5 +1,5 @@
-import { ICliUserStore } from '../stores/interfaces';
-import { ApiTokenAudience, ApiTokenCreateOptions, ApiTokenView, CliPermission, CreatedApiToken, User } from '../models';
+import { IQdUserStore } from '../stores/interfaces';
+import { ApiTokenAudience, ApiTokenCreateOptions, ApiTokenView, QdPermission, CreatedApiToken, User } from '../models';
 import { AuthService, INVALID_AUDIENCE } from './auth-service';
 import { HttpError, badRequest, forbidden, notFound } from '../errors';
 import { hasPermission } from '../permissions';
@@ -27,7 +27,7 @@ export type { ApiTokenCreateOptions, CreatedApiToken } from '../models';
 export class ApiTokenManager {
     constructor(
         private readonly authService: AuthService,
-        private readonly userStore: ICliUserStore,
+        private readonly userStore: IQdUserStore,
         private readonly flags: { externalAuth: boolean; apiTokensWithExternalAuth: boolean },
     ) {}
 
@@ -93,7 +93,7 @@ export class ApiTokenManager {
      * every entry they hold, for `host` the `host`-surface entries they hold.
      * 404 for an unknown user, 400 for a bad audience.
      */
-    async grantablePermissions(userId: string, audience: ApiTokenAudience = 'cli'): Promise<CliPermission[]> {
+    async grantablePermissions(userId: string, audience: ApiTokenAudience = 'cli'): Promise<QdPermission[]> {
         requireUserId(userId);
         const user = await this.requireUser(userId);
         const aud = this.audienceOf(audience);

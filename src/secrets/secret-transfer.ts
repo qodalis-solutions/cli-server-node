@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, pbkdf2, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
-import { CliSecretError, isValidSecretName } from '@qodalis/cli-server-abstractions';
+import { QdSecretError, isValidSecretName } from '@qodalis/server-abstractions';
 
 /** Import (`.env` and JSON files) and the encrypted export file of the vault (spec 1b.7). Pure: nothing here reads or writes the vault. */
 
@@ -8,7 +8,7 @@ export const SECRET_EXPORT_FORMAT = 1;
 export const SECRET_EXPORT_KDF = 'pbkdf2-sha256';
 export const SECRET_EXPORT_ITERATIONS = 600_000;
 export const SECRET_EXPORT_MIN_PASSPHRASE = 12;
-export const SECRET_EXPORT_CONTENT_TYPE = 'application/vnd.qcli.secrets';
+export const SECRET_EXPORT_CONTENT_TYPE = 'application/vnd.qd.secrets';
 /** The most an import body or an export file may hold, in characters. */
 export const SECRET_TRANSFER_MAX_CHARS = 1_000_000;
 
@@ -105,7 +105,7 @@ export const importNameProblem = (name: string): string | undefined => (isValidS
 // The export file
 
 /** Every failure of opening a file is this one: the passphrase is wrong or the file is damaged (nothing says which). */
-export class SecretExportFileError extends CliSecretError {
+export class SecretExportFileError extends QdSecretError {
     constructor() {
         super('invalid_export_file', 'the file cannot be opened: the passphrase is wrong or the file is damaged');
     }

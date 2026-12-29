@@ -1,24 +1,24 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { ContentError, ContentPermissions } from './model';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
-export const CONTENT_PREFIX = '/api/v1/qcli/content';
-export const CONTENT_PUBLIC_PREFIX = '/api/qcli/content/public';
+export const CONTENT_PREFIX = '/api/v1/qd/content';
+export const CONTENT_PUBLIC_PREFIX = '/api/qd/content/public';
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) one who may do everything. */
 export function callerOf(req: Request): ContentCaller {
-    const auth = (req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth;
+    const auth = (req as Request & { qdServerAuth?: AuthLike }).qdServerAuth;
     const ip = req.ip || req.socket?.remoteAddress || undefined;
     if (!auth) return { ...SYSTEM_CALLER, ip };
     return {
         name: auth.userName,
         userId: auth.userId,
         signedIn: true,
-        can: (permission) => hasCliPermission(auth.permissions, permission),
+        can: (permission) => hasQdPermission(auth.permissions, permission),
         ip,
     };
 }
@@ -55,7 +55,7 @@ export const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req
 };
 
 /**
- * The admin API (`/api/v1/qcli/content`): articles, revisions, categories, taxonomies, sources, comments, settings and stats.
+ * The admin API (`/api/v1/qd/content`): articles, revisions, categories, taxonomies, sources, comments, settings and stats.
  * Permissions: `content:read` GET, `content:write` changes, `content:publish` setting published or scheduled and restoring,
  * `content:sources` sources, `comments:moderate` comments, `content:admin` settings and deleting articles and sources
  * (the route permissions of the plugin enforce the first of them on a protected server; the service checks the rest).

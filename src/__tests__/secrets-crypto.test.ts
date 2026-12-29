@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliSecretRecord } from '@qodalis/cli-server-abstractions';
+import type { QdSecretRecord } from '@qodalis/server-abstractions';
 import { openSecret, rewrapSecret, sealSecret, secretKid, SecretUnreadableError } from '../secrets/secret-crypto';
 import { loadSecretKeys, parseSecretKey } from '../secrets/secret-key';
 import vectors from './fixtures/2026-12-28-connections-and-secrets-vectors.json';
@@ -30,7 +30,7 @@ function fixed(...chunks: string[]): (n: number) => Buffer {
     };
 }
 
-const record = (over: Partial<CliSecretRecord> = {}): CliSecretRecord => {
+const record = (over: Partial<QdSecretRecord> = {}): QdSecretRecord => {
     const sealed = sealSecret('db:password', 3, 'hunter2 hunter2', masterKey);
     return {
         name: 'db:password', owner: null, managed: false, version: 3, createdAt: 'a', updatedAt: 'b', rotatedAt: 'c', ...sealed, ...over,
@@ -131,16 +131,16 @@ describe('secret crypto', () => {
 });
 
 describe('loadSecretKeys', () => {
-    const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-keys-'));
+    const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'qd-keys-'));
     const hex = (b: number) => Buffer.alloc(32, b).toString('hex');
 
     it('takes the env key before the key file, the code key and the generated file', () => {
         const d = dir();
         const keyFile = path.join(d, 'k');
         fs.writeFileSync(keyFile, hex(2));
-        const env = { QCLI_SECRETS_KEY: hex(1), QCLI_SECRETS_KEY_FILE: keyFile };
+        const env = { QD_SECRETS_KEY: hex(1), QD_SECRETS_KEY_FILE: keyFile };
         expect(loadSecretKeys({ env, dataDir: d, code: { key: hex(3) }, allowGenerated: true }).current).toEqual(Buffer.alloc(32, 1));
-        const second = loadSecretKeys({ env: { QCLI_SECRETS_KEY_FILE: keyFile }, dataDir: d, code: { key: hex(3) }, allowGenerated: true });
+        const second = loadSecretKeys({ env: { QD_SECRETS_KEY_FILE: keyFile }, dataDir: d, code: { key: hex(3) }, allowGenerated: true });
         expect(second.source).toBe('file');
         expect(second.current).toEqual(Buffer.alloc(32, 2));
         const third = loadSecretKeys({ env: {}, dataDir: d, code: { key: Buffer.alloc(32, 3) }, allowGenerated: true });
@@ -163,9 +163,9 @@ describe('loadSecretKeys', () => {
 
     it('a malformed key stops the load; previous keys are listed by kid', () => {
         const d = dir();
-        expect(() => loadSecretKeys({ env: { QCLI_SECRETS_KEY: 'nope' }, dataDir: d, allowGenerated: true })).toThrow(/QCLI_SECRETS_KEY/);
+        expect(() => loadSecretKeys({ env: { QD_SECRETS_KEY: 'nope' }, dataDir: d, allowGenerated: true })).toThrow(/QD_SECRETS_KEY/);
         const keys2 = loadSecretKeys({
-            env: { QCLI_SECRETS_KEY: hex(1), QCLI_SECRETS_KEY_PREVIOUS: `${hex(2)}, ${hex(3)}` }, dataDir: d, code: { previousKeys: [Buffer.alloc(32, 4)] }, allowGenerated: false,
+            env: { QD_SECRETS_KEY: hex(1), QD_SECRETS_KEY_PREVIOUS: `${hex(2)}, ${hex(3)}` }, dataDir: d, code: { previousKeys: [Buffer.alloc(32, 4)] }, allowGenerated: false,
         });
         expect([...keys2.keys.keys()].sort()).toEqual([1, 2, 3, 4].map((b) => secretKid(Buffer.alloc(32, b))).sort());
         fs.rmSync(d, { recursive: true });

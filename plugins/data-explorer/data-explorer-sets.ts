@@ -5,7 +5,7 @@ import {
     SqlParameterStyle,
     ignoredParameterMessages,
     normalizeValue,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { applyColumnPolicy, columnHit, filterListing, maskedResultError, ruleColumns } from './data-explorer-policy';
 
 /** Rows a source returns at most when its options give no `maxRows`. */

@@ -1,17 +1,17 @@
 /** Who receives (contract 21.1): the tail's own identity, empty narrowing, types and list output, history rules. */
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
-import { audienceAllows, eventFields, resolveEventAudience, runAsCliCaller } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { audienceAllows, eventFields, resolveEventAudience, runAsQdCaller } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function server() {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const catalog = cli.builder.pluginServices.get<CliEventCatalog>('events.catalog');
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const catalog = cli.builder.pluginServices.get<QdEventCatalog>('events.catalog');
     catalog.add('test', [
         { type: 'demo:open', description: 'open', group: 'Demo', audience: 'authenticated', schema: eventFields('n') },
         { type: 'demo:secret', description: 'secret', group: 'Demo', audience: { permission: 'demo:read' }, schema: eventFields('n') },
@@ -31,16 +31,16 @@ describe('events tail decides for the tailer, not for whoever publishes (21.1)',
         const abort = new AbortController();
         const tailer = { userId: 'u1', userName: 'tess', permissions: ['events:read'] };
         const admin = { userId: 'a1', userName: 'root', permissions: ['*'] };
-        const done = runAsCliCaller(tailer, () => tailOf(cli).handleStreamAsync({ command: 'events tail', chainCommands: ['events', 'tail'], rawCommand: 'events tail', value: '', args: {} }, (o: { value?: string }) => void lines.push(String(o.value)), abort.signal));
+        const done = runAsQdCaller(tailer, () => tailOf(cli).handleStreamAsync({ command: 'events tail', chainCommands: ['events', 'tail'], rawCommand: 'events tail', value: '', args: {} }, (o: { value?: string }) => void lines.push(String(o.value)), abort.signal));
         await sleep(20);
-        await runAsCliCaller(admin, () => cli.eventBus.publish('demo:secret', { n: 1 }));
-        await runAsCliCaller(admin, () => cli.eventBus.publish('demo:inner', {}));
-        await runAsCliCaller(admin, () => cli.eventBus.publish('free:undeclared', {}));
+        await runAsQdCaller(admin, () => cli.eventBus.publish('demo:secret', { n: 1 }));
+        await runAsQdCaller(admin, () => cli.eventBus.publish('demo:inner', {}));
+        await runAsQdCaller(admin, () => cli.eventBus.publish('free:undeclared', {}));
         await cli.eventBus.publish('demo:secret', { n: 2 });
         await cli.eventBus.publish('demo:inner', {});
-        await runAsCliCaller(tailer, () => cli.eventBus.publish('demo:secret', { n: 3 }));
+        await runAsQdCaller(tailer, () => cli.eventBus.publish('demo:secret', { n: 3 }));
         // what the tailer may see is seen, whoever publishes
-        await runAsCliCaller(admin, () => cli.eventBus.publish('demo:open', { n: 4 }));
+        await runAsQdCaller(admin, () => cli.eventBus.publish('demo:open', { n: 4 }));
         await cli.eventBus.publish('demo:open', { n: 5 });
         await sleep(30);
         abort.abort();
@@ -53,9 +53,9 @@ describe('events tail decides for the tailer, not for whoever publishes (21.1)',
         const lines: string[] = [];
         const abort = new AbortController();
         const admin = { userId: 'a1', userName: 'root', permissions: ['*'] };
-        const done = runAsCliCaller(admin, () => tailOf(cli).handleStreamAsync({ command: 'events tail', chainCommands: ['events', 'tail'], rawCommand: 'events tail demo:*', value: 'demo:*', args: {} }, (o: { value?: string }) => void lines.push(String(o.value)), abort.signal));
+        const done = runAsQdCaller(admin, () => tailOf(cli).handleStreamAsync({ command: 'events tail', chainCommands: ['events', 'tail'], rawCommand: 'events tail demo:*', value: 'demo:*', args: {} }, (o: { value?: string }) => void lines.push(String(o.value)), abort.signal));
         await sleep(20);
-        await runAsCliCaller({ userId: 'u1', userName: 'tess', permissions: [] }, () => cli.eventBus.publish('demo:secret', { n: 1 }));
+        await runAsQdCaller({ userId: 'u1', userName: 'tess', permissions: [] }, () => cli.eventBus.publish('demo:secret', { n: 1 }));
         await sleep(20);
         abort.abort();
         await done;
@@ -88,7 +88,7 @@ describe('what the API and commands print (21.1)', () => {
     });
 
     it('GET /events/types hides schema and sample of a custom type whose audience the caller is not in, as the catalog does; events types too', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const { tokens } = await protect(cli, { reader: ['events:read', 'commands:execute'], boss: ['events:read', 'events:admin', 'orders:read'] });
         const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
         await request(cli.app).post(`${E}/types`).set(bearer(tokens.boss)).send({ type: 'app:order.paid', description: 'Paid', audience: 'orders:read', schema: { type: 'object', properties: { email: { type: 'string' } } }, sample: { email: 'a@b.c' } }).expect(201);

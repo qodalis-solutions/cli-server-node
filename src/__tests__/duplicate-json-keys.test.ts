@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { findDuplicateKey } from '../utils/duplicate-keys';
 import { V1, protect } from './command-test-helpers';
 
@@ -14,8 +14,8 @@ afterEach(() => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dupkeys-'));
-    const cli = createCliServer({ dataDir } as never);
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dupkeys-'));
+    const cli = createQdServer({ dataDir } as never);
     const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'connections:read', 'connections:write', 'data:admin', 'commands:execute'] });
     closers.push(() => plugin.dispose());
     await cli.serverPlugins.ready();
@@ -72,7 +72,7 @@ describe('a body with a key given twice', () => {
 
     it('is refused on a data explorer source POST', async () => {
         const { raw } = await rig();
-        const res = await raw('post', '/api/qcli/data-explorer/admin/sources', '{"name":"s","name":"t","type":"x"}');
+        const res = await raw('post', '/api/qd/data-explorer/admin/sources', '{"name":"s","name":"t","type":"x"}');
         expect(res.status).toBe(400);
         expect(res.body.code).toBe('invalid');
         expect(res.body.fields).toEqual({ name: 'given twice' });

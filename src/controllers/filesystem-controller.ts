@@ -7,8 +7,8 @@ import {
     NotADirectoryError,
     IsADirectoryError,
     FileExistsError,
-} from '@qodalis/cli-server-plugin-filesystem';
-import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-plugin-filesystem';
+import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/server-abstractions';
 import { createLogger } from '../utils/logger';
 import { DEFAULT_MAX_UPLOAD_BYTES, FileSystemApiOptions } from '../filesystem/filesystem-options';
 

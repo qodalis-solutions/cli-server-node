@@ -2,21 +2,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { cliEventLimitProblem } from '@qodalis/cli-server-abstractions';
+import { qdEventLimitProblem } from '@qodalis/server-abstractions';
 import request from 'supertest';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
-import type { CliEventTransportStats } from '@qodalis/cli-server-abstractions';
-import { EVENTS_SUBSCRIBERS_SERVICE } from '@qodalis/cli-server-abstractions';
-import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
-import { CliEventStats, OTHER_UNDECLARED_TYPE } from '../events/cli-event-stats';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import type { QdEventTransportStats } from '@qodalis/server-abstractions';
+import { EVENTS_SUBSCRIBERS_SERVICE } from '@qodalis/server-abstractions';
+import type { QdEventSubscribersRegistry } from '../events/qd-event-subscribers';
+import { QdEventStats, OTHER_UNDECLARED_TYPE } from '../events/qd-event-stats';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const later = () => new Date(Date.now() + 3_600_000).toISOString();
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
         cli.eventSocketManager.dispose();
@@ -24,7 +24,7 @@ afterEach(() => {
     }
 });
 const server = (options: Record<string, unknown> = {}) => {
-    const cli = createCliServer(options as never);
+    const cli = createQdServer(options as never);
     open.push(cli);
     return cli;
 };
@@ -72,9 +72,9 @@ describe('review 4 api #2, replaced by contract 32: the scheduled list is for ev
 
 describe('review 4 api #4: a group this copy did not declare', () => {
     const withListed = async (...names: string[]) => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
-        const transport = (bus as unknown as { _transport: { stats(): Promise<CliEventTransportStats>; purgeGroup?(n: string): Promise<number> } })._transport;
+        const transport = (bus as unknown as { _transport: { stats(): Promise<QdEventTransportStats>; purgeGroup?(n: string): Promise<number> } })._transport;
         const real = transport.stats.bind(transport);
         transport.stats = async () => ({ ...(await real()), groups: names.map((group) => ({ group, pattern: 'x:*', source: 'other-copy', pending: 3, inFlight: 0, dead: 0 })) });
         transport.purgeGroup = async () => 3;
@@ -142,7 +142,7 @@ describe('the event type vectors shared with the Python and .NET servers', () =>
     const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8')).eventTypeValidation;
     for (const c of vectors.cases as Array<{ type: string; refused: boolean }>) {
         it(`${JSON.stringify(c.type).slice(0, 40)} is ${c.refused ? 'refused' : 'accepted'}`, () => {
-            expect(cliEventLimitProblem(c.type, {}) !== undefined).toBe(c.refused);
+            expect(qdEventLimitProblem(c.type, {}) !== undefined).toBe(c.refused);
         });
     }
 });
@@ -151,8 +151,8 @@ describe('review 4 api #6: stats history of a flow the caller may not read', () 
     it('answers 404 unknown_subscriber exactly as for a flow that does not exist; a caller with flows:read gets the points', async () => {
         const cli = server();
         const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'], flowAdmin: ['events:read', 'events:admin', 'flows:read'] });
-        const registry = cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
-        const flows = registry.forSource('@qodalis/cli-server-plugin-flows');
+        const registry = cli.builder.pluginServices.get<QdEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
+        const flows = registry.forSource('@qodalis/server-plugin-flows');
         flows.register('flows.triggers', () => [{ kind: 'flow', pattern: 'user:created', id: 'secret-id', title: 'secret flow', readPermission: 'flows:read' }]);
         flows.count('secret-id', 'started');
         cli.eventBus.stats!.sample(await cli.eventBus.sampleInput());
@@ -237,7 +237,7 @@ describe('review 4 api #9: a publisher cannot push real types out of the numbers
     const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-stats-vectors.json'), 'utf8')).undeclaredTypes;
     for (const c of vectors.cases as Array<{ name: string; declared: string[]; publish: Array<{ type?: string; times?: number; pattern?: string; count?: number }>; expected: Record<string, number | null> }>) {
         it(`vector: ${c.name}`, () => {
-            const stats = new CliEventStats(0);
+            const stats = new QdEventStats(0);
             const isDeclared = (type: string) => c.declared.some((d) => d === type || (d.includes('{i}') && type.startsWith(d.split('{i}')[0])));
             stats.declared = isDeclared;
             for (const run of c.publish) {
@@ -289,9 +289,9 @@ describe('the group and dead letter vectors shared with the Python and .NET serv
     const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8'));
 
     it('a group this copy did not subscribe is declared by the list or is system; confirm_required and not_purgeable are 409', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
-        const transport = (bus as unknown as { _transport: { stats(): Promise<CliEventTransportStats> } })._transport;
+        const transport = (bus as unknown as { _transport: { stats(): Promise<QdEventTransportStats> } })._transport;
         const real = transport.stats.bind(transport);
         transport.stats = async () => ({ ...(await real()), groups: vectors.groupDeclarations.cases.map((c: { group: string }) => ({ group: c.group, pattern: 'x:*', source: 'other', pending: 0, inFlight: 0, dead: 0 })) });
         const listed = await bus.listGroups();
@@ -304,7 +304,7 @@ describe('the group and dead letter vectors shared with the Python and .NET serv
 
     for (const c of vectors.deadLetterRuns.cases as Array<{ name: string; dead: number; calls: Array<{ count: number; more: boolean }> }>) {
         it(`dead letter run: ${c.name}`, async () => {
-            const bus = new CliEventBus();
+            const bus = new QdEventBus();
             bus.subscribe('t:*', () => {
                 throw new Error('boom');
             }, { group: 'test.bad', maxAttempts: 1 });

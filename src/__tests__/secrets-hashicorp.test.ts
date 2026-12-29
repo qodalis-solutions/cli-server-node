@@ -7,9 +7,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
-import type { CliSecretBackendClient, CliSecretBackendContext } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { hashicorpSecretsPluginEntry, hashicorpVaultBackend, HASHICORP_BACKEND_ID, hashicorpSettingDefinitions } from '@qodalis/cli-server-plugin-secrets-hashicorp';
+import type { QdSecretBackendClient, QdSecretBackendContext } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { hashicorpSecretsPluginEntry, hashicorpVaultBackend, HASHICORP_BACKEND_ID, hashicorpSettingDefinitions } from '@qodalis/server-plugin-secrets-hashicorp';
 
 const TOKEN = 's.the-root-token-0001';
 const SECRET_ID = 'approle-secret-id-9999';
@@ -137,8 +137,8 @@ async function fakeVault(options: { tls?: { key: string; cert: string } } = {}):
     return { url: `${options.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as AddressInfo).port}`, kv2, kv1, tokens, state, now, close };
 }
 
-const context = (over: Partial<CliSecretBackendContext> = {}): CliSecretBackendContext => ({ mount: 'prod', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
-const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<CliSecretBackendContext> = {}, backendOptions: { now?: () => number } = {}): CliSecretBackendClient =>
+const context = (over: Partial<QdSecretBackendContext> = {}): QdSecretBackendContext => ({ mount: 'prod', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
+const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<QdSecretBackendContext> = {}, backendOptions: { now?: () => number } = {}): QdSecretBackendClient =>
     hashicorpVaultBackend({ now: () => fake.now.value, ...backendOptions }).connect({ address: fake.url, token: TOKEN, ...settings } as never, context(ctx));
 const put = (fake: Fake, key: string, data: Record<string, unknown>) => fake.kv2.set(key, [...(fake.kv2.get(key) ?? []), { data, created: '2026-12-01T10:00:00.000Z' }]);
 
@@ -352,7 +352,7 @@ describe('the hashicorp-vault backend', () => {
         }
     })();
     it.skipIf(!openssl)('TLS: a self-signed Vault fails by default, works with its CA, and with skipTlsVerify', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-hcv-tls-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-hcv-tls-'));
         try {
             execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k.pem'), '-out', path.join(dir, 'c.pem'), '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
             const cert = fs.readFileSync(path.join(dir, 'c.pem'), 'utf8');
@@ -373,8 +373,8 @@ describe('the plugin entry', () => {
         const fake = await fakeVault();
         put(fake, 'apps/db', { username: 'svc', password: 'vault-pass-777' });
         put(fake, 'apps/key', { value: 'vault-api-key-42' });
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-hcv-plugin-'));
-        const cli = createCliServer({ dataDir });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-hcv-plugin-'));
+        const cli = createQdServer({ dataDir });
         try {
             cli.builder.addPlugin(hashicorpSecretsPluginEntry);
             await cli.serverPlugins.ready();

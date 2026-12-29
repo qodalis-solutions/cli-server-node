@@ -1,10 +1,10 @@
-import type { ICliCache } from '@qodalis/cli-server-abstractions';
+import type { IQdCache } from '@qodalis/server-abstractions';
 /**
  * The weather data of the plugin: Open-Meteo's geocoding and forecast answers fetched and mapped to the objects the
  * commands print and the REST API returns (one mapping for both), and the API's in-memory cache.
  */
 
-/** Current conditions (`GET /api/v1/qcli/weather/current`). Numbers are null when Open-Meteo sent no usable value. */
+/** Current conditions (`GET /api/v1/qd/weather/current`). Numbers are null when Open-Meteo sent no usable value. */
 export interface WeatherCurrent {
     /** The place asked for (after the default was applied). */
     query: string;
@@ -36,7 +36,7 @@ export interface WeatherForecastDay {
     rain: number | null;
 }
 
-/** The forecast (`GET /api/v1/qcli/weather/forecast`). */
+/** The forecast (`GET /api/v1/qd/weather/forecast`). */
 export interface WeatherForecast {
     query: string;
     location: string;
@@ -296,11 +296,11 @@ export class WeatherCache {
      * one fetch at a time per place, failures not kept; the server's limits apply). Without it, the small cache below serves a
      * standalone use of the router.
      */
-    useCache(cache: ICliCache | undefined): void {
+    useCache(cache: IQdCache | undefined): void {
         this.shared = cache;
     }
 
-    private shared?: ICliCache;
+    private shared?: IQdCache;
 
     async get(location: string): Promise<WeatherAnswer> {
         const key = location.trim().toLowerCase();

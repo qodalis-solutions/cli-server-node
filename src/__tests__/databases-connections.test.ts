@@ -8,26 +8,26 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import { CliStoredConfigProvider, InMemoryConfigStore, type CliPluginContext, type CliPluginEntry, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
-import { CliDatabases, CliDatabasesBuilder, databasesPluginEntry, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdStoredConfigProvider, InMemoryConfigStore, type QdPluginContext, type QdPluginEntry, type QdPluginLogger } from '@qodalis/server-abstractions';
+import { QdDatabases, QdDatabasesBuilder, databasesPluginEntry, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
 const entry = databasesPluginEntry as unknown as {
     openConnectionSync: Function;
     sqlConnectionTester: (dialect: string, dataDir: string) => (resolved: unknown) => Promise<{ ok: boolean; message?: string; serverVersion?: string }>;
-    createPlugin: (context: CliPluginContext) => Promise<unknown>;
+    createPlugin: (context: QdPluginContext) => Promise<unknown>;
 };
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} }) as CliPluginLogger;
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} }) as QdPluginLogger;
 let dir: string;
 const closers: Array<() => void | Promise<void>> = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-databases-conn-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-databases-conn-'));
 });
 afterEach(async () => {
     vi.restoreAllMocks();
@@ -36,15 +36,15 @@ afterEach(async () => {
 });
 
 async function rig() {
-    const secrets = new CliSecrets({
+    const secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
         logger: logger(),
     });
     await secrets.start();
-    const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
+    const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
     await connections.start();
-    const databases = new CliDatabases();
+    const databases = new QdDatabases();
     databases.useConnections(connections, (resolved) => entry.openConnectionSync(resolved.type, resolved.connectionString, dir));
     closers.push(() => {
         databases.dispose();
@@ -133,7 +133,7 @@ describe('databases added in code', () => {
         const { connections, databases } = await rig();
         const db = new Database(':memory:');
         closers.push(() => db.close());
-        const built = new CliDatabasesBuilder().addDatabase('app', { connection: sqliteConnection(db) }).build();
+        const built = new QdDatabasesBuilder().addDatabase('app', { connection: sqliteConnection(db) }).build();
         const registered = built.databases.database('app')!;
         built.databases.useConnections(connections, () => {
             throw new Error('not opened');
@@ -185,7 +185,7 @@ describe('testers', () => {
     });
 });
 
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         void s.builder.secrets?.stop();
@@ -197,10 +197,10 @@ afterEach(() => {
 
 async function server(options: Record<string, unknown>, stored?: Record<string, unknown>) {
     if (stored) fs.writeFileSync(path.join(dir, 'plugin-settings.json'), JSON.stringify({ databases: { settings: { values: stored, version: 1 } } }));
-    const cli = createCliServer({ dataDir: dir, configure: (b) => void b.addPlugin(databasesPluginEntry as unknown as CliPluginEntry, options) });
+    const cli = createQdServer({ dataDir: dir, configure: (b) => void b.addPlugin(databasesPluginEntry as unknown as QdPluginEntry, options) });
     servers.push(cli);
     await cli.serverPlugins.ready();
-    const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
+    const databases = cli.builder.pluginServices.get<QdDatabases>('databases')!;
     closers.push(() => databases?.dispose());
     return { cli, databases };
 }
@@ -231,10 +231,10 @@ describe('the plugin on a server', () => {
         const now = new Date().toISOString();
         const item = (name: string) => ({ name, type: 'sqlite', kind: 'sql', settings: { file: file(`${name}.db`) }, secrets: {}, version: 1, createdAt: now, updatedAt: now });
         fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify({ format: 1, items: [item('a'), item('b')], defaults: { sql: 'a' }, upgraded: [] }));
-        const cli = createCliServer({ dataDir: dir, configure: (b) => void b.addPlugin(databasesPluginEntry as unknown as CliPluginEntry, { migrationsFolder: folder, applyOnStartup: true, connection: 'b' }) });
+        const cli = createQdServer({ dataDir: dir, configure: (b) => void b.addPlugin(databasesPluginEntry as unknown as QdPluginEntry, { migrationsFolder: folder, applyOnStartup: true, connection: 'b' }) });
         servers.push(cli);
         await cli.serverPlugins.ready();
-        const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
+        const databases = cli.builder.pluginServices.get<QdDatabases>('databases')!;
         closers.push(() => databases.dispose());
         expect(databases.database('b')!.sourceNames).toEqual(['app']);
         expect(databases.database('a')!.sourceNames).toEqual([]);
@@ -259,7 +259,7 @@ describe('without the connections service', () => {
             builder: {},
             settings: async (opts: { sections?: never; settings?: Array<{ key: string }> }) => {
                 seen.keys = (opts.settings ?? []).map((s) => s.key);
-                const provider = new CliStoredConfigProvider({ id: 'databases', title: 'Databases', sections: [{ id: 'settings', title: 'Settings', settings: opts.settings as never }] });
+                const provider = new QdStoredConfigProvider({ id: 'databases', title: 'Databases', sections: [{ id: 'settings', title: 'Settings', settings: opts.settings as never }] });
                 await provider.attachStore(store);
                 return provider;
             },
@@ -267,7 +267,7 @@ describe('without the connections service', () => {
                 seen.missing = Array.isArray(reason) ? reason : [reason];
                 return undefined;
             },
-        } as unknown as CliPluginContext;
+        } as unknown as QdPluginContext;
         return { ctx, services, seen };
     };
 
@@ -275,7 +275,7 @@ describe('without the connections service', () => {
         const { ctx, services, seen } = await context({ name: 'legacy', dialect: 'sqlite', connectionString: file('legacy.db') });
         await entry.createPlugin(ctx);
         expect(seen.keys).toEqual(['name', 'dialect', 'connectionString', 'migrationsFolder', 'applyOnStartup']);
-        const databases = services.get('databases') as CliDatabases;
+        const databases = services.get('databases') as QdDatabases;
         closers.push(() => databases.dispose());
         expect(databases.database('legacy')?.dialect).toBe('sqlite');
         expect(databases.sqlConnections().map((c) => c.name)).toEqual(['legacy']);

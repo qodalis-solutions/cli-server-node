@@ -5,16 +5,16 @@ import { join } from 'path';
 import {
     audienceAllows,
     checkEventTrigger,
-    cliEventBusWithSource,
+    qdEventBusWithSource,
     eventFields,
     limitWireData,
     MAX_EVENT_HOPS,
     MAX_WIRE_DATA_BYTES,
-    type CliEvent,
-    type CliEventDeclaration,
-} from '@qodalis/cli-server-abstractions';
-import { CliEventBus } from '../services/cli-event-bus';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+    type QdEvent,
+    type QdEventDeclaration,
+} from '@qodalis/server-abstractions';
+import { QdEventBus } from '../services/qd-event-bus';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { CORE_EVENT_DECLARATIONS } from '../events/core-event-declarations';
 import { ADMIN_EVENTS } from '../../plugins/admin/events';
 import { AUDIT_EVENTS } from '../../plugins/audit/events';
@@ -27,13 +27,13 @@ import { REPORTS_EVENTS } from '../../plugins/reports/events';
 import { TASKS_EVENTS } from '../../plugins/tasks/events';
 import { USERS_EVENTS } from '../../plugins/users/events';
 
-const decl = (type: string, extra: Partial<CliEventDeclaration> = {}): CliEventDeclaration => ({ type, description: type, group: 'T', ...extra });
+const decl = (type: string, extra: Partial<QdEventDeclaration> = {}): QdEventDeclaration => ({ type, description: type, group: 'T', ...extra });
 
-function setup(source: string, declarations: CliEventDeclaration[], warn: (m: string) => void = () => undefined) {
-    const catalog = new CliEventCatalog(warn);
+function setup(source: string, declarations: QdEventDeclaration[], warn: (m: string) => void = () => undefined) {
+    const catalog = new QdEventCatalog(warn);
     catalog.add(source, declarations);
-    const bus = new CliEventBus({ catalog: () => catalog });
-    const events: CliEvent[] = [];
+    const bus = new QdEventBus({ catalog: () => catalog });
+    const events: QdEvent[] = [];
     bus.subscribe('*', (e) => void events.push(e));
     return { catalog, bus, events };
 }
@@ -78,22 +78,22 @@ describe('audience comes from the declaration', () => {
 describe('ownership and source', () => {
     it('a plugin view stamps its own id and cannot name another source', async () => {
         const { bus, events } = setup('@x/p', [decl('p:done')]);
-        const view = cliEventBusWithSource(bus, '@x/p');
+        const view = qdEventBusWithSource(bus, '@x/p');
         await view.publish('p:done', {}, undefined, { source: 'other' });
         expect(events[0].source).toBe('@x/p');
     });
 
     it('a plugin cannot publish a type another plugin declared', async () => {
         const { bus, events } = setup('@x/p', [decl('p:done')]);
-        const view = cliEventBusWithSource(bus, '@x/other');
+        const view = qdEventBusWithSource(bus, '@x/other');
         await view.publish('p:done');
         expect(events).toHaveLength(0);
     });
 
     it('a type that is not publishable is refused for the manual source; a publishable one is accepted', async () => {
         const { bus, events } = setup('@x/p', [decl('p:closed'), decl('p:open', { publishable: true })]);
-        await cliEventBusWithSource(bus, 'manual').publish('p:closed');
-        await cliEventBusWithSource(bus, 'manual').publish('p:open');
+        await qdEventBusWithSource(bus, 'manual').publish('p:closed');
+        await qdEventBusWithSource(bus, 'manual').publish('p:open');
         expect(events.map((e) => e.type)).toEqual(['p:open']);
     });
 
@@ -106,8 +106,8 @@ describe('ownership and source', () => {
     it('trust lets one source publish a core type', async () => {
         const { bus, events } = setup('core', [decl('c:changed', { audience: 'authenticated' })]);
         bus.trust('@x/admin', ['c:changed']);
-        await cliEventBusWithSource(bus, '@x/admin').publish('c:changed');
-        await cliEventBusWithSource(bus, '@x/other').publish('c:changed');
+        await qdEventBusWithSource(bus, '@x/admin').publish('c:changed');
+        await qdEventBusWithSource(bus, '@x/other').publish('c:changed');
         expect(events).toHaveLength(1);
     });
 });
@@ -172,7 +172,7 @@ describe('legacy declarations', () => {
 });
 
 describe('triggers', () => {
-    const catalog = new CliEventCatalog();
+    const catalog = new QdEventCatalog();
     catalog.add('s', [
         decl('t:ok', { audience: 'authenticated' }),
         decl('t:no', { audience: 'authenticated', triggers: false }),
@@ -194,8 +194,8 @@ describe('triggers', () => {
 });
 
 describe('the catalog covers every type the code publishes', () => {
-    const all = new CliEventCatalog();
-    const sets: Array<[string, readonly CliEventDeclaration[]]> = [
+    const all = new QdEventCatalog();
+    const sets: Array<[string, readonly QdEventDeclaration[]]> = [
         ['core', CORE_EVENT_DECLARATIONS],
         ['admin', ADMIN_EVENTS],
         ['audit', AUDIT_EVENTS],
@@ -244,14 +244,14 @@ describe('the catalog covers every type the code publishes', () => {
     });
 
     it('every property of every schema has a JSON Schema type (written, or taken from the sample)', () => {
-        const catalog = new CliEventCatalog();
+        const catalog = new QdEventCatalog();
         for (const [source, list] of sets) catalog.add(source, list);
         const untyped = catalog.all().flatMap((e) => Object.entries(((e.schema as { properties?: Record<string, { type?: unknown }> } | undefined)?.properties) ?? {}).filter(([, def]) => !def || typeof def.type !== 'string').map(([key]) => `${e.type}.${key}`));
         expect(untyped).toEqual([]);
     });
 
     it('the types published through constants and computed names are declared', () => {
-        for (const type of ['config:changed', 'notification:changed', 'server:restarting', 'server:restart-required', 'console:extensions-changed', 'dashboard:extensions-changed', 'docker:operation', 'databases:migration-run', 'reports:export-ready', 'reports:export-failed', 'reports:source-error', 'flow:source-error', 'job:source-error', 'job:created', 'job:updated', 'job:deleted', 'job:started', 'job:completed', 'job:failed', 'user:created', 'group:created', 'token:created', 'session-kicked', 'log:entry', 'audit:recorded', 'command:executed', 'fs:changed', 'messaging:status']) {
+        for (const type of ['config:changed', 'notification:changed', 'server:restarting', 'server:restart-required', 'console:extensions-changed', 'docker:operation', 'databases:migration-run', 'reports:export-ready', 'reports:export-failed', 'reports:source-error', 'flow:source-error', 'job:source-error', 'job:created', 'job:updated', 'job:deleted', 'job:started', 'job:completed', 'job:failed', 'user:created', 'group:created', 'token:created', 'session-kicked', 'log:entry', 'audit:recorded', 'command:executed', 'fs:changed', 'messaging:status']) {
             expect(all.find(type), type).toBeDefined();
         }
     });

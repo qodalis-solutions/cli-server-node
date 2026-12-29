@@ -7,8 +7,8 @@
 import { readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import request from 'supertest';
-import { CliWeatherBuilder, type WeatherFetch } from '@qodalis/cli-server-plugin-weather';
-import { createCliServer } from '../../create-cli-server';
+import { QdWeatherBuilder, type WeatherFetch } from '@qodalis/server-plugin-weather';
+import { createQdServer } from '../../create-qd-server';
 import { runCommand } from '../command-test-helpers';
 
 export const FIXTURES_DIR = resolve(__dirname, '..', '..', '..', 'plugins', 'weather', 'fixtures');
@@ -38,11 +38,11 @@ export function scenarioFetch(s: WeatherScenario): { fn: WeatherFetch; urls: str
     return { fn, urls };
 }
 
-async function withServer<T>(s: WeatherScenario, run: (cli: ReturnType<typeof createCliServer>, urls: string[]) => Promise<T>): Promise<T> {
+async function withServer<T>(s: WeatherScenario, run: (cli: ReturnType<typeof createQdServer>, urls: string[]) => Promise<T>): Promise<T> {
     const { fn, urls } = scenarioFetch(s);
-    const cli = createCliServer();
+    const cli = createQdServer();
     try {
-        cli.mountPlugin(new CliWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
+        cli.mountPlugin(new QdWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
         return await run(cli, urls);
     } finally {
         cli.eventSocketManager.dispose();
@@ -55,7 +55,7 @@ export async function buildRequests(): Promise<string> {
     const out: Record<string, string[]> = {};
     for (const s of SCENARIOS) {
         out[s.name] = await withServer(s, async (cli, urls) => {
-            await request(cli.app).get('/api/v1/qcli/weather/current').query({ location: s.place });
+            await request(cli.app).get('/api/v1/qd/weather/current').query({ location: s.place });
             return urls;
         });
     }
@@ -69,8 +69,8 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
         for (const route of ['current', 'forecast']) {
             files[`${s.name}.${route}.json`] =
                 (await withServer(s, async (cli) => {
-                    const res = await request(cli.app).get(`/api/v1/qcli/weather/${route}`).query({ location: s.place });
-                    return JSON.stringify({ request: `GET /api/v1/qcli/weather/${route}?location=${encodeURIComponent(s.place)}`, status: res.status, body: res.body }, null, 2);
+                    const res = await request(cli.app).get(`/api/v1/qd/weather/${route}`).query({ location: s.place });
+                    return JSON.stringify({ request: `GET /api/v1/qd/weather/${route}?location=${encodeURIComponent(s.place)}`, status: res.status, body: res.body }, null, 2);
                 })) + '\n';
         }
     }

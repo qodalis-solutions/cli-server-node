@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-events-rabbitmq",
-    "version": "3.0.0",
-    "description": "Events over RabbitMQ for the Qodalis CLI server: broadcast between copies and delivery groups with retry queues and dead letters, messages signed CloudEvents",
+    "name": "@qodalis/server-plugin-events-rabbitmq",
+    "version": "3.1.0",
+    "description": "Events over RabbitMQ for the Qodalis server: broadcast between copies and delivery groups with retry queues and dead letters, messages signed CloudEvents",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -20,19 +20,19 @@
         "rabbitmq",
         "amqp",
         "cloudevents",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/events-rabbitmq"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.59 || ^3.0.0",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0",
         "amqplib": "^2.4.5"
     },
     "devDependencies": {
@@ -54,7 +54,7 @@
                 {
                     "key": "connection",
                     "label": "Broker",
-                    "description": "The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QCLI_RABBITMQ_URL, else the default RabbitMQ connection",
+                    "description": "The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QD_RABBITMQ_URL, else the default RabbitMQ connection",
                     "type": "connection",
                     "default": null,
                     "required": true,
@@ -72,7 +72,7 @@
                 {
                     "key": "secret",
                     "label": "Signing secret",
-                    "description": "Signs every event message (HMAC-SHA256) so a copy never acts on a message it did not get from a copy of this server; at least 32 characters, the same on every copy. Default: the environment variable QCLI_EVENTS_SECRET",
+                    "description": "Signs every event message (HMAC-SHA256) so a copy never acts on a message it did not get from a copy of this server; at least 32 characters, the same on every copy. Default: the environment variable QD_EVENTS_SECRET",
                     "type": "secret",
                     "default": null,
                     "required": true,
@@ -82,14 +82,14 @@
                 {
                     "key": "exchange",
                     "label": "Exchange",
-                    "description": "The topic exchange (and the prefix of the queues). Default qcli.events.<id> (the deployment id, QCLI_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this broker needs its own",
+                    "description": "The topic exchange (and the prefix of the queues). Default qd.events.<id> (the deployment id, QD_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this broker needs its own",
                     "type": "string",
-                    "default": "qcli.events",
+                    "default": "qd.events",
                     "validation": {
                         "max": 100
                     },
                     "requiresRestart": true,
-                    "placeholder": "qcli.events.default"
+                    "placeholder": "qd.events.default"
                 },
                 {
                     "key": "scheduleDatabase",

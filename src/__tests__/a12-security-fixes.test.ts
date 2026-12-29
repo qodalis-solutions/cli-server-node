@@ -8,17 +8,17 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import type { QdPluginLogger } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { ActorRateLimit } from '../connections/rate-limit';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -26,14 +26,14 @@ afterEach(() => {
 });
 
 async function service() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-a12-'));
-    const secrets = new CliSecrets({
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-a12-'));
+    const secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
         logger: logger(),
     });
     await secrets.start();
-    const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
+    const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
     await connections.start();
     closers.push(() => {
         connections.stop();
@@ -105,8 +105,8 @@ describe('elasticsearch: credentials in the node URL', () => {
 
 describe('PUT /secrets/{name} that changes nothing', () => {
     it('does not re-seal or bump the version; a changed description does', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-a12-secrets-'));
-        const cli = createCliServer({ dataDir });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-a12-secrets-'));
+        const cli = createQdServer({ dataDir });
         const { plugin, tokens } = await protect(cli, { writer: ['secrets:read', 'secrets:write', 'commands:execute'] });
         closers.push(() => {
             plugin.dispose();
@@ -152,8 +152,8 @@ describe('the rate limit of connection tests', () => {
     });
 
     it('POST /connections/test with invalid settings (400) does not use a slot: ten invalid calls, then a valid one still runs', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-a12-conn-'));
-        const cli = createCliServer({ dataDir });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-a12-conn-'));
+        const cli = createQdServer({ dataDir });
         const { plugin, tokens } = await protect(cli, { writer: ['connections:read', 'connections:write', 'commands:execute'] });
         closers.push(() => {
             plugin.dispose();

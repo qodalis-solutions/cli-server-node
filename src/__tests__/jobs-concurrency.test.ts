@@ -7,17 +7,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { CliEvent, ICliJob, ICliJobExecutionContext, JobExecution } from '@qodalis/cli-server-abstractions';
+import { QdEvent, IQdJob, IQdJobExecutionContext, JobExecution } from '@qodalis/server-abstractions';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler, INTERRUPTED_RUN_ERROR, JobDto, JobError, nextCronOccurrence } from '../../plugins/jobs/cli-job-scheduler';
+import { QdJobScheduler, INTERRUPTED_RUN_ERROR, JobDto, JobError, nextCronOccurrence } from '../../plugins/jobs/qd-job-scheduler';
 import { matchesJobState } from '../../plugins/jobs/job-filters';
-import { createCliJobsController } from '../../plugins/jobs/cli-jobs-controller';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer } from '../create-cli-server';
-import { CliJobsBuilder } from '../../plugins/jobs/cli-jobs-builder';
+import { createQdJobsController } from '../../plugins/jobs/qd-jobs-controller';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer } from '../create-qd-server';
+import { QdJobsBuilder } from '../../plugins/jobs/qd-jobs-builder';
 
 /** A job whose runs wait until released (or aborted); counts concurrent and total runs. */
-class GatedJob implements ICliJob {
+class GatedJob implements IQdJob {
     started = 0;
     active = 0;
     maxActive = 0;
@@ -25,7 +25,7 @@ class GatedJob implements ICliJob {
     failNext = 0;
     private readonly gates: Array<() => void> = [];
 
-    async executeAsync(_context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+    async executeAsync(_context: IQdJobExecutionContext, signal: AbortSignal): Promise<void> {
         this.started++;
         this.active++;
         this.maxActive = Math.max(this.maxActive, this.active);
@@ -73,7 +73,7 @@ const waitUntil = async (cond: () => boolean, tries = 200) => {
 };
 
 /** Waits until the job has no run left and none queued (triggerAsync resolves once a run started). */
-const idle = (scheduler: CliJobScheduler, id: string) =>
+const idle = (scheduler: QdJobScheduler, id: string) =>
     waitUntil(() => scheduler.jobs.get(id)!.runs.size === 0 && !scheduler.jobs.get(id)!.queued);
 
 async function executions(storage: InMemoryJobStorageProvider, jobId: string): Promise<JobExecution[]> {
@@ -82,12 +82,12 @@ async function executions(storage: InMemoryJobStorageProvider, jobId: string): P
 
 describe('maxConcurrentRuns', () => {
     let storage: InMemoryJobStorageProvider;
-    let scheduler: CliJobScheduler;
+    let scheduler: QdJobScheduler;
     let job: GatedJob;
 
     beforeEach(() => {
         storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage);
+        scheduler = new QdJobScheduler(storage);
         job = new GatedJob();
     });
     afterEach(async () => {
@@ -196,7 +196,7 @@ describe('maxConcurrentRuns', () => {
     it('cancel policy cancels the oldest run; the new run starts once it ended, never exceeding N', async () => {
         /** A job that ignores the abort for a while, to show the new run waits for the old one to end. */
         let lingering: (() => void) | undefined;
-        const stubborn: ICliJob = {
+        const stubborn: IQdJob = {
             executeAsync: async (_ctx, signal) => {
                 job.started++;
                 job.active++;
@@ -303,9 +303,9 @@ describe('maxConcurrentRuns', () => {
 describe('cancel versus timeout', () => {
     it('a job with a timeout cancelled by hand reports job:cancelled', async () => {
         const storage = new InMemoryJobStorageProvider();
-        const scheduler = new CliJobScheduler(storage);
-        const bus = new CliEventBus();
-        const events: CliEvent[] = [];
+        const scheduler = new QdJobScheduler(storage);
+        const bus = new QdEventBus();
+        const events: QdEvent[] = [];
         bus.subscribe('job:*', (e) => void events.push(e));
         scheduler.setEventBus(bus);
         const job = new GatedJob();
@@ -324,7 +324,7 @@ describe('cancel versus timeout', () => {
         vi.useFakeTimers();
         try {
             const storage = new InMemoryJobStorageProvider();
-            const scheduler = new CliJobScheduler(storage);
+            const scheduler = new QdJobScheduler(storage);
             const job = new GatedJob();
             scheduler.register(job, { id: 'j', timeout: '1s', maxRetries: 0 });
             const run = scheduler.triggerAsync('j');
@@ -341,14 +341,14 @@ describe('cancel versus timeout', () => {
 describe('run on start', () => {
     const NOW = new Date('2026-11-06T11:10:00.000Z');
     let storage: InMemoryJobStorageProvider;
-    let scheduler: CliJobScheduler;
+    let scheduler: QdJobScheduler;
     let job: GatedJob;
 
     beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(NOW);
         storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage);
+        scheduler = new QdJobScheduler(storage);
         job = new GatedJob();
     });
     afterEach(async () => {
@@ -429,7 +429,7 @@ describe('cron', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-11-06T10:00:30.000Z'));
         const storage = new InMemoryJobStorageProvider();
-        const scheduler = new CliJobScheduler(storage);
+        const scheduler = new QdJobScheduler(storage);
         const job = new GatedJob();
         scheduler.register(job, { id: 'j', schedule: '* * * * *' });
         await scheduler.start();
@@ -482,9 +482,9 @@ describe('interrupted runs', () => {
         await storage.saveExecution({ ...left, id: 'e-done', status: 'completed', completedAt: '2026-11-06T08:00:01.000Z', duration: 1000 });
         await storage.saveExecution({ ...left, id: 'e-other', jobId: 'unregistered' });
 
-        const scheduler = new CliJobScheduler(storage);
-        const bus = new CliEventBus();
-        const events: CliEvent[] = [];
+        const scheduler = new QdJobScheduler(storage);
+        const bus = new QdEventBus();
+        const events: QdEvent[] = [];
         bus.subscribe('*', (e) => void events.push(e));
         scheduler.setEventBus(bus);
         scheduler.register(new GatedJob(), { id: 'j' });
@@ -513,18 +513,18 @@ describe('interrupted runs', () => {
 
 describe('jobs API', () => {
     let storage: InMemoryJobStorageProvider;
-    let scheduler: CliJobScheduler;
+    let scheduler: QdJobScheduler;
     let app: express.Express;
     let job: GatedJob;
 
     beforeEach(() => {
         storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage);
+        scheduler = new QdJobScheduler(storage);
         job = new GatedJob();
         scheduler.register(job, { id: 'j', overlapPolicy: 'queue' });
         app = express();
         app.use(express.json());
-        app.use('/jobs', createCliJobsController(scheduler, storage));
+        app.use('/jobs', createQdJobsController(scheduler, storage));
     });
     afterEach(async () => {
         job.releaseAll();
@@ -574,12 +574,12 @@ describe('jobs API', () => {
 describe('MCP jobs_trigger', () => {
     it('says "Job queued" when the run was queued', async () => {
         const job = new GatedJob();
-        const jobs = new CliJobsBuilder().addJob(job, { id: 'j', overlapPolicy: 'queue' }).build();
-        const cli = createCliServer({ mcp: true });
+        const jobs = new QdJobsBuilder().addJob(job, { id: 'j', overlapPolicy: 'queue' }).build();
+        const cli = createQdServer({ mcp: true });
         cli.mountPlugin(jobs);
         const call = () =>
             request(cli.app)
-                .post('/api/qcli/mcp')
+                .post('/api/qd/mcp')
                 .set('Content-Type', 'application/json')
                 .set('Accept', 'application/json, text/event-stream')
                 .send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'jobs_trigger', arguments: { id: 'j' } } }));
@@ -600,7 +600,7 @@ describe('activeRuns in job info', () => {
     it('counts a run in its retry delay, which has no execution id, and the running filter matches it', async () => {
         vi.useFakeTimers();
         const storage = new InMemoryJobStorageProvider();
-        const scheduler = new CliJobScheduler(storage);
+        const scheduler = new QdJobScheduler(storage);
         const job = new GatedJob();
         try {
             job.failNext = 1;
@@ -627,12 +627,12 @@ describe('activeRuns in job info', () => {
 
     it('GET /jobs/:id answers activeRuns 1 during a running attempt and 0 when idle', async () => {
         const storage = new InMemoryJobStorageProvider();
-        const scheduler = new CliJobScheduler(storage);
+        const scheduler = new QdJobScheduler(storage);
         const job = new GatedJob();
         scheduler.register(job, { id: 'j' });
         const app = express();
         app.use(express.json());
-        app.use('/jobs', createCliJobsController(scheduler, storage));
+        app.use('/jobs', createQdJobsController(scheduler, storage));
         try {
             expect((await request(app).get('/jobs/j').expect(200)).body.activeRuns).toBe(0);
             const run = scheduler.triggerAsync('j');

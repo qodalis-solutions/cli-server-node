@@ -3,7 +3,7 @@ import { CliCommandParameterDescriptor } from '../abstractions/cli-command-param
 import { CliProcessCommand } from '../abstractions/cli-process-command';
 import { ICliCommandProcessor } from '../abstractions/cli-command-processor';
 import { ICliStreamCommandProcessor, CliStructuredOutput, getPositionals } from '../abstractions';
-import type { ICliOutput } from '@qodalis/cli-server-abstractions';
+import type { ICliOutput } from '@qodalis/server-abstractions';
 
 /** Sub-processor that performs HTTP GET requests. */
 class HttpGetProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {

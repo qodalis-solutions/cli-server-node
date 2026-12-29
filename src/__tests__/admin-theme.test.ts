@@ -6,15 +6,15 @@ import express from 'express';
 import request from 'supertest';
 import {
     ADMIN_THEME_TOKENS,
-    CliAdminBuilder,
+    QdAdminBuilder,
     isBrandingIcon,
     isThemeColor,
     validateAdminBranding,
     validateAdminTheme,
 } from '../../plugins/admin';
 import { CliCommandRegistry } from '../services/cli-command-registry';
-import { CliEventSocketManager } from '../services/cli-event-socket-manager';
-import { CliBuilder } from '../extensions/cli-builder';
+import { QdEventSocketManager } from '../services/qd-event-socket-manager';
+import { QdBuilder } from '../extensions/qd-builder';
 
 describe('isThemeColor', () => {
     it.each([
@@ -68,20 +68,20 @@ describe('validateAdminTheme', () => {
     });
 });
 
-describe('GET /qcli/admin/theme.json', () => {
-    function mount(builder: CliAdminBuilder) {
+describe('GET /qd/admin/theme.json', () => {
+    function mount(builder: QdAdminBuilder) {
         const registry = new CliCommandRegistry();
         const plugin = builder
             .setCredentials('admin', 'secret')
-            .build({ registry, eventSocketManager: new CliEventSocketManager(), builder: new CliBuilder(registry) });
+            .build({ registry, eventSocketManager: new QdEventSocketManager(), builder: new QdBuilder(registry) });
         const app = express();
         app.use(plugin.consolePrefix, plugin.consoleRouter);
         return { app, plugin };
     }
 
     it('serves the configured theme without authentication', async () => {
-        const { app, plugin } = mount(new CliAdminBuilder().setTheme({ mode: 'light', light: { primary: '#2a6bba' } }));
-        const res = await request(app).get('/qcli/admin/theme.json');
+        const { app, plugin } = mount(new QdAdminBuilder().setTheme({ mode: 'light', light: { primary: '#2a6bba' } }));
+        const res = await request(app).get('/qd/admin/theme.json');
         plugin.dispose();
         expect(res.status).toBe(200);
         expect(res.headers['content-type']).toMatch(/application\/json/);
@@ -91,26 +91,26 @@ describe('GET /qcli/admin/theme.json', () => {
 
     it('serves the field and fieldBorder tokens', async () => {
         const { app, plugin } = mount(
-            new CliAdminBuilder().setTheme({ light: { field: '#ffffff', fieldBorder: '#7f8794' } }),
+            new QdAdminBuilder().setTheme({ light: { field: '#ffffff', fieldBorder: '#7f8794' } }),
         );
-        const res = await request(app).get('/qcli/admin/theme.json');
+        const res = await request(app).get('/qd/admin/theme.json');
         plugin.dispose();
         expect(res.status).toBe(200);
         expect(res.body.light).toEqual({ field: '#ffffff', fieldBorder: '#7f8794' });
     });
 
     it('the Console files: hashed assets are immutable, index.html (also the fallback) is no-cache', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-console-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-console-'));
         mkdirSync(join(dir, 'assets'));
         writeFileSync(join(dir, 'index.html'), '<html></html>');
         writeFileSync(join(dir, 'assets', 'app-4f3a2b.js'), 'export {};');
         writeFileSync(join(dir, 'favicon.svg'), '<svg/>');
-        const { app, plugin } = mount(new CliAdminBuilder().setConsoleDir(dir));
+        const { app, plugin } = mount(new QdAdminBuilder().setConsoleDir(dir));
         try {
-            expect((await request(app).get('/qcli/admin/assets/app-4f3a2b.js')).headers['cache-control']).toBe('public, max-age=31536000, immutable');
-            expect((await request(app).get('/qcli/admin/index.html')).headers['cache-control']).toBe('no-cache');
-            expect((await request(app).get('/qcli/admin/some/page')).headers['cache-control']).toBe('no-cache');
-            expect((await request(app).get('/qcli/admin/favicon.svg')).headers['cache-control']).not.toMatch(/immutable/);
+            expect((await request(app).get('/qd/admin/assets/app-4f3a2b.js')).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+            expect((await request(app).get('/qd/admin/index.html')).headers['cache-control']).toBe('no-cache');
+            expect((await request(app).get('/qd/admin/some/page')).headers['cache-control']).toBe('no-cache');
+            expect((await request(app).get('/qd/admin/favicon.svg')).headers['cache-control']).not.toMatch(/immutable/);
         } finally {
             plugin.dispose();
             rmSync(dir, { recursive: true, force: true });
@@ -118,14 +118,14 @@ describe('GET /qcli/admin/theme.json', () => {
     });
 
     it('serves the defaults when no theme is set', async () => {
-        const { app, plugin } = mount(new CliAdminBuilder());
-        const res = await request(app).get('/qcli/admin/theme.json');
+        const { app, plugin } = mount(new QdAdminBuilder());
+        const res = await request(app).get('/qd/admin/theme.json');
         plugin.dispose();
         expect(res.body).toEqual({ mode: 'dark', dark: {}, light: {} });
     });
 
     it('fails fast on an invalid theme', () => {
-        expect(() => new CliAdminBuilder().setTheme({ dark: { error: 'url(x)' } })).toThrow();
+        expect(() => new QdAdminBuilder().setTheme({ dark: { error: 'url(x)' } })).toThrow();
     });
 });
 
@@ -136,7 +136,7 @@ describe('validateAdminBranding', () => {
     });
 
     it('keeps the name, icon and terminal name', () => {
-        expect(validateAdminBranding({ name: ' RateBell ', iconUrl: '/favicon.svg', cliName: 'RateBell CLI' })).toEqual({
+        expect(validateAdminBranding({ name: ' RateBell ', iconUrl: '/favicon.svg', qdName: 'RateBell CLI' })).toEqual({
             name: 'RateBell',
             icon: '/favicon.svg',
             cli: { name: 'RateBell CLI' },
@@ -156,18 +156,18 @@ describe('validateAdminBranding', () => {
 
     it('rejects long names and control characters', () => {
         expect(() => validateAdminBranding({ name: 'a'.repeat(81) })).toThrow(/name/);
-        expect(() => validateAdminBranding({ cliName: 'a\u0007b' })).toThrow(/cliName/);
+        expect(() => validateAdminBranding({ qdName: 'a\u0007b' })).toThrow(/qdName/);
     });
 
     it('is served in theme.json', async () => {
         const registry = new CliCommandRegistry();
-        const plugin = new CliAdminBuilder()
+        const plugin = new QdAdminBuilder()
             .setCredentials('admin', 'secret')
-            .setBranding({ name: 'RateBell', cliName: 'RateBell CLI' })
-            .build({ registry, eventSocketManager: new CliEventSocketManager(), builder: new CliBuilder(registry) });
+            .setBranding({ name: 'RateBell', qdName: 'RateBell CLI' })
+            .build({ registry, eventSocketManager: new QdEventSocketManager(), builder: new QdBuilder(registry) });
         const app = express();
         app.use(plugin.consolePrefix, plugin.consoleRouter);
-        const res = await request(app).get('/qcli/admin/theme.json');
+        const res = await request(app).get('/qd/admin/theme.json');
         plugin.dispose();
         expect(res.body).toEqual({ mode: 'dark', dark: {}, light: {}, branding: { name: 'RateBell', cli: { name: 'RateBell CLI' } } });
     });

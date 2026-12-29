@@ -40,16 +40,16 @@ describe.each(STORE_KINDS)('the reminder runs (%s)', (kind) => {
 });
 
 describe('the reminder runs table (SQL)', () => {
-    it('is QcliTasksReminderRuns with Day and StartedAt, created by its own migration, and a database of the first migration gets it', async () => {
+    it('is QdTasksReminderRuns with Day and StartedAt, created by its own migration, and a database of the first migration gets it', async () => {
         const db = new Database(':memory:');
         const store = new SqlTasksStore({ connection: countingConnection(db).connection });
         await store.ready();
-        const columns = (db.prepare('PRAGMA table_info(QcliTasksReminderRuns)').all() as Array<{ name: string; pk: number }>);
+        const columns = (db.prepare('PRAGMA table_info(QdTasksReminderRuns)').all() as Array<{ name: string; pk: number }>);
         expect(columns.map((c) => c.name)).toEqual(expect.arrayContaining(['Day', 'StartedAt']));
         expect(columns.find((c) => c.name === 'Day')?.pk).toBe(1);
         // A database made by the first migration only (before this table existed) is completed on start
-        db.exec('DROP TABLE QcliTasksReminderRuns');
-        db.prepare("DELETE FROM QcliMigrations WHERE Id = '2'").run();
+        db.exec('DROP TABLE QdTasksReminderRuns');
+        db.prepare("DELETE FROM QdMigrations WHERE Id = '2'").run();
         const again = new SqlTasksStore({ connection: countingConnection(db).connection });
         await again.ready();
         expect(await again.claimReminderRun('2026-12-28', at(0))).toBe(true);

@@ -14,8 +14,8 @@ import {
     columnKey,
     ICliOutput,
     span,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { CliPromptStreams } from '../services/cli-prompt-streams';
 import { CliDemoCommandProcessor } from '../../demo/src/processors/cli-demo-command-processor';
 
@@ -41,9 +41,9 @@ class TypedProcessor extends CliCommandProcessor {
 describe('output v2 on the other paths', () => {
     it('MCP: text from the downgraded blocks, not interactive (the default), the output method wins', async () => {
         const typed = new TypedProcessor();
-        const { app } = createCliServer({ mcp: true, configure: (b) => b.addProcessor(typed) });
+        const { app } = createQdServer({ mcp: true, configure: (b) => b.addProcessor(typed) });
         const res = await request(app)
-            .post('/api/qcli/mcp')
+            .post('/api/qd/mcp')
             .set('Content-Type', 'application/json')
             .set('Accept', 'application/json, text/event-stream')
             .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'typed', arguments: {} } });
@@ -52,9 +52,9 @@ describe('output v2 on the other paths', () => {
     });
 
     it('MCP: demo output as plain text', async () => {
-        const { app } = createCliServer({ mcp: true, configure: (b) => b.addProcessor(new CliDemoCommandProcessor()) });
+        const { app } = createQdServer({ mcp: true, configure: (b) => b.addProcessor(new CliDemoCommandProcessor()) });
         const res = await request(app)
-            .post('/api/qcli/mcp')
+            .post('/api/qd/mcp')
             .set('Content-Type', 'application/json')
             .set('Accept', 'application/json, text/event-stream')
             .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'demo_output', arguments: {} } });

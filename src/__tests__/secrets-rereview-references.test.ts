@@ -8,8 +8,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { startJobs } from './jobs-test-helpers';
 import { V1, protect } from './command-test-helpers';
 
@@ -23,10 +23,10 @@ const REFUSAL = fixture.secretReferences.refusal as string;
 const read = (name: string) => `{{ secrets["${name}"] }}`;
 
 async function flowsRig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-rereview-flows-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-rereview-flows-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir } as never);
-    const flows = new CliFlowsBuilder()
+    const cli = createQdServer({ dataDir } as never);
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setSecretUse(() => cli.builder.pluginServices.get('flows.secretUse') as never)

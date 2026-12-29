@@ -1,19 +1,19 @@
 /**
  * The reports service: code and UI report definitions, runs (stored per contract section 6), exports and signed links
- * (section 8), schedules and their delivery (section 10), favorites, and the `ICliReports` face other plugins use.
+ * (section 8), schedules and their delivery (section 10), favorites, and the `IQdReports` face other plugins use.
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { existsSync, readFileSync, promises as fs } from 'fs';
 import { join } from 'path';
 import { CronExpressionParser } from 'cron-parser';
-import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { getRequestOrigin, type AuditEntry, type IQdDataExplorerService, type IQdEventBus } from '@qodalis/server-abstractions';
 import { createDatasetExecutor } from './dataset-executor';
 import { DefinitionManager } from './definition-manager';
 import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
 import { formatStat } from './format';
 import {
     ReportError,
-    type ICliReports,
+    type IQdReports,
     type IReportDefinitionSource,
     type ReportDefinitionSourceInfo,
     type IReportExporter,
@@ -30,7 +30,7 @@ import {
     ID_PATTERN,
 } from './model';
 import { CODE_PROVIDER, createCodeProvider, createDataExplorerProvider, DATA_EXPLORER_PROVIDER, type CodeProvider } from './providers';
-import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type ICliReportDelivery, type ReportSchedule, type ReportsCaller, type ReportWork, type ScheduleDelivery, type StoredRun } from './records';
+import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type IQdReportDelivery, type ReportSchedule, type ReportsCaller, type ReportWork, type ScheduleDelivery, type StoredRun } from './records';
 import { runReport } from './run-engine';
 import type { ReportsStore } from './store';
 import { isValidTimeZone } from './time';
@@ -49,7 +49,7 @@ export interface ReportsMessaging {
     registerTemplate(template: any): void;
 }
 
-/** The job scheduler a schedule's job is registered on (the jobs plugin's `CliJobScheduler`, structurally). */
+/** The job scheduler a schedule's job is registered on (the jobs plugin's `QdJobScheduler`, structurally). */
 export interface ReportsJobScheduler {
     register(job: { executeAsync(context: { properties: Record<string, unknown>; logger: { info(m: string): void } }): Promise<void> }, options: Record<string, unknown>): string;
     unregister?(id: string): boolean;
@@ -116,14 +116,14 @@ export interface ReportsServiceOptions {
     now?: () => Date;
     logger?: { warn(m: string): void; info?(m: string): void };
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
-    dataExplorer?: () => ICliDataExplorerService | undefined;
+    dataExplorer?: () => IQdDataExplorerService | undefined;
     messaging?: () => ReportsMessaging | undefined;
     services?: () => Record<string, unknown> | undefined;
-    eventBus?: () => ICliEventBus | undefined;
+    eventBus?: () => IQdEventBus | undefined;
     scheduler?: ReportsJobScheduler;
     /** Whether this process runs the background work (schedule jobs, retention cleanup). Default true. */
     background?: boolean;
-    delivery?: ICliReportDelivery;
+    delivery?: IQdReportDelivery;
     /** `https://example.com`: signed links in messages are this + the files path (default: a path only). */
     publicBaseUrl?: string;
     /** The plugin's own directory for state: the url source's last good copy and the seeded ids (with a database store). */
@@ -193,7 +193,7 @@ function withoutOrigin<T extends object>(def: T): T {
     return rest as T;
 }
 
-export class ReportsService implements ICliReports {
+export class ReportsService implements IQdReports {
     readonly store: ReportsStore;
     private readonly codeReports = new Map<string, ReportDefinition>();
     /** Reports added by plugins (`onStart`) are `plugins`, the others `code`. */
@@ -206,7 +206,7 @@ export class ReportsService implements ICliReports {
     private readonly exporters = new Map<string, IReportExporter>();
     private readonly jobs = new Map<string, string>();
     private templatesFor?: ReportsMessaging;
-    private delivery?: ICliReportDelivery;
+    private delivery?: IQdReportDelivery;
     private cleanupTimer?: NodeJS.Timeout;
     private reloadTimer?: NodeJS.Timeout;
     private unsubscribe?: () => void;
@@ -265,9 +265,9 @@ export class ReportsService implements ICliReports {
         return !!this.delivery;
     }
 
-    // ------------------------------------------------------------ ICliReports
+    // ------------------------------------------------------------ IQdReports
 
-    add(definition: Parameters<ICliReports['add']>[0]): void {
+    add(definition: Parameters<IQdReports['add']>[0]): void {
         const def = validateDefinition({ ...definition, origin: 'code', version: definition.version ?? 1 });
         this.codeReports.set(def.id, { ...def, origin: 'code', originSource: this.addingSource, originTitle: this.addingSource });
     }
@@ -362,7 +362,7 @@ export class ReportsService implements ICliReports {
         return this.execute(def, params, 'UTC', { ...SYSTEM_CALLER, name: user }, { trigger: 'api', store: true, keepRows: false });
     }
 
-    useDelivery(delivery: ICliReportDelivery | undefined): void {
+    useDelivery(delivery: IQdReportDelivery | undefined): void {
         this.delivery = delivery;
     }
 
@@ -834,7 +834,7 @@ export class ReportsService implements ICliReports {
     }
 
     linkUrl(token: string): string {
-        return `${this.linkBase()}/api/qcli/reports/files/${token}`;
+        return `${this.linkBase()}/api/qd/reports/files/${token}`;
     }
 
     private async fileOfRun(stored: StoredRun, def: ReportDefinition, format: string): Promise<{ name: string; bytes: Buffer }> {
@@ -849,7 +849,7 @@ export class ReportsService implements ICliReports {
         return { name: file.name, bytes: file.bytes };
     }
 
-    /** Verifies a token of `GET /api/qcli/reports/files/{token}` and returns the file. */
+    /** Verifies a token of `GET /api/qd/reports/files/{token}` and returns the file. */
     async fileByToken(token: string): Promise<{ name: string; contentType: string; bytes: Buffer }> {
         const bad = () => ReportError.of('not_found', 'this link is not valid');
         const parts = String(token).split('.');
@@ -1412,7 +1412,7 @@ export class ReportsService implements ICliReports {
     }
 
     /** Reloads the schedule jobs when another process (the API) publishes `reports.schedules.changed` on the server's event bus. */
-    attachEventBus(bus: ICliEventBus): void {
+    attachEventBus(bus: IQdEventBus): void {
         this.unsubscribe?.();
         if (!this.options.scheduler || this.options.background === false) return;
         this.unsubscribe = bus.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)), { title: 'Reloads the report schedules', system: true });

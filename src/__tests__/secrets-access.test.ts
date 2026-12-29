@@ -7,8 +7,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
@@ -40,13 +40,13 @@ describe('the rule table of the fixture', () => {
 
 describe('the vault with rules', () => {
     let dir: string;
-    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-access-'))));
+    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-access-'))));
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
     const make = () => {
         const usage = new SecretUsageStore({ file: false });
-        const s = new CliSecrets({
+        const s = new QdSecrets({
             store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-            keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
+            keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
             logger,
             usage,
         } as never);
@@ -191,9 +191,9 @@ describe('the HTTP routes with rules', () => {
         for (const c of closers.splice(0).reverse()) c();
     });
     async function rig() {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-access-api-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-access-api-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const { plugin, tokens } = await protect(cli, {
             reader: ['secrets:read', 'commands:execute'],
             other: ['secrets:read', 'commands:execute'],
@@ -303,9 +303,9 @@ describe('the HTTP routes with rules', () => {
     });
 
     it('a server with no rules behaves as before: the reader of the first round sees and changes what its permissions allow', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-access-none-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-access-none-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const { plugin, tokens } = await protect(cli, { reader: ['secrets:read', 'commands:execute'], writer: ['secrets:read', 'secrets:write', 'commands:execute'] });
         closers.push(() => plugin.dispose());
         await cli.serverPlugins.ready();

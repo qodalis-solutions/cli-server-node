@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { InMemoryConfigStore, CliStoredConfigProvider, type CliPluginContext, type CliPluginEntry, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
+import { InMemoryConfigStore, QdStoredConfigProvider, type QdPluginContext, type QdPluginEntry, type QdPluginLogger } from '@qodalis/server-abstractions';
 
 const redisCalls = vi.hoisted(() => ({ urls: [] as string[], fail: false, version: '7.2.4' }));
 vi.mock('ioredis', () => ({
@@ -54,23 +54,23 @@ import * as eventsDatabaseEntry from '../../plugins/events-database/plugin';
 import * as eventsRabbitmqEntry from '../../plugins/events-rabbitmq/plugin';
 import * as cacheRedisEntry from '../../plugins/cache-redis/plugin';
 import * as usersPostgresEntry from '../../plugins/users-postgres/plugin';
-import type { CliDatabases } from '../../plugins/databases/index';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import type { QdDatabases } from '../../plugins/databases/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} }) as CliPluginLogger;
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} }) as QdPluginLogger;
 let dir: string;
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-plugin-conn-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-plugin-conn-'));
     redisCalls.urls.length = 0;
     redisCalls.fail = false;
-    delete process.env.QCLI_CACHE_REDIS_URL;
-    delete process.env.QCLI_RABBITMQ_URL;
+    delete process.env.QD_CACHE_REDIS_URL;
+    delete process.env.QD_RABBITMQ_URL;
 });
 afterEach(async () => {
     vi.restoreAllMocks();
-    delete process.env.QCLI_CACHE_REDIS_URL;
-    delete process.env.QCLI_RABBITMQ_URL;
+    delete process.env.QD_CACHE_REDIS_URL;
+    delete process.env.QD_RABBITMQ_URL;
     for (const s of servers.splice(0)) {
         await s.restart?.shutdown?.().catch(() => undefined);
         void s.builder.secrets?.stop();
@@ -110,20 +110,20 @@ function seed(s: Seed): void {
 
 const storedSettings = (id: string): Record<string, unknown> => JSON.parse(fs.readFileSync(file('plugin-settings.json'), 'utf8'))[id]?.settings?.values ?? {};
 
-async function boot(configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void, extra: Record<string, unknown> = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never), ...extra });
+async function boot(configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void, extra: Record<string, unknown> = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never), ...extra });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
 }
 
-const opened = (cli: CliServerResult): string[] =>
+const opened = (cli: QdServerResult): string[] =>
     cli.builder.pluginServices
-        .get<CliDatabases>('databases')!
+        .get<QdDatabases>('databases')!
         .sqlConnections()
         .filter((c) => c.opened)
         .map((c) => c.name);
-const status = (cli: CliServerResult, name: string): string | undefined => cli.serverPlugins.states().find((s) => s.name === name)?.status;
+const status = (cli: QdServerResult, name: string): string | undefined => cli.serverPlugins.states().find((s) => s.name === name)?.status;
 
 interface SqlPlugin {
     /** Plugin id, its settings provider id. */
@@ -138,7 +138,7 @@ interface SqlPlugin {
     before: unknown[];
     options?: Record<string, unknown>;
     /** A stored value of another key, so an install counts as "settings stored". */
-    probe?: (cli: CliServerResult) => Promise<string[]>;
+    probe?: (cli: QdServerResult) => Promise<string[]>;
 }
 
 const SQL: SqlPlugin[] = [
@@ -151,7 +151,7 @@ const SQL: SqlPlugin[] = [
     { id: 'events-database', provider: 'events-database', key: 'database', entry: eventsDatabaseEntry, optional: false, emptyMeans: 'main', before: [databasesEntry] },
 ];
 
-function sqlServer(p: SqlPlugin, seeded: Seed, options: Record<string, unknown> = {}): Promise<CliServerResult> {
+function sqlServer(p: SqlPlugin, seeded: Seed, options: Record<string, unknown> = {}): Promise<QdServerResult> {
     // The jobs plugin next to it would take the default connection too: it is kept out of the probe
     const others = p.before.includes(jobsEntry) && p.id !== 'jobs' ? { 'jobs-definitions': { database: 'none' } } : {};
     seed({ ...seeded, settings: { ...others, ...seeded.settings } });
@@ -279,7 +279,7 @@ describe('events-rabbitmq', () => {
     };
 
     it('uses the connection the setting names, before the environment variable and the default', async () => {
-        process.env.QCLI_RABBITMQ_URL = 'amqp://env-host:5672';
+        process.env.QD_RABBITMQ_URL = 'amqp://env-host:5672';
         await start({
             connections: { items: [rabbit('default-host'), { ...rabbit('chosen-host'), name: 'chosen' }], defaults: { rabbitmq: 'mq' } },
             settings: { 'events-rabbitmq': { connection: 'chosen' } },
@@ -288,7 +288,7 @@ describe('events-rabbitmq', () => {
     });
 
     it('with no name the environment variable wins over the default connection', async () => {
-        process.env.QCLI_RABBITMQ_URL = 'amqp://env-host:5672';
+        process.env.QD_RABBITMQ_URL = 'amqp://env-host:5672';
         await start({ connections: { items: [rabbit('default-host')], defaults: { rabbitmq: 'mq' } } });
         expect(urls[0]).toContain('env-host');
     });
@@ -330,7 +330,7 @@ describe('events-rabbitmq', () => {
 
     it('the tester connects and closes, scrubs the password and names a missing driver', async () => {
         const testers = new Map<string, Function>();
-        const ctx = { pluginId: 'events-rabbitmq', options: {}, dataDir: dir, logger: logger(), services: { get: () => undefined, set() {} }, restart: {}, connections: { forSetting: () => undefined }, builder: { addConnectionTester: (t: string, f: Function) => void testers.set(t, f) }, settings: async () => new CliStoredConfigProvider({ id: 'events-rabbitmq', title: 't', sections: [{ id: 'settings', title: 's', settings: eventsRabbitmqEntry.settings }] }), needsConfiguration: () => undefined } as unknown as CliPluginContext;
+        const ctx = { pluginId: 'events-rabbitmq', options: {}, dataDir: dir, logger: logger(), services: { get: () => undefined, set() {} }, restart: {}, connections: { forSetting: () => undefined }, builder: { addConnectionTester: (t: string, f: Function) => void testers.set(t, f) }, settings: async () => new QdStoredConfigProvider({ id: 'events-rabbitmq', title: 't', sections: [{ id: 'settings', title: 's', settings: eventsRabbitmqEntry.settings }] }), needsConfiguration: () => undefined } as unknown as QdPluginContext;
         await eventsRabbitmqEntry.createPlugin(ctx);
         const tester = testers.get('rabbitmq')!;
         expect(tester).toBeTypeOf('function');
@@ -357,8 +357,8 @@ describe('cache-redis', () => {
         return boot((b) => void b.addPlugin(cacheRedisEntry, options));
     };
 
-    it('a connection the setting names wins over QCLI_CACHE_REDIS_URL, the variable wins over the default', async () => {
-        process.env.QCLI_CACHE_REDIS_URL = 'redis://env-host:6379';
+    it('a connection the setting names wins over QD_CACHE_REDIS_URL, the variable wins over the default', async () => {
+        process.env.QD_CACHE_REDIS_URL = 'redis://env-host:6379';
         await start({ connections: { items: [redis('r1', 'default-host'), redis('r2', 'chosen-host')], defaults: { redis: 'r1' } }, settings: { 'cache-redis': { connection: 'r2' } } });
         expect(redisCalls.urls[0]).toContain('chosen-host');
         redisCalls.urls.length = 0;
@@ -447,7 +447,7 @@ describe('users-postgres', () => {
             ...(connections ? { connections } : {}),
             settings: async (opts: { settings: never }) => {
                 seen.keys = (opts.settings as Array<{ key: string }>).map((s) => s.key);
-                const provider = new CliStoredConfigProvider({ id: 'users-postgres', title: 'u', sections: [{ id: 'settings', title: 'Settings', settings: opts.settings }] });
+                const provider = new QdStoredConfigProvider({ id: 'users-postgres', title: 'u', sections: [{ id: 'settings', title: 'Settings', settings: opts.settings }] });
                 await provider.attachStore(store);
                 return provider;
             },
@@ -455,7 +455,7 @@ describe('users-postgres', () => {
                 seen.missing = Array.isArray(reason) ? reason : [reason];
                 return undefined;
             },
-        } as unknown as CliPluginContext;
+        } as unknown as QdPluginContext;
         return { ctx, seen };
     };
 
@@ -505,7 +505,7 @@ describe('without the connections service', () => {
             audit() {},
             settings: async (opts: { id?: string; settings: never }) => {
                 seen.keys = (opts.settings as Array<{ key: string }>).map((s) => s.key);
-                const provider = new CliStoredConfigProvider({ id, title: id, sections: [{ id: 'settings', title: 'Settings', settings: opts.settings }] });
+                const provider = new QdStoredConfigProvider({ id, title: id, sections: [{ id: 'settings', title: 'Settings', settings: opts.settings }] });
                 await provider.attachStore(store);
                 return provider;
             },
@@ -513,7 +513,7 @@ describe('without the connections service', () => {
                 seen.missing = Array.isArray(reason) ? reason : [reason];
                 return undefined;
             },
-        } as unknown as CliPluginContext;
+        } as unknown as QdPluginContext;
         void settingsList;
         return { ctx, seen };
     };
@@ -524,7 +524,7 @@ describe('without the connections service', () => {
         ['messaging', messagingEntry],
         ['jobs', jobsEntry],
     ])('%s keeps its string setting and its old rule: a name that does not exist fails to start, empty is memory', async (id, entry) => {
-        const e = entry as unknown as { createPlugin(c: CliPluginContext): Promise<unknown> };
+        const e = entry as unknown as { createPlugin(c: QdPluginContext): Promise<unknown> };
         const named = await context(id === 'jobs' ? 'jobs-definitions' : id, [] as never, { database: 'nope' }, {}, { databases: fakeDatabases([]) });
         await expect(e.createPlugin(named.ctx)).rejects.toThrow();
         expect(named.seen.keys).toContain('database');
@@ -539,7 +539,7 @@ describe('without the connections service', () => {
         expect(seen.missing).toBeDefined();
     });
 
-    it('cache-redis keeps the url setting and QCLI_CACHE_REDIS_URL without the service', async () => {
+    it('cache-redis keeps the url setting and QD_CACHE_REDIS_URL without the service', async () => {
         const { ctx, seen } = await context('cache-redis', [] as never, { url: 'redis://legacy-host:6379' }, {});
         await cacheRedisEntry.createPlugin(ctx);
         expect(seen.keys).toEqual(['url', 'keyPrefix', 'mode']);
@@ -561,4 +561,4 @@ describe('without the connections service', () => {
     });
 });
 
-void (undefined as unknown as CliPluginEntry);
+void (undefined as unknown as QdPluginEntry);

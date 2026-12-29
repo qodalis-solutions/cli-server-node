@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
@@ -13,7 +13,7 @@ const DAY = 86_400_000;
 let dir: string;
 let clock: number;
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-use-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-use-'));
     clock = Date.parse('2026-12-28T12:00:00.000Z');
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -76,9 +76,9 @@ describe('the usage store', () => {
 describe('the vault counts use', () => {
     const make = () => {
         const usage = new SecretUsageStore({ file: false, now: () => clock });
-        const s = new CliSecrets({
+        const s = new QdSecrets({
             store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-            keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
+            keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
             logger,
             now: () => clock,
             usage,

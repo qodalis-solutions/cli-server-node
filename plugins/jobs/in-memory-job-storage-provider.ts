@@ -1,5 +1,5 @@
 import {
-    ICliJobStorageProvider,
+    IQdJobStorageProvider,
     JobExecution,
     JobExecutionQuery,
     JobExecutionStatus,
@@ -10,13 +10,13 @@ import {
     matchesJobExecutionQuery,
     selectRunsBreakingRetention,
     summarizeJobRuns,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /**
  * Volatile, in-memory storage for job executions and state (lost on restart). Lists return
  * the executions with their logs (they are in memory already; see `JobExecutionQuery.includeLogs`).
  */
-export class InMemoryJobStorageProvider implements ICliJobStorageProvider {
+export class InMemoryJobStorageProvider implements IQdJobStorageProvider {
     private readonly _executions = new Map<string, JobExecution>();
     /** jobId -> execution IDs in insertion order */
     private readonly _jobExecutions = new Map<string, string[]>();

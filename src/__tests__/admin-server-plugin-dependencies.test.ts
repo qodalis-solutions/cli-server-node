@@ -19,7 +19,7 @@ type Declared = NonNullable<FakePlatformVersion['plugin']>;
 
 /** Publishes a plugin whose versions declare dependencies (in the marketplace's record and the package's qodalis block). */
 function publish(net: FakeServerNet, name: string, versions: Array<{ version: string } & Declared & { tampered?: boolean; autoInstall?: false }>): void {
-    const pkg = `@qodalis/cli-server-plugin-${name}`;
+    const pkg = `@qodalis/server-plugin-${name}`;
     net.publish(name, {
         versions: versions.map(({ version, tampered, autoInstall, ...declared }) => ({
             version,
@@ -62,7 +62,7 @@ describe('server marketplace: the plan', () => {
             action: 'install',
             ok: true,
             plugin: { name: 'store', version: '2.0.0' },
-            install: [{ name: 'contacts', package: '@qodalis/cli-server-plugin-contacts', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }],
+            install: [{ name: 'contacts', package: '@qodalis/server-plugin-contacts', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }],
             update: [],
             satisfied: [],
             optional: [],
@@ -92,7 +92,7 @@ describe('server marketplace: the plan', () => {
         const net = shop();
         publish(net, 'portal', [{ version: '1.0.0', requires: { users: '>=1.0' } }]);
         publish(net, 'newer', [{ version: '1.0.0', requires: { users: '>=2' } }]);
-        const h = await startServer({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-users', name: 'Users', version: '1.0.0-beta.35' }) });
+        const h = await startServer({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/server-plugin-users', name: 'Users', version: '1.0.0-beta.35' }) });
         const portal = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'portal' }).set(bearer(h.token))).body;
         expect(portal).toMatchObject({ ok: true, satisfied: [{ name: 'users', version: '1.0.0-beta.35', range: '>=1.0', source: 'host' }] });
         const newer = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'newer' }).set(bearer(h.token))).body;
@@ -121,7 +121,7 @@ describe('server marketplace: installing with dependencies', () => {
         ]);
         expect(installedJson(h.dataDir)[2]).toMatchObject({ requires: { contacts: '>=1.2', media: '*' }, optional: { search: '*' } });
         expect(h.cli.restart.pending().map((p) => p.description)).toEqual(['Install contacts 1.3.0 (required by store)', 'Install media 1.0.0 (required by store)', 'Install store 1.0.0']);
-        expect(h.audit.map((a) => a.details)).toEqual(['@qodalis/cli-server-plugin-contacts@1.3.0', '@qodalis/cli-server-plugin-media@1.0.0', '@qodalis/cli-server-plugin-store@1.0.0']);
+        expect(h.audit.map((a) => a.details)).toEqual(['@qodalis/server-plugin-contacts@1.3.0', '@qodalis/server-plugin-media@1.0.0', '@qodalis/server-plugin-store@1.0.0']);
 
         const next = await startServer({ net, dataDir: h.dataDir });
         const states = next.cli.serverPlugins.states().map((s) => [s.name, s.status]);
@@ -168,7 +168,7 @@ describe('server marketplace: installing with dependencies', () => {
         const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'gallery' });
         expect(res.status).toBe(502);
         expect(res.body).toEqual({
-            error: 'broken (required by gallery): integrity mismatch: @qodalis/cli-server-plugin-broken@1.0.0; installed before it: media@1.0.0',
+            error: 'broken (required by gallery): integrity mismatch: @qodalis/server-plugin-broken@1.0.0; installed before it: media@1.0.0',
             code: 'dependency-failed',
             failed: 'broken',
             installed: [{ name: 'media', version: '1.0.0' }],
@@ -181,7 +181,7 @@ describe('server marketplace: installing with dependencies', () => {
         const h = await startServer({ net });
         await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'contacts', version: '1.1.0' }).expect(202);
         const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'store' }).set(bearer(h.token))).body;
-        expect(plan.update).toEqual([{ name: 'contacts', package: '@qodalis/cli-server-plugin-contacts', from: '1.1.0', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }]);
+        expect(plan.update).toEqual([{ name: 'contacts', package: '@qodalis/server-plugin-contacts', from: '1.1.0', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }]);
         const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'store' });
         expect(res.body.installed).toEqual([
             { name: 'contacts', version: '1.3.0' },
@@ -254,7 +254,7 @@ describe('server marketplace: protecting dependents', () => {
 
 describe('the dependency graph and the commands', () => {
     const codePlugin = (id: string, declared: Record<string, unknown> = {}, run?: () => void) => ({
-        plugin: { id, package: `@acme/cli-server-plugin-${id}`, version: '1.0.0', ...declared },
+        plugin: { id, package: `@acme/server-plugin-${id}`, version: '1.0.0', ...declared },
         createPlugin: () => {
             run?.();
             return undefined;
@@ -266,17 +266,17 @@ describe('the dependency graph and the commands', () => {
             net: shop(),
             configure: (cli) =>
                 cli.builder
-                    .addInstalledPlugin({ id: '@acme/cli-server-plugin-contacts', name: 'Contacts', version: '1.3.0' })
+                    .addInstalledPlugin({ id: '@acme/server-plugin-contacts', name: 'Contacts', version: '1.3.0' })
                     .addPlugin(codePlugin('store', { requires: { contacts: '>=1.2' }, optional: { search: '*' } }))
                     .addPlugin(codePlugin('mailer', { requiresCapability: ['messaging.email'] }))
                     .addPlugin(codePlugin('accounts', { provides: ['auth'] }))
                     .addPlugin(codePlugin('users-postgres', { requires: { accounts: 'before:*' } })),
         });
-        const graph = (await request(h.cli.app).get('/api/v1/qcli/plugins/dependencies').set(bearer(h.token))).body;
+        const graph = (await request(h.cli.app).get('/api/v1/qd/plugins/dependencies').set(bearer(h.token))).body;
         const node = (id: string) => graph.nodes.find((n: { id: string }) => n.id === id);
-        expect(node('store')).toEqual({ id: 'store', package: '@acme/cli-server-plugin-store', version: '1.0.0', status: 'loaded', source: 'code', provides: ['store'] });
+        expect(node('store')).toEqual({ id: 'store', package: '@acme/server-plugin-store', version: '1.0.0', status: 'loaded', source: 'code', provides: ['store'] });
         expect(node('accounts')).toMatchObject({ provides: ['accounts', 'auth'] });
-        expect(node('contacts')).toEqual({ id: 'contacts', package: '@acme/cli-server-plugin-contacts', version: '1.3.0', status: 'loaded', source: 'host', provides: ['contacts'] });
+        expect(node('contacts')).toEqual({ id: 'contacts', package: '@acme/server-plugin-contacts', version: '1.3.0', status: 'loaded', source: 'host', provides: ['contacts'] });
         expect(node('mailer')).toMatchObject({ status: 'needs-dependencies' });
         expect(node('search')).toEqual({ id: 'search', status: 'missing', provides: [] });
         expect(node('messaging.email')).toEqual({ id: 'messaging.email', status: 'missing', provides: [] });
@@ -289,12 +289,12 @@ describe('the dependency graph and the commands', () => {
             ]),
         );
         // the installed list carries the new fields
-        const installed = (await request(h.cli.app).get('/api/v1/qcli/plugins/installed').set(bearer(h.token))).body;
-        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-accounts')).toMatchObject({ pluginId: 'accounts', provides: ['auth'], dependents: ['users-postgres'] });
-        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-mailer')).toMatchObject({ status: 'needs-dependencies', requiresCapability: ['messaging.email'] });
+        const installed = (await request(h.cli.app).get('/api/v1/qd/plugins/installed').set(bearer(h.token))).body;
+        expect(installed.find((p: { id: string }) => p.id === '@acme/server-plugin-accounts')).toMatchObject({ pluginId: 'accounts', provides: ['auth'], dependents: ['users-postgres'] });
+        expect(installed.find((p: { id: string }) => p.id === '@acme/server-plugin-mailer')).toMatchObject({ status: 'needs-dependencies', requiresCapability: ['messaging.email'] });
         // every item has its pluginId; a host package its dependents
-        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-contacts')).toMatchObject({ pluginId: 'contacts', dependents: ['store'] });
-        expect(installed.find((p: { id: string }) => p.id === '@qodalis/cli-server-node')).toMatchObject({ pluginId: 'cli-server-node' });
+        expect(installed.find((p: { id: string }) => p.id === '@acme/server-plugin-contacts')).toMatchObject({ pluginId: 'contacts', dependents: ['store'] });
+        expect(installed.find((p: { id: string }) => p.id === '@qodalis/server-node')).toMatchObject({ pluginId: 'server-node' });
         expect(installed.every((p: { pluginId?: string }) => typeof p.pluginId === 'string')).toBe(true);
 
         // admin plugins deps
@@ -355,7 +355,7 @@ describe('the dependency graph and the commands', () => {
         expect(await plain('admin plugins install store@1.0.0')).toBe(
             [
                 ...planned,
-                'Installed store: @qodalis/cli-server-plugin-store@1.0.0.',
+                'Installed store: @qodalis/server-plugin-store@1.0.0.',
                 'With the plugins it requires: contacts 1.3.0, media 1.0.0.',
                 'Restart required: Restart the server to apply it: admin restart (or the Console).',
                 'Restart: admin restart',
@@ -363,7 +363,7 @@ describe('the dependency graph and the commands', () => {
         );
         expect(await plain('admin plugins install site --no-deps')).toBe(
             [
-                'Installed site: @qodalis/cli-server-plugin-site@1.0.0.',
+                'Installed site: @qodalis/server-plugin-site@1.0.0.',
                 'Not installed with it (--no-deps): store.',
                 'Restart required: Restart the server to apply it: admin restart (or the Console).',
                 'Restart: admin restart',
@@ -397,7 +397,7 @@ describe('the dependency graph and the commands', () => {
             'Title: Store',
             'Status: pending',
             'Source: plugin store',
-            'Package: @qodalis/cli-server-plugin-store',
+            'Package: @qodalis/server-plugin-store',
             'Description: The store plugin',
             'Settings: none',
             'Requires: contacts >=1.2',

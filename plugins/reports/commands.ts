@@ -2,16 +2,16 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliPaging,
+    QdPaging,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
-    hasCliPermission,
+    hasQdPermission,
     splitShellWords,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { authoringProcessors, fail, scheduleSubProcessors, type AuthoringDeps } from './commands-authoring';
 import { formatValue } from './format';
 import { ReportError, type ReportChartData, type ReportDefinition, type ReportRun } from './model';
@@ -21,9 +21,9 @@ import type { ReportsTerminalEnv } from './wizard';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) one who may do everything. */
 export function terminalCaller(): ReportsCaller {
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     if (!caller) return SYSTEM_CALLER;
-    const can = (p: string) => hasCliPermission(caller.permissions, p);
+    const can = (p: string) => hasQdPermission(caller.permissions, p);
     return { name: caller.userName, userId: caller.userId, signedIn: true, can, explorer: { userId: caller.userId, userName: caller.userName, hasPermission: can } };
 }
 
@@ -59,12 +59,12 @@ class ListProcessor extends ReportsProcessor {
     command = 'list';
     description = 'Lists reports: id, title, category, origin';
     requiredPermissions = [P.Read];
-    parameters = [new CliCommandParameterDescriptor('category', 'Only this category', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the id, title or description', false, 'string'), jsonParam, ...CliPaging.parameters()];
+    parameters = [new CliCommandParameterDescriptor('category', 'Only this category', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the id, title or description', false, 'string'), jsonParam, ...QdPaging.parameters()];
     examples = [{ command: 'reports list --category Sales', description: 'The Sales reports' }];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const args = command.args ?? {};
             const size = page.take;
             const result = await this.service.listReports({ q: args.q ? String(args.q) : undefined, category: args.category ? String(args.category) : undefined, page: Math.floor(page.skip / size) + 1, size: Math.min(100, size) }, terminalCaller());
@@ -286,13 +286,13 @@ class RunsProcessor extends ReportsProcessor {
     description = 'The stored runs of a report, newest first';
     acceptsValue = true;
     requiredPermissions = [P.Read];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const id = getPositionals(command)[0];
             if (!id) return fail(out, 'name the report: reports runs <id>');
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const result = await this.service.listRuns(id, { page: Math.floor(page.skip / page.take) + 1, size: Math.min(100, page.take) }, terminalCaller());
             if (command.args?.json) {
                 out.text(JSON.stringify(result, null, 2));

@@ -1,5 +1,5 @@
-import type { CliConfigValue, CliEventAudienceSpec, CliEventDeclaration, ICliConfigStore } from '@qodalis/cli-server-abstractions';
-import type { CliEventCatalog } from './cli-event-catalog';
+import type { QdConfigValue, QdEventAudienceSpec, QdEventDeclaration, IQdConfigStore } from '@qodalis/server-abstractions';
+import type { QdEventCatalog } from './qd-event-catalog';
 
 /** Custom event types (contract 3A.2): declared at runtime by an administrator, stored in the config store (provider `events`, section `types`). */
 export const CUSTOM_TYPE_PATTERN = /^app:[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
@@ -32,20 +32,20 @@ export class CustomTypeError extends Error {
 }
 
 /** Whether the catalog's entry is the stored declaration (the audience, description and fields decide). */
-const same = (known: CliEventDeclaration, decl: CliEventDeclaration): boolean =>
+const same = (known: QdEventDeclaration, decl: QdEventDeclaration): boolean =>
     JSON.stringify([known.description, known.audience, known.schema, known.sample]) === JSON.stringify([decl.description, decl.audience, decl.schema, decl.sample]);
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** `internal`, `authenticated`, or any other string as a permission (`{ permission }`). */
-function audienceOf(value: unknown): CliEventAudienceSpec | undefined {
+function audienceOf(value: unknown): QdEventAudienceSpec | undefined {
     if (value === 'internal' || value === 'authenticated') return value;
     if (typeof value === 'string' && /^[a-z][a-z0-9_.*-]*:[a-z0-9_.*-]+$/i.test(value)) return { permission: value };
     if (isObject(value) && typeof value.permission === 'string' && value.permission && Object.keys(value).length === 1) return { permission: value.permission };
     return undefined;
 }
 
-export function customTypeDeclaration(input: unknown, issues: CustomTypeIssue[]): CliEventDeclaration | undefined {
+export function customTypeDeclaration(input: unknown, issues: CustomTypeIssue[]): QdEventDeclaration | undefined {
     const body = isObject(input) ? (input as CustomEventTypeInput) : {};
     const before = issues.length;
     const type = body.type;
@@ -73,8 +73,8 @@ export class CustomEventTypes {
     private loaded = false;
 
     constructor(
-        private readonly catalog: CliEventCatalog,
-        private readonly store: () => ICliConfigStore,
+        private readonly catalog: QdEventCatalog,
+        private readonly store: () => IQdConfigStore,
         private readonly audit?: (event: string, details: string) => void,
     ) {}
 
@@ -87,7 +87,7 @@ export class CustomEventTypes {
      */
     async load(): Promise<void> {
         const stored = await this.store().read(PROVIDER, SECTION);
-        const wanted = new Map<string, CliEventDeclaration>();
+        const wanted = new Map<string, QdEventDeclaration>();
         for (const value of Object.values(stored.values)) {
             const decl = this.declarationOf(value, []);
             if (decl) wanted.set(decl.type, decl);
@@ -103,34 +103,34 @@ export class CustomEventTypes {
         this.loaded = true;
     }
 
-    list(): Array<CliEventDeclaration & { source: string }> {
+    list(): Array<QdEventDeclaration & { source: string }> {
         return this.catalog.all().filter((e) => e.custom) as never;
     }
 
-    private declarationOf(input: unknown, issues: CustomTypeIssue[]): CliEventDeclaration | undefined {
+    private declarationOf(input: unknown, issues: CustomTypeIssue[]): QdEventDeclaration | undefined {
         return customTypeDeclaration(input, issues);
     }
 
-    async create(input: unknown, actor: string): Promise<CliEventDeclaration> {
+    async create(input: unknown, actor: string): Promise<QdEventDeclaration> {
         const issues: CustomTypeIssue[] = [];
         const decl = this.declarationOf(input, issues);
         if (!decl) throw new CustomTypeError(400, 'invalid_type', 'invalid event type', issues);
         if (this.catalog.find(decl.type)) throw new CustomTypeError(409, 'type_taken', `${decl.type} is already declared`);
         if (this.list().length >= MAX_CUSTOM_TYPES) throw new CustomTypeError(400, 'invalid_type', `at most ${MAX_CUSTOM_TYPES} custom types`, [{ field: 'type', message: `at most ${MAX_CUSTOM_TYPES} custom types` }]);
-        await this.store().write(PROVIDER, SECTION, { [decl.type]: decl as unknown as CliConfigValue });
+        await this.store().write(PROVIDER, SECTION, { [decl.type]: decl as unknown as QdConfigValue });
         this.catalog.add('custom', [decl], { custom: true });
         this.audit?.('events.type.created', `${actor}: ${decl.type}`);
         this.onChanged?.();
         return this.catalog.find(decl.type)!;
     }
 
-    async update(type: string, input: unknown, actor: string): Promise<CliEventDeclaration> {
+    async update(type: string, input: unknown, actor: string): Promise<QdEventDeclaration> {
         const known = this.catalog.find(type);
         if (!known?.custom) throw new CustomTypeError(404, 'not_found', `${type} is not a custom type`);
         const issues: CustomTypeIssue[] = [];
         const decl = this.declarationOf({ ...(input as object), type }, issues);
         if (!decl) throw new CustomTypeError(400, 'invalid_type', 'invalid event type', issues);
-        await this.store().write(PROVIDER, SECTION, { [type]: decl as unknown as CliConfigValue });
+        await this.store().write(PROVIDER, SECTION, { [type]: decl as unknown as QdConfigValue });
         this.catalog.remove(type);
         this.catalog.add('custom', [decl], { custom: true });
         this.audit?.('events.type.updated', `${actor}: ${type}`);

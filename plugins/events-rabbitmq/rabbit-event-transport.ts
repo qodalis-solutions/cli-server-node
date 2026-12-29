@@ -6,21 +6,21 @@
 import { randomUUID } from 'crypto';
 import type { Channel, ChannelModel, ConfirmChannel, ConsumeMessage, GetMessage, Options } from 'amqplib';
 import {
-    createCliEvent,
+    createQdEvent,
     DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     EVENT_RETRY_DELAYS_MS,
-    cliEventPatternMatches,
+    qdEventPatternMatches,
     EventTokenBucket,
-    type CliEvent,
-    type CliEventDeadLetter,
-    type CliEventGroup,
-    type CliEventGroupStats,
-    type CliEventTransportHost,
-    type CliEventTransportStats,
-    type ICliEventTransport,
-    type ICliScheduledEventStore,
-} from '@qodalis/cli-server-abstractions';
+    type QdEvent,
+    type QdEventDeadLetter,
+    type QdEventGroup,
+    type QdEventGroupStats,
+    type QdEventTransportHost,
+    type QdEventTransportStats,
+    type IQdEventTransport,
+    type IQdScheduledEventStore,
+} from '@qodalis/server-abstractions';
 import { ATTEMPTS_HEADER, CLOUDEVENTS_CONTENT_TYPE, ERROR_HEADER, FAILED_AT_HEADER, SIGNATURE_HEADER, bindingKey, decodeEvent, encodeEvent, routingKey, sign, validSignature } from './codec';
 
 /** The names of the four retry queues, by the delay they hold a failed delivery. */
@@ -54,7 +54,7 @@ export interface RabbitEventTransportOptions {
     /** A broadcast message older than this (by its signed `time`) is dropped (default 5 minutes): a replayed old message does nothing. */
     maxBroadcastAgeMs?: number;
     /** Where delayed events wait (contract 28.1): a table of a database of the `databases` plugin. Without one a delayed publish is refused (409 `delay_needs_database`). */
-    scheduledEvents?: ICliScheduledEventStore;
+    scheduledEvents?: IQdScheduledEventStore;
     /** How often a copy reads the paused groups from the broker again, for the copy that missed `events:group-changed` (default 60 s). */
     stateRefreshMs?: number;
     /** How long a failed republish waits before its message is requeued (default 1 s): a broker that is down must not make a hot redelivery loop. */
@@ -63,11 +63,11 @@ export interface RabbitEventTransportOptions {
 }
 
 interface Runtime {
-    group: CliEventGroup;
+    group: QdEventGroup;
     channel?: Channel;
     consumerTag?: string;
     inFlight: number;
-    buffer: Array<{ msg: ConsumeMessage; event: CliEvent }>;
+    buffer: Array<{ msg: ConsumeMessage; event: QdEvent }>;
     batchRunning: boolean;
     drainScheduled: boolean;
     /** The group's queues exist in the broker on the current connection (declared by `attach`): only then may their depth be read (a passive declare of a missing queue closes the channel). */
@@ -75,7 +75,7 @@ interface Runtime {
     lastDeliveredAt?: string;
     /** `ratePerSecond`: a delivery starts only with a token; what the broker pushed meanwhile waits in `rated` (at most the prefetch). */
     bucket?: EventTokenBucket;
-    rated: Array<{ msg: ConsumeMessage; event: CliEvent }>;
+    rated: Array<{ msg: ConsumeMessage; event: QdEvent }>;
     rateTimer?: ReturnType<typeof setTimeout>;
     /** A consumer is being started (the broker has not answered yet). */
     starting?: boolean;
@@ -103,13 +103,13 @@ export function attemptsOf(msg: { properties: { headers?: Record<string, unknown
     return Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
-export class RabbitEventTransport implements ICliEventTransport {
+export class RabbitEventTransport implements IQdEventTransport {
     readonly name = 'rabbitmq';
     readonly durable = true;
 
     private readonly exchange: string;
     private readonly retryDelays: readonly number[];
-    private host?: CliEventTransportHost;
+    private host?: QdEventTransportHost;
     private connection?: ChannelModel;
     private publisher?: ConfirmChannel;
     private admin?: Channel;
@@ -123,7 +123,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     /** Broadcast messages dropped for a bad signature (counted, never delivered). */
     droppedBroadcasts = 0;
     /** The delayed events' store, when a database was configured for it. */
-    get scheduledEvents(): ICliScheduledEventStore | undefined {
+    get scheduledEvents(): IQdScheduledEventStore | undefined {
         return this.options.scheduledEvents;
     }
     /** The groups whose marker queue exists in the broker, as this copy last read it (a pause is a durable queue `<exchange>.paused.<group>`: exists = paused, deleted = running). */
@@ -153,7 +153,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     constructor(private readonly options: RabbitEventTransportOptions) {
         if (!options.url) throw new Error('events-rabbitmq: the broker url is required');
         if (!options.secret || options.secret.length < 32) throw new Error('events-rabbitmq: the secret must be at least 32 characters');
-        this.exchange = options.exchange || 'qcli.events.default';
+        this.exchange = options.exchange || 'qd.events.default';
         this.retryDelays = options.retryDelaysMs ?? EVENT_RETRY_DELAYS_MS;
         this.backoff = options.reconnectMinMs ?? 1000;
     }
@@ -168,7 +168,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ connection
 
-    async start(host: CliEventTransportHost): Promise<void> {
+    async start(host: QdEventTransportHost): Promise<void> {
         this.host = host;
         this.stopped = false;
         this.stateTimer = setInterval(() => void this.refreshStates(), this.options.stateRefreshMs ?? 60_000);
@@ -303,7 +303,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ publishing
 
-    async publish(events: CliEvent[]): Promise<void> {
+    async publish(events: QdEvent[]): Promise<void> {
         const { publisher } = this.requireConnected();
         await Promise.all(
             events.map((event) => {
@@ -398,7 +398,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         );
     }
 
-    private readonly broadcasts: CliEvent[] = [];
+    private readonly broadcasts: QdEvent[] = [];
     private broadcastRunning = false;
 
     private pumpBroadcasts(): void {
@@ -436,7 +436,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ groups
 
-    async addGroup(group: CliEventGroup): Promise<void> {
+    async addGroup(group: QdEventGroup): Promise<void> {
         const known = this.groups.get(group.name);
         if (known) await this.detach(known);
         const runtime: Runtime = { group, inFlight: 0, buffer: [], rated: [], batchRunning: false, drainScheduled: false, ...(group.ratePerSecond ? { bucket: new EventTokenBucket(group.ratePerSecond, Date.now()) } : {}) };
@@ -517,7 +517,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     /** An `events:group-changed` announcement (signed and fresh): the broker is the truth, so the group's marker is read again (the announcement's own data is not trusted). */
-    private async applyAnnouncement(event: CliEvent): Promise<void> {
+    private async applyAnnouncement(event: QdEvent): Promise<void> {
         const { group } = (event.data ?? {}) as { group?: unknown };
         await this.refreshStates(typeof group === 'string' ? group : undefined);
     }
@@ -630,7 +630,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             if (runtime) await this.applyState(runtime);
         });
         // Best effort: a copy that misses it follows within a refresh
-        const announcement = createCliEvent(GROUP_CHANGED_EVENT, { group: name, state }, { internal: true }, { source: 'core', serverTime: true });
+        const announcement = createQdEvent(GROUP_CHANGED_EVENT, { group: name, state }, { internal: true }, { source: 'core', serverTime: true });
         await this.publish([announcement]).catch((err) => this.host?.log.warn('announcing the group change failed', err));
         return { durable: true };
     }
@@ -639,7 +639,7 @@ export class RabbitEventTransport implements ICliEventTransport {
      * Unacknowledged messages the broker may hold for the consumer: the group's `parallel`; under a rate limit no more than the rate needs
      * (`ceil(rate)`), so messages do not sit unacknowledged for long at a low rate, where the broker's consumer timeout could close the channel.
      */
-    static prefetchOf(group: CliEventGroup, fallback?: number): number {
+    static prefetchOf(group: QdEventGroup, fallback?: number): number {
         const base = group.batch ? group.batch.maxBatch : group.parallel ?? fallback ?? DEFAULT_EVENT_PARALLEL;
         return group.ratePerSecond ? Math.max(1, Math.min(base, Math.ceil(group.ratePerSecond))) : base;
     }
@@ -666,7 +666,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             return;
         }
         // A binding can match more than the pattern: what does not match is acknowledged and dropped
-        if (!cliEventPatternMatches(event.type, runtime.group.pattern)) {
+        if (!qdEventPatternMatches(event.type, runtime.group.pattern)) {
             this.safely(() => channel.ack(msg));
             return;
         }
@@ -722,7 +722,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         }
     }
 
-    private async deliver(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: CliEvent): Promise<void> {
+    private async deliver(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: QdEvent): Promise<void> {
         runtime.inFlight++;
         try {
             await this.withTimeout(() => runtime.group.handler(event));
@@ -781,7 +781,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     /** A failed delivery is republished (confirmed) to the retry queue of its attempt, or to the dead queue, then acknowledged. */
-    private async failed(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: CliEvent, err: unknown): Promise<void> {
+    private async failed(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: QdEvent, err: unknown): Promise<void> {
         const attempts = attemptsOf(msg) + 1;
         const error = cut(err);
         const headers = { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() };
@@ -823,8 +823,8 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     // ------------------------------------------------------------------ stats and dead letters
 
-    async stats(): Promise<CliEventTransportStats> {
-        const groups: CliEventGroupStats[] = [];
+    async stats(): Promise<QdEventTransportStats> {
+        const groups: QdEventGroupStats[] = [];
         for (const runtime of [...this.groups.values()].sort((a, b) => (a.group.name < b.group.name ? -1 : 1))) {
             const { group } = runtime;
             let pending = 0;
@@ -868,11 +868,11 @@ export class RabbitEventTransport implements ICliEventTransport {
         return decodeEvent(msg.content)?.id ?? msg.properties.messageId ?? '';
     }
 
-    async deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
+    async deadLetters(group: string, page: number, size: number): Promise<{ items: QdEventDeadLetter[]; total: number }> {
         const held = await this.holdDead(group, MAX_LISTED_DEAD);
         if (!held) return { items: [], total: 0 };
         try {
-            const letters = held.messages.map((msg): CliEventDeadLetter => {
+            const letters = held.messages.map((msg): QdEventDeadLetter => {
                 const headers = msg.properties.headers ?? {};
                 const event = decodeEvent(msg.content) ?? { id: msg.properties.messageId || randomUUID(), type: 'unknown', source: 'unknown', timestamp: new Date().toISOString(), data: {}, audience: {}, hops: 0 };
                 return { id: event.id, group, event, attempts: Number(headers[ATTEMPTS_HEADER] ?? 0), error: String(headers[ERROR_HEADER] ?? ''), failedAt: String(headers[FAILED_AT_HEADER] ?? '') };

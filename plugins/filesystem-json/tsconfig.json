@@ -16,7 +16,7 @@
         "resolveJsonModule": true,
         "baseUrl": ".",
         "paths": {
-            "@qodalis/cli-server-plugin-filesystem": ["../filesystem/dist"]
+            "@qodalis/server-plugin-filesystem": ["../filesystem/dist"]
         }
     },
     "include": ["./**/*.ts"],

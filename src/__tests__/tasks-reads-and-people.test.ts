@@ -19,7 +19,7 @@ describe.each(['memory', 'sql'] as const)('a read never writes (%s)', (store) =>
         await makeTask(w, 'ann', 'RB', { title: 'One', description: 'ask @bob' });
         await makeTask(w, 'ann', 'RB', { title: 'Two', description: 'ask @bob' });
         let id = 1;
-        const call = async (name: string, args: object) => (await request(w.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${w.tokens.bob}`).send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } })).body.result;
+        const call = async (name: string, args: object) => (await request(w.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${w.tokens.bob}`).send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } })).body.result;
         const unread = async () => (await w.api('get', '/my-work?kind=mentioned', 'bob')).body.items.map((i: { id: string }) => i.id).sort();
         const run = (line: string) => runCommand(w.cli, line, w.tokens.bob, { outputVersion: 2 });
         return { w, call, unread, run };
@@ -81,7 +81,7 @@ describe.each(['memory', 'sql'] as const)('a read never writes (%s)', (store) =>
 describe.each(['memory', 'sql'] as const)('GET /people?project= (%s)', (store) => {
     async function start() {
         const w = await startWorld({ store, users: { ann: ['tasks:use'], bob: ['tasks:use'], cy: ['tasks:use'], dee: ['tasks:use'], tad: ['tasks:admin'], non: ['commands:execute'], off: ['tasks:use'] } });
-        await request(w.cli.app).put('/api/v1/qcli/users/off').set('Authorization', `Bearer ${w.tokens.root}`).send({ disabled: true }).expect(200);
+        await request(w.cli.app).put('/api/v1/qd/users/off').set('Authorization', `Bearer ${w.tokens.root}`).send({ disabled: true }).expect(200);
         await w.tasks.service.cache!.local.deleteByTag('directory');
         return w;
     }

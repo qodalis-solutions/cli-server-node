@@ -3,7 +3,7 @@
  * MySQL has no schemas inside a database: every query is about the connection's current database (`DATABASE()`), and
  * the table name is a bound parameter.
  */
-import { referentialRuleOf } from '@qodalis/cli-server-abstractions';
+import { referentialRuleOf } from '@qodalis/server-abstractions';
 import type {
     DataExplorerAccessObject,
     DataExplorerAccessResult,
@@ -16,7 +16,7 @@ import type {
     DataExplorerProperty,
     DataExplorerReference,
     DataExplorerSchemaTable,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /** A name quoted for MySQL: backticks, a backtick inside the name doubled. */
 export function quoteIdent(name: string): string {

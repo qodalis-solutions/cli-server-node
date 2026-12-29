@@ -1,9 +1,9 @@
 import type { Router } from 'express';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliConsoleModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
-import { CliMigrationRunner, type CliMigrationDatabaseOptions, type CliMigrationRun } from './runner';
-import { codeSource, sqlFolderSource, type CliMigration, type CliMigrationSource } from './sources';
-import { CliDatabases } from './databases';
+import type { FlowStepType } from '@qodalis/server-abstractions';
+import type { QdConsoleModulePage, QdInstalledPlugin, IQdAuditStore, IQdEventBus, ICliModule } from '@qodalis/server-abstractions';
+import { QdMigrationRunner, type QdMigrationDatabaseOptions, type QdMigrationRun } from './runner';
+import { codeSource, sqlFolderSource, type QdMigration, type QdMigrationSource } from './sources';
+import { QdDatabases } from './databases';
 import { createDatabasesController, DatabasesPermissions } from './controller';
 import { createDatabasesFlowSteps } from './flow-steps';
 import { CliDatabasesCommandProcessor } from './commands';
@@ -11,9 +11,9 @@ import { databasesInstalledPlugin } from './package-info';
 import { DatabasesMcpToolProvider } from './mcp';
 import { databasesConsolePage } from './console-page';
 import { DATABASES_EVENTS } from './events';
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { QdEventDeclaration } from '@qodalis/server-abstractions';
 
-export const DATABASES_PREFIX = '/api/v1/qcli/databases';
+export const DATABASES_PREFIX = '/api/v1/qd/databases';
 
 /** The permissions the plugin adds to the server's catalog. */
 export const DATABASES_PERMISSION_ENTRIES = [
@@ -22,7 +22,7 @@ export const DATABASES_PERMISSION_ENTRIES = [
     { name: DatabasesPermissions.Query, description: 'Run read-only queries on a connection', group: 'Databases' },
 ];
 
-export interface CliDatabasesPluginResult {
+export interface QdDatabasesPluginResult {
     /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
     copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     prefix: typeof DATABASES_PREFIX;
@@ -33,40 +33,38 @@ export interface CliDatabasesPluginResult {
     module: ICliModule;
     /** `databases:read` and `databases:migrate`, added to the server's permission catalog by `mountPlugin`. */
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
-    events: CliEventDeclaration[];
-    /** The databases page of the Qodalis Console and its Overview cards (`/qcli/databases`), when its build is there. */
-    consolePages: CliConsoleModulePage[];
-    /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
-    dashboardPages: CliConsoleModulePage[];
+    installedPlugin: QdInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qd/events/catalog`) when mounted. */
+    events: QdEventDeclaration[];
+    /** The databases page of the Qodalis Console and its Overview cards (`/qd/databases`), when its build is there. */
+    consolePages: QdConsoleModulePage[];
     /** The `databases_*` and `migrations_*` MCP tools, served when the server's MCP endpoint is on. */
     mcpProviders: DatabasesMcpToolProvider[];
     /** The registered databases: stats, migration runs, status and history from code. */
-    databases: CliDatabases;
+    databases: QdDatabases;
     /** Shared with the flows plugin as the service `flows.steps:databases`. */
     flowSteps: { plugin: 'databases'; steps: FlowStepType[] };
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** Receives the server's plugin services when mounted: each database is listed in the health list (`databases:<name>`). */
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** Where the event outboxes publish (the server hands it `events.relay`). */
-    setEventRelay(relay: import('@qodalis/cli-server-abstractions').CliEventRelay): void;
+    setEventRelay(relay: import('@qodalis/server-abstractions').QdEventRelay): void;
     /**
      * Applies the pending migrations of the databases marked `applyOnStartup`, one after another, waiting for
      * another process's run; rejects with the first failure. Await it before the server listens.
      */
-    applyOnStartup(): Promise<CliMigrationRun[]>;
+    applyOnStartup(): Promise<QdMigrationRun[]>;
 }
 
 /**
  * The databases plugin: the server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite) with their size,
  * load and largest tables, and their migrations: versioned schema changes applied under a lock, recorded in
- * `QcliMigrations` / `QcliMigrationRuns`, and shown, run and rolled back from the Console, the terminal
- * (`databases`), MCP and the API at `/api/v1/qcli/databases`.
+ * `QdMigrations` / `QdMigrationRuns`, and shown, run and rolled back from the Console, the terminal
+ * (`databases`), MCP and the API at `/api/v1/qd/databases`.
  *
  * @example
  * ```ts
- * const databases = new CliDatabasesBuilder()
+ * const databases = new QdDatabasesBuilder()
  *     .addDatabase('main', { connection: postgresConnection(pool), applyOnStartup: true })
  *     .addSqlFolder('main', './migrations')
  *     .build();
@@ -74,13 +72,13 @@ export interface CliDatabasesPluginResult {
  * mountPlugin(databases);
  * ```
  */
-export class CliDatabasesBuilder {
-    private readonly databases: Array<{ name: string; options: CliMigrationDatabaseOptions; sources: CliMigrationSource[] }> = [];
-    private auditStore?: ICliAuditStore;
+export class QdDatabasesBuilder {
+    private readonly databases: Array<{ name: string; options: QdMigrationDatabaseOptions; sources: QdMigrationSource[] }> = [];
+    private auditStore?: IQdAuditStore;
     private consoleDir?: string | false;
 
     /** Registers a database (its name is used in the API, the terminal and the Console). */
-    addDatabase(name: string, options: CliMigrationDatabaseOptions): this {
+    addDatabase(name: string, options: QdMigrationDatabaseOptions): this {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error(`invalid database name: ${name}`);
         if (this.databases.some((d) => d.name === name)) throw new Error(`database already added: ${name}`);
         this.databases.push({ name, options, sources: [] });
@@ -88,7 +86,7 @@ export class CliDatabasesBuilder {
     }
 
     /** Adds a source of migrations to a database; sources apply in the order they were added. */
-    addSource(database: string, source: CliMigrationSource): this {
+    addSource(database: string, source: QdMigrationSource): this {
         const db = this.databases.find((d) => d.name === database);
         if (!db) throw new Error(`unknown database: ${database}`);
         db.sources.push(source);
@@ -101,12 +99,12 @@ export class CliDatabasesBuilder {
     }
 
     /** Migrations given in code, as source `sourceName` (how plugins ship their schema). */
-    addMigrations(database: string, sourceName: string, migrations: readonly CliMigration[]): this {
+    addMigrations(database: string, sourceName: string, migrations: readonly QdMigration[]): this {
         return this.addSource(database, codeSource(sourceName, migrations));
     }
 
     /** Writes every run to the audit log (`migrations.up` / `migrations.down`), e.g. the users plugin's store. */
-    setAuditStore(store: ICliAuditStore): this {
+    setAuditStore(store: IQdAuditStore): this {
         this.auditStore = store;
         return this;
     }
@@ -120,15 +118,10 @@ export class CliDatabasesBuilder {
         return this;
     }
 
-    /** @deprecated Use {@link setConsoleDir}. */
-    setDashboardDir(dir: string | false): this {
-        return this.setConsoleDir(dir);
-    }
-
-    build(): CliDatabasesPluginResult {
-        const databases = new CliDatabases();
+    build(): QdDatabasesPluginResult {
+        const databases = new QdDatabases();
         for (const db of this.databases) {
-            const runner = new CliMigrationRunner(db.name, db.options);
+            const runner = new QdMigrationRunner(db.name, db.options);
             for (const source of db.sources) runner.addSource(source);
             databases.add(runner);
         }
@@ -151,7 +144,6 @@ export class CliDatabasesBuilder {
             installedPlugin: databasesInstalledPlugin,
             events: DATABASES_EVENTS,
             consolePages: page ? [page] : [],
-            dashboardPages: page ? [page] : [],
             mcpProviders: [new DatabasesMcpToolProvider(databases)],
             databases,
             copyRuns: { outbox: () => databases.outboxRunning() },
@@ -160,7 +152,7 @@ export class CliDatabasesBuilder {
             setEventBus: (bus) => databases.setEventBus(bus),
             setEventRelay: (relay) => databases.setEventRelay(relay),
             applyOnStartup: async () => {
-                const runs: CliMigrationRun[] = [];
+                const runs: QdMigrationRun[] = [];
                 for (const db of this.databases.filter((d) => d.options.applyOnStartup)) {
                     const run = await databases.run(db.name, 'up', { trigger: 'startup', wait: true });
                     runs.push(run);

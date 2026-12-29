@@ -1,19 +1,19 @@
-# @qodalis/cli-server-plugin-docs
+# @qodalis/server-plugin-docs
 
-Docs plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): markdown guides from folders or code, with front matter and variables, served as JSON. The [portal plugin](../portal/README.md) shows them as the guides of your documentation site. Implements the same contract as the .NET (`Qodalis.Cli.Plugin.Docs`) and Python servers.
+Docs plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node): markdown guides from folders or code, with front matter and variables, served as JSON. The [portal plugin](../portal/README.md) shows them as the guides of your documentation site. Implements the same contract as the .NET (`Qodalis.Server.Plugin.Docs`) and Python servers.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-docs
+npm install @qodalis/server-plugin-docs
 ```
 
 ## Usage
 
 ```typescript
-import { CliDocsBuilder } from '@qodalis/cli-server-plugin-docs';
+import { QdDocsBuilder } from '@qodalis/server-plugin-docs';
 
-const docs = new CliDocsBuilder()
+const docs = new QdDocsBuilder()
     .setName('RateBell API')
     .setVariable('support', 'help@ratebell.app')
     .addFolder('docs') // relative to the working directory
@@ -44,8 +44,8 @@ No sign-in; credentials are ignored (the pages stay public on a protected server
 
 | Method | Path | Answer |
 |---|---|---|
-| GET | `/qcli/docs/pages` | `[{ slug, title, group, order }]` in page order, `Cache-Control: no-cache` |
-| GET | `/qcli/docs/pages/<slug>` | `{ slug, title, group, order, markdown }`, `Cache-Control: no-cache`; 404 `{ "error": "page not found" }` for an unknown slug |
+| GET | `/qd/docs/pages` | `[{ slug, title, group, order }]` in page order, `Cache-Control: no-cache` |
+| GET | `/qd/docs/pages/<slug>` | `{ slug, title, group, order, markdown }`, `Cache-Control: no-cache`; 404 `{ "error": "page not found" }` for an unknown slug |
 
 ## Terminal commands
 
@@ -80,14 +80,14 @@ A missing, unknown or extra slug and `--group` without a name are errors (exit c
 
 | Method | Default | Description |
 |---|---|---|
-| `setBasePath(path)` | `/qcli/docs` | Where the pages are served (`/segment[/segment]`) |
+| `setBasePath(path)` | `/qd/docs` | Where the pages are served (`/segment[/segment]`) |
 | `setTitle(title)` | `Guides` | The portal's label for the guides |
 | `setName(name)` | `Documentation` | The `{{name}}` variable |
 | `setBaseUrl(url)` | the request's `scheme://host` plus the parent mount's prefix | The `{{baseUrl}}` variable |
 | `setVariable(key, value)` | | A host variable (`^[A-Za-z][A-Za-z0-9_.-]*$`) |
 | `addFolder(path)` | | Pages from a folder |
 | `addPage(slug, markdown)` | | A page in code |
-| `build()` | | `{ prefix, router, cliRoutes: false, publicRoutes, pages, portalSection, installedPlugin }` |
+| `build()` | | `{ prefix, router, qdRoutes: false, publicRoutes, pages, portalSection, installedPlugin }` |
 
 `build()` throws on: `invalid docs base path: <path>`, `invalid docs page name: <file>`, `invalid docs page slug: <slug>`, `duplicate docs page: <slug>`, `docs folder not found: <path>`, `invalid order in docs page: <slug>`, `invalid docs variable: <key>`, `docs variable is built in: <key>`.
 
@@ -100,7 +100,7 @@ start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-ru
 | Setting | Type | Default | |
 |---|---|---|---|
 | `folder` | string | `pages` | The Markdown files; relative to `<dataDir>/plugin-data/docs` (created) |
-| `basePath` | string | `/qcli/docs` | Where the guides are served |
+| `basePath` | string | `/qd/docs` | Where the guides are served |
 | `title` | string | `Guides` |  |
 | `name` | string | `Documentation` |  |
 

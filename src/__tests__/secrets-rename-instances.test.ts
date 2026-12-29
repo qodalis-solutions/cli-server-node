@@ -5,12 +5,12 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'node:os';
-import type { CliSecretFolderRecord, CliSecretRecord, ICliSecretStore } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import type { QdSecretFolderRecord, QdSecretRecord, IQdSecretStore } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} } as never;
-const keys = () => loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
+const keys = () => loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
 const closers: Array<() => unknown> = [];
 afterEach(() => {
     for (const c of closers.splice(0)) c();
@@ -18,12 +18,12 @@ afterEach(() => {
 
 /** The records every copy sees. */
 class Shared {
-    readonly records = new Map<string, CliSecretRecord>();
-    readonly folders = new Map<string, CliSecretFolderRecord>();
+    readonly records = new Map<string, QdSecretRecord>();
+    readonly folders = new Map<string, QdSecretFolderRecord>();
 }
 
 /** One copy's connection to the shared records: it counts its writes and holds one of them until released, or dies after some. */
-class Connection implements ICliSecretStore {
+class Connection implements IQdSecretStore {
     readonly shared = true;
     writes = 0;
     /** The write (1-based, counted from {@link arm}) that waits for {@link release}. */
@@ -55,17 +55,17 @@ class Connection implements ICliSecretStore {
     }
     async list() { return [...this.data.records.values()].map((r) => structuredClone(r)); }
     async get(k: string) { const r = this.data.records.get(k); return r ? structuredClone(r) : undefined; }
-    async put(r: CliSecretRecord) { await this.write(); this.data.records.set(r.environment ? `${r.name}@${r.environment}` : r.name, structuredClone(r)); }
+    async put(r: QdSecretRecord) { await this.write(); this.data.records.set(r.environment ? `${r.name}@${r.environment}` : r.name, structuredClone(r)); }
     async delete(k: string) { await this.write(); return this.data.records.delete(k); }
     async listFolders() { return [...this.data.folders.values()].map((f) => structuredClone(f)); }
-    async putFolder(f: CliSecretFolderRecord) { await this.write(); this.data.folders.set(f.path, structuredClone(f)); }
+    async putFolder(f: QdSecretFolderRecord) { await this.write(); this.data.folders.set(f.path, structuredClone(f)); }
     async deleteFolder(p: string) { await this.write(); return this.data.folders.delete(p); }
 }
 
 /** Two minutes without a refresh: the copy that wrote the journal is gone. */
 const RENAME_JOURNAL_STALE_MS = 120_000;
 const clock = { t: 1_000_000 };
-const copy = (id: string, store: ICliSecretStore) => new CliSecrets({ store, keys: keys(), logger, instanceId: id, now: () => clock.t, refreshMs: 3_600_000 } as never);
+const copy = (id: string, store: IQdSecretStore) => new QdSecrets({ store, keys: keys(), logger, instanceId: id, now: () => clock.t, refreshMs: 3_600_000 } as never);
 
 async function seeded() {
     const data = new Shared();

@@ -14,14 +14,14 @@ import * as smtpEntry from '../../plugins/messaging-smtp/plugin';
 import * as resendEntry from '../../plugins/messaging-resend/plugin';
 import * as fcmEntry from '../../plugins/messaging-fcm/plugin';
 import * as telegramEntry from '../../plugins/messaging-telegram/plugin';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
 import type { MessagingService } from '../../plugins/messaging/index';
 
 const ROOT = resolve(__dirname, '..', '..');
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -33,13 +33,13 @@ afterEach(() => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-messaging-entry-'));
+    const dir = mkdtempSync(join(base, 'qd-messaging-entry-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(dir: string, options: CliServerOptions = {}, messagingOptions: Record<string, unknown> = {}): Promise<CliServerResult> {
-    const cli = createCliServer({
+async function start(dir: string, options: QdServerOptions = {}, messagingOptions: Record<string, unknown> = {}): Promise<QdServerResult> {
+    const cli = createQdServer({
         dataDir: dir,
         allowAnonymousAdmin: true,
         configure: (b) => {
@@ -60,11 +60,11 @@ describe('messaging plugin entry', () => {
         const cli = await start(dataDir());
         const states = cli.serverPlugins.states();
         expect(states.map((s) => [s.name, s.status])).toEqual([['databases', 'loaded'], ['jobs', 'loaded'], ['messaging', 'loaded'], ['messaging-smtp', 'loaded'], ['messaging-resend', 'loaded'], ['messaging-fcm', 'loaded'], ['messaging-telegram', 'loaded']]);
-        expect(states.find((s) => s.name === 'messaging')).toMatchObject({ package: '@qodalis/cli-server-plugin-messaging', source: 'code' });
+        expect(states.find((s) => s.name === 'messaging')).toMatchObject({ package: '@qodalis/server-plugin-messaging', source: 'code' });
         expect(cli.builder.pluginServices.has('messaging')).toBe(true);
         const migrations = (await request(cli.app).get(`${V1}/databases/local/migrations`)).body;
-        expect(migrations.sources).toContain('qcli-messaging');
-        expect(migrations.migrations.find((m: any) => m.source === 'qcli-messaging')).toMatchObject({ id: '1', status: 'applied' });
+        expect(migrations.sources).toContain('qd-messaging');
+        expect(migrations.migrations.find((m: any) => m.source === 'qd-messaging')).toMatchObject({ id: '1', status: 'applied' });
         expect((await request(cli.app).get(`${V1}/jobs/messaging-cleanup`)).body).toMatchObject({ interval: '24h', group: 'messaging' });
         const providers = (await request(cli.app).get(`${V1}/messaging/providers`)).body;
         const service = cli.builder.pluginServices.get('messaging') as MessagingService;
@@ -97,14 +97,14 @@ describe('messaging plugin entry', () => {
 
     it('registers the permissions, commands and Console module info; without a database it is in memory; a missing databases plugin fails it with why', async () => {
         const dir = dataDir();
-        const memory = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(messagingEntry).addPlugin(smtpEntry) });
+        const memory = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(messagingEntry).addPlugin(smtpEntry) });
         servers.push(memory);
         await memory.serverPlugins.ready();
         expect(memory.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['messaging', 'loaded'], ['messaging-smtp', 'loaded']]);
         expect(memory.registry.findProcessor('messaging')).toBeTruthy();
         expect((await request(memory.app).post(`${V1}/messaging/send`).send({ channel: 'email', to: ['a@example.com'], subject: 's', text: 't' })).body.status).toBe('queued');
 
-        const failing = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(messagingEntry, { database: 'main' }) });
+        const failing = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(messagingEntry, { database: 'main' }) });
         servers.push(failing);
         await failing.serverPlugins.ready();
         expect(failing.serverPlugins.states()[0]).toMatchObject({ status: 'failed' });
@@ -112,7 +112,7 @@ describe('messaging plugin entry', () => {
     });
 
     it('a provider package without the messaging plugin fails with why', async () => {
-        const cli = createCliServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(resendEntry) });
+        const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(resendEntry) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'messaging-resend', status: 'failed' });

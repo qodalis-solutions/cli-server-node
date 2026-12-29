@@ -5,7 +5,7 @@
  * this file pins what a vector cannot: the facts the parser keeps, the messages, the nesting limit, the name matching and the linearity.
  */
 import { describe, expect, it } from 'vitest';
-import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { describeTiming, expectLinear } from './data-explorer-timing';
 import {
     MAX_DEPTH,

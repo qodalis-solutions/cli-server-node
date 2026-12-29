@@ -122,13 +122,13 @@ import {
     DataExplorerOperationContext,
     DataExplorerObject,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 
 type Call = (typeof h.state.calls)[number];
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 
 function options(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
     return { name: 'pg', description: 'PostgreSQL', language: DataExplorerLanguage.Sql, dialect: 'postgres', defaultOutputFormat: DataExplorerOutputFormat.Table, readOnly: true, ...extra };
@@ -443,9 +443,9 @@ describe('execute', () => {
         expect(fetched).toBe(11);
         expect(texts()).toEqual([
             'BEGIN READ ONLY',
-            'DECLARE qcli_cursor NO SCROLL CURSOR FOR SELECT n FROM generate_series(1, 1000000000) n',
-            'FETCH FORWARD 11 FROM qcli_cursor',
-            'CLOSE qcli_cursor',
+            'DECLARE qd_cursor NO SCROLL CURSOR FOR SELECT n FROM generate_series(1, 1000000000) n',
+            'FETCH FORWARD 11 FROM qd_cursor',
+            'CLOSE qd_cursor',
             'ROLLBACK',
         ]);
     });
@@ -454,14 +454,14 @@ describe('execute', () => {
         script([[/FETCH/, { fields: [field('id', 23)], rows: [[1]] }]]);
         await provider().executeAsync({ ...ctx('SELECT id FROM t WHERE a = @a'), parameters: { a: 'x' } });
         const declare = withText('DECLARE')[0];
-        expect(declare.text).toBe('DECLARE qcli_cursor NO SCROLL CURSOR FOR SELECT id FROM t WHERE a = $1');
+        expect(declare.text).toBe('DECLARE qd_cursor NO SCROLL CURSOR FOR SELECT id FROM t WHERE a = $1');
         expect(declare.values).toEqual(['x']);
     });
 
     it('uses one transaction committed at the end for a writable select, and no cursor for a write', async () => {
         script([[/FETCH/, { fields: [field('id', 23)], rows: [[1]] }]]);
         await provider().executeAsync(ctx('SELECT id FROM t', { readOnly: false }));
-        expect(texts()).toEqual(['BEGIN', 'DECLARE qcli_cursor NO SCROLL CURSOR FOR SELECT id FROM t', 'FETCH FORWARD 1001 FROM qcli_cursor', 'CLOSE qcli_cursor', 'COMMIT']);
+        expect(texts()).toEqual(['BEGIN', 'DECLARE qd_cursor NO SCROLL CURSOR FOR SELECT id FROM t', 'FETCH FORWARD 1001 FROM qd_cursor', 'CLOSE qd_cursor', 'COMMIT']);
         h.state.calls = [];
         await provider().executeAsync(ctx('DELETE FROM t', { readOnly: false }));
         expect(texts()).toEqual(['DELETE FROM t']);
@@ -580,7 +580,7 @@ describe('batches', () => {
         expect(sets.map((s) => s.rows)).toEqual([[[1], [2], [3]], [[4]]]);
         expect(withText('FETCH FORWARD 3')).toHaveLength(2);
         expect(texts().filter((t) => t.startsWith('DECLARE'))).toHaveLength(2);
-        expect(texts().filter((t) => t === 'CLOSE qcli_cursor')).toHaveLength(2);
+        expect(texts().filter((t) => t === 'CLOSE qd_cursor')).toHaveLength(2);
         expect(h.state.clients).toHaveLength(1);
     });
 
@@ -678,7 +678,7 @@ describe('export', () => {
         });
         expect(sizes).toEqual([500, 500, 200]);
         const log = h.state.calls.filter((c) => c.text.startsWith('FETCH')).map((c) => c.text);
-        expect(log).toEqual(Array(3).fill('FETCH FORWARD 500 FROM qcli_cursor'));
+        expect(log).toEqual(Array(3).fill('FETCH FORWARD 500 FROM qd_cursor'));
         expect(events).toEqual(['start 1', 'end 1', 'start 2', 'end 2', 'start 3', 'end 3']);
         expect(texts().at(-1)).toBe('ROLLBACK');
     });
@@ -688,7 +688,7 @@ describe('export', () => {
         let total = 0;
         await provider().exportRowsAsync!(ctx('SELECT id, label FROM t', { maxRows: 600 }), async (_c, rows) => void (total += rows.length));
         expect(total).toBe(601);
-        expect(h.state.calls.filter((c) => c.text.startsWith('FETCH')).map((c) => c.text)).toEqual(['FETCH FORWARD 500 FROM qcli_cursor', 'FETCH FORWARD 101 FROM qcli_cursor']);
+        expect(h.state.calls.filter((c) => c.text.startsWith('FETCH')).map((c) => c.text)).toEqual(['FETCH FORWARD 500 FROM qd_cursor', 'FETCH FORWARD 101 FROM qd_cursor']);
     });
 
     it('stops on abort and cancels the statement on the database', async () => {
@@ -711,11 +711,11 @@ describe('export', () => {
 
 describe('through the routes', () => {
     let dir: string;
-    let cli: CliServerResult;
+    let cli: QdServerResult;
 
     beforeAll(async () => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-pg-routes-'));
-        cli = createCliServer({
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-pg-routes-'));
+        cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -1038,12 +1038,12 @@ describe('the row cap bounds what the server reads (finding 3)', () => {
 
 describe('exact numeric parameters (coordinator item C)', () => {
     it('binds a numeric string as text with a cast to int8 or numeric, so it is compared exactly', async () => {
-        const { exactNumericParameters } = await import('@qodalis/cli-server-abstractions');
+        const { exactNumericParameters } = await import('@qodalis/server-abstractions');
         script([[/FETCH/, { fields: [field('n', 23)], rows: [[1]] }]]);
         const parameters = exactNumericParameters({ big: '9007199254740993', dec: '12345678901234567890.25', huge: '9223372036854775808', ids: ['9007199254740993', 5] }, { big: 'integer', dec: 'decimal', huge: 'integer', ids: 'integer' }, 'postgres');
         await provider().executeAsync({ ...ctx('SELECT n FROM t WHERE a = @big AND b = @dec AND c = @huge AND d IN (@ids)'), parameters });
         const declare = withText('DECLARE')[0];
-        expect(declare.text).toBe('DECLARE qcli_cursor NO SCROLL CURSOR FOR SELECT n FROM t WHERE a = $1::int8 AND b = $2::numeric AND c = $3::numeric AND d IN ($4::int8, $5)');
+        expect(declare.text).toBe('DECLARE qd_cursor NO SCROLL CURSOR FOR SELECT n FROM t WHERE a = $1::int8 AND b = $2::numeric AND c = $3::numeric AND d IN ($4::int8, $5)');
         expect(declare.values).toEqual(['9007199254740993', '12345678901234567890.25', '9223372036854775808', '9007199254740993', 5]);
     });
 });

@@ -4,9 +4,9 @@
  * POST /execute on a protected server. Also ICliModule.permissions in general (addModule).
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { AwsModule, AwsPermissions, AWS_PERMISSION_ENTRIES } from '@qodalis/cli-server-plugin-aws';
-import type { ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { AwsModule, AwsPermissions, AWS_PERMISSION_ENTRIES } from '@qodalis/server-plugin-aws';
+import type { ICliCommandProcessor } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { protect, runCommand } from './command-test-helpers';
 
 const disposables: Array<() => void> = [];
@@ -14,8 +14,8 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function start(): CliServerResult {
-    const cli = createCliServer({ configure: (b) => b.addModule(new AwsModule()) });
+function start(): QdServerResult {
+    const cli = createQdServer({ configure: (b) => b.addModule(new AwsModule()) });
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
@@ -63,7 +63,7 @@ describe('aws permissions', () => {
     });
 
     it('a host entry with the same name stays as the host registered it', () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();

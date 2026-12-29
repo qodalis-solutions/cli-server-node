@@ -1,6 +1,6 @@
-# @qodalis/cli-server-plugin-messaging
+# @qodalis/server-plugin-messaging
 
-Messaging for the Qodalis CLI server: send email, SMS, push and chat messages through provider plugins with queued,
+Messaging for the Qodalis server: send email, SMS, push and chat messages through provider plugins with queued,
 retried delivery and provider failover, templates per type and language, a delivery log, a suppression list fed by
 bounces and complaints, provider webhooks and per-recipient rate limits. Managed from the Qodalis Console (a Messaging
 page), the web terminal (`messaging`), MCP and the admin API. The contract shared with the Python and .NET servers is
@@ -8,17 +8,17 @@ page), the web terminal (`messaging`), MCP and the admin API. The contract share
 `2026-12-14-messaging-template-vectors.json` (every server runs the same vectors).
 
 ```bash
-npm install @qodalis/cli-server-plugin-messaging
-npm install @qodalis/cli-server-plugin-messaging-smtp   # and/or -resend, -fcm, -telegram
+npm install @qodalis/server-plugin-messaging
+npm install @qodalis/server-plugin-messaging-smtp   # and/or -resend, -fcm, -telegram
 ```
 
 ## Use
 
 ```ts
-import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
-import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
+import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
+import { resendProviderType } from '@qodalis/server-plugin-messaging-resend';
 
-const messaging = new CliMessagingBuilder()
+const messaging = new QdMessagingBuilder()
     .useDatabase(databases, 'main') // the databases plugin; without it: in memory
     .secret(process.env.MESSAGING_SECRET!) // encrypts stored provider secrets, signs unsubscribe links
     .publicUrl('https://api.example.com') // the unsubscribe links of marketing email
@@ -35,7 +35,7 @@ await messaging.service.send({ channel: 'email', to: ['ana@example.com'], templa
 ```
 
 or from the plugin loader, next to the databases and jobs plugins and the provider packages (every other plugin then reads
-the service with `context.services.get<ICliMessaging>('messaging')`):
+the service with `context.services.get<IQdMessaging>('messaging')`):
 
 ```ts
 builder.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'app.db', name: 'main' });
@@ -46,7 +46,7 @@ builder.addPlugin(smtpEntry); // registers the provider type smtp (likewise rese
 
 | Setting (`messaging.settings.<key>`) | Default | Meaning |
 |---|---|---|
-| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (tables `QcliMessage*`, migration source `qcli-messaging`) |
+| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (tables `QdMessage*`, migration source `qd-messaging`) |
 | `secret` | empty | Encrypts the secrets of stored providers (AES-256-GCM) and signs unsubscribe links; keep it across restarts. Without it, secrets are stored as given and links stop working after a restart |
 | `publicUrl` | empty | The server's public URL: marketing email carries `List-Unsubscribe` and `List-Unsubscribe-Post` with a signed link under it |
 | `perRecipientPerHour` | 20 | Per channel and address; transactional `high` priority is exempt; 0 turns it off |
@@ -87,7 +87,7 @@ for the channel and none supports attachments (or the named `provider` does not)
 `service.supportsAttachments(channel, provider?)`; `GET /providers` reports `attachments` per provider.
 
 A message record and the log keep `attachments: [{ name, contentType, size }]` only. The content is stored apart (the
-`QcliMessageAttachments` table, or memory), with the message's retention, so every retry, also after a restart, sends the
+`QdMessageAttachments` table, or memory), with the message's retention, so every retry, also after a restart, sends the
 files again; for push and chat, which split a send into one message per recipient, each message keeps its own copy. `POST /send`
 reads its request body up to 16 MB, inside the messaging router and so only after the server's authentication let the request
 through (an anonymous request is a 401 before any body is read); the server's other JSON routes stop at 1 MB. Base64
@@ -120,13 +120,13 @@ answer (`••••` and the last four characters; sending the masked value ba
   (`GET /capture`, a Console tab) with its attachments (`attachments: [{ name, contentType, size }]` in the list; the bytes
   at `GET /capture/{id}/attachments/{index}`, `messaging:manage`), `delivered` (development and tests). `webhook` (chat):
   POSTs `{ id, channel, to, subject, text, html, data, attachments? }` (each attachment `{ name, contentType, size, content
-  }`, base64, inside the signed body) with the header `X-Qcli-Signature: sha256=<hex HMAC of the body with the secret>`.
+  }`, base64, inside the signed body) with the header `X-Qd-Signature: sha256=<hex HMAC of the body with the secret>`.
 * Packages: [`smtp`](../messaging-smtp/README.md), [`resend`](../messaging-resend/README.md), [`fcm`](../messaging-fcm/README.md),
   [`telegram`](../messaging-telegram/README.md). A provider package registers its type with `registerProviderType` (or its
   plugin entry does, on the shared service).
 
 A provider type is `{ type, title, channels, settings[], create(id, settings, deps) }`; the provider it creates implements
-`ICliMessageProvider { id, type, channels, attachments?, send(message), parseWebhook?(request), test?() }` (`attachments: true`
+`IQdMessageProvider { id, type, channels, attachments?, send(message), parseWebhook?(request), test?() }` (`attachments: true`
 says `send` handles `message.attachments`). Its HTTP calls go through
 `deps.fetch`, which tests replace with recorded responses. Throw `ProviderError(message, permanent, code, retryAfterSeconds?,
 invalidAddresses?)`.
@@ -148,11 +148,11 @@ default. Lookup: the exact language, then its base (`pt-BR` to `pt`), then `en`;
 
 `(channel, address)` is unique (email lowercased) with the reason `bounce`, `complaint`, `invalid`, `manual` or `unsubscribe`
 and a detail. All reasons block every message except `unsubscribe`, which blocks `marketing` only. Marketing email to one
-recipient carries `List-Unsubscribe: <https://.../api/qcli/messaging/unsubscribe?t=...>` and `List-Unsubscribe-Post:
+recipient carries `List-Unsubscribe: <https://.../api/qd/messaging/unsubscribe?t=...>` and `List-Unsubscribe-Post:
 List-Unsubscribe=One-Click`; the link (an HMAC of channel and address under `secret`) answers `GET` with a page and `POST`
 with `{ "ok": true }`.
 
-## API (`/api/v1/qcli/messaging`)
+## API (`/api/v1/qd/messaging`)
 
 ```
 POST /send                                     messaging:send    (202 { id, status }); `attachments` accepted
@@ -166,13 +166,13 @@ GET|POST /providers  PUT|DELETE /providers/{id}  POST /providers/{id}/test   mes
 GET|POST /suppressions  DELETE /suppressions/{channel}/{address}             messaging:admin
 GET /capture                                   messaging:read    DELETE /capture   messaging:manage
 GET /capture/{id}/attachments/{index}          messaging:manage  the attachment's bytes
-POST /api/qcli/messaging/webhooks/{providerId}      anonymous, signature-checked by the provider (401 bad signature, 404 unknown provider)
-GET|POST /api/qcli/messaging/unsubscribe?t=         anonymous
+POST /api/qd/messaging/webhooks/{providerId}      anonymous, signature-checked by the provider (401 bad signature, 404 unknown provider)
+GET|POST /api/qd/messaging/unsubscribe?t=         anonymous
 ```
 
 Without `messaging:manage` addresses are masked (`j***@example.com`) and subject, text, html, data and `rendered` are `null`; event
 details are hidden too. `to` filters by a recipient substring. A `PUT /providers/{id}` keeps a secret that is omitted, empty or masked. A provider created, changed or deleted is announced with the internal event `messaging:providers-changed` (a system subscription, "Reloads the stored providers"), so every copy that shares the database reads the providers again at once; the one-minute reload stays as the safety net. Errors are `{ error, code?, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
-under `/api/qcli/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
+under `/api/qd/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
 for signatures). The event `messaging:status` `{ id, channel, status }` goes to holders of `messaging:read` (the
 Console's live updates). Audit events: `messaging.send` (the id only, never an address), `messaging.template.save|reset`,
 `messaging.provider.create|update|delete`, `messaging.suppression.add|remove`, `messaging.retry`, `messaging.cancel`.
@@ -186,9 +186,9 @@ list|preview <key> --channel --language --data`, `messaging suppress list|add|rm
 
 ## Tables
 
-`QcliMessages`, `QcliMessageEvents`, `QcliMessageRecipients` (address per message: the rate limit and the `to` filter),
-`QcliMessageTemplates`, `QcliMessageSuppressions`, `QcliMessageProviders` (settings as JSON, secrets encrypted with
-`secret`), `QcliMessageCapture`, `QcliMessageAttachments` (the content of attachments, by message or capture id), created by the migration source `qcli-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
+`QdMessages`, `QdMessageEvents`, `QdMessageRecipients` (address per message: the rate limit and the `to` filter),
+`QdMessageTemplates`, `QdMessageSuppressions`, `QdMessageProviders` (settings as JSON, secrets encrypted with
+`secret`), `QdMessageCapture`, `QdMessageAttachments` (the content of attachments, by message or capture id), created by the migration source `qd-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
 device tokens, template keys and provider message ids compare case-sensitively in every dialect). Set `MESSAGING_TEST_PG` and
 `MESSAGING_TEST_MYSQL` to connection strings to run this repo's messaging tests on PostgreSQL and MySQL too.
 

@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
-import { cliEventLimitProblem, resolveEventDelay, FlowStepError, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { qdEventLimitProblem, resolveEventDelay, FlowStepError, type FlowStepContext, type FlowStepResult, type IQdEventBus } from '@qodalis/server-abstractions';
 
 /** `namespace:name`: a namespace of letters, digits, `_`, `.` and `-`, then a colon and a name. */
 const EVENT_TYPE = /^[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+$/;
 
 export interface PublishEventStepDeps {
-    eventBus: ICliEventBus;
+    eventBus: IQdEventBus;
     /** The event catalog (`events.catalog`): a declared type that is not publishable belongs to its plugin. */
     catalog?: { find(type: string): { publishable?: boolean; source?: string } | undefined };
 }
@@ -19,7 +19,7 @@ export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowSt
         if (!EVENT_TYPE.test(type)) throw new FlowStepError('config_error', `event must be a type such as namespace:name, not "${type}"`);
         const data = isObject(ctx.config.data) ? ctx.config.data : {};
         // An event the bus would refuse (limits) fails the step: it never reports a publish that did not happen (contract 22)
-        const tooBig = cliEventLimitProblem(type, data);
+        const tooBig = qdEventLimitProblem(type, data);
         if (tooBig) throw new FlowStepError('invalid_event', tooBig);
         const declared = deps.catalog?.find(type);
         // A type another plugin declares is its own: a flow cannot forge it (a literal one is refused when saving as well)

@@ -1,20 +1,20 @@
 /**
  * Node reads what the other servers write: the stores, the export file, the rename journals, the connections and the usage counters written by
- * cli-server-python (fixtures/python-written) and cli-server-dotnet (fixtures/dotnet-written). A folder that is not there is skipped, visibly.
+ * server-python (fixtures/python-written) and server-dotnet (fixtures/dotnet-written). A folder that is not there is skipped, visibly.
  * Layout and manifest: fixtures/README-parity.md. Demo values only.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { JsonFileSecretMountStore } from '../secrets/secret-mount-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
 import { openExportFile } from '../secrets/secret-transfer';
 import { itemsOfExport } from '../secrets/secrets-transfer';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 
 const NOW = Date.parse('2026-12-29T10:00:00.000Z');
@@ -37,15 +37,15 @@ for (const writer of ['python-written', 'dotnet-written']) {
     describe.skipIf(!present)(`Node reads the files written by ${writer}`, () => {
         /** A copy of a fixture folder (reading recovers and rewrites files) and the keys the manifest names. */
         const open = (sub: string) => {
-            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-parity-'));
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-parity-'));
             temps.push(dir);
             fs.cpSync(path.join(root, sub), dir, { recursive: true });
-            const keys = loadSecretKeys({ env: { QCLI_SECRETS_KEY: manifest.masterKeyHex }, dataDir: dir, allowGenerated: false });
+            const keys = loadSecretKeys({ env: { QD_SECRETS_KEY: manifest.masterKeyHex }, dataDir: dir, allowGenerated: false });
             return { dir, keys };
         };
         const secretsOf = async (sub: string, instanceId = 'node-reader') => {
             const { dir, keys } = open(sub);
-            const secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys, logger, now: () => NOW, instanceId });
+            const secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys, logger, now: () => NOW, instanceId });
             await secrets.start();
             return { secrets, dir };
         };
@@ -78,11 +78,11 @@ for (const writer of ['python-written', 'dotnet-written']) {
         });
 
         it('the export file opens with the passphrase and holds the entries', async () => {
-            const plain = await openExportFile(fs.readFileSync(path.join(root, 'export', 'secrets-export.qcli'), 'utf8'), manifest.passphrase);
+            const plain = await openExportFile(fs.readFileSync(path.join(root, 'export', 'secrets-export.qd'), 'utf8'), manifest.passphrase);
             const { items } = itemsOfExport(plain);
             expect(sorted(items.map((i) => `${i.name}${i.environment ? `@${i.environment}` : ''}`))).toEqual(manifest.export.names);
             expect(items.length).toBe(manifest.export.count);
-            await expect(openExportFile(fs.readFileSync(path.join(root, 'export', 'secrets-export.qcli'), 'utf8'), 'not-the-passphrase-123')).rejects.toBeTruthy();
+            await expect(openExportFile(fs.readFileSync(path.join(root, 'export', 'secrets-export.qd'), 'utf8'), 'not-the-passphrase-123')).rejects.toBeTruthy();
         });
 
         for (const name of ['journal-writing', 'journal-deleting'] as const) {
@@ -107,9 +107,9 @@ for (const writer of ['python-written', 'dotnet-written']) {
         it('the connections store: a stored connection and the secret behind its password', async () => {
             const m = manifest.connections;
             const { dir, keys } = open('connections');
-            const secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys, logger, now: () => NOW });
+            const secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys, logger, now: () => NOW });
             await secrets.start();
-            const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger, dataDir: dir } as never);
+            const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger, dataDir: dir } as never);
             await connections.start();
             try {
                 const resolved = connections.resolve(m.name)!;
@@ -126,7 +126,7 @@ for (const writer of ['python-written', 'dotnet-written']) {
         });
 
         it('secrets-usage.json: the consumers and their counts', () => {
-            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-parity-'));
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-parity-'));
             temps.push(dir);
             fs.copyFileSync(path.join(root, 'secrets-usage.json'), path.join(dir, 'secrets-usage.json'));
             const usage = new SecretUsageStore({ file: path.join(dir, 'secrets-usage.json'), now: () => NOW });

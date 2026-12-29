@@ -1,11 +1,11 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 import { ContentPermissions } from './model';
 
 /** Where the Console loads the content page from (outside the API, so its `import()` needs no token). */
-export const CONTENT_CONSOLE_PREFIX = '/qcli/content';
+export const CONTENT_CONSOLE_PREFIX = '/qd/content';
 
 /** The Qodalis Console's Content page (`@qodalis/console-module-content`): articles, sources, comments, settings. */
-export const CONTENT_CONSOLE_MODULE: CliConsoleModuleInfo = {
+export const CONTENT_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'content',
     title: 'Content',
     titles: {
@@ -30,6 +30,6 @@ export const CONTENT_CONSOLE_MODULE: CliConsoleModuleInfo = {
  * The page from its build: `dir`, else the copy next to the plugin (`npm run copy-console`), else the installed
  * `@qodalis/console-module-content`. `false` or no build leaves it out.
  */
-export function contentConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function contentConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-content', require), CONTENT_CONSOLE_MODULE, CONTENT_CONSOLE_PREFIX);
 }

@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { Client } from '@elastic/elasticsearch';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { ElasticsearchDataExplorerProvider } from '../../../plugins/data-explorer-elasticsearch/elasticsearch-data-explorer-provider';
 import { startRealServer, startServerWith, RealServer, firstSet, rid, sleep, textOf, confirmingRun } from './dx-real-helpers';
 
@@ -357,7 +357,7 @@ describe.skipIf(!NODE)('data explorer against a real Elasticsearch', () => {
             const body = { source: 'ro', query: 'GET /it_big/_search\n{"query":{"match_all":{}},"sort":[{"n":"asc"}],"_source":["n","label"]}' };
             const csv = await s.download({ ...body, format: 'csv' }).expect(200);
             expect(csv.headers['content-type']).toMatch(/csv/);
-            expect(csv.headers['x-qcli-export-max-rows']).toBe('100000');
+            expect(csv.headers['x-qd-export-max-rows']).toBe('100000');
             const lines = textOf(csv).replace(/^﻿/, '').trim().split('\r\n');
             // a search with a sort answers the sort values of each hit as a column
             expect(lines[0]).toBe('_id,_index,_score,n,label,sort');
@@ -390,7 +390,7 @@ describe.skipIf(!NODE)('data explorer against a real Elasticsearch', () => {
             });
             try {
                 const res = await capped.download({ source: 'ro', query: 'GET /it_big/_search\n{"query":{"match_all":{}}}', format: 'ndjson' }).expect(200);
-                expect(res.headers['x-qcli-export-max-rows']).toBe('1200');
+                expect(res.headers['x-qd-export-max-rows']).toBe('1200');
                 expect(textOf(res).trim().split('\n')).toHaveLength(1200);
             } finally {
                 capped.dispose();

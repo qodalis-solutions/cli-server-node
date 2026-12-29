@@ -1,6 +1,6 @@
 /**
  * Test harness of the identity plugin: a fake GitHub (authorize is a no-op the test performs, token, user, emails, orgs)
- * on a real port, and a real server (`createCliServer`) with the users plugin (protected), the identity plugin and the
+ * on a real port, and a real server (`createQdServer`) with the users plugin (protected), the identity plugin and the
  * GitHub provider pointed at the fake.
  */
 import { createHash } from 'crypto';
@@ -8,12 +8,12 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { expect } from 'vitest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
-import { CliIdentityBuilder, type CliIdentityPluginResult, type ICliIdentityProvider, type ICliIdentityStore } from '../../plugins/identity/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
+import { QdIdentityBuilder, type QdIdentityPluginResult, type IQdIdentityProvider, type IQdIdentityStore } from '../../plugins/identity/index';
 import { gitHubIdentityProvider, type GitHubIdentityOptions } from '../../plugins/identity-github/index';
 
-export const BASE = '/api/v1/qcli';
+export const BASE = '/api/v1/qd';
 export const IDENTITY = `${BASE}/identity`;
 export const ROOT_PASS = 'rootpass1';
 export const SECRET = 'test-identity-secret';
@@ -101,7 +101,7 @@ export class FakeGitHub {
 }
 
 /** A provider with a fixed id that is configured and never signs anyone in (the cookie of another provider). */
-export function stubProvider(id = 'acme'): ICliIdentityProvider {
+export function stubProvider(id = 'acme'): IQdIdentityProvider {
     return {
         id,
         title: 'Acme',
@@ -117,21 +117,21 @@ export interface HarnessOptions {
     linkByEmail?: boolean;
     emailDomains?: string[];
     passwordSignIn?: boolean;
-    onSignUp?: Parameters<CliIdentityBuilder['onSignUp']>[0];
+    onSignUp?: Parameters<QdIdentityBuilder['onSignUp']>[0];
     returnOrigins?: string[];
     publicUrl?: string;
-    store?: ICliIdentityStore;
+    store?: IQdIdentityStore;
     github?: GitHubIdentityOptions | false;
-    extraProviders?: ICliIdentityProvider[];
+    extraProviders?: IQdIdentityProvider[];
     trustProxy?: boolean | number;
     /** Mount the identity plugin after the server started (a provider added later). */
-    users?: (b: CliUsersBuilder) => void;
+    users?: (b: QdUsersBuilder) => void;
 }
 
 export interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
-    identity: CliIdentityPluginResult;
+    identity: QdIdentityPluginResult;
     fake: FakeGitHub;
     root: string;
     /** `GET /start`; returns the response, the cookie to send back and the authorize URL's query. */
@@ -150,15 +150,15 @@ export const cookieOf = (res: request.Response): string => String(res.headers['s
 /** Starts the fake GitHub and a protected server with identity. */
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     const fake = await new FakeGitHub().start();
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const usersBuilder = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4);
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const usersBuilder = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4);
     if (options.trustProxy) usersBuilder.setTrustProxy(options.trustProxy);
     options.users?.(usersBuilder);
     const users = usersBuilder.build(cli.eventBus);
     await users.ready;
     cli.mountPlugin(users);
 
-    const builder = new CliIdentityBuilder().setSecret(SECRET).useEventBus(cli.eventBus);
+    const builder = new QdIdentityBuilder().setSecret(SECRET).useEventBus(cli.eventBus);
     if (options.publicUrl) builder.setPublicUrl(options.publicUrl);
     if (options.signUp) builder.allowSignUp(typeof options.signUp === 'object' ? options.signUp : {});
     if (options.linkByEmail) builder.linkByEmail();
@@ -225,8 +225,8 @@ export async function loginAs(h: Harness, name: string, password = `${name}pass`
     return (await request(h.cli.app).post(`${BASE}/sessions`).send({ username: name, password }).expect(201)).body.token as string;
 }
 
-/** The contract every `ICliIdentityStore` keeps (also run on PostgreSQL by users-postgres.test.ts). */
-export async function identityStoreContract(store: ICliIdentityStore, users: [string, string]): Promise<void> {
+/** The contract every `IQdIdentityStore` keeps (also run on PostgreSQL by users-postgres.test.ts). */
+export async function identityStoreContract(store: IQdIdentityStore, users: [string, string]): Promise<void> {
     const [a, b] = users;
     const link = (id: string, userId: string, provider: string, subject: string) => ({ id, userId, provider, subject, login: `${subject}-login`, createdAt: 10, lastUsedAt: 10 });
     await store.add(link('11111111-1111-4111-8111-111111111111', a, 'github', '1'));

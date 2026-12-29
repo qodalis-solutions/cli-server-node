@@ -6,7 +6,7 @@ import {
     getPositionalText,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     CloudWatchClient,
     DescribeAlarmsCommand,

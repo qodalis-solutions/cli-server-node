@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import Database from 'better-sqlite3';
-import { DataExplorerLanguage, DataExplorerMaskingMode, DataExplorerOutputFormat, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerMaskingMode, DataExplorerOutputFormat, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';

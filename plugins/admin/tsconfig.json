@@ -16,7 +16,7 @@
         "resolveJsonModule": true,
         "baseUrl": ".",
         "paths": {
-            "@qodalis/cli-server-abstractions": ["../../packages/abstractions/dist"]
+            "@qodalis/server-abstractions": ["../../packages/abstractions/dist"]
         }
     },
     "include": ["./**/*.ts"],

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection, type QdSqlConnection, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import { SqlTasksStore } from '../../plugins/tasks/sql-store';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
 import { STORE_KINDS, at, makeStore, newTask, paging, seed, uuid, type TestStore } from './tasks-test-helpers';
@@ -61,12 +61,12 @@ describe('the tasks cache namespace is private', () => {
         await w.api('get', '/tasks?project=SEC', 'ann').expect(200);
         await w.api('get', '/projects/SEC/board', 'ann').expect(200);
         const bearer = { Authorization: `Bearer ${w.tokens.cm}` };
-        const keys = (await request(w.cli.app).get('/api/v1/qcli/cache/keys').set(bearer).expect(200)).body.items as Array<{ key: string; private?: boolean }>;
+        const keys = (await request(w.cli.app).get('/api/v1/qd/cache/keys').set(bearer).expect(200)).body.items as Array<{ key: string; private?: boolean }>;
         const mine = keys.filter((k) => k.key.startsWith('tasks:'));
         expect(mine.length).toBeGreaterThan(0);
         for (const k of mine) {
             expect(k.private, k.key).toBe(true);
-            const entry = (await request(w.cli.app).get(`/api/v1/qcli/cache/entry?key=${encodeURIComponent(k.key)}`).set(bearer).expect(200)).body;
+            const entry = (await request(w.cli.app).get(`/api/v1/qd/cache/entry?key=${encodeURIComponent(k.key)}`).set(bearer).expect(200)).body;
             expect(entry.private).toBe(true);
             expect(JSON.stringify(entry)).not.toContain('Hidden launch plan');
             expect(JSON.stringify(entry)).not.toContain('Secret roadmap');
@@ -78,13 +78,13 @@ describe('the tasks cache namespace is private', () => {
 function interfering(db: Database.Database, hooks: { before?: (sql: string, run: (sql: string, params: unknown[]) => Promise<unknown>) => Promise<void>; after?: (sql: string, run: (sql: string, params: unknown[]) => Promise<unknown>) => Promise<void> }) {
     const inner = sqliteConnection(db);
     const statements: string[] = [];
-    const connection: CliSqlConnection = {
+    const connection: QdSqlConnection = {
         dialect: inner.dialect,
         database: inner.database,
         session: (fn) =>
             inner.session((session) => {
                 const run = (sql: string, params: unknown[]) => session.query(sql, params as never);
-                const wrapped: CliSqlSession = {
+                const wrapped: QdSqlSession = {
                     dialect: session.dialect,
                     query: async (sql, params, options) => {
                         statements.push(sql);
@@ -124,7 +124,7 @@ describe('SQL store races (SQLite, a second writer simulated between two stateme
         const res = await r.store.updateTask(a.id, { projectId: s.project.id, set: { statusId: todo.id }, place: { statusId: todo.id }, activity: [], watchers: [], mentions: [], now: at(2) });
         expect(res.ok).toBe(true);
         expect(r.statements[0]).toMatch(/Statuses/);
-        expect(r.statements.findIndex((q) => /Statuses/.test(q))).toBeLessThan(r.statements.findIndex((q) => /FROM "?QcliTasksTasks\b/.test(q)));
+        expect(r.statements.findIndex((q) => /Statuses/.test(q))).toBeLessThan(r.statements.findIndex((q) => /FROM "?QdTasksTasks\b/.test(q)));
     });
 
     it('deleting a status does not overwrite a task that was moved out meanwhile, and reports only the tasks it moved', async () => {
@@ -132,10 +132,10 @@ describe('SQL store races (SQLite, a second writer simulated between two stateme
         const r = await rig({
             after: async (sql, run) => {
                 // the rows of the status were read: another writer commits the move of one of them to another status
-                if (armed && /^SELECT/.test(sql) && /ORDER BY/.test(sql) && /ProjectId/.test(sql) && /FROM "?QcliTasksTasks\b/.test(sql)) {
+                if (armed && /^SELECT/.test(sql) && /ORDER BY/.test(sql) && /ProjectId/.test(sql) && /FROM "?QdTasksTasks\b/.test(sql)) {
                     const { status, task } = armed;
                     armed = undefined;
-                    await run(`UPDATE "QcliTasksTasks" SET "StatusId" = ?, "Version" = "Version" + 1 WHERE "Id" = ?`, [status, task]);
+                    await run(`UPDATE "QdTasksTasks" SET "StatusId" = ?, "Version" = "Version" + 1 WHERE "Id" = ?`, [status, task]);
                 }
             },
         });

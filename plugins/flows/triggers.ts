@@ -1,12 +1,12 @@
 import { eventPermissionRefusal } from './guards';
 import { randomUUID } from 'crypto';
-import { eventGroupDeclaration, eventTriggers, hasCliPermission, triggerRequirement, type AuditEntry, type CliAttentionItemInput, type CliEvent, type CliNormalizedDeclaration, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, eventTriggers, hasQdPermission, triggerRequirement, type AuditEntry, type QdAttentionItemInput, type QdEvent, type QdNormalizedDeclaration, type QdPluginLogger, type FlowStepType, type IQdEventBus } from '@qodalis/server-abstractions';
 import { evaluate, isTruthy, parseExpression, type FlowExpressionNode } from './expression';
 import { REAL_TIMER, type FlowTimer } from './engine';
 import { TRIGGER_NODE_ID } from './model';
 import type { FlowRunRecord, FlowsStore, FlowTriggerRow } from './store';
 
-/** The job scheduler a schedule trigger's job is registered on (the jobs plugin's `CliJobScheduler`, structurally, as reports uses it). */
+/** The job scheduler a schedule trigger's job is registered on (the jobs plugin's `QdJobScheduler`, structurally, as reports uses it). */
 export interface FlowsJobScheduler {
     register(job: { executeAsync(context: { properties: Record<string, unknown>; logger: { info(m: string): void } }): Promise<void> }, options: Record<string, unknown>): string;
     unregister?(id: string): boolean;
@@ -139,19 +139,19 @@ const ERROR_WRITE_MS = 60_000;
 
 export interface FlowTriggersOptions {
     store: FlowsStore;
-    eventBus: ICliEventBus;
+    eventBus: IQdEventBus;
     clock: () => Date;
     index?: FlowTriggerIndex;
     /** The shared `jobs.scheduler`; without it schedule triggers are unavailable. */
     scheduler?: FlowsJobScheduler;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** Wakes the worker after runs were inserted. */
     wake?: () => void;
     /** Tells the events subscribers service what an event did to a flow (contract 27.1): `started` after the run is stored, `failed` when it could not be. */
     count?: (flowId: string, outcome: 'started' | 'failed') => void;
     /** The event catalog: a type that never triggers, or whose data needs a permission the flow lacks, starts nothing (contract 3A.1). */
-    events?: { find(type: string): CliNormalizedDeclaration | undefined };
+    events?: { find(type: string): QdNormalizedDeclaration | undefined };
     /** The permissions a published version declares (asked only for events of a type that needs one, and for a plugin's trigger type). */
     permissionsOf?: (flowId: string, version: number) => Promise<string[]>;
     /** The step type of a name (the registry): a trigger type a plugin added has an `eventTrigger`. */
@@ -167,7 +167,7 @@ interface PendingStart {
     flowId: string;
     run: FlowRunRecord;
     /** A plugin's trigger type decides (`accept`) whether this start happens and with which input. */
-    accept?: { entry: EventTriggerEntry; event: CliEvent };
+    accept?: { entry: EventTriggerEntry; event: QdEvent };
     /** A permission the flow must hold to be started by this event (the data stays readable by `flows:read`). */
     needs?: string;
 }
@@ -225,8 +225,8 @@ export class FlowTriggers {
         // A batch group: every event passes through here, the few that match start runs; one call takes what is ready
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => this.startFromEvents(events), { group: 'flows.triggers', source: '@qodalis/cli-server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') })
-            : bus.subscribe('*', (event) => this.startFromEvents([event]), { group: 'flows.triggers', source: '@qodalis/cli-server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') });
+            ? bus.subscribeBatch('*', (events) => this.startFromEvents(events), { group: 'flows.triggers', source: '@qodalis/server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') })
+            : bus.subscribe('*', (event) => this.startFromEvents([event]), { group: 'flows.triggers', source: '@qodalis/server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') });
         this.scheduleCheck();
     }
 
@@ -322,7 +322,7 @@ export class FlowTriggers {
      * the transport delivers the events again (the runs keep their dedup key: a repeat starts nothing twice). Most events match no trigger and cost no
      * store call; the rest are written in one insert per batch, inside the delivery.
      */
-    private async startFromEvents(events: CliEvent[]): Promise<void> {
+    private async startFromEvents(events: QdEvent[]): Promise<void> {
         if (this.disposed) return;
         const mine: PendingStart[] = [];
         for (const event of events) this.onEvent(event, mine);
@@ -361,7 +361,7 @@ export class FlowTriggers {
     }
 
     /** What the handler does for one event: no store call, no await. `sink` takes the starts (the batch handler writes them); without one they are queued for the writer. */
-    private onEvent(event: CliEvent, sink?: PendingStart[]): void {
+    private onEvent(event: QdEvent, sink?: PendingStart[]): void {
         if (this.disposed) return;
         const type = event.type;
         // `flow:*` types belong to the flows plugin (the bus refuses another source), so no source check is needed
@@ -400,7 +400,7 @@ export class FlowTriggers {
         }, 0);
     }
 
-    private consider(trigger: EventTriggerEntry, event: CliEvent, sink?: PendingStart[]): void {
+    private consider(trigger: EventTriggerEntry, event: QdEvent, sink?: PendingStart[]): void {
         // A flow never starts from its own run events
         if (event.type.startsWith('flow:run-') && event.data.flowId === trigger.id) return;
         if (trigger.filter && !trigger.plugin) {
@@ -431,7 +431,7 @@ export class FlowTriggers {
         // The event's permission is checked before the flow is counted or admitted when the flow's permissions are known (read once per version, then cached)
         if (needs) {
             const known = this.permissionCache.get(`${trigger.id}:${trigger.publishedVersion}`);
-            if (known && !hasCliPermission(known, needs)) {
+            if (known && !hasQdPermission(known, needs)) {
                 this.warnOnce(`${trigger.name} is not started by ${event.type}: its data needs ${needs}, which the flow does not declare`);
                 if (trigger.plugin) this.recordError(trigger.id, eventPermissionRefusal(needs));
                 return;
@@ -509,7 +509,7 @@ export class FlowTriggers {
         return false;
     }
 
-    private refuse(trigger: FlowTriggerRow, event: CliEvent, maxHops = MAX_TRIGGER_HOPS): void {
+    private refuse(trigger: FlowTriggerRow, event: QdEvent, maxHops = MAX_TRIGGER_HOPS): void {
         this.dropped++;
         const minute = Math.floor(this.options.clock().getTime() / 60_000);
         if (this.refusedAt.get(trigger.id) === minute) return;
@@ -528,10 +528,10 @@ export class FlowTriggers {
     }
 
     /** One "needs attention" item per flow that dropped starts in the last hour, one per unusable trigger. */
-    attentionItems(): CliAttentionItemInput[] {
+    attentionItems(): QdAttentionItemInput[] {
         const now = this.options.clock();
         const minute = Math.floor(now.getTime() / 60_000);
-        const items: CliAttentionItemInput[] = [];
+        const items: QdAttentionItemInput[] = [];
         for (const [flowId, entry] of this.drops) {
             let total = 0;
             for (const [bucket, n] of entry.buckets) {
@@ -691,7 +691,7 @@ export class FlowTriggers {
         await this.store.clearTriggerError(known).catch((err) => this.warn('clearing the last trigger error', err));
     }
 
-    private triggerFailed(entry: EventTriggerEntry, event: CliEvent, err: unknown): void {
+    private triggerFailed(entry: EventTriggerEntry, event: QdEvent, err: unknown): void {
         const message = err instanceof Error ? err.message : String(err);
         this.recordError(entry.id, { message, code: 'error' });
         this.options.count?.(entry.id, 'failed');
@@ -709,7 +709,7 @@ export class FlowTriggers {
             }
             const held = await this.held(start.run.flowId, start.run.flowVersion, strict, start.run.flowName);
             if (!held) continue;
-            if (hasCliPermission(held, start.needs)) kept.push(start);
+            if (hasQdPermission(held, start.needs)) kept.push(start);
             else {
                 // Never started: the counters are released below with the rest of the batch
                 if (start.accept) this.recordError(start.flowId, eventPermissionRefusal(start.needs as string));

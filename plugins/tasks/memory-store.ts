@@ -1,4 +1,4 @@
-import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { PageRequest } from '@qodalis/server-abstractions';
 import {
     PRIORITY_WEIGHT,
     type ActivityRecord,

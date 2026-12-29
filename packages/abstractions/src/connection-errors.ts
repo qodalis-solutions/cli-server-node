@@ -1,4 +1,4 @@
-import type { CliResolvedConnection } from './connections';
+import type { QdResolvedConnection } from './connections';
 
 /** Where a connection points: what a test message names. */
 export interface ConnectionTarget {
@@ -12,7 +12,7 @@ const DEFAULT_PORTS: Record<string, number> = { postgres: 5432, mysql: 3306, mss
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
 /** The host, port and user of a resolved connection: its fields, else the URL of its connection string or `node`. Undefined for a file (sqlite). */
-export function connectionTarget(connection: CliResolvedConnection): ConnectionTarget | undefined {
+export function connectionTarget(connection: QdResolvedConnection): ConnectionTarget | undefined {
     const s = connection.settings;
     const user = text(s.username) || text(s.user) || undefined;
     const host = text(s.host);
@@ -65,7 +65,7 @@ export function describeConnectionError(err: unknown, target?: ConnectionTarget,
  * Tries a TCP connection to the connection's host and port and answers the readable reason when it fails (undefined: the host answers, or there is no
  * host to try). A tester calls it before opening the driver, whose own errors can be empty.
  */
-export async function preflightConnection(connection: CliResolvedConnection, timeoutMs = 5000): Promise<string | undefined> {
+export async function preflightConnection(connection: QdResolvedConnection, timeoutMs = 5000): Promise<string | undefined> {
     const target = connectionTarget(connection);
     if (!target || !target.port) return undefined;
     const net = await import('node:net');

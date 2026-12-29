@@ -3,30 +3,30 @@
  * every copy sees the others' events (broadcast) and a group of copies acts once on each event, with retry queues and dead letters
  * in the broker. Messages are CloudEvents signed with `secret` (at least 32 characters): without the url and the secret the plugin is
  * `needs-configuration` and the server stays on the memory transport. The broker is a connection of kind `rabbitmq`: the one the setting
- * `connection` names, else the environment variable `QCLI_RABBITMQ_URL`, else the default RabbitMQ connection. A host that loads the plugin
+ * `connection` names, else the environment variable `QD_RABBITMQ_URL`, else the default RabbitMQ connection. A host that loads the plugin
  * before the connections service exists keeps the old setting `url`.
  */
 import { Router } from 'express';
-import { addConfigHints, connectionTarget, describeConnectionError, preflightConnection, type CliConfigSettingDefinition, type CliConnectionTester, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
-import { CliMigrationRunner, DatabaseScheduledEventStore, scheduledEventsMigrations, type CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { addConfigHints, connectionTarget, describeConnectionError, preflightConnection, type QdConfigSettingDefinition, type QdConnectionTester, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult, type QdResolvedConnection } from '@qodalis/server-abstractions';
+import { QdMigrationRunner, DatabaseScheduledEventStore, scheduledEventsMigrations, type QdDatabases } from '@qodalis/server-plugin-databases';
 import { RabbitEventTransport, type AmqpDriver } from './rabbit-event-transport';
 
-export const plugin: CliPluginEntryInfo = { id: 'events-rabbitmq', package: '@qodalis/cli-server-plugin-events-rabbitmq', title: 'Events on RabbitMQ', icon: '🐇', optional: { databases: '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'events-rabbitmq', package: '@qodalis/server-plugin-events-rabbitmq', title: 'Events on RabbitMQ', icon: '🐇', optional: { databases: '*' } };
 
 export const order = 40;
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'connection',
         label: 'Broker',
-        description: 'The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QCLI_RABBITMQ_URL, else the default RabbitMQ connection',
+        description: 'The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QD_RABBITMQ_URL, else the default RabbitMQ connection',
         type: 'connection',
         connection: { kind: 'rabbitmq', optional: true, noneLabel: 'None (the events stay in memory)', legacy: { from: 'url', type: 'rabbitmq' } },
         required: true,
         requiresRestart: true,
     },
-    { key: 'secret', label: 'Signing secret', description: 'Signs every event message (HMAC-SHA256) so a copy never acts on a message it did not get from a copy of this server; at least 32 characters, the same on every copy. Default: the environment variable QCLI_EVENTS_SECRET', type: 'secret', required: true, requiresRestart: true },
-    { key: 'exchange', label: 'Exchange', description: 'The topic exchange (and the prefix of the queues). Default qcli.events.<id> (the deployment id, QCLI_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this broker needs its own', type: 'string', default: 'qcli.events', requiresRestart: true, validation: { max: 100 } },
+    { key: 'secret', label: 'Signing secret', description: 'Signs every event message (HMAC-SHA256) so a copy never acts on a message it did not get from a copy of this server; at least 32 characters, the same on every copy. Default: the environment variable QD_EVENTS_SECRET', type: 'secret', required: true, requiresRestart: true },
+    { key: 'exchange', label: 'Exchange', description: 'The topic exchange (and the prefix of the queues). Default qd.events.<id> (the deployment id, QD_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this broker needs its own', type: 'string', default: 'qd.events', requiresRestart: true, validation: { max: 100 } },
     {
         key: 'scheduleDatabase',
         label: 'Database for delayed events',
@@ -40,20 +40,20 @@ export const settings: CliConfigSettingDefinition[] = [
 
 /** Form of the settings: placeholders (keys and stored values unchanged). */
 addConfigHints(settings, {
-    exchange: { placeholder: 'qcli.events.default' },
+    exchange: { placeholder: 'qd.events.default' },
 });
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the broker is a secret url, the database a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'connection' ? { key: 'url', label: 'Broker URL', description: 'amqp://user:password@host:5672 (amqps:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_RABBITMQ_URL', type: 'secret', required: true, requiresRestart: true } : s.key === 'scheduleDatabase' ? { key: 'scheduleDatabase', label: 'Database for delayed events', description: 'The name of a database of the databases plugin where delayed events (publish with a delay) wait until they are due. Without one, a delayed publish is refused (409 delay_needs_database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'connection' ? { key: 'url', label: 'Broker URL', description: 'amqp://user:password@host:5672 (amqps:// for TLS); kept as a secret, never returned. Default: the environment variable QD_RABBITMQ_URL', type: 'secret', required: true, requiresRestart: true } : s.key === 'scheduleDatabase' ? { key: 'scheduleDatabase', label: 'Database for delayed events', description: 'The name of a database of the databases plugin where delayed events (publish with a delay) wait until they are due. Without one, a delayed publish is refused (409 delay_needs_database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
-/** The exchange: the setting when given, else `qcli.events.<id>` (the deployment id is `default` without the option, contract 25). */
+/** The exchange: the setting when given, else `qd.events.<id>` (the deployment id is `default` without the option, contract 25). */
 export function eventsExchange(setting: string, deploymentId?: string): string {
-    if (setting && setting !== 'qcli.events') return setting;
-    return `qcli.events.${deploymentId || 'default'}`;
+    if (setting && setting !== 'qd.events') return setting;
+    return `qd.events.${deploymentId || 'default'}`;
 }
 
 /** What a connection test can leak: the password and the connection string, and any `user:password@` of an address in the message. */
-function scrubbed(resolved: CliResolvedConnection, message: string): string {
+function scrubbed(resolved: QdResolvedConnection, message: string): string {
     const secrets = [
         resolved.connectionString,
         ...Object.entries(resolved.settings)
@@ -66,7 +66,7 @@ function scrubbed(resolved: CliResolvedConnection, message: string): string {
 const isMissingModule = (err: unknown): boolean => (err as { code?: string })?.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(String((err as Error)?.message ?? ''));
 
 /** What tries a RabbitMQ connection: connects with the driver, reads the server version, closes. `driver` (or `load`) is a test's own. */
-export function rabbitmqConnectionTester(driver?: AmqpDriver, load: () => AmqpDriver = () => require('amqplib') as AmqpDriver): CliConnectionTester {
+export function rabbitmqConnectionTester(driver?: AmqpDriver, load: () => AmqpDriver = () => require('amqplib') as AmqpDriver): QdConnectionTester {
     return async (resolved) => {
         if (!resolved.connectionString) return { ok: false, message: 'this connection has no connection string to open' };
         let connection: { close(): Promise<void>; connection?: { serverProperties?: { version?: unknown } } } | undefined;
@@ -87,11 +87,11 @@ export function rabbitmqConnectionTester(driver?: AmqpDriver, load: () => AmqpDr
     };
 }
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const connections = context.connections;
     const provider = await context.settings({ title: 'Events on RabbitMQ', description: "The broker the server's events travel over", settings: connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
-    const env = (process.env.QCLI_RABBITMQ_URL ?? '').trim();
+    const env = (process.env.QD_RABBITMQ_URL ?? '').trim();
     let url: string;
     if (connections) {
         context.builder.addConnectionTester?.('rabbitmq', rabbitmqConnectionTester());
@@ -102,9 +102,9 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     } else {
         url = text('url') || env;
     }
-    const secret = text('secret') || (process.env.QCLI_EVENTS_SECRET ?? '').trim();
+    const secret = text('secret') || (process.env.QD_EVENTS_SECRET ?? '').trim();
     if (!url || secret.length < 32) {
-        context.logger.warn(!url ? 'events-rabbitmq: no broker url (setting url or QCLI_RABBITMQ_URL): the events stay in memory' : 'events-rabbitmq: the signing secret (setting secret or QCLI_EVENTS_SECRET) must be at least 32 characters: the events stay in memory');
+        context.logger.warn(!url ? 'events-rabbitmq: no broker url (setting url or QD_RABBITMQ_URL): the events stay in memory' : 'events-rabbitmq: the signing secret (setting secret or QD_EVENTS_SECRET) must be at least 32 characters: the events stay in memory');
         const missing = provider.missingRequired();
         const none = !url && connections && text('connection') === 'none';
         return context.needsConfiguration(none ? ['settings.connection: no connection chosen'] : missing.length ? missing : [!url ? (connections ? 'connection' : 'url') : 'secret']);
@@ -116,7 +116,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const scheduleDatabase = scheduleNamed === 'none' ? '' : (connections?.forSetting('scheduleDatabase')?.name ?? scheduleNamed);
     let scheduledEvents: DatabaseScheduledEventStore | undefined;
     if (scheduleDatabase) {
-        const databases = context.services.get<CliDatabases>('databases');
+        const databases = context.services.get<QdDatabases>('databases');
         const runner = databases?.database(scheduleDatabase);
         if (!runner && !scheduleNamed && !databases) {
             // a default SQL connection nobody chose and no databases plugin: delayed events stay refused, quietly
@@ -128,7 +128,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             } catch {
                 // already added
             }
-            const own = new CliMigrationRunner(`${scheduleDatabase}:scheduled`, { connection: runner.connection, tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables }).addSource(source);
+            const own = new QdMigrationRunner(`${scheduleDatabase}:scheduled`, { connection: runner.connection, tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables }).addSource(source);
             // A failed migration (a database down at start) is tried again by the next delayed publish, not kept for good
             let attempt: Promise<void> | undefined;
             const ready = (): Promise<void> =>
@@ -157,5 +157,5 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         ...(context.options.driver ? { driver: context.options.driver as AmqpDriver } : {}),
     });
     // A result without routes: the server takes the transport from it (`MountablePlugin.eventTransport`)
-    return { prefix: '/events-rabbitmq', router: Router(), eventTransport: transport } as unknown as CliPluginEntryResult;
+    return { prefix: '/events-rabbitmq', router: Router(), eventTransport: transport } as unknown as QdPluginEntryResult;
 }

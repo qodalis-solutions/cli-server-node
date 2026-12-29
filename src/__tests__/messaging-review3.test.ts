@@ -2,8 +2,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { CliDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliMessagingBuilder, MESSAGING_TABLES } from '../../plugins/messaging/index';
+import { QdDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdMessagingBuilder, MESSAGING_TABLES } from '../../plugins/messaging/index';
 import { ADMIN, STORES, FakeProvider, startMessaging, type Harness } from './messaging/messaging-test-helpers';
 
 const harnesses: Harness[] = [];
@@ -43,15 +43,15 @@ describe('two servers on one database', () => {
     it.each(kinds)('concurrent sends with one key from two builders create one message (%s)', async (kind) => {
         const prefix = `M${Math.random().toString(36).slice(2, 10)}`;
         let cleanup = async () => undefined as unknown;
-        const build = (): CliMessagingBuilder => {
-            const b = new CliMessagingBuilder().tickMs(0).concurrency(1).secret('s').setConsoleDir(false).addProvider(new FakeProvider('p'));
+        const build = (): QdMessagingBuilder => {
+            const b = new QdMessagingBuilder().tickMs(0).concurrency(1).secret('s').setConsoleDir(false).addProvider(new FakeProvider('p'));
             if (kind === 'sqlite') return b.useDatabase(shared.databases!, 'main');
             return b.useConnection(shared.connection!, { tablePrefix: prefix });
         };
-        const shared: { databases?: ReturnType<CliDatabasesBuilder['build']>; connection?: ReturnType<typeof postgresConnection> } = {};
+        const shared: { databases?: ReturnType<QdDatabasesBuilder['build']>; connection?: ReturnType<typeof postgresConnection> } = {};
         if (kind === 'sqlite') {
             const db = new Database(':memory:');
-            shared.databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+            shared.databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
             cleanup = async () => db.close();
         } else {
             // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -165,10 +165,10 @@ describe('stored providers are shared by every process on the database', () => {
         const prefix = `M${Math.random().toString(36).slice(2, 10)}`;
         const clock = { now: new Date('2026-12-14T10:00:00Z') };
         let cleanup = async () => undefined as unknown;
-        const shared: { databases?: ReturnType<CliDatabasesBuilder['build']>; connection?: ReturnType<typeof postgresConnection> } = {};
+        const shared: { databases?: ReturnType<QdDatabasesBuilder['build']>; connection?: ReturnType<typeof postgresConnection> } = {};
         if (kind === 'sqlite') {
             const db = new Database(':memory:');
-            shared.databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+            shared.databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
             cleanup = async () => db.close();
         } else {
             // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -182,7 +182,7 @@ describe('stored providers are shared by every process on the database', () => {
             };
         }
         const build = () => {
-            const b = new CliMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType);
+            const b = new QdMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType);
             return (kind === 'sqlite' ? b.useDatabase(shared.databases!, 'main') : b.useConnection(shared.connection!, { tablePrefix: prefix })).build();
         };
         const a = build();
@@ -221,9 +221,9 @@ describe('a send forced to an unknown provider', () => {
     it('reloads the stored providers once before failing permanently', async () => {
         const { webhookProviderType } = await import('../../plugins/messaging/index');
         const db = new Database(':memory:');
-        const databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+        const databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
         const clock = { now: new Date('2026-12-14T10:00:00Z') };
-        const build = () => new CliMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType).useDatabase(databases, 'main').build();
+        const build = () => new QdMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType).useDatabase(databases, 'main').build();
         const a = build();
         await a.ready;
         const b = build();

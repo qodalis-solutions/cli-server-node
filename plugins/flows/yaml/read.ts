@@ -1,6 +1,6 @@
 import * as yamlLib from 'yaml';
 import { isAlias, isMap, isScalar, isSeq } from 'yaml';
-import { YamlTreeReader, type FlowActors, type YamlProblem } from '@qodalis/cli-server-abstractions';
+import { YamlTreeReader, type FlowActors, type YamlProblem } from '@qodalis/server-abstractions';
 import { DEFAULT_OUTCOMES } from '../tasks/model';
 import {
     FLOW_NAME_PATTERN,

@@ -1,0 +1,2 @@
+# Exported names added on purpose
+packages/abstractions/src/index.ts	consoleModulePackageName

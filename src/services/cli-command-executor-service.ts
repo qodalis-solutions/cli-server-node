@@ -1,11 +1,11 @@
 import { CliProcessCommand, ICliCommandProcessor, ICliProcessorFilter } from '../abstractions';
-import { CliCollectingOutput, hasOutputMethod, runCliOutputMethod } from '@qodalis/cli-server-abstractions';
-import { CliServerResponse } from '../models';
+import { CliCollectingOutput, hasOutputMethod, runCliOutputMethod } from '@qodalis/server-abstractions';
+import { QdServerResponse } from '../models';
 import { ICliCommandRegistry } from './cli-command-registry';
 import { createLogger } from '../utils/logger';
 import { CliOutputLimits, DEFAULT_MAX_TABLE_ROWS } from './cli-output-limits';
 import { CliCommandUsageStats } from './cli-command-usage-stats';
-import { processorPermissions } from '../auth/cli-server-auth-gate';
+import { processorPermissions } from '../auth/qd-server-auth-gate';
 
 const logger = createLogger('CommandExecutor');
 
@@ -17,7 +17,7 @@ export interface ICliCommandExecutorService {
      * @param signal - Optional AbortSignal to cancel the operation.
      * @returns Structured response with exit code and outputs.
      */
-    executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse>;
+    executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse>;
 
     /**
      * Adds a processor filter that can block command execution at runtime.
@@ -38,7 +38,7 @@ export interface ICliCommandExecutorService {
     readonly maxTableRows?: number;
 
     /**
-     * Command usage counters (`GET /api/v1/qcli/commands/stats`): `executeAsync` records
+     * Command usage counters (`GET /api/v1/qd/commands/stats`): `executeAsync` records
      * every execution; `/execute/stream` records its own.
      */
     readonly usage?: CliCommandUsageStats;
@@ -61,7 +61,7 @@ export interface CliCommandExecutorOptions {
     maxTableRows?: number;
     /**
      * Called with the permissions along the command's processor chain; returns why the current caller
-     * may not run it, or undefined. `createCliServer` refuses anonymous callers install and config
+     * may not run it, or undefined. `createQdServer` refuses anonymous callers install and config
      * permissions with it on a server without sign-in (see `allowAnonymousAdmin`).
      */
     refuse?: (permissions: string[]) => string | undefined;
@@ -106,9 +106,9 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
         return this._filters.some(f => !f.isAllowed(processor));
     }
 
-    async executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse> {
+    async executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse> {
         const started = Date.now();
-        let response: CliServerResponse | undefined;
+        let response: QdServerResponse | undefined;
         try {
             response = await this.run(command, signal);
             return response;
@@ -119,7 +119,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
     }
 
     /** Resolves the command's processor and runs it. */
-    private async run(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse> {
+    private async run(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse> {
         logger.debug('Executing command: %s', command.command);
         const processor = this._registry.findProcessor(
             command.command,
@@ -171,7 +171,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
                 const exitCode = await runCliOutputMethod(() => processor.handleOutputAsync(command, out, signal), out);
                 logger.debug('Command completed: %s (exitCode=%d)', command.command, exitCode);
                 // v2 blocks only reach a client that asked for them (outputVersion 2); v1 callers (MCP) get v1 blocks
-                return { exitCode, outputs: out.blocks as CliServerResponse['outputs'] };
+                return { exitCode, outputs: out.blocks as QdServerResponse['outputs'] };
             }
 
             if (processor.handleStructuredAsync) {
@@ -181,7 +181,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
             }
 
             const result = await processor.handleAsync(command, signal);
-            const response: CliServerResponse = {
+            const response: QdServerResponse = {
                 exitCode: 0,
                 outputs: [{ type: 'text', value: result }],
             };

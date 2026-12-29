@@ -1,15 +1,15 @@
 /** The custom action routes, terminal commands and MCP tools: every route once for success and once for its permission. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect, runCommand } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const F = `${V1}/flows`;
 const greet = { name: 'greet', title: 'Greet', permissions: ['commands:execute'], inputs: [{ name: 'name', type: 'string', required: true, default: 'world' }], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } };
 
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -18,15 +18,15 @@ afterEach(async () => {
     }
 });
 
-async function start(configure?: (b: CliFlowsBuilder) => void) {
-    const cli = createCliServer({
+async function start(configure?: (b: QdFlowsBuilder) => void) {
+    const cli = createQdServer({
         allowAnonymousAdmin: true,
         mcp: true,
         configure: (b) => {
             b.addProcessor({ command: 'echo', description: 'echo', version: '1.0.0', acceptsValue: true, handleAsync: async (c: any) => String(c.value ?? '') } as never);
         },
     });
-    const b = new CliFlowsBuilder().useMemory().setConsoleDir(false).setActionRefresh(0).setExecutor(() => cli.builder.pluginServices.get('commands.executor') as never);
+    const b = new QdFlowsBuilder().useMemory().setConsoleDir(false).setActionRefresh(0).setExecutor(() => cli.builder.pluginServices.get('commands.executor') as never);
     configure?.(b);
     const flows = b.build();
     cli.mountPlugin(flows);

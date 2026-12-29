@@ -5,7 +5,7 @@ export {
     type FlowStepContext,
     type FlowStepResult,
     type FlowStepType,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 export {
     DEFAULT_LIMITS,
     DEFAULT_POLICY,
@@ -63,7 +63,7 @@ export { flowYamlSchema, buildFlowYamlSchema } from './yaml/schema';
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */
 export * as flowsPluginEntry from './plugin';
-export { CliFlowsBuilder, DEFAULT_FLOWS_SETTINGS, PRUNE_JOB_ID, checkStepName, FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES, type CliFlowsPluginResult, type FlowsRuntimeSettings } from './builder';
+export { QdFlowsBuilder, DEFAULT_FLOWS_SETTINGS, PRUNE_JOB_ID, checkStepName, FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES, type QdFlowsPluginResult, type FlowsRuntimeSettings } from './builder';
 export { createFlowsController, flowsErrorHandler, callerOf } from './controller';
 export { FLOWS_EVENTS } from './events';
 export { FLOWS_CONSOLE_MODULE, flowsConsolePage } from './console-page';

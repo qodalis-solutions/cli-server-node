@@ -1,4 +1,4 @@
-import { CliEventPermissions, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { QdEventPermissions, IQdEventBus } from '@qodalis/server-abstractions';
 import { ICliCommandRegistry } from './cli-command-registry';
 
 /**
@@ -7,7 +7,7 @@ import { ICliCommandRegistry } from './cli-command-registry';
  * arguments or input; unknown commands publish nothing.
  */
 export async function publishCommandExecuted(
-    eventBus: ICliEventBus | undefined,
+    eventBus: IQdEventBus | undefined,
     registry: ICliCommandRegistry,
     command: unknown,
     success: boolean,
@@ -20,6 +20,6 @@ export async function publishCommandExecuted(
     await eventBus.publish(
         'command:executed',
         { command: processor.command, success, durationMs, ...(userId ? { userId } : {}) },
-        { permission: CliEventPermissions.AuditRead },
+        { permission: QdEventPermissions.AuditRead },
     );
 }

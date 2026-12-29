@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-databases",
-    "version": "3.0.0",
-    "description": "Databases for the Qodalis CLI server: size, load and largest tables of PostgreSQL, MySQL, SQL Server and SQLite databases, and their migrations, applied under a lock, tracked and run from the Console, the terminal and the API",
+    "name": "@qodalis/server-plugin-databases",
+    "version": "3.1.0",
+    "description": "Databases for the Qodalis server: size, load and largest tables of PostgreSQL, MySQL, SQL Server and SQLite databases, and their migrations, applied under a lock, tracked and run from the Console, the terminal and the API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -26,18 +26,18 @@
         "mysql",
         "sqlserver",
         "sqlite",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/databases"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "peerDependencies": {
         "express": "^4.18.0"

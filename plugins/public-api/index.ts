@@ -1,5 +1,5 @@
 export {
-    CliPublicApiBuilder,
+    QdPublicApiBuilder,
     PublicApiPluginResult,
     PublicApiUsers,
     PublicApiPortalSection,
@@ -11,8 +11,8 @@ export {
     NO_API_ACCESS,
     INVALID_PATH_BASE,
     mountPathBase,
-} from './cli-public-api-builder';
-export { PublicApiQuota, PublicApiQuotaResolver, QcliCaller } from './quota';
+} from './qd-public-api-builder';
+export { PublicApiQuota, PublicApiQuotaResolver, QdUserCaller } from './quota';
 export { IPublicApiUsageStore, InMemoryPublicApiUsageStore } from './usage-store';
 export {
     ApiTokenUsage,
@@ -23,7 +23,7 @@ export {
     USAGE_DAYS,
 } from './usage-service';
 export { publicApiInstalledPlugin, PUBLIC_API_PLUGIN_ID } from './package-info';
-export { OpenApiDocument, QCLI_TOKEN_SCHEME } from './openapi';
+export { OpenApiDocument, QD_TOKEN_SCHEME } from './openapi';
 export { SWAGGER_ASSETS } from './swagger';
 export { CliApiCommandProcessor, ApiCommandUsers, TOKENS_READ_PERMISSION, formatAccountUsage, formatQuota } from './api-command';
 /** The plugin's entry point (`builder.addPlugin(publicApiPluginEntry, options)`; what the marketplace loads). */

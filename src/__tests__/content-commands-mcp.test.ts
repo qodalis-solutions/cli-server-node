@@ -4,7 +4,7 @@ import request from 'supertest';
 import { ADMIN, PUBLIC, fixture, recordedFeeds, startContent, type Harness } from './content/content-test-helpers';
 import { protect, runCommand } from './command-test-helpers';
 
-const MCP = '/api/qcli/mcp';
+const MCP = '/api/qd/mcp';
 const harnesses: Harness[] = [];
 const disposables: Array<() => void> = [];
 afterEach(async () => {

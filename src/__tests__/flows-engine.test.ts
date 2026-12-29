@@ -1,11 +1,11 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
-import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type FlowStepContext, type FlowStepResult, type IQdEventBus } from '@qodalis/server-abstractions';
 import { CompiledCache } from '../../plugins/flows/compile';
 import { FlowEngine, retryDelayMs, type FlowStepExecutor, type FlowTimer } from '../../plugins/flows/engine';
 import Database from 'better-sqlite3';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
 import { waitingFor } from '../../plugins/flows/waiting';
@@ -120,7 +120,7 @@ function env(options: EnvOptions = {}) {
     options.register?.(registry);
     const compiled = new CompiledCache(registry);
     const events: Array<{ type: string; data: Record<string, any>; audience?: unknown; options?: Record<string, any> }> = [];
-    const bus: ICliEventBus = {
+    const bus: IQdEventBus = {
         async publish(type, data, audience, opts) {
             events.push({ type, data: data ?? {}, audience, options: opts as Record<string, any> });
         },
@@ -1160,7 +1160,7 @@ describe('flows engine: cancel, masked state, limits kept with the flow', () => 
 
 describe('flows secrets', () => {
     it('resolves from the host (map or function), then the environment, then the service; a missing one is null', () => {
-        const resolve = createSecretResolver({ host: { A: 'from-host' }, env: { QCLI_FLOW_SECRET_B: 'from-env', QCLI_FLOW_SECRET_A: 'env-a' }, service: { get: (n) => (n === 'C' ? 'from-service' : null) } });
+        const resolve = createSecretResolver({ host: { A: 'from-host' }, env: { QD_FLOW_SECRET_B: 'from-env', QD_FLOW_SECRET_A: 'env-a' }, service: { get: (n) => (n === 'C' ? 'from-service' : null) } });
         expect([resolve('A'), resolve('B'), resolve('C'), resolve('D')]).toEqual(['from-host', 'from-env', 'from-service', null]);
         expect(createSecretResolver({ host: (n) => (n === 'X' ? 'fn' : undefined), env: {} })('X')).toBe('fn');
         expect(createSecretResolver({ env: {}, service: (n) => `svc-${n}` })('Q')).toBe('svc-Q');

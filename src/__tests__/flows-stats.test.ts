@@ -3,7 +3,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
 import { FlowsService, type FlowsCaller } from '../../plugins/flows/service';

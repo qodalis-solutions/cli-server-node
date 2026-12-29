@@ -2,9 +2,9 @@
  * Runs one case of flows-engine-vectors-2.json against this server: the real flows plugin (memory store, a clock the case
  * moves, tasks, subflows, event waits) and the answers the case expects, as a plain summary.
  */
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER } from '../../plugins/flows/index';
-import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER } from '../../plugins/flows/index';
+import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type FlowStepType } from '@qodalis/server-abstractions';
 
 /** `30s`, `5m`, `2h`, `3d` in milliseconds. */
 const ms = (text: string): number => {
@@ -69,7 +69,7 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
     const requests: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
     const base = Date.parse(c.clock);
     const now = () => new Date(base + skew);
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowAnonymousAdmin: true,
         configure: (b) =>
             b.addProcessor({
@@ -80,7 +80,7 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
                 handleAsync: async (cmd: any) => String(cmd.value ?? ''),
             } as never),
     });
-    const flows = new CliFlowsBuilder()
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setTaskSweep(0)

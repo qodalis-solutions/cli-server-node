@@ -15,9 +15,9 @@ import {
     DataExplorerProviderOptions,
     DataExplorerOperationContext,
     normalizeValue,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { BSON, Binary, Code, Decimal128, Double, Int32, Long, MaxKey, MinKey, ObjectId, Timestamp, UUID } from 'mongodb';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { MongoDataExplorerProvider } from '../../plugins/data-explorer-mongo/mongo-data-explorer-provider';
 import { inferFields, projectionOf } from '../../plugins/data-explorer-mongo/mongo-support';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
@@ -497,7 +497,7 @@ describe('bounds and cancel', () => {
         const [call] = driverCalls;
         const carrier = call.args.map((a: any) => a).find((a: any) => a && typeof a === 'object' && !Array.isArray(a) && a.maxTimeMS !== undefined);
         expect(carrier, JSON.stringify(call.args)).toMatchObject({ maxTimeMS: TIMEOUT });
-        expect(carrier.comment).toMatch(/^qcli-data-explorer-[0-9a-f-]{36}$/);
+        expect(carrier.comment).toMatch(/^qd-data-explorer-[0-9a-f-]{36}$/);
     });
 
     it('the default timeout is 30 seconds and each call has its own comment', async () => {
@@ -654,7 +654,7 @@ describe('describeObjectAsync', () => {
         const [pipeline, options] = calls('aggregate', 'users')[0].args;
         expect(pipeline).toEqual([{ $sample: { size: 20 } }]);
         expect(options).toMatchObject({ maxTimeMS: TIMEOUT, promoteValues: false });
-        expect(options.comment).toMatch(/^qcli-data-explorer-/);
+        expect(options.comment).toMatch(/^qd-data-explorer-/);
     });
 
     it('falls back to find().limit(20) when $sample is refused', async () => {
@@ -942,11 +942,11 @@ describe('exportRowsAsync', () => {
 // ── through the routes ──────────────────────────────────────────────
 
 describe('through the data explorer routes', () => {
-    let cli: CliServerResult;
-    const DE = '/api/qcli/data-explorer';
+    let cli: QdServerResult;
+    const DE = '/api/qd/data-explorer';
 
     beforeAll(() => {
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 const options = { description: 'Mongo', language: L.Json, defaultOutputFormat: DataExplorerOutputFormat.Json };
                 b.addDataExplorerProvider(provider(), { ...options, name: 'mongo', timeout: TIMEOUT, maxRows: 3 });

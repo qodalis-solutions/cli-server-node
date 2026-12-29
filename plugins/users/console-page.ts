@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's API tokens page (every user sees their own tokens): `@qodalis/console-module-tokens`, served at `/qcli/modules/tokens`. */
-export const TOKENS_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's API tokens page (every user sees their own tokens): `@qodalis/console-module-tokens`, served at `/qd/modules/tokens`. */
+export const TOKENS_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'tokens',
     title: 'API tokens',
     titles: {
@@ -21,8 +21,8 @@ export const TOKENS_CONSOLE_MODULE: CliConsoleModuleInfo = {
     order: 10,
 };
 
-/** The Qodalis Console's Users page (users, groups, sessions): `@qodalis/console-module-users`, served at `/qcli/modules/users`. */
-export const USERS_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Users page (users, groups, sessions): `@qodalis/console-module-users`, served at `/qd/modules/users`. */
+export const USERS_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'users',
     title: 'Users',
     titles: {
@@ -46,9 +46,9 @@ export const USERS_CONSOLE_MODULE: CliConsoleModuleInfo = {
 
 /**
  * The signed-in user's Account page (profile, password change; every user): the same build as the Users page, which
- * renders it for this id, served at `/qcli/modules/account` and listed in the Console's account menu.
+ * renders it for this id, served at `/qd/modules/account` and listed in the Console's account menu.
  */
-export const ACCOUNT_CONSOLE_MODULE: CliConsoleModuleInfo = {
+export const ACCOUNT_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'account',
     title: 'Account',
     titles: {
@@ -70,9 +70,9 @@ export const ACCOUNT_CONSOLE_MODULE: CliConsoleModuleInfo = {
 
 /**
  * The page from its build: `dir`, else the copy next to the package (`npm run copy-console`), else the installed
- * `@qodalis/console-module-tokens` (or its old name `@qodalis/cli-dashboard-module-tokens`). `false` or no build leaves it out.
+ * `@qodalis/console-module-tokens`. `false` or no build leaves it out.
  */
-export function tokensConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function tokensConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-tokens', require), TOKENS_CONSOLE_MODULE);
 }
 
@@ -82,25 +82,12 @@ function findUsersModule(): string | undefined {
 }
 
 /**
- * The Users and Account pages from `@qodalis/console-module-users` (formerly `@qodalis/cli-dashboard-module-users`): `dir`, else the copy next to the package
+ * The Users and Account pages from `@qodalis/console-module-users`: `dir`, else the copy next to the package
  * (`npm run copy-console`), else the installed package. `false` or no build leaves both out.
  */
-export function usersConsolePages(dir?: string | false): CliConsoleModulePage[] {
+export function usersConsolePages(dir?: string | false): QdConsoleModulePage[] {
     const build = dir === false ? false : (dir ?? findUsersModule() ?? false);
     return [USERS_CONSOLE_MODULE, ACCOUNT_CONSOLE_MODULE]
         .map((info) => resolveConsoleModulePage(build, () => undefined, info))
-        .filter((page): page is CliConsoleModulePage => page !== undefined);
+        .filter((page): page is QdConsoleModulePage => page !== undefined);
 }
-
-// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
-
-/** @deprecated Use {@link USERS_CONSOLE_MODULE}. */
-export const USERS_DASHBOARD_MODULE = USERS_CONSOLE_MODULE;
-/** @deprecated Use {@link TOKENS_CONSOLE_MODULE}. */
-export const TOKENS_DASHBOARD_MODULE = TOKENS_CONSOLE_MODULE;
-/** @deprecated Use {@link ACCOUNT_CONSOLE_MODULE}. */
-export const ACCOUNT_DASHBOARD_MODULE = ACCOUNT_CONSOLE_MODULE;
-/** @deprecated Use {@link tokensConsolePage}. */
-export const tokensDashboardPage = tokensConsolePage;
-/** @deprecated Use {@link usersConsolePages}. */
-export const usersDashboardPages = usersConsolePages;

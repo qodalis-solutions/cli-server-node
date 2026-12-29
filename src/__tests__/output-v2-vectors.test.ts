@@ -13,7 +13,7 @@ import {
     downgradeOutput,
     downgradeSequence,
     formatCell,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 const COPY = path.join(__dirname, 'fixtures/output-v2-vectors.json');
 const SPEC = path.resolve(__dirname, '../../../web-cli/docs/superpowers/specs/2026-12-03-server-output-v2-vectors.json');

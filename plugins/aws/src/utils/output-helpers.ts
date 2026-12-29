@@ -6,7 +6,7 @@ import {
     type CliOutputTone,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /** Supported output format identifiers. */
 export type OutputFormat = 'table' | 'json' | 'text';

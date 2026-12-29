@@ -1,9 +1,9 @@
-import { IdentityLink, IdentityLinkConflictError, ICliIdentityStore } from './model';
+import { IdentityLink, IdentityLinkConflictError, IQdIdentityStore } from './model';
 
 const key = (provider: string, subject: string) => `${provider}\u0000${subject}`;
 
 /** The default store: links live in memory and are lost on a restart. */
-export class InMemoryIdentityStore implements ICliIdentityStore {
+export class InMemoryIdentityStore implements IQdIdentityStore {
     private readonly links = new Map<string, IdentityLink>();
 
     async find(provider: string, subject: string): Promise<IdentityLink | undefined> {

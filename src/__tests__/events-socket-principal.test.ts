@@ -4,19 +4,19 @@ import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer } from '../create-cli-server';
-import { CliUsersBuilder, InMemoryApiTokenStore, InMemoryUserStore } from '../../plugins/users/index';
+import { createQdServer } from '../create-qd-server';
+import { QdUsersBuilder, InMemoryApiTokenStore, InMemoryUserStore } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function setup() {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     // The raw store: a write straight on it is what another copy's change looks like (no local event)
     const rawStore = new InMemoryUserStore();
     const rawTokens = new InMemoryApiTokenStore();
-    const users = new CliUsersBuilder().setUserStore(rawStore).setApiTokenStore(rawTokens).setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
+    const users = new QdUsersBuilder().setUserStore(rawStore).setApiTokenStore(rawTokens).setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
     await users.ready;
     cli.mountPlugin(users);
     const server = http.createServer(cli.app);
@@ -29,7 +29,7 @@ async function setup() {
     const reader = await login('reader', 'readerpass');
     const connect = async (token: string) => {
         const ticket = (await request(cli.app).post(`${V1}/sessions/ws-ticket`).set(bearer(token)).expect(201)).body.ticket as string;
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v2/qcli/events?ticket=${ticket}`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v2/qd/events?ticket=${ticket}`);
         const closed = new Promise<number>((r) => ws.on('close', (code) => r(code)));
         await new Promise<void>((r) => ws.on('open', () => r()));
         return { ws, closed };

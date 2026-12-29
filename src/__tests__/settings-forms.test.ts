@@ -4,18 +4,18 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-    CliConfigError,
-    CliStoredConfigProvider,
+    QdConfigError,
+    QdStoredConfigProvider,
     InMemoryConfigStore,
-    cliConfigConditionHolds,
-    cliConfigContext,
-    type CliConfigChoice,
-    type CliConfigSettingDefinition,
-    type CliConfigValue,
-} from '@qodalis/cli-server-abstractions';
-import { CliConfigChoices } from '../config/cli-config-choices';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService } from '../config/cli-config-service';
+    qdConfigConditionHolds,
+    qdConfigContext,
+    type QdConfigChoice,
+    type QdConfigSettingDefinition,
+    type QdConfigValue,
+} from '@qodalis/server-abstractions';
+import { QdConfigChoices } from '../config/qd-config-choices';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService } from '../config/qd-config-service';
 import { dockerSettings } from '../../plugins/docker/settings';
 import { settings as tasksSettings } from '../../plugins/tasks/plugin';
 import { settings as flowsSettings } from '../../plugins/flows/plugin';
@@ -28,24 +28,24 @@ import { settings as contentSettings } from '../../plugins/content/plugin';
 import { identitySettingDefinitions } from '../../plugins/identity/settings';
 import beta59 from './fixtures/settings-beta59.json';
 
-const ctx = cliConfigContext(undefined, 'api');
-const by = (defs: CliConfigSettingDefinition[]) => Object.fromEntries(defs.map((d) => [d.key, d]));
-const values = (list: string[]): CliConfigChoice[] => list.map((value) => ({ value }));
+const ctx = qdConfigContext(undefined, 'api');
+const by = (defs: QdConfigSettingDefinition[]) => Object.fromEntries(defs.map((d) => [d.key, d]));
+const values = (list: string[]): QdConfigChoice[] => list.map((value) => ({ value }));
 
-async function rig(settings: CliConfigSettingDefinition[], lists: Record<string, string[]> = {}, stored: Record<string, CliConfigValue> = {}) {
-    const registry = new CliConfigRegistry();
+async function rig(settings: QdConfigSettingDefinition[], lists: Record<string, string[]> = {}, stored: Record<string, QdConfigValue> = {}) {
+    const registry = new QdConfigRegistry();
     const store = new InMemoryConfigStore();
     if (Object.keys(stored).length) await store.write('forms', 'main', stored);
     registry.setStore(store);
-    const provider = new CliStoredConfigProvider({ id: 'forms', title: 'Forms', sections: [{ id: 'main', settings }] });
+    const provider = new QdStoredConfigProvider({ id: 'forms', title: 'Forms', sections: [{ id: 'main', settings }] });
     registry.add(provider);
     registry.start();
     await registry.ready();
-    const choices = new CliConfigChoices();
+    const choices = new QdConfigChoices();
     for (const [id, list] of Object.entries(lists)) choices.add(id, () => values(list));
-    const service = new CliConfigService(registry, { choices: () => choices });
+    const service = new QdConfigService(registry, { choices: () => choices });
     const update = (changes: Record<string, unknown>) => service.update('forms', 'main', { changes: changes as never }, ctx);
-    const errors = async (changes: Record<string, unknown>) => ((await update(changes).catch((e) => e)) as CliConfigError).errors;
+    const errors = async (changes: Record<string, unknown>) => ((await update(changes).catch((e) => e)) as QdConfigError).errors;
     return { provider, service, update, errors, entry: async (key: string) => (await service.get('forms', ctx)).sections[0].entries.find((e) => e.key === key)! };
 }
 
@@ -66,7 +66,7 @@ describe('docker', () => {
         for (const key of ['tlsCa', 'tlsCert', 'tlsKey', 'tlsVerify']) {
             const when = d[key].visibleWhen!;
             expect(when.key).toBe('endpoint');
-            const at = (endpoint: string) => cliConfigConditionHolds(when, () => endpoint);
+            const at = (endpoint: string) => qdConfigConditionHolds(when, () => endpoint);
             expect(at('unix:///var/run/docker.sock')).toBe(false);
             expect(at('')).toBe(false);
             expect(at('tcp://host:2376')).toBe(true);
@@ -179,7 +179,7 @@ describe('flows, jobs, reports, data explorer and the rest', () => {
         expect([d.database.group, d.definitionFiles.group, d.definitionMode.group, d.maxRunSeconds.group, d.workerIntervalMs.group]).toEqual(['Storage', 'Definitions', 'Definitions', 'Limits', 'Limits']);
         expect([d.maxRunSeconds.unit, d.maxRunDays.unit, d.runRetentionDays.unit, d.workerIntervalMs.unit]).toEqual(['seconds', 'days', 'days', 'ms']);
         const mode = d.definitionMode.visibleWhen!;
-        const holds = (files: unknown, dir: unknown) => cliConfigConditionHolds(mode, (k) => (k === 'definitionFiles' ? (files as never) : (dir as never)));
+        const holds = (files: unknown, dir: unknown) => qdConfigConditionHolds(mode, (k) => (k === 'definitionFiles' ? (files as never) : (dir as never)));
         expect(holds([], '')).toBe(false);
         expect(holds(['a.flow.yaml'], '')).toBe(true);
         expect(holds([], 'flows')).toBe(true);
@@ -196,7 +196,7 @@ describe('flows, jobs, reports, data explorer and the rest', () => {
         const d = by(reportsSettings);
         expect([d.database.group, d.maxRows.group, d.filesDir.group, d.definitionFiles.group, d.definitionUrls.group, d.definitionUrlToken.group, d.linkSecret.group]).toEqual(['Storage', 'Storage', 'Storage', 'Definitions', 'Definitions', 'Definitions', 'Links']);
         expect(d.definitionUrlToken.visibleWhen).toEqual({ key: 'definitionUrls', notEmpty: true });
-        const holds = (files: unknown, dir: unknown, urls: unknown) => cliConfigConditionHolds(d.definitionMode.visibleWhen!, (k) => ({ definitionFiles: files, definitionDirectory: dir, definitionUrls: urls })[k] as never);
+        const holds = (files: unknown, dir: unknown, urls: unknown) => qdConfigConditionHolds(d.definitionMode.visibleWhen!, (k) => ({ definitionFiles: files, definitionDirectory: dir, definitionUrls: urls })[k] as never);
         expect([holds([], '', []), holds(['a.json'], '', []), holds([], 'reports', []), holds([], '', ['https://x.example/r.json'])]).toEqual([false, true, true, true]);
         expect(d.filesDir.placeholder).toBe('/var/data/reports');
         expect([d.timeoutSeconds.unit, d.maxRows.unit, d.runRetentionDays.unit]).toEqual(['seconds', 'rows', 'days']);
@@ -215,7 +215,7 @@ describe('flows, jobs, reports, data explorer and the rest', () => {
 });
 
 describe('nothing a person stored changes meaning', () => {
-    const now: Record<string, CliConfigSettingDefinition[]> = {
+    const now: Record<string, QdConfigSettingDefinition[]> = {
         docker: dockerSettings,
         tasks: tasksSettings,
         flows: flowsSettings,

@@ -1,6 +1,6 @@
 import { readSystemMemory } from './system-memory';
 
-/** One sample of the server status (`GET /api/v1/qcli/status/history`). */
+/** One sample of the server status (`GET /api/v1/qd/status/history`). */
 export interface StatusSample {
     /** ISO 8601 UTC time of the sample. */
     timestamp: string;

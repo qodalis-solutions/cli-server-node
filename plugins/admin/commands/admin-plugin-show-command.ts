@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, getPositionals, type CliOutputAction, type CliOutputKeyValueEntry, type CliServerPluginState, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandProcessor, CliProcessCommand, getPositionals, type CliOutputAction, type CliOutputKeyValueEntry, type QdServerPluginState, type ICliOutput } from '@qodalis/server-abstractions';
 import { ModuleInfo, ModuleRegistry } from '../services/module-registry';
 import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 import type { InstalledServerPlugin, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
@@ -16,7 +16,7 @@ export const MODULE_TONES = { enabled: 'success', disabled: 'muted' } as const;
 export interface AdminPluginShowDeps {
     registry: ModuleRegistry;
     /** What this start loaded through the plugin entries (`builder.serverPlugins.states()`). */
-    states: () => readonly CliServerPluginState[];
+    states: () => readonly QdServerPluginState[];
     dependencyGraph?: () => PluginDependencyGraph;
     serverMarketplace?: ServerPluginMarketplace;
     canRestart: boolean;

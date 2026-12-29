@@ -1,15 +1,15 @@
-import { actorKeys, qcliTableName, type CliTableNameOptions, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { actorKeys, qdTableName, type QdTableNameOptions, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import type { ActionDefinition } from './actions/model';
 import type { FlowDefinition } from './model';
 import { isUniqueViolation } from './db-errors';
@@ -46,16 +46,16 @@ import {
     type FlowVersionRecord,
 } from './store';
 
-/** The migration source of the flows tables (`qcli-flows`). */
-export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
+/** The migration source of the flows tables (`qd-flows`). */
+export const FLOWS_MIGRATION_SOURCE = 'qd-flows';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Flows`, `FlowVersions`, ... */
 export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors', 'FlowHooks', 'FlowEventWaits'] as const;
 type TableBase = (typeof FLOWS_TABLES)[number];
 
-export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface FlowsTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; title: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; title: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
@@ -63,11 +63,11 @@ const TYPES: Record<CliSqlDialect, { key: string; short: string; title: string; 
 };
 
 function tableNames(options: FlowsTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(FLOWS_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(FLOWS_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
 
-/** The flows tables as migrations (source `qcli-flows`, migration `1`). */
-export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSource {
+/** The flows tables as migrations (source `qd-flows`, migration `1`). */
+export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(FLOWS_MIGRATION_SOURCE, [
@@ -314,7 +314,7 @@ interface PendingSignal {
     result: FlowSignalResult;
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -352,19 +352,19 @@ const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', '
 const VERSION_LIST_COLUMNS = ['FlowId', 'Version', 'Note', 'PublishedAt', 'PublishedBy'] as const;
 
 export interface SqlFlowsStoreOptions extends FlowsTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the flows tables: the databases plugin's. */
     history?: FlowsTableOptions;
 }
 
 /**
- * Flows in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QcliFlows` and its siblings, created by the migration
- * source `qcli-flows` when the store is created. Dates are ISO 8601 UTC text, documents JSON text.
+ * Flows in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QdFlows` and its siblings, created by the migration
+ * source `qd-flows` when the store is created. Dates are ISO 8601 UTC text, documents JSON text.
  */
 export class SqlFlowsStore implements FlowsStore {
     readonly kind = 'sql' as const;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
     private readonly _ready: Promise<void>;
@@ -375,7 +375,7 @@ export class SqlFlowsStore implements FlowsStore {
         this.names = tableNames(options);
         this.migrationSource = flowsMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('flows', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('flows', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this._ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`flows schema: ${run.error}`);
         });
@@ -388,12 +388,12 @@ export class SqlFlowsStore implements FlowsStore {
 
     async close(): Promise<void> {}
 
-    private async session<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
         await this._ready;
         return this.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             await db.exec(tx.begin);
@@ -408,13 +408,13 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
-    private static paging(dialect: CliSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
+    private static paging(dialect: QdSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [paging.skip, paging.size] };
         return { sql: ' LIMIT ? OFFSET ?', params: [paging.size, paging.skip] };
     }
 
     /** A row lock for a statement that reads before it writes (the other dialects serialize or lock on write). */
-    private static lock(dialect: CliSqlDialect): { hint: string; suffix: string } {
+    private static lock(dialect: QdSqlDialect): { hint: string; suffix: string } {
         return { hint: dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '', suffix: dialect === 'postgres' || dialect === 'mysql' ? ' FOR UPDATE' : '' };
     }
 
@@ -523,7 +523,7 @@ export class SqlFlowsStore implements FlowsStore {
         };
     }
 
-    private static async writeActors(db: CliSqlSession, t: Table, q: Quote, taskId: string, actors: FlowActors): Promise<void> {
+    private static async writeActors(db: QdSqlSession, t: Table, q: Quote, taskId: string, actors: FlowActors): Promise<void> {
         await db.query(`DELETE FROM ${t('FlowTaskActors')} WHERE ${q('TaskId')} = ?`, [taskId]);
         for (const k of actorKeys(actors)) await db.query(`INSERT INTO ${t('FlowTaskActors')} (${q('TaskId')}, ${q('Kind')}, ${q('Value')}) VALUES (?, ?, ?)`, [taskId, k.kind, k.value]);
     }
@@ -616,7 +616,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** Reads an open task under a lock, then lets `change` write it: false when it is not open or `allow` refuses it. */
-    private async changeOpenTask(id: string, allow: (row: Row) => boolean, change: (db: CliSqlSession, t: Table, q: Quote) => Promise<void>): Promise<boolean> {
+    private async changeOpenTask(id: string, allow: (row: Row) => boolean, change: (db: QdSqlSession, t: Table, q: Quote) => Promise<void>): Promise<boolean> {
         return this.tx(async (db, t, q) => {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
             const row = (await db.query<Row>(`SELECT ${q('Status')}, ${q('ClaimedBy')} FROM ${t('FlowTasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]))[0];
@@ -880,7 +880,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** Deletes the tasks (and their actors) of the runs a sub-select or a list of marks names. */
-    private static async deleteTasksOf(db: CliSqlSession, t: Table, q: Quote, runIds: string, params: unknown[]): Promise<void> {
+    private static async deleteTasksOf(db: QdSqlSession, t: Table, q: Quote, runIds: string, params: unknown[]): Promise<void> {
         const runs = `(${runIds})`;
         await db.query(`DELETE FROM ${t('FlowTaskActors')} WHERE ${q('TaskId')} IN (SELECT ${q('Id')} FROM ${t('FlowTasks')} WHERE ${q('RunId')} IN ${runs})`, params);
         await db.query(`DELETE FROM ${t('FlowTasks')} WHERE ${q('RunId')} IN ${runs}`, params);
@@ -1018,7 +1018,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** The flow's last-run columns follow the newest run (moved inside the write's own transaction). */
-    private static async touchLastRun(db: CliSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
+    private static async touchLastRun(db: QdSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
         const at = run.startedAt ?? run.createdAt;
         await db.query(
             `UPDATE ${t('Flows')} SET ${q('LastRunId')} = ?, ${q('LastRunStatus')} = ?, ${q('LastRunAt')} = ? WHERE ${q('Id')} = ? AND (${q('LastRunId')} IS NULL OR ${q('LastRunId')} = ? OR ${q('LastRunAt')} IS NULL OR ${q('LastRunAt')} <= ?)`,
@@ -1026,13 +1026,13 @@ export class SqlFlowsStore implements FlowsStore {
         );
     }
 
-    private static async insertRunRow(db: CliSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
+    private static async insertRunRow(db: QdSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
         const fields = SqlFlowsStore.runFields(run);
         await db.query(`INSERT INTO ${t('FlowRuns')} (${q('Id')}, ${SqlFlowsStore.cols(q, fields.map(([n]) => n))}) VALUES (?, ${marks(fields.length)})`, [run.id, ...fields.map(([, v]) => v)]);
         await SqlFlowsStore.touchLastRun(db, t, q, run);
     }
 
-    private async dedupExists(db: CliSqlSession, t: Table, q: Quote, keys: string[]): Promise<Set<string>> {
+    private async dedupExists(db: QdSqlSession, t: Table, q: Quote, keys: string[]): Promise<Set<string>> {
         if (keys.length === 0) return new Set();
         const rows = await db.query<Row>(`SELECT ${q('DedupKey')} FROM ${t('FlowRuns')} WHERE ${q('DedupKey')} IN (${marks(keys.length)})`, keys);
         return new Set(rows.map((r) => String(r.DedupKey)));
@@ -1159,7 +1159,7 @@ export class SqlFlowsStore implements FlowsStore {
             return { candidates, picked: [] as string[], locked: true };
         });
         if (found.candidates.length === 0) return [];
-        const take = async (db: CliSqlSession, t: Table, q: Quote, picked: string[]): Promise<FlowRunRecord[]> => {
+        const take = async (db: QdSqlSession, t: Table, q: Quote, picked: string[]): Promise<FlowRunRecord[]> => {
             if (picked.length === 0) return [];
             // One conditional update for all of them: a run another instance took meanwhile no longer matches
             await db.query(
@@ -1181,7 +1181,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** Which of the candidates to claim: those with a cancel requested or no slot to take, and queued ones while their flow has a free slot. */
-    private static async pickRuns(db: CliSqlSession, t: Table, q: Quote, candidates: Row[], limit: number, maxConcurrent: (flowId: string) => number): Promise<string[]> {
+    private static async pickRuns(db: QdSqlSession, t: Table, q: Quote, candidates: Row[], limit: number, maxConcurrent: (flowId: string) => number): Promise<string[]> {
         if (candidates.length === 0) return [];
         const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))];
         const active = new Map<string, number>();
@@ -1259,7 +1259,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** Step rows in multi-row inserts of at most 100 rows (13 parameters a row, under every dialect's limit), not one statement each. */
-    private static async insertSteps(db: CliSqlSession, t: Table, q: Quote, steps: FlowRunStepRecord[]): Promise<void> {
+    private static async insertSteps(db: QdSqlSession, t: Table, q: Quote, steps: FlowRunStepRecord[]): Promise<void> {
         for (let i = 0; i < steps.length; i += 100) {
             const chunk = steps.slice(i, i + 100);
             const names = SqlFlowsStore.stepFields(chunk[0]).map(([n]) => n);
@@ -1269,7 +1269,7 @@ export class SqlFlowsStore implements FlowsStore {
         }
     }
 
-    private static async updateStep(db: CliSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
+    private static async updateStep(db: QdSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
         const fields = SqlFlowsStore.stepFields(step);
         await db.query(`UPDATE ${t('FlowRunSteps')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('RunId')} = ? AND ${q('Seq')} = ?`, [...fields.map(([, v]) => v), step.runId, step.seq]);
     }

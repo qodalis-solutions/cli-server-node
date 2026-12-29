@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import {
-    CLI_SECRET_REFERENCE_REFUSAL,
+    QD_SECRET_REFERENCE_REFUSAL,
     actorsEmpty,
     type FlowActors,
     FlowStepError,
@@ -9,19 +9,19 @@ import {
     checkParameterValues,
     parametersToSchema,
     validateParameters,
-    hasCliPermission,
+    hasQdPermission,
     type ParameterDefinition,
-    cliEventBusWithSource,
+    qdEventBusWithSource,
     pagingOf,
     type AuditEntry,
-    type CliPluginLogger,
+    type QdPluginLogger,
     type FlowSignalResult,
     type FlowStepContext,
     type FlowStepType,
-    type ICliCache,
-    type ICliEventBus,
+    type IQdCache,
+    type IQdEventBus,
     type PageRequest,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { FlowsError } from './errors';
 import { FlowGuardSet, runNeedsPublishGuard, hideListRow, hideRun, hideStep } from './guards';
 import { DEFAULT_FLOW_STATS_RANGE, FLOW_STATS_RANGES, flowStats, type FlowStatsRange } from './stats';
@@ -104,10 +104,10 @@ export interface FlowsServiceOptions {
     secrets?: FlowSecretResolver;
     store: FlowsStore;
     registry: FlowStepRegistry;
-    eventBus: ICliEventBus;
+    eventBus: IQdEventBus;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     clock?: () => Date;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     permissions: { has(name: string): boolean };
     commandPermissions?(command: string): string[];
     /** True for an event type another plugin declares and does not let flows publish (`publishable` unset): a literal one in `publish_event` is `reserved_event_type`. */
@@ -250,16 +250,16 @@ export const FLOW_STATS_CACHE_SECONDS = 10;
 export class FlowsService {
     private readonly store: FlowsStore;
     private readonly registry: FlowStepRegistry;
-    private readonly bus: ICliEventBus;
+    private readonly bus: IQdEventBus;
     /** The view of the cache namespace `flows.steps` (the plugin sets it): where the results kept by the `cache` option of steps live. */
-    stepCache?: () => ICliCache | undefined;
+    stepCache?: () => IQdCache | undefined;
     /** The server's cache, the namespace `flows` (given when the plugin is mounted): `GET /flows/stats` is kept in it (contract 35.5). */
-    cache?: ICliCache;
+    cache?: IQdCache;
 
     constructor(private readonly options: FlowsServiceOptions) {
         this.store = options.store;
         this.registry = options.registry;
-        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+        this.bus = qdEventBusWithSource(options.eventBus, 'flows');
     }
 
     /** Resolves when the flows store is opened and migrated; rejects when it failed to open. */
@@ -488,7 +488,7 @@ export class FlowsService {
             if (refused.length === 0) continue;
             const old = prior.get(node.id);
             if (old && old.type === node.type && inputs(old) === inputs(node)) continue;
-            throw FlowsError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
+            throw FlowsError.invalidField('definition', `${QD_SECRET_REFERENCE_REFUSAL}: ${refused[0]}`);
         }
     }
 
@@ -1293,7 +1293,7 @@ export class FlowsService {
         const ports = typeof step.ports === 'function' ? step.ports(config) : step.ports;
         if (!step.execute || /^(trigger|control)\./.test(type) || !ports.includes('out') || ports.some((p) => p !== 'out' && p !== 'error')) throw new FlowStepError('config_error', `${type} cannot run as a job (a job runs actions: the port out, and error)`);
         const held = caller.permissions ?? [];
-        const missing = (step.requiredPermissions ?? []).filter((p) => !hasCliPermission(held, p));
+        const missing = (step.requiredPermissions ?? []).filter((p) => !hasQdPermission(held, p));
         if (missing.length) throw new FlowStepError('permission_denied', `missing permission: ${missing.join(', ')}`);
         // The settings are rendered by now: what a template produced is data
         const problems = checkRenderedConfig(step.configSchema, config).filter((i) => i.severity === 'error');

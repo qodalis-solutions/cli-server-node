@@ -1,4 +1,4 @@
-import { CliStructuredOutput, CliTablePage } from './cli-structured-response';
+import { CliStructuredOutput, QdTablePage } from './cli-structured-response';
 
 /**
  * Output v2 (spec `2026-12-03-server-output-v2-design.md`): typed data, rich text, more blocks, prompts, actions and
@@ -119,7 +119,7 @@ export type CliOutputTableBlock = WithId & {
     type: 'table';
     headers: string[];
     rows: any[][];
-    page?: CliTablePage;
+    page?: QdTablePage;
     columns?: CliOutputColumn[];
     /** `rowCommands[i]`: the command that opens row `i`. */
     rowCommands?: (string | null)[];
@@ -393,7 +393,7 @@ export function collectOutputBlocks<T extends { id?: string } | CliStructuredOut
  * The line under a paged table: which rows these are (1-based) and the `skip` for the next ones,
  * e.g. `(rows 51-100 of 120; next: skip=100)`.
  */
-export function describeTablePage(page: CliTablePage, rowCount: number): string {
+export function describeTablePage(page: QdTablePage, rowCount: number): string {
     const hasTotal = page.total !== undefined && page.total !== null;
     if (page.truncated === true) {
         return `(first ${rowCount}${hasTotal ? ` of ${page.total}` : ''} rows; the command does not page, narrow it down to see the rest)`;

@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The tasks page of the Qodalis Console (@qodalis/console-module-tasks), served at /qcli/modules/tasks
+// The tasks page of the Qodalis Console (@qodalis/console-module-tasks), served at /qd/modules/tasks
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept

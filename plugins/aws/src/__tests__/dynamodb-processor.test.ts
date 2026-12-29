@@ -11,7 +11,7 @@ import {
 import { AwsDynamoDbProcessor } from '../processors/dynamodb-processor';
 import { AwsConfigService } from '../services/aws-config-service';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import { CliProcessCommand } from '@qodalis/cli-server-abstractions';
+import { CliProcessCommand } from '@qodalis/server-abstractions';
 
 const dynamoMock = mockClient(DynamoDBClient);
 

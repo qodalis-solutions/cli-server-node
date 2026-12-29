@@ -12,8 +12,8 @@ import { dirname, join } from 'path';
 import {
     bindAllowed, canonicalSpec, hasBindOutside, hasGatedPowers, changedFields, mapSpec, maskSpec, normalizeHostPath, parseDuration, parseMount, parseOptions, parsePublish, parseRestart, parseSize, parseVolume, resolveMasked, specFromInspect,
     validateSpec, wordsAfterVerb,
-} from '@qodalis/cli-server-plugin-docker';
-import { splitShellWords } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-plugin-docker';
+import { splitShellWords } from '@qodalis/server-abstractions';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand, subPermissions } from './command-test-helpers';
 
@@ -1771,7 +1771,7 @@ describe('compose follows the same rules', () => {
         const res = await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' });
         expect([res.status, res.body.error]).toEqual([400, 'compose config did not answer JSON']);
         expect(existsSync(join(h.composeRoot, 'newapp'))).toBe(false);
-        const failing = join(dir, 'cli2');
+        const failing = join(dir, 'qd2');
         writeFileSync(failing, '#!/bin/sh\ncase "$*" in *version*) echo v5.7.1;; *json*) echo "boom" >&2; exit 3;; esac\nexit 0\n');
         chmodSync(failing, 0o755);
         h.settings.composeCommand = failing;
@@ -1994,7 +1994,7 @@ describe('rules found in the third review', () => {
         expect(res.status).toBe(400);
         expect(res.body.error).toBe('x'.repeat(300));
         // the config --format json failure is cut the same way
-        const second = join(dir, 'cli2');
+        const second = join(dir, 'qd2');
         writeFileSync(second, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; *--quiet*) exit 0;; esac\necho "first" >&2\necho "second" >&2\nexit 1\n`);
         chmodSync(second, 0o755);
         h.settings.composeCommand = second;
@@ -2226,7 +2226,7 @@ describe('rules found in the fourth review', () => {
         const res = await post('/admin/stacks/nodata/up', {}).expect(202);
         await h.plugin.service.waitOperation(res.body.operation.id);
         const file = h.composeCalls().find((c) => c.args.includes('up'))!.args.find((a) => a.startsWith('--file='))!.slice('--file='.length);
-        expect(dirname(file)).toMatch(/\/qcli-docker-[^/]+$/);
+        expect(dirname(file)).toMatch(/\/qd-docker-[^/]+$/);
         expect(existsSync(dirname(file))).toBe(false);
     });
 });

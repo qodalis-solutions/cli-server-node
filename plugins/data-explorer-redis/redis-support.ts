@@ -3,8 +3,8 @@
  * reply into rows, and the glob pattern of an object listing. Nothing here touches a connection.
  */
 
-import { redisWords } from '@qodalis/cli-server-abstractions';
-import type { DataExplorerAccessLevel, DataExplorerAccessResult } from '@qodalis/cli-server-abstractions';
+import { redisWords } from '@qodalis/server-abstractions';
+import type { DataExplorerAccessLevel, DataExplorerAccessResult } from '@qodalis/server-abstractions';
 
 /** Parse a Redis command string into its arguments with redis-cli's quoting rules: the one reader the policy uses too. */
 export function parseCommandArgs(input: string): string[] {

@@ -4,11 +4,11 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean | Promise<boolean>, ms = 8000) => {
@@ -26,7 +26,7 @@ afterEach(async () => {
 
 describe('flows event waits over the database transport, two copies on one database', () => {
     it('a wait registered through copy A is resumed once, by whichever copy consumes the event; no wait is left after delivery or run end', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-flows-two-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-flows-two-'));
         const file = join(dir, 'x.db');
         const handles = [new Database(file), new Database(file)];
         handles[0].pragma('journal_mode = WAL');
@@ -42,7 +42,7 @@ describe('flows event waits over the database transport, two copies on one datab
                 await store.ready();
                 const transport = new DatabaseEventTransport({ connection, pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100 });
                 await transport.ready();
-                const bus = new CliEventBus({ transport, instanceId: `copy-${i}` });
+                const bus = new QdEventBus({ transport, instanceId: `copy-${i}` });
                 const waiters = new EventWaiters({
                     service: () => ({ signal: async (runId: string, nodeId: string) => void signals.push(`${i}:${runId}:${nodeId}`) }) as never,
                     store,

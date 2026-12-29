@@ -3,16 +3,16 @@ import {
     DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     eventRetryDelay,
-    cliEventPatternMatches,
+    qdEventPatternMatches,
     EventTokenBucket,
-    type CliEvent,
-    type CliEventDeadLetter,
-    type CliEventGroup,
-    type CliEventGroupStats,
-    type CliEventTransportHost,
-    type CliEventTransportStats,
-    type ICliEventTransport,
-} from '@qodalis/cli-server-abstractions';
+    type QdEvent,
+    type QdEventDeadLetter,
+    type QdEventGroup,
+    type QdEventGroupStats,
+    type QdEventTransportHost,
+    type QdEventTransportStats,
+    type IQdEventTransport,
+} from '@qodalis/server-abstractions';
 
 export interface MemoryEventTransportOptions {
     /** Delay before the next delivery after `attempt` failed ones (default: 5 s, 30 s, 3 min, 18 min, 18 min ...). */
@@ -26,7 +26,7 @@ export interface MemoryEventTransportOptions {
 }
 
 interface Entry {
-    event: CliEvent;
+    event: QdEvent;
     attempts: number;
     error: string;
     timer?: ReturnType<typeof setTimeout>;
@@ -35,7 +35,7 @@ interface Entry {
 interface GroupState {
     name: string;
     /** Undefined while this copy does not consume the group (unsubscribed; its pending events stay). */
-    group?: CliEventGroup;
+    group?: QdEventGroup;
     pattern: string;
     source: string;
     maxAttempts: number;
@@ -50,7 +50,7 @@ interface GroupState {
     /** Events of a group this copy does not consume: they wait without timers (at most 10,000, the oldest dropped). */
     held: Entry[];
     inFlight: number;
-    dead: Map<string, CliEventDeadLetter>;
+    dead: Map<string, QdEventDeadLetter>;
     lastDeliveredAt?: string;
     /** `ratePerSecond` of the group this copy consumes: a delivery starts only with a token. */
     bucket?: EventTokenBucket;
@@ -68,10 +68,10 @@ const MAX_HELD_EVENTS = 10_000;
 const MAX_PENDING_EVENTS = 100_000;
 
 /** A publish that every group took except the named ones, which are full and paused or rate limited (their deliveries were refused, the rest was delivered). */
-export class CliEventGroupFullError extends Error {
+export class QdEventGroupFullError extends Error {
     constructor(readonly groups: string[], detail: string) {
         super(`the event group ${groups.join(', ')} is full: ${detail}`);
-        this.name = 'CliEventGroupFullError';
+        this.name = 'QdEventGroupFullError';
     }
 }
 
@@ -79,19 +79,19 @@ export class CliEventGroupFullError extends Error {
  * The default transport: one process. Groups deliver in memory with the contract's retries and dead letters; nothing survives a
  * restart. `publish` resolves after the first delivery to every group (the later ones are retries on timers).
  */
-export class MemoryEventTransport implements ICliEventTransport {
+export class MemoryEventTransport implements IQdEventTransport {
     readonly name = 'memory';
     readonly durable = false;
     private readonly groups = new Map<string, GroupState>();
     private readonly running = new Set<Promise<void>>();
-    private host?: CliEventTransportHost;
+    private host?: QdEventTransportHost;
     private stopped = false;
     /** When each full group was last warned about. */
     private readonly fullWarnedAt = new Map<string, number>();
 
     constructor(private readonly options: MemoryEventTransportOptions = {}) {}
 
-    async start(host: CliEventTransportHost): Promise<void> {
+    async start(host: QdEventTransportHost): Promise<void> {
         this.host = host;
         this.stopped = false;
         host.health.ok();
@@ -108,7 +108,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, wait).unref?.())]);
     }
 
-    async publish(events: CliEvent[]): Promise<void> {
+    async publish(events: QdEvent[]): Promise<void> {
         // A publish that was not taken fails (contract 22)
         if (this.stopped) throw new Error('the events memory transport is stopped');
         const bound = this.options.maxPending ?? MAX_PENDING_EVENTS;
@@ -117,7 +117,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
-                if (!cliEventPatternMatches(event.type, state.pattern)) continue;
+                if (!qdEventPatternMatches(event.type, state.pattern)) continue;
                 if (state.group && (state.paused || state.bucket)) {
                     const waiting = state.waiting.length + state.queue.length;
                     if (waiting >= bound) {
@@ -150,7 +150,7 @@ export class MemoryEventTransport implements ICliEventTransport {
                 this.fullWarnedAt.set(state.name, now);
                 this.host?.log.warn(`the event group ${state.name} is ${state.paused ? 'paused' : 'rate limited'} and ${waiting.toLocaleString('en')} events wait for it: its events are refused until it is resumed or drained`);
             }
-            throw new CliEventGroupFullError([...full.keys()].map((state) => state.name), [...full].map(([state, waiting]) => `${state.name} (${state.paused ? 'paused' : 'rate limited'}, ${waiting} waiting)`).join(', '));
+            throw new QdEventGroupFullError([...full.keys()].map((state) => state.name), [...full].map(([state, waiting]) => `${state.name} (${state.paused ? 'paused' : 'rate limited'}, ${waiting} waiting)`).join(', '));
         }
     }
 
@@ -158,7 +158,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         while (this.running.size) await Promise.allSettled([...this.running]);
     }
 
-    async addGroup(group: CliEventGroup): Promise<void> {
+    async addGroup(group: QdEventGroup): Promise<void> {
         const known = this.groups.get(group.name);
         // Registered without consuming (contract 28.2): the group is known and listed, its events wait for a copy that consumes it
         const consume = group.consume !== false;
@@ -226,14 +226,14 @@ export class MemoryEventTransport implements ICliEventTransport {
         return purged;
     }
 
-    async stats(): Promise<CliEventTransportStats> {
-        const groups: CliEventGroupStats[] = [...this.groups.values()]
+    async stats(): Promise<QdEventTransportStats> {
+        const groups: QdEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
             .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, maxAttempts: s.maxAttempts, ...(s.paused ? { state: 'paused' as const } : {}), pauseDurable: false, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
         return { name: this.name, durable: this.durable, instances: 1, groups };
     }
 
-    async deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
+    async deadLetters(group: string, page: number, size: number): Promise<{ items: QdEventDeadLetter[]; total: number }> {
         const all = [...(this.groups.get(group)?.dead.values() ?? [])].sort((a, b) => b.failedAt.localeCompare(a.failedAt));
         const from = (Math.max(page, 1) - 1) * size;
         return { items: all.slice(from, from + size), total: all.length };

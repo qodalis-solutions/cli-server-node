@@ -10,7 +10,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { definitionUrl, type IReportDefinitionSource, type TextFetcher, checkUrl, fetchPublicText, isPrivateAddress, resolvePublicAddress } from '../../plugins/reports/index';
 import * as reportsEntry from '../../plugins/reports/plugin';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { runCommand } from './command-test-helpers';
 import { ADMIN, startReports, type Harness, type HarnessOptions } from './reports/reports-test-helpers';
 
@@ -18,7 +18,7 @@ const def = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: `
 
 const harnesses: Harness[] = [];
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(async () => {
     while (harnesses.length) await harnesses.pop()!.dispose();
     for (const s of servers.splice(0)) {
@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 function tmp(): string {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-defsrc-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-defsrc-'));
     dirs.push(d);
     return d;
 }
@@ -319,7 +319,7 @@ describe('custom sources', () => {
 
     it('through the plugin option definitionSources and the shared service reports.definitionSources:<id>', async () => {
         const dir = tmp();
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b: any) => {
@@ -508,14 +508,14 @@ describe('API, terminal and MCP', () => {
 });
 
 describe('settings (plugin entry)', () => {
-    async function server(options: Record<string, unknown> = {}): Promise<{ cli: CliServerResult; dir: string }> {
+    async function server(options: Record<string, unknown> = {}): Promise<{ cli: QdServerResult; dir: string }> {
         const dir = tmp();
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(reportsEntry, options) });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(reportsEntry, options) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         return { cli, dir };
     }
-    const ids = async (cli: CliServerResult) => ((await request(cli.app).get(`${ADMIN}?size=100`)).body.items as Array<{ id: string }>).map((i) => i.id).sort();
+    const ids = async (cli: QdServerResult) => ((await request(cli.app).get(`${ADMIN}?size=100`)).body.items as Array<{ id: string }>).map((i) => i.id).sort();
 
     it('definitionFiles (relative to the data directory) and definitionDirectory, rebuilt live when a setting changes', async () => {
         const { cli, dir } = await server();

@@ -1,14 +1,14 @@
 /**
- * The RabbitMQ events transport (contract sections 6, 3A.5 and 17). The codec tests need no broker; the rest run when QCLI_TEST_RABBITMQ is set,
- * e.g. `docker run --rm -d -p 55672:5672 rabbitmq:4` and QCLI_TEST_RABBITMQ=amqp://guest:guest@localhost:55672. Every test uses an exchange of its own.
+ * The RabbitMQ events transport (contract sections 6, 3A.5 and 17). The codec tests need no broker; the rest run when QD_TEST_RABBITMQ is set,
+ * e.g. `docker run --rm -d -p 55672:5672 rabbitmq:4` and QD_TEST_RABBITMQ=amqp://guest:guest@localhost:55672. Every test uses an exchange of its own.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
+import { createQdEvent, type QdEvent, type QdEventGroup, type QdEventTransportHost } from '@qodalis/server-abstractions';
 import { RabbitEventTransport, RETRY_SUFFIXES, type RabbitEventTransportOptions } from '../../plugins/events-rabbitmq/rabbit-event-transport';
 import { SIGNATURE_HEADER, bindingKey, decodeEvent, encodeEvent, routingKey, sign, validSignature } from '../../plugins/events-rabbitmq/codec';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 
-const URL = process.env.QCLI_TEST_RABBITMQ;
+const URL = process.env.QD_TEST_RABBITMQ;
 const SECRET = 'a-secret-that-is-at-least-32-characters-long';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -28,17 +28,17 @@ describe('events-rabbitmq codec', () => {
         expect(bindingKey('job:completed')).toBe('job.completed');
     });
 
-    it('an event is a CloudEvents 1.0 document with the qcli extensions and comes back whole', () => {
-        const event = createCliEvent('demo:ping', { note: 'hi' }, { userId: 'u1' }, { source: 'demo', correlationId: 'c1', causationId: 'p1', hops: 2 });
+    it('an event is a CloudEvents 1.0 document with the qd extensions and comes back whole', () => {
+        const event = createQdEvent('demo:ping', { note: 'hi' }, { userId: 'u1' }, { source: 'demo', correlationId: 'c1', causationId: 'p1', hops: 2 });
         const doc = JSON.parse(encodeEvent(event).toString());
-        expect(doc).toMatchObject({ specversion: '1.0', id: event.id, type: 'demo:ping', source: 'qcli/demo', datacontenttype: 'application/json', data: { note: 'hi' }, qcliaudience: { userId: 'u1' }, qclicorrelationid: 'c1', qclicausationid: 'p1', qclihops: 2 });
+        expect(doc).toMatchObject({ specversion: '1.0', id: event.id, type: 'demo:ping', source: 'qd/demo', datacontenttype: 'application/json', data: { note: 'hi' }, qdaudience: { userId: 'u1' }, qdcorrelationid: 'c1', qdcausationid: 'p1', qdhops: 2 });
         expect(decodeEvent(encodeEvent(event))).toEqual(event);
         expect(decodeEvent(Buffer.from('not json'))).toBeUndefined();
         expect(decodeEvent(Buffer.from('{"specversion":"0.3"}'))).toBeUndefined();
     });
 
     it('the signature is the hex HMAC-SHA256 of the body; a changed body, a wrong key or a malformed header fail', () => {
-        const body = encodeEvent(createCliEvent('a:b', {}));
+        const body = encodeEvent(createQdEvent('a:b', {}));
         const signature = sign(SECRET, body);
         expect(signature).toMatch(/^[0-9a-f]{64}$/);
         expect(validSignature(SECRET, body, signature)).toBe(true);
@@ -49,16 +49,16 @@ describe('events-rabbitmq codec', () => {
     });
 
     it('decodes strictly (contract section 6): a time, a source of ours and a whole hop count are required', () => {
-        const base = { specversion: '1.0', id: 'e1', type: 'a:b', source: 'qcli/test', time: '2026-01-01T00:00:00.000Z', data: {} };
+        const base = { specversion: '1.0', id: 'e1', type: 'a:b', source: 'qd/test', time: '2026-01-01T00:00:00.000Z', data: {} };
         const decode = (doc: Record<string, unknown>) => decodeEvent(Buffer.from(JSON.stringify(doc)));
         expect(decode(base)).toMatchObject({ id: 'e1', source: 'test', hops: 0 });
         expect(decode({ ...base, time: undefined })).toBeUndefined();
         expect(decode({ ...base, source: 'somebody-else' })).toBeUndefined();
-        expect(decode({ ...base, source: 'qcli/' })).toBeUndefined();
-        expect(decode({ ...base, qclihops: 1.5 })).toBeUndefined();
-        expect(decode({ ...base, qclihops: -1 })).toBeUndefined();
-        expect(decode({ ...base, qclihops: '2' })).toBeUndefined();
-        expect(decode({ ...base, qclihops: 2 })).toMatchObject({ hops: 2 });
+        expect(decode({ ...base, source: 'qd/' })).toBeUndefined();
+        expect(decode({ ...base, qdhops: 1.5 })).toBeUndefined();
+        expect(decode({ ...base, qdhops: -1 })).toBeUndefined();
+        expect(decode({ ...base, qdhops: '2' })).toBeUndefined();
+        expect(decode({ ...base, qdhops: 2 })).toMatchObject({ hops: 2 });
         expect(decode({ ...base, data: [1] })).toBeUndefined();
     });
 
@@ -67,17 +67,17 @@ describe('events-rabbitmq codec', () => {
         const health: string[] = [];
         const transport = new RabbitEventTransport({ url: 'amqp://guest:guest@127.0.0.1:1', secret: SECRET, reconnectMinMs: 60_000 });
         await transport.start({ instanceId: 'x', deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => health.push('ok'), failing: (m) => health.push(`failing: ${m}`) } });
-        await expect(transport.publish([createCliEvent('a:b', {})])).rejects.toThrow('not connected');
+        await expect(transport.publish([createQdEvent('a:b', {})])).rejects.toThrow('not connected');
         expect(health[0]).toMatch(/^failing: the events broker is not reachable/);
         await transport.stop();
     });
 });
 
-describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
+describe.skipIf(!URL)('events-rabbitmq transport (QD_TEST_RABBITMQ)', () => {
     interface Copy {
         transport: RabbitEventTransport;
         id: string;
-        received: CliEvent[];
+        received: QdEvent[];
         logs: string[];
         health: string[];
     }
@@ -108,7 +108,7 @@ describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
     async function make(id: string, options: Partial<RabbitEventTransportOptions> = {}): Promise<Copy> {
         const transport = new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, ...FAST, ...options });
         const copy: Copy = { transport, id, received: [], logs: [], health: [] };
-        const host: CliEventTransportHost = {
+        const host: QdEventTransportHost = {
             instanceId: id,
             deliverBroadcast: async (event) => void copy.received.push(event),
             log: { warn: (m) => void copy.logs.push(`warn: ${m}`), error: (m) => void copy.logs.push(`error: ${m}`) },
@@ -118,8 +118,8 @@ describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
         copies.push(copy);
         return copy;
     }
-    const event = (type: string, n = 0, options: { id?: string } = {}) => createCliEvent(type, { n }, {}, { source: 'test', ...options });
-    const group = (name: string, pattern: string, handler: CliEventGroup['handler'], maxAttempts = 5, extra: Partial<CliEventGroup> = {}): CliEventGroup => {
+    const event = (type: string, n = 0, options: { id?: string } = {}) => createQdEvent(type, { n }, {}, { source: 'test', ...options });
+    const group = (name: string, pattern: string, handler: QdEventGroup['handler'], maxAttempts = 5, extra: Partial<QdEventGroup> = {}): QdEventGroup => {
         queues.push(`${exchange}.${name}`, `${exchange}.${name}.dead`, ...RETRY_SUFFIXES.map((s) => `${exchange}.${name}.retry.${s}`));
         return { name, pattern, maxAttempts, source: 'test', handler, ...extra };
     };
@@ -316,7 +316,7 @@ describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
         const channel = await connection.createConfirmChannel();
         const send = (type: string, time: string) =>
             new Promise<void>((resolve, reject) => {
-                const body = encodeEvent(createCliEvent(type, { timestamp: time, n: 1 }, {}, { source: 'test' }));
+                const body = encodeEvent(createQdEvent(type, { timestamp: time, n: 1 }, {}, { source: 'test' }));
                 channel.publish(exchange, routingKey(type), body, { persistent: true, messageId: type, appId: 'copy-x', contentType: 'application/cloudevents+json', headers: { [SIGNATURE_HEADER]: sign(SECRET, body) } }, (err) => (err ? reject(err) : resolve()));
             });
         await send('t:old', new Date(Date.now() - 6 * 60_000).toISOString());
@@ -329,8 +329,8 @@ describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
 
     it('the bus over the RabbitMQ transport: a group acts once across two buses, and the broadcast reaches the other bus', async () => {
         fresh();
-        const bus1 = new CliEventBus({ transport: new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, ...FAST }), instanceId: 'bus-1' });
-        const bus2 = new CliEventBus({ transport: new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, ...FAST }), instanceId: 'bus-2' });
+        const bus1 = new QdEventBus({ transport: new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, ...FAST }), instanceId: 'bus-1' });
+        const bus2 = new QdEventBus({ transport: new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, ...FAST }), instanceId: 'bus-2' });
         queues.push(`${exchange}.test.bus`, `${exchange}.test.bus.dead`, ...RETRY_SUFFIXES.map((s) => `${exchange}.test.bus.retry.${s}`));
         const grouped: string[] = [];
         const broadcast: string[] = [];

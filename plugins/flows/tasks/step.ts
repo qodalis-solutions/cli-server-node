@@ -1,4 +1,4 @@
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { FlowStepType } from '@qodalis/server-abstractions';
 import type { FlowTasksService } from './service';
 import { taskPorts } from './model';
 

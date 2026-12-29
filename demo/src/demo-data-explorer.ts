@@ -1,5 +1,5 @@
-import { dataExplorerPluginEntry } from '@qodalis/cli-server-plugin-data-explorer';
-import type { CliBuilder } from '@qodalis/cli-server-node';
+import { dataExplorerPluginEntry } from '@qodalis/server-plugin-data-explorer';
+import type { QdBuilder } from '@qodalis/server-node';
 
 /**
  * Mounts the data explorer's own plugin entry in the demo. Besides the rules every source follows, the entry keeps the
@@ -7,6 +7,6 @@ import type { CliBuilder } from '@qodalis/cli-server-node';
  * Its `savedQueries` setting stays `auto`: a JSON file in the plugin's data directory, or a table of a database when
  * the `database` setting names one.
  */
-export function addDemoDataExplorerPlugin(builder: CliBuilder): void {
+export function addDemoDataExplorerPlugin(builder: QdBuilder): void {
     builder.addPlugin(dataExplorerPluginEntry);
 }

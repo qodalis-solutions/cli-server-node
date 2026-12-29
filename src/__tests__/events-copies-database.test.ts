@@ -4,9 +4,9 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 import { CopiesService, type CopiesSource } from '../events/copies';
 import { RemoteLogs, type RemoteLogEntry } from '../events/remote-logs';
 
@@ -28,7 +28,7 @@ describe('copies over the database transport', () => {
     });
 
     async function rig() {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-copies-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-copies-'));
         const file = join(dir, 'events.db');
         const first = new Database(file);
         first.pragma('journal_mode = WAL');
@@ -39,9 +39,9 @@ describe('copies over the database transport', () => {
             rmSync(dir, { recursive: true, force: true });
         });
         const make = async (db: Database.Database, id: string, version: string) => {
-            const transport = new DatabaseEventTransport({ connection: sqliteConnection(db), tablePrefix: 'Qcli', ...FAST });
+            const transport = new DatabaseEventTransport({ connection: sqliteConnection(db), tablePrefix: 'Qd', ...FAST });
             await transport.ready();
-            const bus = new CliEventBus({ instanceId: id, transport });
+            const bus = new QdEventBus({ instanceId: id, transport });
             await bus.start();
             const service = new CopiesService(bus, source(version));
             const got: RemoteLogEntry[] = [];

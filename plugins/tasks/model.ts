@@ -9,7 +9,7 @@ import { isRank, MAX_RANK_LENGTH, rankAfter, rankBetween } from './ranks';
 
 export const TASKS_PLUGIN_ID = 'tasks';
 export const TASKS_PERMISSIONS = { use: 'tasks:use', admin: 'tasks:admin' } as const;
-export const TASKS_PREFIX = '/api/v1/qcli/tasks';
+export const TASKS_PREFIX = '/api/v1/qd/tasks';
 
 export type Role = 'viewer' | 'member' | 'admin';
 export type StatusCategory = 'todo' | 'active' | 'done';

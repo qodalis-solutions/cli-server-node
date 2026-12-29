@@ -1,10 +1,10 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { createTasksChoices } from './choices';
-import type { CliConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import type { QdConsoleModulePage } from '@qodalis/server-abstractions';
 import { tasksConsolePage } from './console-page';
 import type { Router } from 'express';
-import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications, FlowsNamesPort, FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import type { AuditEntry, QdEventDeclaration, IQdAttentionProvider, QdInstalledPlugin, QdPluginLogger, IQdCache, IQdEventBus, IQdNotifications, FlowsNamesPort, FlowStepType } from '@qodalis/server-abstractions';
+import type { QdDatabases, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { TasksActions } from './actions';
 import { createTasksFlowSteps } from './flow-steps';
 import { CliTasksCommandProcessor } from './commands';
@@ -26,23 +26,23 @@ export const REMINDERS_JOB_ID = 'tasks.reminders';
 export const REMINDERS_SCHEDULE = '0 8 * * *';
 const DAY_MS = 86_400_000;
 
-/** The job scheduler the cleanup job is registered on (the jobs plugin's `CliJobScheduler`, structurally, as flows uses it). */
+/** The job scheduler the cleanup job is registered on (the jobs plugin's `QdJobScheduler`, structurally, as flows uses it). */
 export interface TasksJobScheduler {
     register(job: { executeAsync(context: { properties: Record<string, unknown>; logger: { info(m: string): void } }): Promise<void> }, options: Record<string, unknown>): string;
     unregister?(id: string): boolean;
 }
 
 /** What `build()` returns: mount it with `mountPlugin` (or `builder.addPlugin(tasksPluginEntry)`). */
-export interface CliTasksPluginResult {
+export interface QdTasksPluginResult {
     /** The choice providers of the plugin, registered by `mountPlugin`. */
-    choices: CliChoiceRegistration[];
+    choices: QdChoiceRegistration[];
     prefix: string;
     router: Router;
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    consolePages: CliConsoleModulePage[];
-    events: CliEventDeclaration[];
-    attentionProviders: ICliAttentionProvider[];
+    installedPlugin: QdInstalledPlugin;
+    consolePages: QdConsoleModulePage[];
+    events: QdEventDeclaration[];
+    attentionProviders: IQdAttentionProvider[];
     service: TasksService;
     /** The `todo` command tree and the MCP tools. */
     module: { name: string; version: string; description: string; author: { name: string; email: string }; icon: string; processors: CliTasksCommandProcessor[] };
@@ -52,11 +52,11 @@ export interface CliTasksPluginResult {
     shared: Array<{ name: string; value: unknown }>;
     store: TasksStore;
     ready: Promise<void>;
-    setEventBus(bus: ICliEventBus): void;
-    setCache(cache: ICliCache): void;
+    setEventBus(bus: IQdEventBus): void;
+    setCache(cache: IQdCache): void;
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
-    /** The server's notifications (set when mounted; a builder given its own with {@link CliTasksBuilder.setNotifications} keeps that one). */
-    setNotifications(notifications: ICliNotifications): void;
+    /** The server's notifications (set when mounted; a builder given its own with {@link QdTasksBuilder.setNotifications} keeps that one). */
+    setNotifications(notifications: IQdNotifications): void;
     /** Tells the people their tasks are due tomorrow or overdue, one digest each (what the daily job runs, once a day per deployment); returns the counts. */
     sendReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number; skipped: boolean }>;
     /** Resolves when the notifications of the writes so far were sent (they are sent after the answer). */
@@ -72,21 +72,21 @@ export interface CliTasksPluginResult {
  * Builds the tasks plugin: projects, tasks, a board and My work, kept in memory or in a database of the databases plugin.
  *
  * ```ts
- * mountPlugin(new CliTasksBuilder().useDatabase(databases, 'main').build());
+ * mountPlugin(new QdTasksBuilder().useDatabase(databases, 'main').build());
  * ```
  */
-export class CliTasksBuilder {
+export class QdTasksBuilder {
     private store?: TasksStore;
     private settingsFn: () => TasksSettings = () => DEFAULT_TASKS_SETTINGS;
     private directoryFn?: () => TasksDirectory | undefined;
     private directoryExplicit = false;
     private scheduler?: TasksJobScheduler;
     private auditFn?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
-    private loggerRef?: CliPluginLogger;
+    private loggerRef?: QdPluginLogger;
     private clock: () => Date = () => new Date();
     private backgroundWork = true;
     private myWorkTimeoutMs = 2000;
-    private notificationsFn: () => ICliNotifications | undefined = () => undefined;
+    private notificationsFn: () => IQdNotifications | undefined = () => undefined;
     private timeZone?: string;
     private consoleDir?: string | false;
     private notificationsExplicit = false;
@@ -97,9 +97,9 @@ export class CliTasksBuilder {
         return this;
     }
 
-    /** Keeps them in a database of the databases plugin (its tables are created by the migration source `qcli-tasks`). */
-    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: TasksTableOptions = {}): this {
-        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+    /** Keeps them in a database of the databases plugin (its tables are created by the migration source `qd-tasks`). */
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: TasksTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
@@ -113,7 +113,7 @@ export class CliTasksBuilder {
         return this;
     }
 
-    useConnection(connection: CliSqlConnection, options: TasksTableOptions = {}): this {
+    useConnection(connection: QdSqlConnection, options: TasksTableOptions = {}): this {
         this.store = new SqlTasksStore({ connection, ...options });
         return this;
     }
@@ -146,13 +146,13 @@ export class CliTasksBuilder {
         return this;
     }
 
-    setLogger(logger: CliPluginLogger): this {
+    setLogger(logger: QdPluginLogger): this {
         this.loggerRef = logger;
         return this;
     }
 
     /** The server's notifications (the Console's bell), read when something is sent: without them nobody is notified. */
-    setNotifications(get: ICliNotifications | (() => ICliNotifications | undefined) | undefined): this {
+    setNotifications(get: IQdNotifications | (() => IQdNotifications | undefined) | undefined): this {
         this.notificationsFn = typeof get === 'function' ? get : () => get;
         this.notificationsExplicit = true;
         return this;
@@ -187,11 +187,11 @@ export class CliTasksBuilder {
         return this;
     }
 
-    build(): CliTasksPluginResult {
+    build(): QdTasksPluginResult {
         const consolePage = tasksConsolePage(this.consoleDir);
         const store = this.store ?? new MemoryTasksStore();
         let directory = this.directoryFn;
-        let mountedNotifications: ICliNotifications | undefined;
+        let mountedNotifications: IQdNotifications | undefined;
         let flows: () => FlowsNamesPort | undefined = () => undefined;
         const service = new TasksService({
             flows: () => flows(),

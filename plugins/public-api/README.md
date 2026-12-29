@@ -1,34 +1,34 @@
-# @qodalis/cli-server-plugin-public-api
+# @qodalis/server-plugin-public-api
 
-Public API plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): publish your own REST routes as a public API. A guard admits only `host` API tokens of the [users plugin](../users/README.md), checks the route's permission and the account's daily and per-minute quotas, counts each request per token and day, and shows that usage on the token views. Implements the same contract as the .NET (`Qodalis.Cli.Plugin.PublicApi`) and Python servers.
+Public API plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node): publish your own REST routes as a public API. A guard admits only `host` API tokens of the [users plugin](../users/README.md), checks the route's permission and the account's daily and per-minute quotas, counts each request per token and day, and shows that usage on the token views. Implements the same contract as the .NET (`Qodalis.Server.Plugin.PublicApi`) and Python servers.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-public-api
+npm install @qodalis/server-plugin-public-api
 ```
 
 ## Usage
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
-import { CliPublicApiBuilder } from '@qodalis/cli-server-plugin-public-api';
+import { createQdServer } from '@qodalis/server-node';
+import { QdUsersBuilder } from '@qodalis/server-plugin-users';
+import { QdPublicApiBuilder } from '@qodalis/server-plugin-public-api';
 
-const cli = createCliServer();
+const cli = createQdServer();
 cli.builder.addPermissions([{ name: 'rates:read', description: 'Exchange rates', group: 'Rates' }]);
 
-const users = new CliUsersBuilder().build();
+const users = new QdUsersBuilder().build();
 cli.mountPlugin(users);
 
-const publicApi = new CliPublicApiBuilder()
+const publicApi = new QdPublicApiBuilder()
     .setUsers(users)
     .setQuota(async (caller) => (await plans.of(caller.userId)).quota) // { requestsPerDay, requestsPerMinute }
     .build();
 cli.mountPlugin(publicApi);
 
 cli.app.get('/v1/rates', publicApi.guard('rates:read'), (req, res) => {
-    res.json({ rates: [], account: req.qcliCaller!.userId });
+    res.json({ rates: [], account: req.qdCaller!.userId });
 });
 ```
 
@@ -48,7 +48,7 @@ Your users get `host` tokens from your own pages through `users.apiTokens.create
 | 6 | the account's requests today reached `requestsPerDay` | 429 `quota exceeded: <n> requests per day`, `Retry-After` = seconds to the next UTC midnight |
 | 7 | the account's requests this minute reached `requestsPerMinute` | 429 `too many requests: <n> per minute`, `Retry-After` = seconds to the next UTC minute |
 
-Otherwise the request is counted and the handler runs, with `req.qcliCaller` (`{ userId, userName, tokenId, audience, permissions }`).
+Otherwise the request is counted and the handler runs, with `req.qdCaller` (`{ userId, userName, tokenId, audience, permissions }`).
 
 **Quotas are per account:** each token has its own counters (for display), and the limits apply to the sum over every token of the user, revoked tokens included, so more tokens never mean more requests and revoking a token does not reset the day. Windows are fixed UTC days (`yyyy-MM-dd`) and minutes, whatever the server's time zone. The resolver gets the caller; without one, requests are unlimited (and still counted).
 
@@ -59,7 +59,7 @@ Every answer that passed check 3 (429s and the handler's own answers included) c
 Hand over the document of your public routes (an object, or a path to a JSON file read once by `build()`):
 
 ```typescript
-const publicApi = new CliPublicApiBuilder()
+const publicApi = new QdPublicApiBuilder()
     .setUsers(users)
     .setOpenApi('./openapi/public.json') // or an object
     .setServerUrl('https://api.example.com') // optional
@@ -68,17 +68,17 @@ const publicApi = new CliPublicApiBuilder()
 
 | Route | Answer |
 |---|---|
-| `GET /qcli/api/openapi.json` | The document, `Cache-Control: no-cache`, `Access-Control-Allow-Origin: *`; no sign-in, credentials ignored |
-| `GET /qcli/api/swagger` | Swagger UI 5 for that document only (`persistAuthorization: false`, "try it out" on), titled with `info.title` |
-| `GET /qcli/api/swagger/assets/<file>` | Swagger UI's own files (`swagger-ui-dist`) |
+| `GET /qd/api/openapi.json` | The document, `Cache-Control: no-cache`, `Access-Control-Allow-Origin: *`; no sign-in, credentials ignored |
+| `GET /qd/api/swagger` | Swagger UI 5 for that document only (`persistAuthorization: false`, "try it out" on), titled with `info.title` |
+| `GET /qd/api/swagger/assets/<file>` | Swagger UI's own files (`swagger-ui-dist`) |
 
-What the document lacks is added, and the host's own values always win: the bearer scheme `components.securitySchemes.qcliToken` (`{ type: 'http', scheme: 'bearer', bearerFormat: 'qcli_pat' }`), a top-level `security: [{ qcliToken: [] }]`, and `servers: [{ url }]` with `setServerUrl`, else the request's `scheme://host` plus the path the app is mounted under (a parent app's `app.use('/prefix', cli.app)`; a path base starting with `//` or `/\`, or holding whitespace or control characters, answers 400 `{ "error": "invalid path base" }`). Express has no route metadata, so state each operation's permission in your document as `x-required-permission: "rates:read"` (the portal shows it); your `x-codeSamples` are passed through. Without `setOpenApi` an empty document (`info.title` `API`) is served. On a protected server these routes stay public, under `/api` too.
+What the document lacks is added, and the host's own values always win: the bearer scheme `components.securitySchemes.qdToken` (`{ type: 'http', scheme: 'bearer', bearerFormat: 'qd_pat' }`), a top-level `security: [{ qdToken: [] }]`, and `servers: [{ url }]` with `setServerUrl`, else the request's `scheme://host` plus the path the app is mounted under (a parent app's `app.use('/prefix', cli.app)`; a path base starting with `//` or `/\`, or holding whitespace or control characters, answers 400 `{ "error": "invalid path base" }`). Express has no route metadata, so state each operation's permission in your document as `x-required-permission: "rates:read"` (the portal shows it); your `x-codeSamples` are passed through. Without `setOpenApi` an empty document (`info.title` `API`) is served. On a protected server these routes stay public, under `/api` too.
 
-The portal plugin shows the document as an API reference with code samples (`new CliPortalBuilder().addSection(publicApi)`).
+The portal plugin shows the document as an API reference with code samples (`new QdPortalBuilder().addSection(publicApi)`).
 
 ## Usage
 
-With the plugin built, `GET /api/v1/qcli/tokens` and `users.apiTokens.list(userId)` add `usage` to every token view (`{ today, last30Days, days: [{ date, requests }] }`, 30 UTC days, oldest first). For your own account pages:
+With the plugin built, `GET /api/v1/qd/tokens` and `users.apiTokens.list(userId)` add `usage` to every token view (`{ today, last30Days, days: [{ date, requests }] }`, 30 UTC days, oldest first). For your own account pages:
 
 ```typescript
 const usage = await publicApi.usage.account(userId);
@@ -125,9 +125,9 @@ unchanged.
 | `setUsageRetentionDays(days)` | 31 | Days the day counters are kept (minute counters: 2 minutes); pruned at most once an hour |
 | `setOpenApi(source)` | empty document | The public document: an object, or a path to a JSON file (`public-api: cannot read OpenAPI document <path>` when unreadable) |
 | `setServerUrl(url)` | the request's `scheme://host` plus the parent mount's prefix | The document's `servers` URL when it has none |
-| `setBasePath(path)` | `/qcli/api` | Where the OpenAPI document and Swagger UI are served (`/segment[/segment]`; otherwise `invalid public-api base path: <path>`) |
+| `setBasePath(path)` | `/qd/api` | Where the OpenAPI document and Swagger UI are served (`/segment[/segment]`; otherwise `invalid public-api base path: <path>`) |
 | `setTitle(title)` | `API reference` | The portal's label for the API section |
-| `build()` | | `{ prefix, router, cliRoutes: false, publicRoutes, guard(permission?), usage, store, portalSection, installedPlugin }` |
+| `build()` | | `{ prefix, router, qdRoutes: false, publicRoutes, guard(permission?), usage, store, portalSection, installedPlugin }` |
 
 ## Storage
 
@@ -147,8 +147,8 @@ A window is a UTC day (`2026-11-19`) or minute (`2026-11-19T23:59`). The guard i
 
 ## In production
 
-- **Middleware order.** On a protected server, a request to a public route of the portal, docs or public-api plugin under `/api` is answered inside the server's auth gate, which runs first. Middleware you add to the app after `createCliServer` (a rate limiter, request logging, compression) does not run for it; add such middleware before the CLI server's app, for example on a parent app (`outer.use(limiter); outer.use(cli.app)`).
-- **Combining with the users plugin's guards.** `publicApi.guard(...)` and `usersPlugin.requirePermission(...)` / `requireHostToken(...)` can sit on one route, in either order. A request is counted only once it has passed the public-api guard. When a users guard after it refuses the request (401/403/500), the count and the `X-RateLimit-*` headers are taken back first, so the refused request is not counted (as with stacked public-api guards, through the same take-back slot). A refused request never carries `req.qcliCaller`, whichever guard refused it.
+- **Middleware order.** On a protected server, a request to a public route of the portal, docs or public-api plugin under `/api` is answered inside the server's auth gate, which runs first. Middleware you add to the app after `createQdServer` (a rate limiter, request logging, compression) does not run for it; add such middleware before the CLI server's app, for example on a parent app (`outer.use(limiter); outer.use(cli.app)`).
+- **Combining with the users plugin's guards.** `publicApi.guard(...)` and `usersPlugin.requirePermission(...)` / `requireHostToken(...)` can sit on one route, in either order. A request is counted only once it has passed the public-api guard. When a users guard after it refuses the request (401/403/500), the count and the `X-RateLimit-*` headers are taken back first, so the refused request is not counted (as with stacked public-api guards, through the same take-back slot). A refused request never carries `req.qdCaller`, whichever guard refused it.
 - **Set the URLs explicitly.** Without `setServerUrl`, the document's `servers` comes from the request's `Host` header (and the docs plugin's `{{baseUrl}}` likewise without `setBaseUrl`); behind a proxy or with clients sending any `Host`, set both.
 - **"Try it" from another origin.** When the portal is served from another origin than the API, its "try it" calls are cross-origin: enable CORS on your API routes for the portal's origin, allow the `Authorization` header, and expose the rate-limit headers (`Access-Control-Expose-Headers: X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After`) so the reader sees them.
 - **Stacked guards** (one on a router, another on a route) count a request once; each later guard only checks its own permission, and a request it refuses (403) is taken back, so it is not counted. Express gives the first guard no view of the later ones, so the take-back happens after the fact: between the first guard's count and a later guard's refusal, another request of the same account near its limit can briefly be refused (the .NET server checks every stacked permission before counting). A client that disconnects while its admission waits is not counted.
@@ -156,7 +156,7 @@ A window is a UTC day (`2026-11-19`) or minute (`2026-11-19T23:59`). The guard i
 
 ## Tokens from one service
 
-The users plugin checks token names and the 20-token limit in the process that creates the token. Several services may validate tokens over shared stores (a second service with `createCliServer({ cliRoutes: false })` and the users plugin's `setGuardOnly()`), but create and revoke tokens from one service only.
+The users plugin checks token names and the 20-token limit in the process that creates the token. Several services may validate tokens over shared stores (a second service with `createQdServer({ qdRoutes: false })` and the users plugin's `setGuardOnly()`), but create and revoke tokens from one service only.
 
 ## Install from the Console
 
@@ -167,7 +167,7 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the host's public API: host
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
-| `basePath` | string | `/qcli/api` | required | Where the OpenAPI document and Swagger UI are served |
+| `basePath` | string | `/qd/api` | required | Where the OpenAPI document and Swagger UI are served |
 | `title` | string | `API reference` | required |  |
 | `openApiFile` | string | — |  | A JSON file (relative paths from the plugin's data directory); empty: an empty document |
 | `serverUrl` | string | — |  | The document's servers URL; empty: the request's |
@@ -177,7 +177,7 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the host's public API: host
 
 Every setting needs a restart. Set them on the Config page or with `config set public-api.settings.<key> <value>`, then
 restart. Without the users plugin it is `needs-configuration`. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
-with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
+with that status and its `missing` settings (installed.json, `GET /api/v1/qd/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
 The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
@@ -189,10 +189,10 @@ load order. Options of a setting's key are its defaults (origin `code` on the Co
 saved setting overrides them at the next start. Read from code only: `quota` (a function per account, wins over the two quota settings), `usageStore`, `openApi` (an object), `users`.
 
 ```ts
-import { publicApiPluginEntry } from '@qodalis/cli-server-plugin-public-api';
+import { publicApiPluginEntry } from '@qodalis/server-plugin-public-api';
 
-const cli = createCliServer({
-    configure: (builder) => builder.addPlugin(publicApiPluginEntry, { basePath: '/qcli/api', requestsPerDay: 1000 }),
+const cli = createQdServer({
+    configure: (builder) => builder.addPlugin(publicApiPluginEntry, { basePath: '/qd/api', requestsPerDay: 1000 }),
 });
 await cli.serverPlugins.ready(); // before listening
 ```

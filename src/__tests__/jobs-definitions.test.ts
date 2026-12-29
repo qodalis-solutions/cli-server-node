@@ -5,11 +5,11 @@ import request from 'supertest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { SYSTEM_JOBS_CALLER, type JobsCaller } from '../../plugins/jobs/index';
-import { JobError } from '../../plugins/jobs/cli-job-scheduler';
-import { createCliEvent, type CliEvent } from '@qodalis/cli-server-abstractions';
+import { JobError } from '../../plugins/jobs/qd-job-scheduler';
+import { createQdEvent, type QdEvent } from '@qodalis/server-abstractions';
 import { D, startJobs, waitUntil, type Harness, type StartOptions } from './jobs-test-helpers';
 
 const open: Harness[] = [];
@@ -21,7 +21,7 @@ afterEach(async () => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 const tmp = () => {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-jobs-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-jobs-'));
     dirs.push(d);
     return d;
 };
@@ -583,7 +583,7 @@ describe('code jobs', () => {
         expect(dto).toMatchObject({ id: 'code-job', origin: 'code', interval: '1h' });
         expect(dto.kind).toBeUndefined();
         expect(dto.definitionVersion).toBeUndefined();
-        const list = (await request(h.cli.app).get('/api/v1/qcli/jobs')).body as Array<{ id: string; origin: string }>;
+        const list = (await request(h.cli.app).get('/api/v1/qd/jobs')).body as Array<{ id: string; origin: string }>;
         expect(list.find((j) => j.id === 'code-job')!.origin).toBe('code');
         const del = await request(h.cli.app).delete(`${D}/code-job`);
         expect(del.status).toBe(409);
@@ -600,7 +600,7 @@ describe('code jobs', () => {
     it('the group handler returns when the job was handed to the scheduler, throws when the scheduler fails (the event is delivered again), and ignores a job that cannot start for what it is (21.4)', async () => {
         const h = await start();
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('slow', ['echo slow'], { onEvent: 'thing:happened' }) });
-        const handler = (event: CliEvent) => (h.jobs.definitions as unknown as { onEvent(e: CliEvent): Promise<void> }).onEvent(event);
+        const handler = (event: QdEvent) => (h.jobs.definitions as unknown as { onEvent(e: QdEvent): Promise<void> }).onEvent(event);
         const real = h.jobs.scheduler.triggerAsync.bind(h.jobs.scheduler);
         let handedOver = false;
         h.jobs.scheduler.triggerAsync = async (id, options) => {
@@ -608,16 +608,16 @@ describe('code jobs', () => {
             handedOver = true;
             return real(id, options);
         };
-        await handler(createCliEvent('thing:happened', {}));
+        await handler(createQdEvent('thing:happened', {}));
         expect(handedOver).toBe(true);
         h.jobs.scheduler.triggerAsync = async () => {
             throw new Error('scheduler away');
         };
-        await expect(handler(createCliEvent('thing:happened', {}))).rejects.toThrow('scheduler away');
+        await expect(handler(createQdEvent('thing:happened', {}))).rejects.toThrow('scheduler away');
         h.jobs.scheduler.triggerAsync = async () => {
             throw new JobError('Job is already running', 'JOB_ALREADY_RUNNING', 409);
         };
-        await expect(handler(createCliEvent('thing:happened', {}))).resolves.toBeUndefined();
+        await expect(handler(createQdEvent('thing:happened', {}))).resolves.toBeUndefined();
     });
 
     it('a job started by on_event keeps the event chain: two jobs that start each other stop at 16 hops', async () => {

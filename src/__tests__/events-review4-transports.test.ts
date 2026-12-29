@@ -1,34 +1,34 @@
 /**
- * Review 4 of the transports (contract 30): the database transport on SQLite (two handles on one file) and, when QCLI_TEST_POSTGRES is set, on PostgreSQL.
+ * Review 4 of the transports (contract 30): the database transport on SQLite (two handles on one file) and, when QD_TEST_POSTGRES is set, on PostgreSQL.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
-import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliEventBus } from '../services/cli-event-bus';
+import { createQdEvent, type QdEvent, type QdEventGroup, type QdEventTransportHost } from '@qodalis/server-abstractions';
+import { postgresConnection, sqliteConnection, type QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { QdEventBus } from '../services/qd-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
-import { CliEventBus as Bus } from '../services/cli-event-bus';
+import { QdEventBus as Bus } from '../services/qd-event-bus';
 import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
 
-const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
+const PG = process.env.QD_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
 interface Backend {
-    open(): Promise<{ connections: [CliSqlConnection, CliSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
+    open(): Promise<{ connections: [QdSqlConnection, QdSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
 }
 
 const sqliteBackend: Backend = {
     async open() {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-events-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-events-'));
         const file = join(dir, 'events.db');
         const first = new Database(file);
         first.pragma('journal_mode = WAL');
         const second = new Database(file);
         return {
             connections: [sqliteConnection(first), sqliteConnection(second)],
-            prefix: 'Qcli',
+            prefix: 'Qd',
             cleanup: async () => {
                 first.close();
                 second.close();
@@ -64,7 +64,7 @@ async function until(condition: () => boolean | Promise<boolean>, ms = 8000): Pr
     }
 }
 
-const event = (type: string, n = 0) => createCliEvent(type, { n }, {}, { source: 'test' });
+const event = (type: string, n = 0) => createQdEvent(type, { n }, {}, { source: 'test' });
 const FAST: Partial<DatabaseEventTransportOptions> = { pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100, refreshMs: 60_000 };
 
 function suite(name: string, backend: Backend): void {
@@ -81,7 +81,7 @@ function suite(name: string, backend: Backend): void {
             cleanups.push(opened.cleanup);
             const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}) => {
                 const transport = new DatabaseEventTransport({ connection: opened.connections[index], tablePrefix: opened.prefix, ...FAST, ...options });
-                const host: CliEventTransportHost = {
+                const host: QdEventTransportHost = {
                     instanceId: id,
                     deliverBroadcast: async () => undefined,
                     log: { warn: () => undefined, error: () => undefined },
@@ -95,8 +95,8 @@ function suite(name: string, backend: Backend): void {
             const query = async <T = Record<string, unknown>>(base: string, columns: string, where = ''): Promise<T[]> => opened.connections[0].session((db) => db.query<T>(`SELECT ${columns} FROM "${opened.prefix}${base}"${where}`));
             return { make, query, opened };
         }
-        const event = (type: string, n = 0) => createCliEvent(type, { n }, {}, { source: 'test' });
-        const group = (nameOfGroup: string, pattern: string, handler: CliEventGroup['handler'], extra: Partial<CliEventGroup> = {}): CliEventGroup => ({ name: nameOfGroup, pattern, maxAttempts: 5, source: 'test', handler, ...extra });
+        const event = (type: string, n = 0) => createQdEvent(type, { n }, {}, { source: 'test' });
+        const group = (nameOfGroup: string, pattern: string, handler: QdEventGroup['handler'], extra: Partial<QdEventGroup> = {}): QdEventGroup => ({ name: nameOfGroup, pattern, maxAttempts: 5, source: 'test', handler, ...extra });
 
         it('transports #1: a paused group stays paused after a restart and when a group is added: nothing is delivered before its state is read', async () => {
             const { make } = await rig();
@@ -125,7 +125,7 @@ function suite(name: string, backend: Backend): void {
             const a = await make(0, 'copy-a');
             await a.addGroup(group('plug.work', 't:*', () => undefined, { declaration: { system: true, purge: false, pauseEffect: 'Nothing runs', title: 'Plug' } }));
             const b = await make(1, 'copy-b');
-            const bus = new CliEventBus({ transport: b });
+            const bus = new QdEventBus({ transport: b });
             await bus.start();
             const listed = (await bus.listGroups()).find((g) => g.group === 'plug.work');
             expect(listed).toMatchObject({ system: true, purge: false, pauseEffect: 'Nothing runs', consumers: 0 });
@@ -137,7 +137,7 @@ function suite(name: string, backend: Backend): void {
             const { make } = await rig();
             const logs: string[] = [];
             const a = await make(0, 'copy-a');
-            (a as unknown as { host: CliEventTransportHost }).host.log.warn = (m: string) => void logs.push(m);
+            (a as unknown as { host: QdEventTransportHost }).host.log.warn = (m: string) => void logs.push(m);
             const handled: string[] = [];
             await a.addGroup(group('test.one', 't:*', () => void handled.push('one')));
             await a.addGroup(group('test.two', 'u:*', () => void handled.push('two')));
@@ -222,7 +222,7 @@ describe('review 4 transports #11: a full memory queue of a paused group refuses
 
 describe('review 5: a full paused group does not stop the other groups', () => {
     it('the other groups and the broadcast subscribers get the event, the caller is not failed, and the full group refuses only its own', async () => {
-        const bus = new CliEventBus({ transport: new MemoryEventTransport({ maxPending: 3 }) });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport({ maxPending: 3 }) });
         const running: string[] = [];
         const everyone: string[] = [];
         bus.subscribe('p:*', () => undefined, { group: 'p.slow' });

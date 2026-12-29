@@ -17,14 +17,14 @@ import {
     filesSource,
     packageSource,
     sanitizeSourceId,
-    type CliAttentionItemInput,
-    type CliPluginLogger,
+    type QdAttentionItemInput,
+    type QdPluginLogger,
     type DefinitionSource,
     type DefinitionSourceState,
-    type ICliEventBus,
-    type ICliNotifications,
+    type IQdEventBus,
+    type IQdNotifications,
     type ResolvedDefinition,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { FlowsError } from './errors';
 import { stable, type FlowsService } from './service';
 import type { FlowDefinition } from './model';
@@ -60,8 +60,8 @@ export interface FlowSourcesOptions {
     service: FlowsService;
     store: FlowsStore;
     publish(type: string, data: Record<string, unknown>, audience?: { permission?: string }): void | Promise<void>;
-    notifications?(): ICliNotifications | undefined;
-    logger?: CliPluginLogger;
+    notifications?(): IQdNotifications | undefined;
+    logger?: QdPluginLogger;
     clock?(): Date;
     stateDir?: string;
     watchDebounceMs?: number;
@@ -237,7 +237,7 @@ export class FlowSources {
         return this.sync.get(source)?.title;
     }
 
-    attention(): CliAttentionItemInput[] {
+    attention(): QdAttentionItemInput[] {
         return this.sync.errors().map((e) => ({ id: `${SOURCE_ATTENTION_KIND}:${e.source}`, level: 'error' as const, title: `Flow source "${e.title}" failed to load`, detail: e.message, time: e.at, source: SOURCE_ATTENTION_KIND }));
     }
 

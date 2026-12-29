@@ -4,15 +4,15 @@
  * bad arguments), and admin:access / logs:read on a protected server.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult, defaultSystemMemoryReaders, formatDuration, formatLogLine, formatTable, summarizeStatusHistory } from '../../plugins/admin/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult, defaultSystemMemoryReaders, formatDuration, formatLogLine, formatTable, summarizeStatusHistory } from '../../plugins/admin/index';
 import { parseSince, QueryError } from '../../plugins/admin/services/query-time';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { protect, runCommand, subPermissions, ROOT_PASS } from './command-test-helpers';
-import type { ICliCommandProcessor, ICliModule } from '@qodalis/cli-server-abstractions';
+import type { ICliCommandProcessor, ICliModule } from '@qodalis/server-abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 
-const hosts: Array<{ cli: CliServerResult; admin: CliAdminPluginResult; dispose?: () => void }> = [];
+const hosts: Array<{ cli: QdServerResult; admin: QdAdminPluginResult; dispose?: () => void }> = [];
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -47,10 +47,10 @@ function start(options: { users?: boolean; noRecentSample?: boolean } = {}) {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(now - 2 * 86_400_000);
     }
-    const cli = createCliServer();
+    const cli = createQdServer();
     cli.builder.addModule(weather);
-    const users = options.users ? new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build() : undefined;
-    const builder = new CliAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret');
+    const users = options.users ? new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build() : undefined;
+    const builder = new QdAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret');
     if (users) builder.setAuthProvider(users.serverAuth);
     const admin = builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor, broadcastFn: () => {} });
     admin.logBuffer.restoreConsole();
@@ -82,7 +82,7 @@ describe('admin status', () => {
         const { plain, exitCode, body } = await run(cli, 'admin status');
         expect(exitCode).toBe(0);
         const lines = plain.split('\n');
-        expect(lines[0]).toMatch(/^Server: @qodalis\/cli-server-node \S+/);
+        expect(lines[0]).toMatch(/^Server: @qodalis\/server-node \S+/);
         expect(lines[1]).toBe(`Platform: node ${process.version} (${process.platform})`);
         expect(lines[2]).toMatch(/^Uptime: (\d+ ms|\d+(\.\d)? s|\d+m \d+s)$/);
         expect(lines[3]).toMatch(/^Started: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
@@ -102,7 +102,7 @@ describe('admin status', () => {
     it('--json prints the GET /status payload with the server package', async () => {
         const { cli } = start();
         const body = JSON.parse((await run(cli, 'admin status --json')).text);
-        expect(body).toMatchObject({ platform: 'node', os: process.platform, server: { id: '@qodalis/cli-server-node' }, cpuUsagePercent: null });
+        expect(body).toMatchObject({ platform: 'node', os: process.platform, server: { id: '@qodalis/server-node' }, cpuUsagePercent: null });
         expect(typeof body.memoryUsageMb).toBe('number');
         expect(body).toHaveProperty('systemMemoryTotalMb');
         expect(body).toHaveProperty('systemMemoryUsedMb');
@@ -212,8 +212,8 @@ describe('admin plugins', () => {
         const { cli, admin } = start();
         await run(cli, 'admin plugins disable weather -y');
         const request = (await import('supertest')).default;
-        const token = (await request(cli.app).post('/api/v1/qcli/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
-        const res = await request(cli.app).get('/api/v1/qcli/plugins/weather').set('Authorization', `Bearer ${token}`);
+        const token = (await request(cli.app).post('/api/v1/qd/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
+        const res = await request(cli.app).get('/api/v1/qd/plugins/weather').set('Authorization', `Bearer ${token}`);
         expect(res.body.enabled).toBe(false);
         expect(admin.module.processors).toHaveLength(2);
     });

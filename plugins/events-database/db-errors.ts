@@ -1,4 +1,4 @@
-export { isUniqueViolation } from '@qodalis/cli-server-plugin-databases';
+export { isUniqueViolation } from '@qodalis/server-plugin-databases';
 
 /** A deadlock or serialization failure: the database rolled the transaction back and it may be run again. */
 export function isDeadlock(err: unknown): boolean {

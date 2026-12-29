@@ -10,7 +10,7 @@ import {
     DataExplorerOutputFormat,
     DataExplorerProviderOptions,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
 import { DataExplorerMcpToolProvider } from '../mcp/providers/data-explorer-provider';
@@ -141,7 +141,7 @@ describe('a full used-token set does not refuse every write', () => {
     });
 });
 
-import { exactNumericParameters, InvalidParameterError } from '@qodalis/cli-server-abstractions';
+import { exactNumericParameters, InvalidParameterError } from '@qodalis/server-abstractions';
 
 describe('a MySQL decimal with more than 30 places is refused, not cut', () => {
     it('refuses 31 places, accepts 30', () => {
@@ -150,7 +150,7 @@ describe('a MySQL decimal with more than 30 places is refused, not cut', () => {
     });
 });
 
-import { scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { scrubSecrets } from '@qodalis/server-abstractions';
 
 describe('the scrubber removes a password that holds an @', () => {
     it('postgres://u:p@ss@host', () => {

@@ -30,7 +30,7 @@ export class AdminConfig {
     /**
      * Where the host application signs users in, shown by the Console in external
      * sign-in mode (users plugin with an external auth adapter) and returned by
-     * `GET /api/v1/qcli/auth/mode`. An absolute `http(s)` URL or a root-relative path
+     * `GET /api/v1/qd/auth/mode`. An absolute `http(s)` URL or a root-relative path
      * (`/sign-in`). Undefined: the Console tells users to sign in through the host application.
      *
      * The Console sends users back: it fills `{returnTo}` in the URL, or appends
@@ -75,9 +75,9 @@ export class AdminConfig {
     }
 
     constructor() {
-        this._username = process.env.QCLI_ADMIN_USERNAME ?? 'admin';
-        this._password = process.env.QCLI_ADMIN_PASSWORD ?? 'admin';
-        this._jwtSecret = process.env.QCLI_ADMIN_JWT_SECRET;
+        this._username = process.env.QD_ADMIN_USERNAME ?? 'admin';
+        this._password = process.env.QD_ADMIN_PASSWORD ?? 'admin';
+        this._jwtSecret = process.env.QD_ADMIN_JWT_SECRET;
     }
 
     /** True while the well-known `admin` / `admin` credentials are in effect. */

@@ -1,6 +1,6 @@
-import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging } from '@qodalis/server-abstractions';
 import { Router, Request, Response, RequestHandler } from 'express';
-import { ICliUserStore } from '../stores/interfaces';
+import { IQdUserStore } from '../stores/interfaces';
 import { AuthService, toUserJson } from '../services/auth-service';
 import { DirectoryService, bodyOf, callerOf } from '../services/directory-service';
 import { can, getAuth, requirePermission } from '../middleware/auth-middleware';
@@ -27,7 +27,7 @@ const notAvailable = () => new HttpError(501, 'Authentication is managed by the 
  */
 export function createSessionsController(
     authService: AuthService,
-    userStore: ICliUserStore,
+    userStore: IQdUserStore,
     directory: DirectoryService,
     authMiddleware: RequestHandler,
     options: SessionsControllerOptions = {},

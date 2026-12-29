@@ -7,17 +7,17 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
 import { StoreListCache } from '../../plugins/admin/services/store-list-cache';
-import { DataExplorerRegistry } from '@qodalis/cli-server-plugin-data-explorer';
-import { CliCache } from '../cache/cli-cache';
+import { DataExplorerRegistry } from '@qodalis/server-plugin-data-explorer';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
-import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/cli-event-catalog';
+import { QdEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/qd-event-catalog';
 import { CORE_EVENT_DECLARATIONS } from '../events/core-event-declarations';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { HybridCacheStore } from '../../plugins/cache-redis/hybrid-cache-store';
 import { Hub, HubTransport } from './copies-test-helpers';
 
@@ -49,7 +49,7 @@ describe('announced deletes (contract 35.3)', () => {
 
     /** Two copies of the cache over the database transport (two SQLite handles on one file), each with its own memory store. */
     async function rig(shared = true) {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-announce-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cache-announce-'));
         const file = join(dir, 'events.db');
         const first = new Database(file);
         first.pragma('journal_mode = WAL');
@@ -60,13 +60,13 @@ describe('announced deletes (contract 35.3)', () => {
             rmSync(dir, { recursive: true, force: true });
         });
         const make = async (db: Database.Database, id: string) => {
-            const transport = new DatabaseEventTransport({ connection: sqliteConnection(db), tablePrefix: 'Qcli', ...FAST });
+            const transport = new DatabaseEventTransport({ connection: sqliteConnection(db), tablePrefix: 'Qd', ...FAST });
             await transport.ready();
-            const catalog = new CliEventCatalog();
+            const catalog = new QdEventCatalog();
             catalog.add('core', CORE_EVENT_DECLARATIONS);
-            const bus = new CliEventBus({ instanceId: id, transport, catalog: () => catalog });
+            const bus = new QdEventBus({ instanceId: id, transport, catalog: () => catalog });
             await bus.start();
-            const cache = new CliCache({ store: new MemoryCacheStore() });
+            const cache = new QdCache({ store: new MemoryCacheStore() });
             await cache.start({ instanceId: id, bus: bus.systemView('cache'), transportShared: () => shared });
             const published: Array<Record<string, unknown>> = [];
             bus.subscribe('cache:invalidated', (e) => void published.push(e.data));
@@ -180,7 +180,7 @@ describe('a lost announcement is visible (contract 36)', () => {
         }
     }
     const brokenBus = async () => {
-        const bus = new CliEventBus({ instanceId: 'copy-a', transport: new DownTransport() });
+        const bus = new QdEventBus({ instanceId: 'copy-a', transport: new DownTransport() });
         await bus.start();
         cleanups.push(() => bus.stop());
         return bus.systemView('cache');
@@ -189,7 +189,7 @@ describe('a lost announcement is visible (contract 36)', () => {
     async function rig() {
         let now = 1_000_000;
         const warnings: string[] = [];
-        const cache = new CliCache({ store: new MemoryCacheStore(), now: () => now, warn: (m) => void warnings.push(m) });
+        const cache = new QdCache({ store: new MemoryCacheStore(), now: () => now, warn: (m) => void warnings.push(m) });
         await cache.start({ instanceId: 'copy-a', bus: await brokenBus(), transportShared: () => true });
         return { cache, warnings, advance: (ms: number) => void (now += ms) };
     }
@@ -212,7 +212,7 @@ describe('a lost announcement is visible (contract 36)', () => {
     });
 
     it('a copy that announces nothing (memory transport) counts nothing', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         await cache.start({ instanceId: 'a', bus: await brokenBus(), transportShared: () => false });
         await cache.delete('x:k');
         expect((await cache.statistics()).announceFailures).toBe(0);
@@ -238,10 +238,10 @@ describe('the Redis hybrid store is not announced twice', () => {
         const hub = new Hub();
         const redis = new FakeRedis();
         const make = async (id: string) => {
-            const bus = new CliEventBus({ instanceId: id, transport: new HubTransport(hub) });
+            const bus = new QdEventBus({ instanceId: id, transport: new HubTransport(hub) });
             await bus.start();
             const store = new HybridCacheStore(redis as never, new MemoryCacheStore({ maxEntries: 100 }));
-            const cache = new CliCache({ store });
+            const cache = new QdCache({ store });
             await cache.start({ instanceId: id, bus: bus.systemView('cache'), transportShared: () => true });
             const seen: Array<Record<string, unknown>> = [];
             bus.subscribe('cache:invalidated', (e) => void seen.push(e.data));
@@ -267,7 +267,7 @@ describe('the Redis hybrid store is not announced twice', () => {
 });
 
 describe('the server wires it: the event is declared by the core, internal, out of the history', () => {
-    const open: CliServerResult[] = [];
+    const open: QdServerResult[] = [];
     afterEach(async () => {
         for (const cli of open.splice(0)) {
             cli.copies.stop();
@@ -281,7 +281,7 @@ describe('the server wires it: the event is declared by the core, internal, out 
     it('two servers on a shared transport: a delete on one clears the other; with the memory transport nothing is published', async () => {
         const hub = new Hub();
         const make = async () => {
-            const cli = createCliServer({ allowAnonymousAdmin: true });
+            const cli = createQdServer({ allowAnonymousAdmin: true });
             cli.eventBus.useTransport(new HubTransport(hub));
             open.push(cli);
             await cli.startEvents();
@@ -289,7 +289,7 @@ describe('the server wires it: the event is declared by the core, internal, out 
         };
         const a = await make();
         const b = await make();
-        const declared = (a.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as CliEventCatalog).find('cache:invalidated');
+        const declared = (a.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as QdEventCatalog).find('cache:invalidated');
         expect(declared).toMatchObject({ source: 'core', audience: 'internal', triggers: false, history: false });
         await a.cache.set('x:k', 1);
         await b.cache.set('x:k', 1);
@@ -298,7 +298,7 @@ describe('the server wires it: the event is declared by the core, internal, out 
         expect(a.eventBus.history().some((e) => e.type === 'cache:invalidated')).toBe(false);
         const subs = b.eventBus.subscriptions().filter((s) => s.pattern === 'cache:invalidated');
         expect(subs).toEqual([expect.objectContaining({ source: 'cache', system: true, title: expect.any(String) })]);
-        const solo = createCliServer({ allowAnonymousAdmin: true });
+        const solo = createQdServer({ allowAnonymousAdmin: true });
         open.push(solo);
         await solo.startEvents();
         expect(solo.eventBus.subscriptions().filter((s) => s.pattern === 'cache:invalidated')).toEqual([]);

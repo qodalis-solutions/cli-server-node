@@ -12,7 +12,7 @@ import {
 import { AwsS3Processor, parseS3Uri, formatBytes } from '../processors/s3-processor';
 import { AwsConfigService } from '../services/aws-config-service';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import { CliProcessCommand } from '@qodalis/cli-server-abstractions';
+import { CliProcessCommand } from '@qodalis/server-abstractions';
 
 const s3Mock = mockClient(S3Client);
 

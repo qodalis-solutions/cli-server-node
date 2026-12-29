@@ -1,4 +1,4 @@
-/** The SQL lexer lives in `@qodalis/cli-server-abstractions` (the provider plugins read SQL with it too); re-exported here for the policy. */
+/** The SQL lexer lives in `@qodalis/server-abstractions` (the provider plugins read SQL with it too); re-exported here for the policy. */
 export {
     SQL_READINGS,
     STANDARD_READING,
@@ -25,5 +25,5 @@ export {
     isTsqlTokens,
     isQualifierDot,
     skipParentheses,
-} from '@qodalis/cli-server-abstractions';
-export type { SqlToken, SqlTokenList, SqlReading, UnclassifiedCharacter } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
+export type { SqlToken, SqlTokenList, SqlReading, UnclassifiedCharacter } from '@qodalis/server-abstractions';

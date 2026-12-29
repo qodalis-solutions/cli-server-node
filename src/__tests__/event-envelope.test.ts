@@ -1,21 +1,21 @@
 /** The event envelope (id, source, correlation, causation, hops) and its absence from the flat WebSocket message. */
 import { describe, it, expect } from 'vitest';
 import express from 'express';
-import { CliEvent, ICliEventBus, cliEventBusFromBroadcast, cliEventBusWithSource, toCliEventMessage } from '@qodalis/cli-server-abstractions';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer } from '../create-cli-server';
+import { QdEvent, IQdEventBus, qdEventBusFromBroadcast, qdEventBusWithSource, toQdEventMessage } from '@qodalis/server-abstractions';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer } from '../create-qd-server';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function record(bus: CliEventBus): CliEvent[] {
-    const events: CliEvent[] = [];
+function record(bus: QdEventBus): QdEvent[] {
+    const events: QdEvent[] = [];
     bus.subscribe('*', (e) => void events.push(e));
     return events;
 }
 
 describe('event envelope', () => {
     it('publish gives every event a uuid id, source "core" and hops 0', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const events = record(bus);
         await bus.publish('a:one');
         await bus.publish('a:two', { x: 1 }, { permission: 'p:read' });
@@ -31,14 +31,14 @@ describe('event envelope', () => {
     });
 
     it('options set id, source, correlationId, causationId and hops', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const events = record(bus);
         await bus.publish('a:one', { x: 1 }, undefined, { id: 'evt-1', source: 'flows', correlationId: 'run-9', causationId: 'evt-0', hops: 3 });
         expect(events[0]).toMatchObject({ id: 'evt-1', source: 'flows', correlationId: 'run-9', causationId: 'evt-0', hops: 3, data: { x: 1 } });
     });
 
     it('ignores a hops that is not a whole number of 0 or more', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const events = record(bus);
         await bus.publish('a:one', {}, undefined, { hops: -2 });
         await bus.publish('a:one', {}, undefined, { hops: 1.5 });
@@ -46,10 +46,10 @@ describe('event envelope', () => {
     });
 
     it('the websocket message has no envelope fields', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         const events = record(bus);
         await bus.publish('job:started', { id: 'payload-id', source: 'payload-source', hops: 'x' }, undefined, { id: 'evt-1', source: 'flows', correlationId: 'c', causationId: 'd', hops: 2 });
-        const message = toCliEventMessage(events[0]);
+        const message = toQdEventMessage(events[0]);
         expect(Object.keys(message).sort()).toEqual(['hops', 'id', 'source', 'timestamp', 'type']);
         expect(message).toMatchObject({ id: 'payload-id', source: 'payload-source', hops: 'x', type: 'job:started' });
         expect(message).not.toHaveProperty('correlationId');
@@ -58,8 +58,8 @@ describe('event envelope', () => {
 
     it('a bus over a broadcast function sends the flat message and gives subscribers the envelope', async () => {
         const sent: Record<string, unknown>[] = [];
-        const bus = cliEventBusFromBroadcast((m) => void sent.push(m));
-        const seen: CliEvent[] = [];
+        const bus = qdEventBusFromBroadcast((m) => void sent.push(m));
+        const seen: QdEvent[] = [];
         bus.subscribe('*', (e) => void seen.push(e));
         await bus.publish('a:one', { n: 1 }, undefined, { source: 'x' });
         expect(Object.keys(sent[0]).sort()).toEqual(['n', 'timestamp', 'type']);
@@ -70,10 +70,10 @@ describe('event envelope', () => {
 
 describe('event source of a plugin', () => {
     const mountProbe = () => {
-        const cli = createCliServer({ cliRoutes: false });
-        let bus: ICliEventBus | undefined;
-        cli.mountPlugin({ prefix: '/api/v1/qcli/probe', router: express.Router(), cliRoutes: false, installedPlugin: { id: '@x/probe', name: 'probe' }, setEventBus: (b: ICliEventBus) => void (bus = b) } as never);
-        const events = record(cli.eventBus as CliEventBus);
+        const cli = createQdServer({ qdRoutes: false });
+        let bus: IQdEventBus | undefined;
+        cli.mountPlugin({ prefix: '/api/v1/qd/probe', router: express.Router(), qdRoutes: false, installedPlugin: { id: '@x/probe', name: 'probe' }, setEventBus: (b: IQdEventBus) => void (bus = b) } as never);
+        const events = record(cli.eventBus as QdEventBus);
         return { cli, bus: bus!, events };
     };
 
@@ -96,9 +96,9 @@ describe('event source of a plugin', () => {
     });
 
     it('subscribing through the wrapped bus works and unsubscribes', async () => {
-        const base = new CliEventBus();
-        const wrapped = cliEventBusWithSource(base, 'p');
-        const seen: CliEvent[] = [];
+        const base = new QdEventBus();
+        const wrapped = qdEventBusWithSource(base, 'p');
+        const seen: QdEvent[] = [];
         const off = wrapped.subscribe('a:*', (e) => void seen.push(e));
         await base.publish('a:one');
         await wrapped.publish('a:two');

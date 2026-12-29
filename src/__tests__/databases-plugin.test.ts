@@ -8,13 +8,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
-import { CliDatabasesBuilder, sqliteConnection, type CliMigration } from '@qodalis/cli-server-plugin-databases';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, InMemoryAuditStore } from '../../plugins/users/index';
+import { QdDatabasesBuilder, sqliteConnection, type QdMigration } from '@qodalis/server-plugin-databases';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, InMemoryAuditStore } from '../../plugins/users/index';
 
-const API = '/api/v1/qcli/databases';
+const API = '/api/v1/qd/databases';
 
-const migrations: CliMigration[] = [
+const migrations: QdMigration[] = [
     { id: '1', name: 'create notes', up: 'CREATE TABLE "Notes" ("Id" INTEGER PRIMARY KEY)', down: 'DROP TABLE "Notes"' },
     { id: '2', name: 'create tags', up: 'CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY)', down: 'DROP TABLE "Tags"' },
 ];
@@ -24,11 +24,11 @@ afterEach(() => {
     for (const dispose of disposables.splice(0)) dispose();
 });
 
-function server(options: { applyOnStartup?: boolean; list?: CliMigration[]; mcp?: boolean } = {}) {
+function server(options: { applyOnStartup?: boolean; list?: QdMigration[]; mcp?: boolean } = {}) {
     const db = new Database(':memory:');
-    const cli = createCliServer(options.mcp ? { mcp: true } : {});
+    const cli = createQdServer(options.mcp ? { mcp: true } : {});
     const audit = new InMemoryAuditStore();
-    const plugin = new CliDatabasesBuilder()
+    const plugin = new QdDatabasesBuilder()
         .addDatabase('main', { connection: sqliteConnection(db), applyOnStartup: options.applyOnStartup })
         .addMigrations('main', 'app', options.list ?? migrations)
         .setAuditStore(audit)
@@ -42,7 +42,7 @@ function server(options: { applyOnStartup?: boolean; list?: CliMigration[]; mcp?
 }
 
 /** Runs `databases <sub> <value> --args` as the web terminal sends it (already parsed). */
-async function execute(cli: CliServerResult, line: string) {
+async function execute(cli: QdServerResult, line: string) {
     const words = line.split(/\s+/).slice(1);
     const chainCommands: string[] = [];
     const args: Record<string, unknown> = {};
@@ -64,7 +64,7 @@ async function execute(cli: CliServerResult, line: string) {
         }
     }
     const res = await request(cli.app)
-        .post('/api/v1/qcli/execute')
+        .post('/api/v1/qd/execute')
         .send({ command: 'databases', chainCommands, value: positionals.join(' ') || undefined, positionals, args, rawCommand: line });
     return JSON.stringify(res.body);
 }
@@ -114,7 +114,7 @@ describe('databases plugin', () => {
         const { cli, plugin } = server();
         cli.mountPlugin(plugin);
         expect(cli.builder.permissions.all().map((p) => p.name)).toEqual(expect.arrayContaining(['databases:read', 'databases:migrate', 'databases:query']));
-        expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-databases');
+        expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/server-plugin-databases');
 
         // v1: the table as text (Name, Dialect, Size, Applied, Pending, Problems, Error)
         expect(await execute(cli, 'databases')).toMatch(/\["main","sqlite","[\d.]+ K?B","0","2","0",""\]/);
@@ -131,7 +131,7 @@ describe('databases plugin', () => {
 
     it('on a protected server, reading needs databases:read and running databases:migrate', async () => {
         const { cli, plugin } = server();
-        const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123' }).build(cli.eventBus);
+        const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123' }).build(cli.eventBus);
         await users.ready;
         cli.mountPlugin(users);
         cli.mountPlugin(plugin);
@@ -140,7 +140,7 @@ describe('databases plugin', () => {
         await users.userStore.createUser({ name: 'viewer', email: 'v@example.com', groups: ['viewers'] });
         await users.authService.setPassword((await users.userStore.getUser('viewer'))!.id, 'viewer-pass-123');
         const login = async (username: string, password: string) =>
-            (await request(cli.app).post('/api/v1/qcli/sessions').send({ username, password })).body.token as string;
+            (await request(cli.app).post('/api/v1/qd/sessions').send({ username, password })).body.token as string;
         const viewer = await login('viewer', 'viewer-pass-123');
         const root = await login('root', 'root-pass-123');
 
@@ -167,12 +167,12 @@ describe('databases plugin', () => {
         const call = async (name: string, args: Record<string, unknown> = {}) =>
             (
                 await request(cli.app)
-                    .post('/api/qcli/mcp')
+                    .post('/api/qd/mcp')
                     .set('Accept', 'application/json, text/event-stream')
                     .send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } })
             ).body.result as { content: Array<{ text: string }>; structuredContent?: Record<string, any>; isError?: boolean };
 
-        const tools = (await request(cli.app).post('/api/qcli/mcp').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: id++, method: 'tools/list' })).body.result.tools;
+        const tools = (await request(cli.app).post('/api/qd/mcp').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: id++, method: 'tools/list' })).body.result.tools;
         expect(tools.map((t: { name: string }) => t.name)).toEqual(
             expect.arrayContaining(['databases_list', 'databases_stats', 'migrations_status', 'migrations_runs', 'migrations_sql', 'migrations_up', 'migrations_down']),
         );
@@ -192,13 +192,13 @@ describe('databases plugin', () => {
     });
 
     it("serves the Console's databases page to anyone and registers it, or leaves it out", async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-databases-page-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-databases-page-'));
         fs.writeFileSync(path.join(dir, 'extension.js'), 'export default {};');
         fs.writeFileSync(path.join(dir, 'extension.css'), '.x{}');
         disposables.push(() => fs.rmSync(dir, { recursive: true, force: true }));
         const db = new Database(':memory:');
-        const cli = createCliServer();
-        const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123', protectServer: true }).build(cli.eventBus);
+        const cli = createQdServer();
+        const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123', protectServer: true }).build(cli.eventBus);
         await users.ready;
         cli.mountPlugin(users);
         disposables.push(() => {
@@ -207,19 +207,19 @@ describe('databases plugin', () => {
             cli.logSocketManager.dispose();
             db.close();
         });
-        const plugin = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(dir).build();
+        const plugin = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(dir).build();
         cli.mountPlugin(plugin);
 
         // The users plugin's pages (tokens, audit) are there too when their builds are present
         const extension = cli.builder.consoleExtensions.find((e) => e.id === 'databases')!;
         expect(extension).toMatchObject({ id: 'databases', group: 'data', order: 20, permission: 'databases:read', icon: '🗄️', widgets: ['overview'] });
         expect(extension.titles?.ro).toBe('Baze de date');
-        expect(extension.entry).toMatch(/^\/qcli\/databases\/extension\.js\?v=[0-9a-f]{12}$/);
-        const js = await request(cli.app).get('/qcli/databases/extension.js');
+        expect(extension.entry).toMatch(/^\/qd\/databases\/extension\.js\?v=[0-9a-f]{12}$/);
+        const js = await request(cli.app).get('/qd/databases/extension.js');
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default {};');
         expect((await request(cli.app).get(API)).status).toBe(401);
 
-        expect(new CliDatabasesBuilder().setConsoleDir(false).build()).toMatchObject({ consolePages: [] });
+        expect(new QdDatabasesBuilder().setConsoleDir(false).build()).toMatchObject({ consolePages: [] });
     });
 });

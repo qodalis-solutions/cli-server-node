@@ -1,23 +1,23 @@
-# @qodalis/cli-server-plugin-portal
+# @qodalis/server-plugin-portal
 
-Portal plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): your documentation site at one mount. It serves the prebuilt portal site (`@qodalis/cli-server-portal`), which shows the guides of the [docs plugin](../docs/README.md) and the API reference (code samples, "try it") of the [public-api plugin](../public-api/README.md), in one navigation; each section also works alone. Implements the same contract as the .NET (`Qodalis.Cli.Plugin.Portal`) and Python servers.
+Portal plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node): your documentation site at one mount. It serves the prebuilt portal site (`@qodalis/server-portal`), which shows the guides of the [docs plugin](../docs/README.md) and the API reference (code samples, "try it") of the [public-api plugin](../public-api/README.md), in one navigation; each section also works alone. Implements the same contract as the .NET (`Qodalis.Server.Plugin.Portal`) and Python servers.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-portal
+npm install @qodalis/server-plugin-portal
 ```
 
 ## Usage
 
 ```typescript
-import { CliDocsBuilder } from '@qodalis/cli-server-plugin-docs';
-import { CliPublicApiBuilder } from '@qodalis/cli-server-plugin-public-api';
-import { CliPortalBuilder } from '@qodalis/cli-server-plugin-portal';
+import { QdDocsBuilder } from '@qodalis/server-plugin-docs';
+import { QdPublicApiBuilder } from '@qodalis/server-plugin-public-api';
+import { QdPortalBuilder } from '@qodalis/server-plugin-portal';
 
-const docs = new CliDocsBuilder().addFolder('docs').build();
-const publicApi = new CliPublicApiBuilder().setUsers(users).setOpenApi('openapi.json').build();
-const portal = new CliPortalBuilder()
+const docs = new QdDocsBuilder().addFolder('docs').build();
+const publicApi = new QdPublicApiBuilder().setUsers(users).setOpenApi('openapi.json').build();
+const portal = new QdPortalBuilder()
     .setName('RateBell API')
     .setLogoUrl('/logo.svg')
     .setTheme({ mode: 'system', light: { primary: '#0a7' } })
@@ -28,7 +28,7 @@ const portal = new CliPortalBuilder()
 
 cli.mountPlugin(docs);
 cli.mountPlugin(publicApi);
-cli.mountPlugin(portal); // http://host/qcli/portal
+cli.mountPlugin(portal); // http://host/qd/portal
 ```
 
 ## Routes
@@ -47,35 +47,35 @@ The portal answers these paths under its mount (GET and HEAD). Away from `/` it 
   "logo": null,
   "theme": { "mode": "system", "dark": {}, "light": {} },
   "footerLinks": [{ "label": "Terms", "url": "https://example.com/terms" }],
-  "docs": { "title": "Guides", "pages": "/qcli/docs/pages" },
-  "api": { "title": "API reference", "openapi": "/qcli/api/openapi.json", "swagger": "/qcli/api/swagger" }
+  "docs": { "title": "Guides", "pages": "/qd/docs/pages" },
+  "api": { "title": "API reference", "openapi": "/qd/api/openapi.json", "swagger": "/qd/api/swagger" }
 }
 ```
 
 `docs` and `api` are `null` when that plugin's section was not added (with neither, the site shows "Nothing published yet"). No sign-in is needed, on a protected server too, under `/api` as well: the portal declares its pages, `portal.json`, `/assets/*`, `/guides/*` and `/reference/*` as public routes. The server hands such requests to the portal alone, never to one of your routes or a CLI route, and every path under those prefixes the portal does not serve is its own 404 `{ "error": "not found" }` (at a root mount, unknown paths still fall through to your routes).
 
-On a protected server, a request to a public route of the portal, docs or public-api plugin under `/api` is answered inside the server's auth gate, which runs first. Middleware you add to the app after `createCliServer` (a rate limiter, request logging, compression) does not run for it; add such middleware before the CLI server's app, for example on a parent app (`outer.use(limiter); outer.use(cli.app)`).
+On a protected server, a request to a public route of the portal, docs or public-api plugin under `/api` is answered inside the server's auth gate, which runs first. Middleware you add to the app after `createQdServer` (a rate limiter, request logging, compression) does not run for it; add such middleware before the CLI server's app, for example on a parent app (`outer.use(limiter); outer.use(cli.app)`).
 
-**The mount must be a path your app does not use for its own routes.** A mount holding the CLI's routes or inside them (`/api`, `/ws`, `/api/v1`, `/api/v1/qcli/...`) is refused with `invalid portal path: <path>`.
+**The mount must be a path your app does not use for its own routes.** A mount holding the CLI's routes or inside them (`/api`, `/ws`, `/api/v1`, `/api/v1/qd/...`) is refused with `invalid portal path: <path>`.
 
 When your app is mounted under a path (a parent Express app's `app.use('/prefix', cli.app)`), that prefix is added to the `portal.json` URLs and to `<base href>`. A prefix starting with `//` or `/\`, or holding whitespace or control characters (it would point them at another host) answers 400 `{ "error": "invalid path base" }` on the pages and `portal.json`.
 
 ## The site
 
-The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no other location is tried); otherwise the installed `@qodalis/cli-server-portal` package, then the sibling `qodalis-console/portal/dist` (else `cli-server-dashboard/portal/dist`; only when this package is inside a git checkout of cli-server-node, never next to an installed package), then the copy bundled into this package (`site/`, made by `npm run build`; `prepublishOnly` fails when there is no site to bundle). Without one, `[qcli] portal site not found; the portal is not served` is logged once and nothing is served, `portal.json` included.
+The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no other location is tried); otherwise the installed `@qodalis/server-portal` package, then the sibling `qodalis-console/portal/dist`, then the copy bundled into this package (`site/`, made by `npm run build`; `prepublishOnly` fails when there is no site to bundle). Without one, `[qd] portal site not found; the portal is not served` is logged once and nothing is served, `portal.json` included.
 
 ## Builder
 
 | Method | Default | Description |
 |---|---|---|
-| `setPath(path)` | `/qcli/portal` | The mount: `/` or `/segment[/segment]` (`invalid portal path: <path>`) |
+| `setPath(path)` | `/qd/portal` | The mount: `/` or `/segment[/segment]` (`invalid portal path: <path>`) |
 | `setName(name)` | `Documentation` | 1-80 characters without control characters |
 | `setLogoUrl(url)` | none | An http(s) URL, a root-relative path or a base64 `data:image/…` URL (up to 200 000 characters) |
 | `setTheme({ mode, dark, light })` | `system`, no colours | The Qodalis Console's 23 colour tokens (`primary`, `background`, `text`, …), as the admin theme accepts them |
 | `addFooterLink({ label, url })` | | At most 20; `label` 1-80 characters, `url` http(s) or root-relative |
 | `addSection(plugin)` | | The docs or public-api plugin (its `portalSection`); one of each kind (`portal section already registered: <kind>`) |
 | `setSiteDir(dir)` | resolved | The site's directory |
-| `build()` | | `{ prefix, router, cliRoutes: false, publicRoutes, installedPlugin, configProviders, module, status() }`; throws on invalid options |
+| `build()` | | `{ prefix, router, qdRoutes: false, publicRoutes, installedPlugin, configProviders, module, status() }`; throws on invalid options |
 
 ## Terminal commands
 
@@ -94,14 +94,14 @@ portal.branding`). As plain text (MCP, older clients):
 
 ```text
 $ portal
-Portal: /qcli/portal
+Portal: /qd/portal
 Site: found
-Source: @qodalis/cli-server-portal
-Directory: /app/node_modules/@qodalis/cli-server-portal/dist
+Source: @qodalis/server-portal
+Directory: /app/node_modules/@qodalis/server-portal/dist
 Sections
 Section | Title | Pages | URL
-docs | Guides | 12 | /qcli/docs/pages
-api | API reference |  | /qcli/api/openapi.json
+docs | Guides | 12 | /qd/docs/pages
+api | API reference |  | /qd/api/openapi.json
 Branding
 name: RateBell API
 logoUrl: /logo.svg
@@ -111,9 +111,8 @@ Change the branding with config set portal.branding.<key> <value> (name, logoUrl
 Branding: config get portal.branding
 ```
 
-Where the site came from (Source): `setSiteDir`, `@qodalis/cli-server-portal`, `qodalis-console/portal/dist (or
-cli-server-dashboard/portal/dist)` or `bundled with the plugin`; without one, `Site: not found` and the warning
-`The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.` Without sections:
+Where the site came from (Source): `setSiteDir`, `@qodalis/server-portal`, `qodalis-console/portal/dist` or `bundled with the plugin`; without one, `Site: not found` and the warning
+`The portal is not served: install @qodalis/server-portal or call setSiteDir.` Without sections:
 `No sections: the site shows "Nothing published yet".`
 
 `--json` prints `portal.json` (with the current branding; `docs` adds `pageCount`) and the site:
@@ -124,9 +123,9 @@ cli-server-dashboard/portal/dist)` or `bundled with the plugin`; without one, `S
   "logo": "/logo.svg",
   "theme": { "mode": "system", "dark": {}, "light": {} },
   "footerLinks": [{ "label": "Terms", "url": "https://example.com/terms" }],
-  "docs": { "title": "Guides", "pages": "/qcli/docs/pages", "pageCount": 12 },
-  "api": { "title": "API reference", "openapi": "/qcli/api/openapi.json", "swagger": "/qcli/api/swagger" },
-  "site": { "path": "/qcli/portal", "found": true, "source": "package", "dir": "/app/node_modules/@qodalis/cli-server-portal/dist" }
+  "docs": { "title": "Guides", "pages": "/qd/docs/pages", "pageCount": 12 },
+  "api": { "title": "API reference", "openapi": "/qd/api/openapi.json", "swagger": "/qd/api/swagger" },
+  "site": { "path": "/qd/portal", "found": true, "source": "package", "dir": "/app/node_modules/@qodalis/server-portal/dist" }
 }
 ```
 
@@ -135,7 +134,7 @@ cli-server-dashboard/portal/dist)` or `bundled with the plugin`; without one, `S
 ## Configuration
 
 The plugin brings the `portal` config provider (the server's [config providers](../../README.md)): the branding
-changes at runtime, through `config set`, the Console's Settings page or `PATCH /api/v1/qcli/config/portal/branding`
+changes at runtime, through `config set`, the Console's Settings page or `PATCH /api/v1/qd/config/portal/branding`
 (`config:write`). The builder's values are the defaults, stored values override them, and every change is in the next
 `/portal.json`, no restart. `null` (`config reset`) brings the builder's value back. Changes are kept in the server's
 default config store, or in the provider's own with `setConfigStore(store)` on the builder.
@@ -167,13 +166,13 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the developer portal at its
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
-| `path` | string | `/qcli/portal` | required | Where the portal is served (/ for the root) |
+| `path` | string | `/qd/portal` | required | Where the portal is served (/ for the root) |
 | `name` | string | `Documentation` | required |  |
 | `logoUrl` | string | — |  | An http(s) URL or a root-relative path; empty: none |
 
 Every setting needs a restart. Set them on the Config page or with `config set portal-plugin.settings.<key> <value>`, then
 restart. Without a docs or public-api plugin it is `needs-configuration`. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
-with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
+with that status and its `missing` settings (installed.json, `GET /api/v1/qd/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
 The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
@@ -185,10 +184,10 @@ load order. Options of a setting's key are its defaults (origin `code` on the Co
 saved setting overrides them at the next start. Read from code only: `theme`, `footerLinks`, `sections`, `siteDir`.
 
 ```ts
-import { portalPluginEntry } from '@qodalis/cli-server-plugin-portal';
+import { portalPluginEntry } from '@qodalis/server-plugin-portal';
 
-const cli = createCliServer({
-    configure: (builder) => builder.addPlugin(portalPluginEntry, { name: 'RateBell API', path: '/qcli/portal' }),
+const cli = createQdServer({
+    configure: (builder) => builder.addPlugin(portalPluginEntry, { name: 'RateBell API', path: '/qd/portal' }),
 });
 await cli.serverPlugins.ready(); // before listening
 ```

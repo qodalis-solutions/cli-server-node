@@ -6,7 +6,7 @@ import {
     getPositionals,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { docsPageList, docsPageView, type DocsPage } from './docs-pages';
 
 type Variables = () => ReadonlyMap<string, string>;

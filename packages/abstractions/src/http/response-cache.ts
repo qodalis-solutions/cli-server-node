@@ -2,10 +2,10 @@
  * The response cache (contract 12.1): a middleware for public GET and HEAD routes. It never stores or serves a request that carries
  * `Authorization`, `Cookie`, `X-Api-Key` or a resolved principal; such a request passes through untouched and gets no `X-Cache` header.
  */
-import type { ICliCache } from '../cache/cli-cache';
-import { cliEtag, cliNotModified } from './cache';
+import type { IQdCache } from '../cache/qd-cache';
+import { qdEtag, qdNotModified } from './cache';
 
-export interface CliResponseCacheRequest {
+export interface QdResponseCacheRequest {
     method: string;
     headers: Record<string, string | string[] | undefined>;
     originalUrl?: string;
@@ -13,7 +13,7 @@ export interface CliResponseCacheRequest {
     /** The host name without the port (Express: `req.hostname`, which follows `trustProxy`); else the `Host` header is used. */
     hostname?: string;
 }
-export interface CliResponseCacheResponse {
+export interface QdResponseCacheResponse {
     statusCode: number;
     getHeader(name: string): unknown;
     getHeaders?(): Record<string, unknown>;
@@ -23,14 +23,14 @@ export interface CliResponseCacheResponse {
     end(chunk?: unknown, ...rest: unknown[]): unknown;
 }
 
-export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = CliResponseCacheRequest> {
+export interface QdResponseCacheOptions<Req extends QdResponseCacheRequest = QdResponseCacheRequest> {
     /** Seconds an entry lives. */
     ttl: number;
     /** Tags of the entries (besides `http`): a list or a function of the request. */
     tags?: string[] | ((req: Req) => string[]);
     /** Request headers that make the answer differ (default `accept-language`; `accept-encoding` is never part of the key). */
     vary?: string[];
-    cache: ICliCache;
+    cache: IQdCache;
     /**
      * The query parameters the route knows: a request with another parameter passes through uncached (contract 20.2). Without it, a path holds
      * at most `maxVariants` entries.
@@ -42,7 +42,7 @@ export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = C
     shouldStore?(req: Req): boolean;
     /** Largest body stored and buffered (default 1 MB); a larger answer is passed through as it comes and not stored. */
     maxEntryBytes?: number;
-    /** Set when the request is from a signed-in caller (a resolved principal): then it is never cached. Default: looks at `req.qcliServerAuth`. */
+    /** Set when the request is from a signed-in caller (a resolved principal): then it is never cached. Default: looks at `req.qdServerAuth`. */
     hasPrincipal?(req: Req): boolean;
     /**
      * The route sits behind a guard that already authenticated and counted the request (the public-api plugin's `guard`): `Authorization`,
@@ -70,7 +70,7 @@ const NEVER_HEADERS = ['authorization', 'cookie', 'x-api-key'];
 const single = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v.join(',') : v);
 
 /** True when the request must pass through: another method, or credentials of any kind. */
-export function cliResponseUncacheable(req: CliResponseCacheRequest, hasPrincipal?: boolean, afterGuard = false): boolean {
+export function qdResponseUncacheable(req: QdResponseCacheRequest, hasPrincipal?: boolean, afterGuard = false): boolean {
     if (req.method !== 'GET' && req.method !== 'HEAD') return true;
     if (afterGuard) return req.headers.cookie !== undefined;
     if (hasPrincipal) return true;
@@ -81,7 +81,7 @@ export function cliResponseUncacheable(req: CliResponseCacheRequest, hasPrincipa
  * `http:GET:<host>:<path>?<query>|<vary values>[|<scope>]` (contract 20.2): `host` lower case; every query name and value and every vary value is
  * percent-encoded (so `&`, `=`, `|` and `?` inside a value cannot collide with the separators); parameters sorted by encoded name, then value.
  */
-export function cliResponseCacheKey(input: { host?: string; path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[]; scope?: string }): string {
+export function qdResponseCacheKey(input: { host?: string; path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[]; scope?: string }): string {
     const params = [...new URLSearchParams(input.query ?? '').entries()].map(([k, v]) => [encodeURIComponent(k), encodeURIComponent(v)] as const).sort(([an, av], [bn, bv]) => (an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
     const query = params.map(([k, v]) => `${k}=${v}`).join('&');
     const vary = (input.vary ?? ['accept-language']).filter((h) => h.toLowerCase() !== 'accept-encoding');
@@ -93,7 +93,7 @@ export function cliResponseCacheKey(input: { host?: string; path: string; query?
  * Whether a response is stored: status 200, no `Set-Cookie`, a `Cache-Control` without `private`, `no-store` or `no-cache`, a body within the limit.
  * Answers the reason it is not, or undefined when it is.
  */
-export function cliResponseNotStoredReason(response: { status: number; headers: Record<string, string | undefined>; bytes: number }, maxEntryBytes = 1_048_576): string | undefined {
+export function qdResponseNotStoredReason(response: { status: number; headers: Record<string, string | undefined>; bytes: number }, maxEntryBytes = 1_048_576): string | undefined {
     if (response.status !== 200) return 'status';
     if (response.headers['set-cookie'] !== undefined) return 'set-cookie';
     const control = (response.headers['cache-control'] ?? '').toLowerCase();
@@ -102,7 +102,7 @@ export function cliResponseNotStoredReason(response: { status: number; headers: 
     return undefined;
 }
 
-export function cliResponseCache<Req extends CliResponseCacheRequest = CliResponseCacheRequest>(options: CliResponseCacheOptions<Req>) {
+export function qdResponseCache<Req extends QdResponseCacheRequest = QdResponseCacheRequest>(options: QdResponseCacheOptions<Req>) {
     const vary = (options.vary ?? ['accept-language']).map((h) => h.toLowerCase()).filter((h) => h !== 'accept-encoding');
     const maxBytes = options.maxEntryBytes ?? 1_048_576;
     const known = options.query ? new Set(options.query) : undefined;
@@ -128,13 +128,13 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
         return keys.size < maxVariants;
     };
 
-    return (req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void): void => {
-        const principal = options.hasPrincipal ? options.hasPrincipal(req) : !!(req as unknown as { qcliServerAuth?: unknown }).qcliServerAuth;
-        if (cliResponseUncacheable(req, principal, options.afterGuard)) return next();
+    return (req: Req, res: QdResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void): void => {
+        const principal = options.hasPrincipal ? options.hasPrincipal(req) : !!(req as unknown as { qdServerAuth?: unknown }).qdServerAuth;
+        if (qdResponseUncacheable(req, principal, options.afterGuard)) return next();
         const url = new URL(req.originalUrl ?? req.url ?? '/', 'http://localhost');
         if (known) for (const name of new Set(url.searchParams.keys())) if (!known.has(name)) return next();
         const host = req.hostname ?? (single(req.headers.host) ?? '').replace(/:\d+$/, '');
-        const key = cliResponseCacheKey({ host, path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary, scope: options.scope?.(req) });
+        const key = qdResponseCacheKey({ host, path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary, scope: options.scope?.(req) });
         void options.cache
             .get<StoredResponse>(key)
             .catch(() => undefined)
@@ -148,12 +148,12 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
             .catch(next);
     };
 
-    function serve(req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, hit: StoredResponse): void {
+    function serve(req: Req, res: QdResponseCacheResponse & { status(code: number): unknown }, hit: StoredResponse): void {
         for (const [name, value] of Object.entries(hit.headers)) res.setHeader(name, value);
         res.setHeader('X-Cache', 'HIT');
         res.setHeader('Age', String(Math.max(0, Math.floor((Date.now() - hit.storedAt) / 1000))));
         const etag = single(hit.headers.etag);
-        if (etag && cliNotModified(req.headers, { etag })) {
+        if (etag && qdNotModified(req.headers, { etag })) {
             res.statusCode = 304;
             res.removeHeader?.('Content-Type');
             res.end();
@@ -166,7 +166,7 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
         else res.end(body);
     }
 
-    function capture(req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void, key: string, path: string, tags: string[]): void {
+    function capture(req: Req, res: QdResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void, key: string, path: string, tags: string[]): void {
         let chunks: Buffer[] = [];
         let size = 0;
         let passthrough = false;
@@ -212,9 +212,9 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
                 const v = res.getHeader(name);
                 return v === undefined ? undefined : Array.isArray(v) ? v.join(', ') : String(v);
             };
-            const storable = (options.shouldStore ? options.shouldStore(req) : true) && cliResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
+            const storable = (options.shouldStore ? options.shouldStore(req) : true) && qdResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
             // The handler's own ETag stays; one is computed only when it set none
-            if (res.statusCode === 200 && res.getHeader('etag') === undefined) res.setHeader('ETag', cliEtag(body));
+            if (res.statusCode === 200 && res.getHeader('etag') === undefined) res.setHeader('ETag', qdEtag(body));
             if (storable) {
                 const headers: Record<string, string | string[]> = {};
                 for (const [name, value] of Object.entries(res.getHeaders?.() ?? {})) {

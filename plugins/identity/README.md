@@ -1,22 +1,22 @@
-# @qodalis/cli-server-plugin-identity
+# @qodalis/server-plugin-identity
 
-Sign in to the [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node) with an external provider (GitHub first), on top of the [users plugin](../users/README.md): sign-in, sign-up and linked accounts. The plugin holds the provider contract and the flow; it ships **no provider**: each one is its own plugin ([`identity-github`](../identity-github/README.md)). Implements the same contract as the .NET and Python servers (spec `web-cli/docs/superpowers/specs/2026-12-23-identity-providers-design.md`).
+Sign in to the [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node) with an external provider (GitHub first), on top of the [users plugin](../users/README.md): sign-in, sign-up and linked accounts. The plugin holds the provider contract and the flow; it ships **no provider**: each one is its own plugin ([`identity-github`](../identity-github/README.md)). Implements the same contract as the .NET and Python servers (spec `web-cli/docs/superpowers/specs/2026-12-23-identity-providers-design.md`).
 
 A person presses "Continue with GitHub" on the sign-in page, signs in at GitHub, and comes back to the server signed in: with the account their GitHub account is linked to, or (when sign-up is on) with a new one.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-identity @qodalis/cli-server-plugin-identity-github
+npm install @qodalis/server-plugin-identity @qodalis/server-plugin-identity-github
 ```
 
 ## Usage
 
 ```typescript
-import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
-import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
+import { QdIdentityBuilder } from '@qodalis/server-plugin-identity';
+import { gitHubIdentityProvider } from '@qodalis/server-plugin-identity-github';
 
-const identity = new CliIdentityBuilder()
+const identity = new QdIdentityBuilder()
     .setPublicUrl('https://plugins.qodalis.com') // optional: the address providers redirect to (default: the request's own)
     .allowSignUp({ groups: ['publishers'] })      // off by default
     .addProvider(gitHubIdentityProvider({ clientId, clientSecret }))
@@ -26,7 +26,7 @@ mountPlugin(usersPlugin);
 mountPlugin(identity);
 ```
 
-Register the callback `<server>/api/v1/qcli/identity/github/callback` at GitHub (an OAuth app).
+Register the callback `<server>/api/v1/qd/identity/github/callback` at GitHub (an OAuth app).
 
 With the users plugin in **guard-only** or **external-auth** mode the host owns sign-in: the plugin starts no routes (it logs one warning) and `identity.active` is false.
 
@@ -34,7 +34,7 @@ With the users plugin in **guard-only** or **external-auth** mode the host owns 
 
 | Method | Default | Description |
 |---|---|---|
-| `addProvider(provider)` | none | An `ICliIdentityProvider` |
+| `addProvider(provider)` | none | An `IQdIdentityProvider` |
 | `setPublicUrl(url)` | the request's origin (trusted proxy rules of the users plugin) | The address the provider redirects to |
 | `setSecret(secret)` | 32 random bytes per process | Key material of the attempt cookie; **set it when several processes share one address** |
 | `allowReturnOrigins(...origins)` | none | Origins other than the server's own a `returnTo` may point at |
@@ -43,20 +43,20 @@ With the users plugin in **guard-only** or **external-auth** mode the host owns 
 | `linkByEmail(on)` | off | See below |
 | `passwordSignIn(on)` | on | Off: the password form answers 403 `password_sign_in_disabled` for everyone but members of `admin` |
 | `onSignUp(hook)` | none | `(profile, providerId) => false \| { groups?, name? }` before a user is created |
-| `setStore(store)` | in memory | An `ICliIdentityStore`: `createPostgresUsersStores(...).identityStore` for PostgreSQL |
+| `setStore(store)` | in memory | An `IQdIdentityStore`: `createPostgresUsersStores(...).identityStore` for PostgreSQL |
 | `build(usersPlugin)` | | `{ prefix, router, publicRoutes, module, configProviders, service, store, active, addProvider, dispose }` |
 
 The values given in code are the **defaults of the settings** (config provider `identity`, section `settings`): `signUp`, `signUpGroups`, `linkByEmail`, `allowedEmailDomains`, `passwordSignIn`. An administrator changes them live on the Console's Config page or with `config set identity.settings.signUp true`. `publicUrl`, `secret` and `allowedReturnOrigins` are code (or environment) only.
 
 ## The flow
 
-1. `GET /api/v1/qcli/identity/github/start?returnTo=/qcli/admin/` builds `state` and a PKCE verifier, keeps them in the cookie `qcli_identity` (HttpOnly, `SameSite=Lax`, `Secure` on https, 10 minutes, AES-256-GCM sealed with a key derived from the secret) and redirects to the provider.
+1. `GET /api/v1/qd/identity/github/start?returnTo=/qd/admin/` builds `state` and a PKCE verifier, keeps them in the cookie `qd_identity` (HttpOnly, `SameSite=Lax`, `Secure` on https, 10 minutes, AES-256-GCM sealed with a key derived from the secret) and redirects to the provider.
 2. The provider redirects to `/github/callback`. The plugin checks the cookie and the `state`, exchanges the code for the profile (the provider's access token is used for that and dropped), finds or creates the user, opens the session exactly as a password login does, and redirects to `returnTo#token=<session token>` (a fragment never reaches servers or logs). A failure redirects to `returnTo?identityError=<code>&provider=github`.
 3. **Linking** (an account that is already signed in): `POST /link-intents` gives a sealed intent, the browser goes to `/start?mode=link&intent=…`, and the callback only *proves* which provider account the browser holds: it writes nothing and redirects to `returnTo?identity=confirm&provider=github&code=<sealed>`. The signed-in Console then posts the code to `POST /links/confirm`, which adds the link. A forged callback therefore cannot link someone else's account to yours (login CSRF), and nothing is kept in memory.
 
 Failure codes: `invalid_state`, `access_denied`, `provider_error`, `not_allowed`, `sign_up_disabled`, `domain_not_allowed`, `sign_up_refused`, `account_disabled`, `already_linked`, `provider_already_linked`, `rate_limited`.
 
-**Production: set `publicUrl`** (`setPublicUrl`, or `QCLI_IDENTITY_PUBLIC_URL`). Without it the redirect address comes from the request: behind a reverse proxy the `X-Forwarded-Proto` / `X-Forwarded-Host` entry that is `trustProxy` hops from the right (the users plugin's rule for the client address, never the client-controlled leftmost entry), else the `Host` header. A `publicUrl` is exact and independent of the proxy.
+**Production: set `publicUrl`** (`setPublicUrl`, or `QD_IDENTITY_PUBLIC_URL`). Without it the redirect address comes from the request: behind a reverse proxy the `X-Forwarded-Proto` / `X-Forwarded-Host` entry that is `trustProxy` hops from the right (the users plugin's rule for the client address, never the client-controlled leftmost entry), else the `Host` header. A `publicUrl` is exact and independent of the proxy.
 
 Redirects are ASCII: every character above U+007F in a `Location` is percent-encoded as UTF-8 (existing `%XX` stay). A link whose user no longer exists never blocks a new link (it is removed), and the memory store drops a user's links when the users plugin reports the user deleted. `DELETE /users/{id}/links/{provider}` on your own id behaves like the own unlink (session only, never the last sign-in method).
 
@@ -103,15 +103,15 @@ Links are kept in memory by default (lost on a restart; a user who signed up thr
 ```typescript
 const stores = createPostgresUsersStores(process.env.DATABASE_URL!);
 await stores.init();
-new CliIdentityBuilder().setStore(stores.identityStore)...
+new QdIdentityBuilder().setStore(stores.identityStore)...
 ```
 
-Table `QcliIdentities` (`Id` uuid, `UserId` → users with `ON DELETE CASCADE`, `Provider`, `Subject`, `Login`, `Email`, `CreatedAt`, `LastUsedAt`; unique (`Provider`, `Subject`) and (`UserId`, `Provider`)).
+Table `QdIdentities` (`Id` uuid, `UserId` → users with `ON DELETE CASCADE`, `Provider`, `Subject`, `Login`, `Email`, `CreatedAt`, `LastUsedAt`; unique (`Provider`, `Subject`) and (`UserId`, `Provider`)).
 
 ## Writing a provider
 
 ```typescript
-const myProvider: ICliIdentityProvider = {
+const myProvider: IQdIdentityProvider = {
     id: 'acme', title: 'Acme', icon: 'key',
     configured: () => true,
     authorizeUrl: ({ redirectUri, state, codeChallenge }) => `https://sso.acme.test/authorize?...`,
@@ -121,9 +121,9 @@ const myProvider: ICliIdentityProvider = {
 
 Throw `IdentityProviderError('not_allowed', '...')` to refuse a person; any other failure is `provider_error` (logged, never shown). `configProviders` brings the provider's own settings.
 
-## Install from the dashboard
+## Install from the Console
 
-An entry (`qodalis.entry`, `dist/plugin.js`, order 72) loads after the users plugin and shares the `identity` service the provider plugins register on (`identity-github`, order 73). Settings: provider `identity` (above). Code options: `publicUrl`, `secret`, `allowedReturnOrigins`, `onSignUp`, `store`, `providers` (also the environment: `QCLI_IDENTITY_PUBLIC_URL`, `QCLI_IDENTITY_SECRET`, `QCLI_IDENTITY_RETURN_ORIGINS`). The links use the store `users-postgres` shares (`identity.store`).
+An entry (`qodalis.entry`, `dist/plugin.js`, order 72) loads after the users plugin and shares the `identity` service the provider plugins register on (`identity-github`, order 73). Settings: provider `identity` (above). Code options: `publicUrl`, `secret`, `allowedReturnOrigins`, `onSignUp`, `store`, `providers` (also the environment: `QD_IDENTITY_PUBLIC_URL`, `QD_IDENTITY_SECRET`, `QD_IDENTITY_RETURN_ORIGINS`). The links use the store `users-postgres` shares (`identity.store`).
 
 ```typescript
 builder.addPlugin(usersPluginEntry, { defaultAdminPassword });

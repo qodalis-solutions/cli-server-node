@@ -18,13 +18,13 @@
         "resolveJsonModule": true,
         "baseUrl": ".",
         "paths": {
-            "@qodalis/cli-server-plugin-filesystem": [
+            "@qodalis/server-plugin-filesystem": [
                 "../filesystem/dist"
             ],
-            "@qodalis/cli-server-plugin-databases": [
+            "@qodalis/server-plugin-databases": [
                 "../databases/dist"
             ],
-            "@qodalis/cli-server-abstractions": [
+            "@qodalis/server-abstractions": [
                 "../../packages/abstractions/dist"
             ]
         }

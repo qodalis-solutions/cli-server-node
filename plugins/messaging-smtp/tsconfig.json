@@ -18,10 +18,10 @@
         "resolveJsonModule": true,
         "baseUrl": ".",
         "paths": {
-            "@qodalis/cli-server-abstractions": [
+            "@qodalis/server-abstractions": [
                 "../../packages/abstractions/dist"
             ],
-            "@qodalis/cli-server-plugin-messaging": [
+            "@qodalis/server-plugin-messaging": [
                 "../messaging/dist"
             ]
         }

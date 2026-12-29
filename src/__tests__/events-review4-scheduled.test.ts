@@ -4,7 +4,7 @@ import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { sqliteConnection, DatabaseScheduledEventStore, createScheduledEventsTable } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection, DatabaseScheduledEventStore, createScheduledEventsTable } from '@qodalis/server-plugin-databases';
 import {
     MAX_DATABASE_SCHEDULED,
     MAX_EVENT_DELAY_MS,
@@ -16,18 +16,18 @@ import {
     SCHEDULED_CLAIM_MS,
     SCHEDULED_PAGE,
     SCHEDULED_SWEEP_MS,
-    type CliScheduledEvent,
-    type ICliScheduledEventStore,
-} from '@qodalis/cli-server-abstractions';
-import { CliEventBus, CliEventScheduleError } from '../services/cli-event-bus';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+    type QdScheduledEvent,
+    type IQdScheduledEventStore,
+} from '@qodalis/server-abstractions';
+import { QdEventBus, QdEventScheduleError } from '../services/qd-event-bus';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
 import { MemoryScheduledEventStore } from '../events/scheduled-events';
 import { V1 } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const soon = () => new Date(Date.now() + 3_600_000).toISOString();
-const row = (i: number, extra: Partial<CliScheduledEvent> = {}, bytes = 10): CliScheduledEvent => ({
+const row = (i: number, extra: Partial<QdScheduledEvent> = {}, bytes = 10): QdScheduledEvent => ({
     id: `row-${i}`,
     type: 't:x',
     data: { a: 'x'.repeat(bytes) },
@@ -39,7 +39,7 @@ const row = (i: number, extra: Partial<CliScheduledEvent> = {}, bytes = 10): Cli
     ...extra,
 });
 const caps = { maxRows: 1000, maxOwnerRows: 500 };
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 const closers: Array<() => void> = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
@@ -49,28 +49,28 @@ afterEach(() => {
     for (const c of closers.splice(0)) c();
 });
 
-const sqliteStore = async (): Promise<ICliScheduledEventStore> => {
+const sqliteStore = async (): Promise<IQdScheduledEventStore> => {
     const db = new Database(':memory:');
     closers.push(() => db.close());
     const connection = sqliteConnection(db);
     await connection.session((s) => createScheduledEventsTable(s));
     return new DatabaseScheduledEventStore(connection, {});
 };
-const stores: Array<[string, () => Promise<ICliScheduledEventStore>]> = [
+const stores: Array<[string, () => Promise<IQdScheduledEventStore>]> = [
     ['memory', async () => new MemoryScheduledEventStore()],
     ['sqlite', sqliteStore],
 ];
 
 describe('review 4 api #1: delayed events are small and rationed', () => {
     it('a delayed event with more than 16 KB of data is refused with 400 invalid_event; an immediate one keeps 256 KB', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         const err = await bus
             .scheduleEvent('t:x', { blob: 'a'.repeat(17 * 1024) }, undefined, {
                 notBefore: soon(),
             })
             .catch((e) => e);
-        expect(err).toBeInstanceOf(CliEventScheduleError);
+        expect(err).toBeInstanceOf(QdEventScheduleError);
         expect(err).toMatchObject({ status: 400, code: 'invalid_event' });
         await bus.scheduleEvent('t:x', { blob: 'a'.repeat(15 * 1024) }, undefined, {
             notBefore: soon(),
@@ -80,7 +80,7 @@ describe('review 4 api #1: delayed events are small and rationed', () => {
     });
 
     it('the route answers 400 for a delayed publish above 16 KB', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
         await cli.startEvents();
         const r = await request(cli.app)
@@ -95,7 +95,7 @@ describe('review 4 api #1: delayed events are small and rationed', () => {
     });
 
     it('one owner holds at most 500 scheduled events (429 too_many_scheduled); another owner and code that schedules are not stopped by it', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         for (let i = 0; i < MAX_SCHEDULED_PER_CALLER; i++)
             await bus.scheduleEvent('t:x', { i }, undefined, {
@@ -118,7 +118,7 @@ describe('review 4 api #1: delayed events are small and rationed', () => {
     });
 
     it('the memory store has a budget of 16 MB of data', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         let accepted = 0;
         let refused: unknown;
@@ -192,7 +192,7 @@ describe('review 4 transports #6: the outbox relay of a delayed row is idempoten
             pollMs: 50,
         });
         await transport.ready();
-        const bus = new CliEventBus({ transport, scheduledSweepMs: 3_600_000 });
+        const bus = new QdEventBus({ transport, scheduledSweepMs: 3_600_000 });
         await bus.start();
         const notBefore = soon();
         await bus.publishDurable('t:x', { a: 1 }, undefined, { id: 'outbox-row-1', notBefore, requestedAt: new Date().toISOString() }, true);

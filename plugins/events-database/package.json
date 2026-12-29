@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-events-database",
-    "version": "3.0.0",
-    "description": "Events over a database for the Qodalis CLI server: broadcast between copies and delivery groups with retries and dead letters, on the databases plugin's SQLite, PostgreSQL, MySQL or SQL Server database",
+    "name": "@qodalis/server-plugin-events-database",
+    "version": "3.1.0",
+    "description": "Events over a database for the Qodalis server: broadcast between copies and delivery groups with retries and dead letters, on the databases plugin's SQLite, PostgreSQL, MySQL or SQL Server database",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -19,19 +19,19 @@
         "transport",
         "database",
         "outbox",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/events-database"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.59 || ^3.0.0"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

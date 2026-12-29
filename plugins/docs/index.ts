@@ -1,5 +1,5 @@
 export {
-    CliDocsBuilder,
+    QdDocsBuilder,
     DocsPluginResult,
     DocsPortalSection,
     DEFAULT_DOCS_BASE_PATH,
@@ -7,7 +7,7 @@ export {
     DEFAULT_DOCS_NAME,
     PAGE_NOT_FOUND,
     INVALID_PATH_BASE,
-} from './cli-docs-builder';
+} from './qd-docs-builder';
 export { DocsPage, DocsPageSummary, DocsPageView, DEFAULT_DOCS_GROUP, parsePage, isValidSlug, comparePages, replaceVariables, docsPageList, docsPageView } from './docs-pages';
 export { CliDocsCommandProcessor } from './docs-command';
 export { docsInstalledPlugin, DOCS_PLUGIN_ID } from './package-info';
