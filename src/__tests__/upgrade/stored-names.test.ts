@@ -17,6 +17,25 @@ describe('provider ids stored by 3.0.0', () => {
         expect((await readUpgraded(store, 'qd.secrets', 'secrets')).values).toEqual({ keepVersions: 9 });
     });
 
+    it('a failed write under the new id (not a conflict) keeps the old section, returns its values and the next read retries', async () => {
+        const store = new InMemoryConfigStore();
+        await store.write('qcli.secrets', 'secrets', { keepVersions: 4 }, 0);
+        const realWrite = store.write.bind(store);
+        let failures = 1;
+        store.write = (async (...args: Parameters<typeof realWrite>) => {
+            if (failures-- > 0) throw new Error('redis unavailable');
+            return realWrite(...args);
+        }) as typeof store.write;
+        const first = await readUpgraded(store, 'qd.secrets', 'secrets');
+        expect(first.values).toEqual({ keepVersions: 4 });
+        expect((await store.read('qcli.secrets', 'secrets')).values).toEqual({ keepVersions: 4 });
+        expect((await store.read('qd.secrets', 'secrets')).values).toEqual({});
+        const second = await readUpgraded(store, 'qd.secrets', 'secrets');
+        expect(second.values).toEqual({ keepVersions: 4 });
+        expect((await store.read('qd.secrets', 'secrets')).values).toEqual({ keepVersions: 4 });
+        expect((await store.read('qcli.secrets', 'secrets')).values).toEqual({});
+    });
+
     it('when both ids hold the section the new value wins and the old one is removed', async () => {
         const store = new InMemoryConfigStore();
         await store.write('qcli.secrets', 'secrets', { keepVersions: 4, old: true }, 0);

@@ -33,6 +33,8 @@ const COLUMNS: ReadonlyArray<readonly [table: string, column: string, rewrite: R
     ['Flows', 'RunnersJson', rewriteDocumentText],
     ['FlowVersions', 'DefinitionJson', rewriteDocumentText],
     ['FlowActions', 'DefinitionJson', rewriteDocumentText],
+    ['JobDefinitions', 'DefinitionJson', rewriteDocumentText],
+    ['JobDefinitionVersions', 'DefinitionJson', rewriteDocumentText],
     ['Config', 'Data', rewriteDocumentText],
     // the users plugin on PostgreSQL (jsonb columns): the grants themselves
     ['Groups', 'Permissions', rewritePermissionListText],

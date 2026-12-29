@@ -150,6 +150,18 @@ describe('the names a 3.0.0 server stored inside the tables', () => {
         expect(again.rewritten).toEqual({});
     });
 
+    it('runtime job definitions and their versions: permission names are rewritten by key, once', async () => {
+        const db = new Database(':memory:');
+        db.exec(`CREATE TABLE "QdJobDefinitions" ("Name" TEXT PRIMARY KEY, "DefinitionJson" TEXT NOT NULL);
+            CREATE TABLE "QdJobDefinitionVersions" ("Name" TEXT, "Version" INTEGER, "DefinitionJson" TEXT NOT NULL);
+            INSERT INTO "QdJobDefinitions" VALUES ('j', '{"permission":"dashboard:install","note":"dashboard:install"}');
+            INSERT INTO "QdJobDefinitionVersions" VALUES ('j', 1, '{"permissions":["dashboard:*"]}');`);
+        await session(db, (s) => rewriteStoredNamesFrom300(s));
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdJobDefinitions"').v).toBe('{"permission":"console:install","note":"dashboard:install"}');
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdJobDefinitionVersions"').v).toBe('{"permissions":["console:*"]}');
+        expect((await session(db, (s) => rewriteStoredNamesFrom300(s))).rewritten).toEqual({});
+    });
+
     it('a flow trigger event and a wait on a dashboard: event type go through the event-type map; invalid JSON is left as it is', async () => {
         const db = open();
         db.exec(`UPDATE "QcliFlows" SET "TriggerEvent" = 'dashboard:extensions-changed', "DraftJson" = 'not json {dashboard:install'`);
