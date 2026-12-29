@@ -31,7 +31,7 @@ import {
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateKind, type SecretGenerateOptions } from './secret-generate';
 import { getCliCaller } from '../auth/cli-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
-import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
+import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, secretOfAudit, type CliSecretsApiOptions } from './secrets-controller';
 import type { SecretPerson } from './secret-access';
 import { SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
 import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type TransferPlan, type TransferRow } from './secrets-transfer';
@@ -594,7 +594,7 @@ class SecretsActivityProcessor extends SecretsProcessor {
         if (kind !== 'usage' && options.auditEntries) {
             for (const e of await options.auditEntries(name)) {
                 const details = String(e.details ?? '');
-                if (details !== name && !details.startsWith(`${name} `) && !details.startsWith(`${name}#`) && !details.startsWith(`${name}:`)) continue;
+                if (secretOfAudit(e) !== name) continue;
                 items.push({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details });
             }
         }

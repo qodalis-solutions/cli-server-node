@@ -19,6 +19,7 @@ import {
     type CliSecretAction,
     type CliSecretFilter,
     type CliSecretInfo,
+    type CliSecretMountInfo,
     type CliSecretPut,
     type CliSecretStatus,
     type CliSecretType,
@@ -80,7 +81,27 @@ export const SECRETS_ADMIN = 'secrets:admin';
 
 /** The audit entry of a change: the event, who did it and what (a name, a reason), never a value. */
 export function secretAuditEntry(event: string, actor: string, details: string): AuditEntry & { timestamp: number } {
-    return { timestamp: Date.now(), event, username: actor, actor, details } as AuditEntry & { timestamp: number };
+    const entry = { timestamp: Date.now(), event, username: actor, actor, details } as AuditEntry & { timestamp: number };
+    // The secret an entry is about is a field of its own, so the activity of a secret never has to guess it from the text
+    const secret = secretOfDetails(event, details);
+    return secret ? { ...entry, properties: { secret } } : entry;
+}
+
+/** Events whose details start with the name of the secret they are about (`name`, `name v3`, `name#field: reason`, `name: 2 rule(s)`). */
+const SECRET_EVENTS = new Set(['secrets.create', 'secrets.set', 'secrets.update', 'secrets.delete', 'secrets.rotate', 'secrets.rules', 'secrets.restore', 'secrets.version.delete', 'secrets.reveal']);
+
+/** The name at the start of the details of an event of {@link SECRET_EVENTS}: up to the first space, without a `#field` or a closing `:`. */
+function secretOfDetails(event: string, details: string): string | undefined {
+    if (!SECRET_EVENTS.has(event)) return undefined;
+    const token = details.split(/\s/, 1)[0].replace(/:$/, '').split('#')[0];
+    return isValidSecretName(splitSecretKey(token).name) ? token : undefined;
+}
+
+/** The secret an audit entry is about: its field, or for an entry written before the field existed the strict reading of its details; never a prefix match. */
+export function secretOfAudit(entry: { event?: string; details?: unknown; properties?: Record<string, unknown> }): string | undefined {
+    const field = entry.properties?.secret;
+    if (typeof field === 'string') return field;
+    return secretOfDetails(String(entry.event ?? ''), String(entry.details ?? ''));
 }
 
 const bad = (res: Response, message: string, code = 'invalid_request', status = 400, extra: object = {}): void => void res.status(status).json({ error: message, code, ...extra });
@@ -130,6 +151,36 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
     /** The vault as the caller of this request sees it (the rules of the vault, spec 1b.4). */
     const viewOf = (req: Request) => secrets.forCaller(personOf(req));
+    /**
+     * A mount as the caller may see it: none under a folder they may not read; what they may read is counted from their own view, and the address
+     * and credential names (`settings`, `secretRef`) and the last error stay with `secrets:admin`.
+     */
+    const mountAs = async (req: Request, info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> => {
+        const person = personOf(req);
+        if (person.admin) return info;
+        if (!secrets.permitFolder(info.path, person, 'read').allowed) return undefined;
+        const { lastError: _error, lastTest, settings: _settings, secrets: credentials, ...rest } = info;
+        return {
+            ...rest,
+            settings: {},
+            secrets: Object.fromEntries(Object.entries(credentials).map(([key, v]) => [key, { isSet: v.isSet }])),
+            count: (await viewOf(req).list({ folder: info.path, size: 1 })).total,
+            ...(lastTest ? { lastTest: { ok: lastTest.ok, at: lastTest.at } } : {}),
+        };
+    };
+    /** An explanation of access without the folders the person may not read: their names are not theirs to learn (an administrator sees all). */
+    const readableAccess = <T extends { effective: string[]; cutAt?: string; rules?: Array<{ origin: { kind: string; path: string } }> }>(person: SecretPerson, name: string, access: T): T => {
+        if (person.admin) return access;
+        const base = splitSecretKey(name).name;
+        const ok = (p: string): boolean => p === '' || p === base || p === SECRET_ROOT_FOLDER || secrets.permitFolder(p, person, 'read').allowed;
+        const { cutAt, ...rest } = access;
+        return {
+            ...rest,
+            effective: access.effective.filter(ok),
+            ...(access.rules ? { rules: access.rules.filter((r) => ok(r.origin.path)) } : {}),
+            ...(cutAt !== undefined && ok(cutAt) ? { cutAt } : {}),
+        } as T;
+    };
     /** `?env=`: the environment named, none, or an answer of 400. */
     const envOf = (req: Request, res: Response): { env?: string } | undefined => {
         const raw = req.query.env;
@@ -279,7 +330,13 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     router.get('/overview', async (req, res) => {
         if (!need(req, res, SECRETS_READ)) return;
         const plain = await options.plainTextSettings();
-        res.json({ ...viewOf(req).overview(), environment: secrets.environment ?? null, environments: secrets.knownEnvironments(), plainTextSettings: plain.length, mounts: options.mounts?.summaries() ?? [] });
+        const shown: ReturnType<SecretMounts['summaries']> = [];
+        for (const m of options.mounts?.summaries() ?? []) {
+            const info = options.mounts?.get(m.id);
+            const mine = info ? await mountAs(req, info) : undefined;
+            if (mine) shown.push({ ...m, count: mine.count });
+        }
+        res.json({ ...viewOf(req).overview(), environment: secrets.environment ?? null, environments: secrets.knownEnvironments(), plainTextSettings: plain.length, mounts: shown });
     });
 
     router.post('/generate', async (req, res) => {
@@ -552,12 +609,14 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const action = text(req.query.action) ?? 'read';
             if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return bad(res, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`, 'invalid', 400, { fields: { action: `must be one of ${CLI_SECRET_ACTIONS.join(', ')}` } });
             const view = viewOf(req);
-            if (secrets.describeSync(name) && !view.sees(name)) return bad(res, `no secret ${name}`, 'not_found', 404);
+            // A secret that is hidden and one that is not there answer alike (an administrator may check a name that is not there yet)
+            const person = personOf(req);
+            if (!person.admin && (!secrets.describeSync(name) || !view.sees(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
             const subject = text(req.query.subject) ?? '';
             try {
                 const checked = secrets.checkSubject(name, subject, action as CliSecretAction);
                 const [withLabel] = await labelled([{ subject: checked.subject }]);
-                return void res.json({ name, action, ...checked, subject: withLabel.subject });
+                return void res.json({ name, action, ...readableAccess(person, name, checked), subject: withLabel.subject });
             } catch (err) {
                 return fail(res, err);
             }
@@ -635,7 +694,14 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     if (sendPagingError(err, res)) return;
                     throw err;
                 }
-                return void res.json(mounts.list({ page: paging.page, size: paging.size, ...(text(req.query.q) ? { q: text(req.query.q) } : {}) }));
+                const all = mounts.list({ ...(text(req.query.q) ? { q: text(req.query.q) } : {}) }).items;
+                const mine: CliSecretMountInfo[] = [];
+                for (const info of all) {
+                    const shown = await mountAs(req, info);
+                    if (shown) mine.push(shown);
+                }
+                const from = (paging.page - 1) * paging.size;
+                return void res.json({ items: mine.slice(from, from + paging.size), total: mine.length });
             }
             if (tail.length === 0 && method === 'POST') {
                 if (!need(req, res, SECRETS_ADMIN)) return;
@@ -675,7 +741,8 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (!id || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id)) return bad(res, 'not a valid mount id', 'invalid', 400, { fields: { id: 'not a valid mount id' } });
             if (tail.length === 1 && method === 'GET') {
                 if (!need(req, res, SECRETS_READ)) return;
-                const info = mounts.get(id);
+                const found = mounts.get(id);
+                const info = found ? await mountAs(req, found) : undefined;
                 return info ? void res.json(info) : bad(res, `there is no mount ${id}`, 'not_found', 404);
             }
             if (tail.length === 1 && method === 'PUT') {
@@ -847,7 +914,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (kind !== 'usage' && options.auditEntries) {
                     for (const e of await options.auditEntries(name)) {
                         const details = String(e.details ?? '');
-                        if (details !== name && !details.startsWith(`${name} `) && !details.startsWith(`${name}#`) && !details.startsWith(`${name}:`)) continue;
+                        if (secretOfAudit(e) !== name) continue;
                         items.push({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details });
                     }
                 }
@@ -866,12 +933,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (!Array.isArray(body.rules)) return bad(res, 'rules is a list', 'invalid', 400, { fields: { rules: 'must be a list' } });
                 const info = await secrets.setRules(name, body.rules as never, body.inherit as boolean | undefined);
                 audit(req, 'secrets.rules', `${name}: ${(body.rules as unknown[]).length} rule(s)${body.inherit === false ? ', not inherited' : ''}`);
-                return void res.json({ ...listItem(info, []), access: await labelledAccess(secrets.explainAccess(name)) });
+                return void res.json({ ...listItem(info, []), access: await labelledAccess(readableAccess(personOf(req), name, secrets.explainAccess(name))) });
             }
             if (verb === 'access' && action.length === 1 && method === 'GET') {
                 if (!need(req, res, SECRETS_READ)) return;
                 if (!(await view.describe(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
-                return void res.json(await labelledAccess(secrets.explainAccess(name)));
+                return void res.json(await labelledAccess(readableAccess(personOf(req), name, secrets.explainAccess(name))));
             }
             if (verb === 'versions') {
                 if (action.length === 1 && method === 'GET') {

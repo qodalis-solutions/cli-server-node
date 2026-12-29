@@ -731,6 +731,13 @@ export class CliSecrets implements ICliSecrets {
         return evaluateSecretAccess({ levels, subject, action, owner: record?.owner ?? null, managed: record?.managed === true });
     }
 
+    /** The decision for a name as if it were not there yet: only the folders above it speak (what a person may create, whether or not a hidden secret has the name). */
+    permitNew(name: string, subject: SecretSubject, action: CliSecretAction): SecretAccessDecision {
+        const base = splitSecretKey(name).name;
+        if (!this.ruled && !(subject.kind === 'person' && subject.admin)) return { allowed: true, reason: subject.kind === 'person' ? 'no_person_rules' : 'baseline', effective: [] };
+        return evaluateSecretAccess({ levels: this.levelsOf(base).slice(1), subject, action });
+    }
+
     /** The same decision for a folder (rules of the folder and the ones above it). */
     permitFolder(path: string, subject: SecretSubject, action: CliSecretAction): SecretAccessDecision {
         if (!this.ruled && !(subject.kind === 'person' && subject.admin)) return { allowed: true, reason: subject.kind === 'person' ? 'no_person_rules' : 'baseline', effective: [] };

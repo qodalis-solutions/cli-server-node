@@ -41,6 +41,19 @@ export class CliSecretsView {
         }
     }
 
+    /**
+     * The owner of a secret decides which plugin may use it whatever the rules say, so changing it is a change of the rules: it needs what editing
+     * the rules needs (`secrets:admin` or the admin right on it). Where no rule applies there is nothing to get around.
+     */
+    private requireOwnerChange(name: string, input: { owner?: string | null }): void {
+        if (input.owner === undefined) return;
+        const base = splitSecretKey(name).name;
+        const current = this.vault.describeSync(base);
+        if ((current?.owner ?? null) === input.owner) return;
+        if (this.vault.explainAccess(base).rules.length === 0) return;
+        if (!this.vault.explicitlyGranted(base, this.person, 'admin', false)) throw new SecretForbiddenError('changing the owner of a secret needs secrets:admin or the admin right on it');
+    }
+
     /** May the caller do the action (for the routes that decide before they act). */
     can(name: string, action: CliSecretAction): boolean {
         return this.vault.permit(name, this.person, action).allowed;
@@ -80,17 +93,20 @@ export class CliSecretsView {
 
     async put(name: string, input: CliSecretPut): Promise<CliSecretInfo> {
         this.require(name, 'write');
+        this.requireOwnerChange(name, input as { owner?: string | null });
         return this.vault.put(name, input);
     }
 
     /** {@link put} with what it did (created, value, metadata, both, none). */
     async putWithChange(name: string, input: CliSecretPut): Promise<{ info: CliSecretInfo; change: CliSecretChange }> {
         this.require(name, 'write');
+        this.requireOwnerChange(name, input as { owner?: string | null });
         return this.vault.putWithChange(name, input);
     }
 
     async set(name: string, value: string, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
         this.require(name, 'write');
+        this.requireOwnerChange(name, options as { owner?: string | null });
         return this.vault.set(name, value, options);
     }
 
@@ -128,13 +144,23 @@ export class CliSecretsView {
 
     /** What a write would do (the caller needs the right to write there; the answer holds no value). */
     async previewPut(name: string, input: CliSecretPut): Promise<CliSecretPutPreview> {
+        const base = splitSecretKey(name).name;
+        // A secret the caller cannot see is judged like a name that is not there, so the preview does not tell the two apart
+        if (this.vault.describeSync(base) !== undefined && !this.sees(base)) {
+            if (!this.vault.permitNew(base, this.person, 'write').allowed) throw new SecretForbiddenError(`you may not change ${base}`);
+            return { action: 'create', type: input.type ?? 'text', fields: Object.keys(input.fields ?? {}) } as CliSecretPutPreview;
+        }
         this.require(name, 'write');
+        this.requireOwnerChange(name, input);
         return this.vault.previewPut(name, input);
     }
 
     /** Several writes as one (all or nothing); every one needs the right to write there, checked before the first is written. */
     async putMany(items: ReadonlyArray<{ key: string; input: CliSecretPut }>): Promise<CliSecretInfo[]> {
-        for (const item of items) this.require(item.key, 'write');
+        for (const item of items) {
+            this.require(item.key, 'write');
+            this.requireOwnerChange(item.key, item.input);
+        }
         return this.vault.putMany(items);
     }
 
