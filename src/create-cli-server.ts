@@ -25,6 +25,7 @@ import { CliPluginCommandExecutorService } from './services/cli-plugin-command-e
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
+import { findDuplicateKey } from './utils/duplicate-keys';
 import { DATA_EXPLORER_FACADE_SERVICE, ConfigStoreDataExplorerSourceStore, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, DataExplorerSourceManager, JsonFileDataExplorerSourceStore, createDataExplorerController, createSourcesAdminRouter, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import type { DataExplorerManagerPolicy } from '@qodalis/cli-server-plugin-data-explorer';
 import { isValidSecretName, DATA_EXPLORER_SOURCES_SERVICE, type CliChoiceRegistration, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
@@ -290,6 +291,8 @@ const logger = createLogger('Server');
 
 /** Options for creating a standalone CLI server instance. */
 /** A deployment id (contract 20.1). */
+/** The routes whose write bodies may not give a key twice: the vault (folders, rules, rotate, import, export, restore, mounts), the connections and the data explorer sources. */
+const REFUSES_DUPLICATE_KEYS = /^\/api\/(?:v\d+\/)?qcli\/(?:secrets|connections|data-explorer\/admin\/sources)(?:\/|$)/i;
 const DEPLOYMENT_ID = /^[A-Za-z0-9_-]{1,32}$/;
 
 export interface CliServerOptions {
@@ -638,6 +641,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         verify: (req, _res, buf) => {
             // Only where a signature needs it (provider webhooks), not for every request
             if (req.url?.includes('/webhooks/')) (req as { rawBody?: Buffer }).rawBody = buf;
+            // A key given twice (JSON.parse keeps the last) is refused where a body writes the vault, a connection or a data explorer source
+            if (REFUSES_DUPLICATE_KEYS.test((req.url ?? '').split('?')[0]) && req.method !== 'GET' && req.method !== 'DELETE') {
+                const key = findDuplicateKey(buf.toString('utf8'));
+                if (key !== undefined) throw Object.assign(new Error(`the key ${key} is given twice`), { type: 'duplicate.key', key });
+            }
         },
     };
     const jsonParser = express.json({ limit: '1mb', ...bodyVerify });
@@ -655,6 +663,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     });
     // Render body-parser failures (malformed JSON, too large) as JSON `{ error }`
     app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+        if (err && err.type === 'duplicate.key') {
+            res.status(400).json({ error: err.message, code: 'invalid', fields: { [err.key]: 'given twice' } });
+            return;
+        }
         if (err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large')) {
             const status = err.type === 'entity.too.large' ? 413 : 400;
             res.status(status).json({ error: status === 413 ? 'request body too large' : 'invalid JSON body' });
