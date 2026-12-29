@@ -68,6 +68,8 @@ interface Run {
     sections: CliConfigSectionDefinition[];
     stored: Record<string, Record<string, unknown>>;
     codeOptions: Record<string, unknown>;
+    /** false: the plugin did not run before (its data folder did not exist): an empty connection setting stays empty (the default). */
+    existed?: boolean;
 }
 
 describe('vectors: upgrade', () => {
@@ -104,8 +106,11 @@ describe('vectors: upgrade', () => {
                     secrets: r.secrets,
                     dataDir,
                     logger: l.logger,
+                    ...(run.existed === false ? { existed: false } : {}),
                 });
             }
+            // After the step of every plugin of the start: the defaults of the kinds the step made connections for
+            await r.connections.settleUpgrade();
             const want = subst(c.expected) as typeof c.expected;
             for (const [id, values] of Object.entries(want.stored)) expect((await r.store.read(id, 'settings')).values, `stored ${id}`).toEqual(values);
             const stored = r.connections.list().items.filter((x) => x.origin === 'stored');

@@ -365,6 +365,8 @@ export class CliServerPlugins implements ICliServerPlugins {
     private authLoaded = false;
     /** Plugins at `CONFIG_STORE` still to load: the settings of those before them wait in memory for the store. */
     private configStorePending = false;
+    /** An upgrade of a plugin's connection settings failed in this start: the next start tries again, and no default is chosen before every plugin holds its explicit value. */
+    private upgradeFailed = false;
     private coreStoresPending = true;
     /** Settings providers registered while a config store was pending (moved to the file store if none came). */
     private parked: string[] = [];
@@ -558,12 +560,31 @@ export class CliServerPlugins implements ICliServerPlugins {
         }
         this.releaseAuth();
         await this.settleConfigStore(host);
+        await this.settleConnections(host);
         try {
             await host.afterLoad();
         } catch (err) {
             this.logger.error(`wiring the server plugins failed: ${(err as Error).message}`);
         }
         await this.saveStates(records);
+    }
+
+    /**
+     * After the upgrade of every plugin of this start: the connections the upgrade made give their kinds a default (none of them was promoted before, so
+     * no plugin that still waited for its upgrade could resolve to one). Not when an upgrade failed: that plugin has no explicit value yet.
+     */
+    private async settleConnections(host: CliServerPluginsHost): Promise<void> {
+        const connections = host.builder.connections as (typeof host.builder.connections & { settleUpgrade?: () => Promise<void> }) | undefined;
+        if (!connections?.settleUpgrade) return;
+        if (this.upgradeFailed) {
+            this.logger.warn('connections: an upgrade of plugin settings failed: no default connection is chosen until the next start succeeds');
+            return;
+        }
+        try {
+            await connections.settleUpgrade();
+        } catch (err) {
+            this.logger.error(`connections: choosing the default connections failed: ${(err as Error).message}`);
+        }
     }
 
     /**
@@ -747,6 +768,8 @@ export class CliServerPlugins implements ICliServerPlugins {
             ...fields,
         });
         const dataDir = join(this.dataDir, 'plugin-data', candidate.name.replace(/[/@]/g, (c) => (c === '/' ? '+' : '')));
+        // A data folder that already exists says the plugin ran before this start: its upgrade keeps what it used (a plugin installed later has none)
+        const existed = existsSync(dataDir);
         mkdirSync(dataDir, { recursive: true });
         const logger = createLogger(`plugin:${candidate.name}`) as CliPluginLogger;
         let missing: string[] | undefined;
@@ -813,7 +836,8 @@ export class CliServerPlugins implements ICliServerPlugins {
                 // The per-plugin upgrade of old connection settings: only for a version that declares it, once the connections service exists
                 const connections = host.builder.connections;
                 if (connections && (options.legacySource || legacyConnectionSettings(sections).length > 0)) {
-                    await upgradePluginSettings({
+                    const upgraded = await upgradePluginSettings({
+                        existed,
                         pluginId: candidate.name,
                         provider,
                         sections,
@@ -829,6 +853,7 @@ export class CliServerPlugins implements ICliServerPlugins {
                         dataDir,
                         logger,
                     });
+                    if (!upgraded) this.upgradeFailed = true;
                 }
                 return provider;
             },

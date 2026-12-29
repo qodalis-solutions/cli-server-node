@@ -65,8 +65,9 @@ describe('the connection setting', () => {
         expect(seen.connections!.forSetting('cache')).toBeUndefined();
         await set(cli, { cache: 'none' });
         expect(seen.connections!.forSetting('cache')).toBeUndefined();
-        await set(cli, { db: 'none' }).catch(() => undefined);
-        expect(seen.connections!.forSetting('db', 'main')).toMatchObject({ name: 'main' });
+        // `none` is a value of every connection setting, not only the optional ones
+        await set(cli, { db: 'none' });
+        expect(seen.connections!.forSetting('db')).toBeUndefined();
     });
 
     it('context.connections.forSetting returns the named connection, and nothing for an unknown setting', async () => {

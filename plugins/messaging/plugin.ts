@@ -20,7 +20,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps the messages; empty: the default SQL connection; None: in memory (lost on a restart)',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'secret', label: 'Secret', description: 'Encrypts stored provider secrets and signs unsubscribe links; keep it the same across restarts', type: 'secret', default: '', validation: { max: 200 } },

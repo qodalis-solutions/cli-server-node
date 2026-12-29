@@ -109,10 +109,10 @@ describe('type connection (syntax only)', () => {
     const optional = { type: 'connection' as const, connection: { optional: true } };
     const required = { type: 'connection' as const, connection: { kind: 'sql' } };
 
-    it("accepts '' and a name, and 'none' only when optional", () => {
+    it("accepts '' and a name, and 'none' whether the setting is optional or not", () => {
         for (const value of ['', 'main', 'db-1.prod_a']) expect(validateCliConfigValue(required, value)).toBeUndefined();
         expect(validateCliConfigValue(optional, 'none')).toBeUndefined();
-        expect(validateCliConfigValue(required, 'none')).toBe('a connection is required');
+        expect(validateCliConfigValue(required, 'none')).toBeUndefined();
         expect(validateCliConfigValue(required, 'default')).toMatch(/connection name/);
         for (const bad of ['-x', 'has space', 'x'.repeat(65), 'a/b']) expect(validateCliConfigValue(required, bad)).toMatch(/connection name/);
         expect(validateCliConfigValue(required, 5)).toBe('must be a connection name');

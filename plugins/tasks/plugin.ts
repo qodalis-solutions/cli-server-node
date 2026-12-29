@@ -44,7 +44,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps projects and tasks; empty: the default SQL connection. Without a database the tasks are kept in memory (lost on a restart)',
         type: 'connection',
-        connection: { kind: 'sql', legacy: { emptyMeans: 'main' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'timeZone', label: 'Time zone', description: 'The IANA time zone (Europe/Chisinau) whose calendar days decide what is overdue, due today or this week, My work and the daily reminders (08:00 in this zone); empty: the time zone of the server', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },

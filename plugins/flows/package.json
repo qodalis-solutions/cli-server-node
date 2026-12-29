@@ -69,6 +69,7 @@
                     "connection": {
                         "kind": "sql",
                         "optional": true,
+                        "noneLabel": "None (in memory)",
                         "legacy": {
                             "emptyMeans": "none"
                         }

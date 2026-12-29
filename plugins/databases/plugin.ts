@@ -42,7 +42,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database the migrations folder and "apply on startup" apply to; empty: the default SQL connection',
         type: 'connection',
-        connection: { kind: 'sql', legacy: { from: 'connectionString', typeFrom: 'dialect', typeDefault: 'postgres', nameFrom: 'name', nameDefault: 'main' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (needs a connection)', legacy: { from: 'connectionString', typeFrom: 'dialect', typeDefault: 'postgres', nameFrom: 'name', nameDefault: 'main' } },
         requiresRestart: true,
     },
     { key: 'migrationsFolder', label: 'Migrations folder', description: 'NNNN_name.up.sql / .down.sql files (relative: the plugin data folder); empty: none', type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },
@@ -200,6 +200,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         const folder = text('migrationsFolder');
         if (folder) builder.addSqlFolder(legacyName, isAbsolute(folder) ? folder : join(context.dataDir, folder));
     }
+    // `none` (or empty with no default): no database to migrate; the plugin still hosts the stored connections the other plugins name
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     result.databases.useConnections(connections as CliDatabasesConnections, (resolved) => openConnectionSync(resolved.type as CliSqlDialect, resolved.connectionString!, context.dataDir));

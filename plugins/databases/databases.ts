@@ -86,11 +86,24 @@ export class CliDatabases {
         this.announce(runner);
     }
 
+    /** The connections service a mounted set announces its databases to (a set mounted from code has no opener: it only lists its databases). */
+    private announcer?: Pick<CliDatabasesConnections, 'registerExternal'>;
+
+    /**
+     * Lists the databases added in code as connections without opening stored ones (the set was mounted from code, not loaded as the plugin): a stored
+     * connection of the same name is refused, so a plugin that resolved to the database never moves.
+     */
+    announceTo(connections: Pick<CliDatabasesConnections, 'registerExternal'>): void {
+        this.announcer = connections;
+        for (const runner of this.runners.values()) this.announce(runner);
+    }
+
     /** A database added in code is listed as an opaque `sql` connection of its dialect (no fields: it is a live object). */
     private announce(runner: CliMigrationRunner): void {
-        if (!this.connections || this.opened.has(runner.name)) return;
+        const target = this.connections ?? this.announcer;
+        if (!target || this.opened.has(runner.name)) return;
         try {
-            this.connections.registerExternal({ name: runner.name, type: runner.dialect, kind: 'sql', origin: 'code', opaque: true });
+            target.registerExternal({ name: runner.name, type: runner.dialect, kind: 'sql', origin: 'code', opaque: true });
         } catch (err) {
             this.logWarn?.(`the database ${runner.name} could not be listed as a connection`, err);
         }

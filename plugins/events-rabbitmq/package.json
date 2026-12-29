@@ -61,6 +61,8 @@
                     "requiresRestart": true,
                     "connection": {
                         "kind": "rabbitmq",
+                        "optional": true,
+                        "noneLabel": "None (the events stay in memory)",
                         "legacy": {
                             "from": "url",
                             "type": "rabbitmq"
@@ -99,6 +101,7 @@
                     "connection": {
                         "kind": "sql",
                         "optional": true,
+                        "noneLabel": "None (delayed events refused)",
                         "legacy": {
                             "emptyMeans": "none"
                         }

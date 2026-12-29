@@ -21,7 +21,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps the events, groups and deliveries; empty: the default SQL connection',
         type: 'connection',
-        connection: { kind: 'sql', legacy: { emptyMeans: 'main' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (needs a database)', legacy: { emptyMeans: 'main' } },
         required: true,
         requiresRestart: true,
     },
@@ -41,12 +41,12 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const provider = await context.settings({ title: 'Events on a database', description: "The database the server's events travel over", settings: context.connections ? settings : legacySettings });
     // The connection the setting names (empty: the default SQL one, else the old default name main); a server without connections reads the old name
     const named = String(provider.value('settings', 'database') ?? '').trim();
-    const database = context.connections ? (context.connections.forSetting('database')?.name ?? (named || 'main')) : named;
+    const database = context.connections ? (named === 'none' ? '' : (context.connections.forSetting('database')?.name ?? (named || 'main'))) : named;
     const databases = context.services.get<CliDatabases>('databases');
     const runner = databases && database ? databases.database(database) : undefined;
     if (!runner) {
         context.logger.warn(databases ? `events-database: the databases plugin has no database named ${database || '(none)'}: the events stay in memory` : 'events-database: the databases plugin is not loaded: the events stay in memory');
-        return context.needsConfiguration(provider.missingRequired());
+        return context.needsConfiguration(named === 'none' ? ['settings.database: no connection chosen'] : provider.missingRequired());
     }
     const number = (key: string, fallback: number) => {
         const n = Number(provider.value('settings', key));

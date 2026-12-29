@@ -136,6 +136,7 @@
                     "connection": {
                         "kind": "sql",
                         "optional": true,
+                        "noneLabel": "None (saved queries in a file)",
                         "legacy": {
                             "emptyMeans": "none"
                         }

@@ -45,11 +45,21 @@ export interface CliUpgradeArgs {
     sections: CliConfigSectionDefinition[];
     legacySource?: CliLegacySourceDeclaration;
     codeOptions: Readonly<Record<string, unknown>>;
-    connections: ICliConnections & { upgraded(): string[]; markUpgraded(id: string): Promise<void> };
+    connections: Omit<ICliConnections, 'create'> & {
+        upgraded(): string[];
+        markUpgraded(id: string): Promise<void>;
+        /** Creates without making the connection the default of its kind: `settleUpgrade` decides for every plugin at once. */
+        create(input: Parameters<ICliConnections['create']>[0], options?: { promote?: boolean }): ReturnType<ICliConnections['create']>;
+    };
     sources?: CliLegacySources;
     secrets?: CliUpgradeSecrets;
     /** The plugin's data folder: a relative SQLite file of the old settings was kept under it. */
     dataDir: string;
+    /**
+     * Whether the plugin ran before this version (its data folder existed). A plugin that did keeps what it used: an empty connection setting becomes an
+     * explicit value. A plugin installed later has nothing to keep: an empty setting means the default of its kind, as designed. Default true.
+     */
+    existed?: boolean;
     logger: CliPluginLogger;
 }
 
@@ -74,6 +84,10 @@ interface Item {
     kind: CliConfigSettingDefinition['connection'];
     mode: 'stored' | 'code' | 'empty' | 'keep';
     oldKeys: string[];
+    /** A provider plugin's source names its connection: there is no setting of its own to write an explicit value to. */
+    synthetic: boolean;
+    /** The setting holds a name already while old keys are still stored: a run that stopped before it removed them. */
+    leftover?: string;
 }
 
 /** Where a value of an old key is: the store, else the code options (they were the old setting's default). */
@@ -96,30 +110,38 @@ class Olds {
  * not recorded and the next start tries again). Code options under the old keys become a code connection with a deprecation warning and are not
  * recorded. Moves no data: afterwards the plugin resolves the storage it used before.
  */
-export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void> {
+export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boolean> {
     const { pluginId, provider, sections, connections, logger } = args;
+    const existed = args.existed !== false;
     const decls = legacyConnectionSettings(sections);
+    let synthetic = false;
     // A provider plugin has no `connection` setting: its source names the connection, and the step writes the name under the key `connection`
     const own = args.legacySource?.connection;
     if (own && decls.length === 0 && sections[0]) {
         decls.push({ section: sections[0].id, setting: { key: 'connection', type: 'connection', connection: { ...(own.types ? { types: own.types } : {}), legacy: own } }, legacy: own });
+        synthetic = true;
     }
-    if (decls.length === 0 && !args.legacySource) return;
+    if (decls.length === 0 && !args.legacySource) return true;
     if (connections.upgraded().includes(pluginId)) {
         provider.setLegacyValues({});
-        return;
+        return true;
     }
     // A provider plugin converts its source into the data explorer's service: until that exists the step waits for a later start
-    if (args.legacySource && !args.sources) return;
+    if (args.legacySource && !args.sources) return true;
     const store = provider.store;
-    if (!store) return;
+    if (!store) return true;
 
     const undo: Array<() => Promise<unknown>> = [];
     try {
         const raw: Record<string, Record<string, CliConfigValue>> = {};
         for (const section of sections) raw[section.id] = (await store.read(provider.id, section.id)).values;
         const olds = new Olds(raw, args.codeOptions);
-        const nothingStored = Object.values(raw).every((values) => Object.keys(values).length === 0);
+        // A data folder says the plugin ran before; so does a value stored under one of its old keys (a folder that was removed, a copy of the settings)
+        const oldKeysOfAll = new Set<string>(
+            decls.flatMap(({ legacy }) => [legacy.from, legacy.typeFrom, legacy.nameFrom, ...Object.keys(legacy.extra ?? {})]).filter((k): k is string => !!k),
+        );
+        if (args.legacySource) for (const key of [args.legacySource.nameFrom, args.legacySource.descriptionFrom, ...Object.keys(args.legacySource.options)]) if (key) oldKeysOfAll.add(key);
+        const ran = existed || Object.values(raw).some((values) => Object.entries(values).some(([key, value]) => oldKeysOfAll.has(key) && value !== '' && value !== null && value !== undefined));
 
         const items: Item[] = decls.map(({ section, setting, legacy }) => {
             const oldKeys = [legacy.from, legacy.typeFrom, legacy.nameFrom, ...Object.keys(legacy.extra ?? {})].filter((k): k is string => !!k);
@@ -130,10 +152,13 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
             if (typeof current === 'string' && current !== '') mode = 'keep';
             else if (anyOf((k) => olds.stored(section, k))) mode = 'stored';
             else if (anyOf((k) => str(k ? args.codeOptions[k] : ''))) mode = 'code';
-            // The old plugin filled the value in itself (a SQLite file in its data folder) and something else of it is stored: that is its storage
-            else if (legacy.fieldDefaults && !nothingStored) mode = 'stored';
+            // The setting's own code option (`database: 'app'`) is its value: it keeps winning over any default, nothing is written over it
+            else if (!synthetic && str(args.codeOptions[setting.key]) !== '') mode = 'keep';
+            // The old plugin filled the value in itself (a SQLite file in its data folder): an existing plugin used it, with or without other settings
+            else if (legacy.fieldDefaults && ran) mode = 'stored';
             else mode = 'empty';
-            return { section, key: setting.key, legacy, kind: setting.connection, mode, oldKeys };
+            const leftover = mode === 'keep' && typeof current === 'string' && current !== '' && oldKeys.some((k) => has(raw[section] ?? {}, k)) ? current : undefined;
+            return { section, key: setting.key, legacy, kind: setting.connection, mode, oldKeys, synthetic, ...(leftover ? { leftover } : {}) };
         });
         // What is still stored under the old keys, for the plugin's own fallback when the step fails
         const legacyValues: Record<string, CliConfigValue> = {};
@@ -153,11 +178,6 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
         }
         provider.setLegacyValues(legacyValues);
 
-        if (nothingStored && !items.some((i) => i.mode === 'code')) {
-            await connections.markUpgraded(pluginId);
-            return;
-        }
-
         const created = new Map<string, string>();
         const dropSecrets: string[] = [];
         let usedCode = false;
@@ -165,9 +185,12 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
         for (const item of items) {
             if (item.mode === 'keep') continue;
             if (item.mode === 'empty') {
+                // A plugin installed later has nothing to keep: empty means the default of its kind. A provider plugin has no setting of its own
+                if (!ran || item.synthetic) continue;
+                // What the empty value meant before there were connections, as an explicit value: a name (`main`), else none (memory, the plugin's own
+                // file, or "needs configuration"); never left empty, so a default connection created later cannot take the plugin
                 const means = item.legacy.emptyMeans;
-                const value = means === 'none' ? 'none' : means && means !== 'default' && connections.get(means) ? means : undefined;
-                if (value === undefined) continue;
+                const value = means && means !== 'none' && means !== 'default' ? means : 'none';
                 await provider.update(item.section, { [item.key]: value }, undefined);
                 undo.push(() => provider.update(item.section, { [item.key]: null as unknown as CliConfigValue }, undefined));
                 logger.info(`connections: ${pluginId}: ${item.key} was empty, now ${value}`);
@@ -249,7 +272,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
         // Last: the old keys go (restored when the next write fails)
         const removable = new Map<string, string[]>();
         for (const item of items) {
-            if (item.mode === 'keep') continue;
+            if (item.mode === 'keep' && !item.leftover) continue;
             const defined = new Set(sections.find((s) => s.id === item.section)?.settings.map((s) => s.key));
             const list = removable.get(item.section) ?? [];
             for (const key of item.oldKeys) if (has(raw[item.section], key) && !defined.has(key) && !list.includes(key)) list.push(key);
@@ -283,6 +306,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
                 logger.warn(`connections: ${pluginId}: the old secret ${name} was not removed: ${redactSecretValues((err as Error)?.message ?? String(err))}`);
             }
         }
+        return true;
     } catch (err) {
         for (const step of undo.reverse()) {
             try {
@@ -292,6 +316,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
             }
         }
         logger.warn(`connections: the settings of ${pluginId} were not upgraded, the old ones stay in use: ${redactSecretValues((err as Error)?.message ?? String(err))}`);
+        return false;
     }
 }
 
@@ -352,7 +377,7 @@ function freeName(connections: ICliConnections, wanted: string, pluginId: string
 }
 
 async function createConnection(
-    connections: ICliConnections,
+    connections: CliUpgradeArgs['connections'],
     descriptor: CliConnectionTypeDescriptor,
     settings: Record<string, CliConfigValue | { secretRef: string }>,
     nameValue: string,
@@ -360,7 +385,7 @@ async function createConnection(
     undo: Array<() => Promise<unknown>>,
 ): Promise<string> {
     const name = freeName(connections, nameValue, pluginId);
-    await connections.create({ name, type: descriptor.id, settings });
+    await connections.create({ name, type: descriptor.id, settings }, { promote: false });
     undo.push(() => connections.delete(name, { force: true }));
     return name;
 }

@@ -37,7 +37,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps definitions, runs, schedules and favorites; empty: the default SQL connection; None: in memory (lost on a restart)',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'maxRows', label: 'Max rows', description: 'Rows per dataset; more and the dataset is marked truncated', type: 'number', default: 50000, validation: { min: 1, max: 1000000 } },

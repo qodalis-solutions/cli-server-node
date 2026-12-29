@@ -59,6 +59,8 @@
                     "requiresRestart": true,
                     "connection": {
                         "kind": "sql",
+                        "optional": true,
+                        "noneLabel": "None (needs a database)",
                         "legacy": {
                             "emptyMeans": "main"
                         }

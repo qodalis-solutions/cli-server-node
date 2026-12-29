@@ -21,7 +21,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Broker',
         description: 'The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QCLI_RABBITMQ_URL, else the default RabbitMQ connection',
         type: 'connection',
-        connection: { kind: 'rabbitmq', legacy: { from: 'url', type: 'rabbitmq' } },
+        connection: { kind: 'rabbitmq', optional: true, noneLabel: 'None (the events stay in memory)', legacy: { from: 'url', type: 'rabbitmq' } },
         required: true,
         requiresRestart: true,
     },
@@ -32,7 +32,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database for delayed events',
         description: 'The database where delayed events (publish with a delay) wait until they are due; empty: the default SQL connection; None: a delayed publish is refused (409 delay_needs_database)',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (delayed events refused)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'prefetch', label: 'Prefetch', description: "Deliveries of a group one copy handles at the same time when the group sets no limit of its own", type: 'number', default: 10, requiresRestart: true, validation: { min: 1, max: 200 } },
@@ -106,7 +106,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (!url || secret.length < 32) {
         context.logger.warn(!url ? 'events-rabbitmq: no broker url (setting url or QCLI_RABBITMQ_URL): the events stay in memory' : 'events-rabbitmq: the signing secret (setting secret or QCLI_EVENTS_SECRET) must be at least 32 characters: the events stay in memory');
         const missing = provider.missingRequired();
-        return context.needsConfiguration(missing.length ? missing : [!url ? (connections ? 'connection' : 'url') : 'secret']);
+        const none = !url && connections && text('connection') === 'none';
+        return context.needsConfiguration(none ? ['settings.connection: no connection chosen'] : missing.length ? missing : [!url ? (connections ? 'connection' : 'url') : 'secret']);
     }
     const prefetch = Number(provider.value('settings', 'prefetch'));
     // Delayed events wait in a table of a database of the databases plugin (contract 28.1); there is no broker-side delay scheme

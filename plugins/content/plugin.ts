@@ -24,7 +24,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps the content; empty: the default SQL connection; None: in memory (lost on a restart)',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'publicBaseUrl', label: 'Public base URL', description: 'https://example.com/blog: an article link in the feeds and the sitemap is this + / + slug', type: 'string', default: '', validation: { max: 500 } },
