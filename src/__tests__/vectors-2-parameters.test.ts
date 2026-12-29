@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { canonicalizeParameters, checkParameterValues, parametersToSchema, validateParameters } from '@qodalis/cli-server-abstractions';
+import { canonicalizeParameters, checkParameterValues, parametersToSchema, validateParameters } from '@qodalis/server-abstractions';
 
 const file = JSON.parse(readFileSync(join(__dirname, '..', '..', 'plugins', 'flows', 'test', 'fixtures', 'parameters-vectors.json'), 'utf8'));
 const sorted = (l: Array<{ code: string; field: string }>) => [...l].map((i) => `${i.code} ${i.field}`).sort();

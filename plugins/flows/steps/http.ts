@@ -1,4 +1,4 @@
-import { CliActionError, FlowStepError, runHttpAction, type FlowStepContext, type FlowStepResult, type GuardedFetchFn } from '@qodalis/cli-server-abstractions';
+import { QdActionError, FlowStepError, runHttpAction, type FlowStepContext, type FlowStepResult, type GuardedFetchFn } from '@qodalis/server-abstractions';
 
 export interface HttpStepDeps {
     /** The guarded client (default: the shared one); tests inject one that reaches a local server. */
@@ -32,7 +32,7 @@ export function createHttpStep(deps: HttpStepDeps): (ctx: FlowStepContext) => Pr
             );
             return { port: 'out', output: result };
         } catch (err) {
-            if (err instanceof CliActionError) throw new FlowStepError(err.code, err.message, err.output);
+            if (err instanceof QdActionError) throw new FlowStepError(err.code, err.message, err.output);
             throw err;
         }
     };

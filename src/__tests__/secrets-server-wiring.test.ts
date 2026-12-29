@@ -3,21 +3,21 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { cliConfigContext } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import { qdConfigContext } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 
-const all = cliConfigContext(undefined, 'api');
+const all = qdConfigContext(undefined, 'api');
 const closers: Array<() => void> = [];
 afterEach(() => {
     for (const c of closers.splice(0).reverse()) c();
 });
 const tempDir = (): string => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-wire-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-wire-'));
     closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
 };
 const server = async (dataDir: string) => {
-    const cli = createCliServer({ dataDir });
+    const cli = createQdServer({ dataDir });
     await cli.config.ready();
     await cli.serverPlugins.ready();
     closers.push(() => cli.builder.secrets?.stop());
@@ -64,7 +64,7 @@ describe('the expiry check in a server', () => {
         first.builder.notifications.flush();
         s.stop();
 
-        const second = createCliServer({ dataDir: dir });
+        const second = createQdServer({ dataDir: dir });
         const events: any[] = [];
         second.eventBus.subscribe('secrets:expiring', (e: any) => void events.push(e.data), { title: 'test', system: true });
         await second.config.ready();

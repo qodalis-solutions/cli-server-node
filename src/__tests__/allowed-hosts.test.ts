@@ -4,8 +4,8 @@ import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer } from '../create-cli-server';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { createQdServer } from '../create-qd-server';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { hostnameOf, isLoopbackOrIpHost, parseAllowedHosts } from '../auth/allowed-hosts';
 
 const saved = { ...process.env };
@@ -14,9 +14,9 @@ afterEach(() => {
     Object.assign(process.env, saved);
 });
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
-async function listen(cli: ReturnType<typeof createCliServer>) {
+async function listen(cli: ReturnType<typeof createQdServer>) {
     const server = http.createServer(cli.app);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     cli.eventSocketManager.attach(server);
@@ -44,45 +44,45 @@ describe('host names', () => {
 
 describe('a server without sign-in', () => {
     it('refuses a domain Host with 403 host_not_allowed; loopback names and IP literals pass', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         const refused = await request(cli.app).get(`${V1}/version`).set('Host', 'evil.example:8047');
         expect(refused.status).toBe(403);
         expect(refused.body.code).toBe('host_not_allowed');
         for (const host of ['localhost:8047', 'app.localhost', '127.0.0.1:8047', '10.0.0.5', '[::1]:8047']) expect((await request(cli.app).get(`${V1}/version`).set('Host', host)).status, host).toBe(200);
     });
 
-    it('allowedHosts, QCLI_ALLOWED_HOSTS and the host of an allowed origin admit a name (wildcards too)', async () => {
-        process.env.QCLI_ALLOWED_HOSTS = 'env.example, *.wild.example';
-        const cli = createCliServer({ allowAnonymousAdmin: true, allowedHosts: ['opt.example'], allowedOrigins: ['https://origin.example'] });
+    it('allowedHosts, QD_ALLOWED_HOSTS and the host of an allowed origin admit a name (wildcards too)', async () => {
+        process.env.QD_ALLOWED_HOSTS = 'env.example, *.wild.example';
+        const cli = createQdServer({ allowAnonymousAdmin: true, allowedHosts: ['opt.example'], allowedOrigins: ['https://origin.example'] });
         for (const host of ['opt.example', 'env.example:80', 'a.wild.example', 'ORIGIN.example']) expect((await request(cli.app).get(`${V1}/version`).set('Host', host)).status, host).toBe(200);
         for (const host of ['wild.example', 'x.evil.example', 'opt.example.evil']) expect((await request(cli.app).get(`${V1}/version`).set('Host', host)).status, host).toBe(403);
     });
 
     it('* accepts every name, for a deployment that chose to', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true, allowedHosts: ['*'] });
+        const cli = createQdServer({ allowAnonymousAdmin: true, allowedHosts: ['*'] });
         expect((await request(cli.app).get(`${V1}/version`).set('Host', 'anything.example')).status).toBe(200);
     });
 
     it('a DNS-rebinding page is not same origin: its upgrade is refused (403) whatever its Origin says; localhost and IPs open', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         const { port, stop } = await listen(cli);
         try {
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` })).toBe(403);
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Host: `evil.example:${port}` })).toBe(403);
-            expect(await upgrade(port, '/ws/v2/qcli/events', {})).toBe(101);
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Origin: `http://127.0.0.1:${port}` })).toBe(101);
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Host: `localhost:${port}`, Origin: `http://localhost:${port}` })).toBe(101);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` })).toBe(403);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Host: `evil.example:${port}` })).toBe(403);
+            expect(await upgrade(port, '/ws/v2/qd/events', {})).toBe(101);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Origin: `http://127.0.0.1:${port}` })).toBe(101);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Host: `localhost:${port}`, Origin: `http://localhost:${port}` })).toBe(101);
         } finally {
             await stop();
         }
     });
 
     it('the Origin of a listed host is own origin; an unlisted one that matches the Host header is not', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true, allowedHosts: ['console.example'] });
+        const cli = createQdServer({ allowAnonymousAdmin: true, allowedHosts: ['console.example'] });
         const { port, stop } = await listen(cli);
         try {
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Host: `console.example:${port}`, Origin: `http://console.example:${port}` })).toBe(101);
-            expect(await upgrade(port, '/ws/v2/qcli/events', { Host: `other.example:${port}`, Origin: `http://other.example:${port}` })).toBe(403);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Host: `console.example:${port}`, Origin: `http://console.example:${port}` })).toBe(101);
+            expect(await upgrade(port, '/ws/v2/qd/events', { Host: `other.example:${port}`, Origin: `http://other.example:${port}` })).toBe(403);
         } finally {
             await stop();
         }
@@ -91,8 +91,8 @@ describe('a server without sign-in', () => {
 
 describe('a server with sign-in', () => {
     it('is not affected: any Host answers (a rebinding page has no session)', async () => {
-        const cli = createCliServer({});
-        const users = new CliUsersBuilder().setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
+        const cli = createQdServer({});
+        const users = new QdUsersBuilder().setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
         await users.ready;
         cli.mountPlugin(users);
         const res = await request(cli.app).get(`${V1}/version`).set('Host', 'evil.example');

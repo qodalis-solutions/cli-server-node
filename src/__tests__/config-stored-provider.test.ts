@@ -1,17 +1,17 @@
 /**
- * CliStoredConfigProvider (settings described in code, changes in a store) and the custom provider.
+ * QdStoredConfigProvider (settings described in code, changes in a store) and the custom provider.
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-    CliConfigConflictError,
-    CliStoredConfigProvider,
+    QdConfigConflictError,
+    QdStoredConfigProvider,
     InMemoryConfigStore,
     createCustomConfigProvider,
-    type CliConfigValue,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigValue,
+} from '@qodalis/server-abstractions';
 
-function billing(apply: Record<string, (v: CliConfigValue) => void> = {}) {
-    return new CliStoredConfigProvider({
+function billing(apply: Record<string, (v: QdConfigValue) => void> = {}) {
+    return new QdStoredConfigProvider({
         id: 'billing',
         title: 'Billing',
         description: 'Invoices',
@@ -35,9 +35,9 @@ function billing(apply: Record<string, (v: CliConfigValue) => void> = {}) {
     });
 }
 
-describe('CliStoredConfigProvider: definition', () => {
+describe('QdStoredConfigProvider: definition', () => {
     it('refuses invalid or duplicate sections and keys', () => {
-        const make = (sections: any[]) => () => new CliStoredConfigProvider({ id: 'x', title: 'X', sections });
+        const make = (sections: any[]) => () => new QdStoredConfigProvider({ id: 'x', title: 'X', sections });
         expect(make([{ id: 'a', settings: [] }, { id: 'a', settings: [] }])).toThrow('invalid or duplicate config section: a');
         expect(make([{ id: 'bad id', settings: [] }])).toThrow('invalid or duplicate config section');
         expect(make([{ id: 'a', settings: [{ key: 'k', type: 'string' }, { key: 'k', type: 'string' }] }])).toThrow('invalid or duplicate config key: a.k');
@@ -50,7 +50,7 @@ describe('CliStoredConfigProvider: definition', () => {
     });
 });
 
-describe('CliStoredConfigProvider: reading', () => {
+describe('QdStoredConfigProvider: reading', () => {
     it('entries carry defaults, sources, flags and rules; read-only values are live', async () => {
         const p = billing();
         const [invoices, info] = await p.getSections();
@@ -103,7 +103,7 @@ describe('CliStoredConfigProvider: reading', () => {
     });
 });
 
-describe('CliStoredConfigProvider: validate', () => {
+describe('QdStoredConfigProvider: validate', () => {
     it('unknown keys, read-only keys and custom rules', () => {
         const p = billing();
         expect(p.validate('invoices', { nope: 1, region: 'x', even: 3, dueDays: 10 })).toEqual({
@@ -116,7 +116,7 @@ describe('CliStoredConfigProvider: validate', () => {
     });
 });
 
-describe('CliStoredConfigProvider: update', () => {
+describe('QdStoredConfigProvider: update', () => {
     it('stores, bumps the version, applies the effective value and reports restart', async () => {
         const dueDays = vi.fn();
         const p = billing({ dueDays });
@@ -154,16 +154,16 @@ describe('CliStoredConfigProvider: update', () => {
         const p = billing();
         await p.update('invoices', { dueDays: 10 }, '0');
         const stale = await p.update('invoices', { dueDays: 11 }, '0').catch((e) => e);
-        expect(stale).toBeInstanceOf(CliConfigConflictError);
+        expect(stale).toBeInstanceOf(QdConfigConflictError);
         expect(stale.currentVersion).toBe('1');
         const bad = await p.update('invoices', { dueDays: 11 }, 'abc').catch((e) => e);
-        expect(bad).toBeInstanceOf(CliConfigConflictError);
+        expect(bad).toBeInstanceOf(QdConfigConflictError);
         expect(bad.currentVersion).toBe('1');
         expect(p.value('invoices', 'dueDays')).toBe(10);
     });
 
     it('requiresRestart when a changed setting needs one', async () => {
-        const p = new CliStoredConfigProvider({
+        const p = new QdStoredConfigProvider({
             id: 'x',
             title: 'X',
             sections: [{ id: 's', settings: [{ key: 'port', type: 'number', default: 1, requiresRestart: true }, { key: 'b', type: 'boolean', default: false }] }],
@@ -177,7 +177,7 @@ describe('CliStoredConfigProvider: update', () => {
     });
 });
 
-describe('CliStoredConfigProvider: the store', () => {
+describe('QdStoredConfigProvider: the store', () => {
     it('attachStore applies stored values (mutable settings only) and uses the store source', async () => {
         const store = new InMemoryConfigStore();
         await store.write('billing', 'invoices', { dueDays: 14, region: 'stored-but-read-only', apiKey: 'k' });
@@ -256,10 +256,10 @@ describe('createCustomConfigProvider', () => {
     });
 });
 
-describe('CliStoredConfigProvider: a reload never puts an older value over a newer one (contract 36)', () => {
+describe('QdStoredConfigProvider: a reload never puts an older value over a newer one (contract 36)', () => {
     /** A store whose reads can be held back, to put a save in the middle of a reload. */
     function heldStore() {
-        const data = { values: {} as Record<string, CliConfigValue>, version: 1 };
+        const data = { values: {} as Record<string, QdConfigValue>, version: 1 };
         const gates: Array<() => void> = [];
         let hold = false;
         const store = {
@@ -269,7 +269,7 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
                 if (hold) await new Promise<void>((r) => gates.push(r));
                 return snapshot;
             },
-            async write(_p: string, _s: string, changes: Record<string, CliConfigValue | null>) {
+            async write(_p: string, _s: string, changes: Record<string, QdConfigValue | null>) {
                 for (const [k, v] of Object.entries(changes)) {
                     if (v === null) delete data.values[k];
                     else data.values[k] = v;
@@ -280,16 +280,16 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
         };
         return { data, store, gates, setHold: (v: boolean) => (hold = v) };
     }
-    const make = (applied: CliConfigValue[]) =>
-        new CliStoredConfigProvider({
+    const make = (applied: QdConfigValue[]) =>
+        new QdStoredConfigProvider({
             id: 'p',
             title: 'P',
-            sections: [{ id: 's', settings: [{ key: 'k', type: 'string', default: 'd', apply: (v: CliConfigValue) => void applied.push(v) }] }],
+            sections: [{ id: 's', settings: [{ key: 'k', type: 'string', default: 'd', apply: (v: QdConfigValue) => void applied.push(v) }] }],
         });
 
     it('a save during a reload read: the saved value stays', async () => {
         const { data, store, gates, setHold } = heldStore();
-        const applied: CliConfigValue[] = [];
+        const applied: QdConfigValue[] = [];
         const p = make(applied);
         await p.attachStore(store as any);
         data.values.k = 'A';
@@ -308,7 +308,7 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
 
     it('two reloads that finish out of order: the newer snapshot stays', async () => {
         const { data, store, gates, setHold } = heldStore();
-        const applied: CliConfigValue[] = [];
+        const applied: QdConfigValue[] = [];
         const p = make(applied);
         await p.attachStore(store as any);
         setHold(true);
@@ -329,7 +329,7 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
 
     it('a snapshot with the version already held is not applied again, one with another version is (contract 38)', async () => {
         const { data, store } = heldStore();
-        const applied: CliConfigValue[] = [];
+        const applied: QdConfigValue[] = [];
         const p = make(applied);
         await p.attachStore(store as any);
         data.values.k = 'new';
@@ -345,15 +345,15 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
     });
 });
 
-describe('CliStoredConfigProvider: a store whose versions go back (contract 38)', () => {
+describe('QdStoredConfigProvider: a store whose versions go back (contract 38)', () => {
     it('a copy that holds version 3 takes the value saved at version 1 and can save afterwards', async () => {
         const store = new InMemoryConfigStore();
         const make = () => {
             const applied: unknown[] = [];
-            const provider = new CliStoredConfigProvider({
+            const provider = new QdStoredConfigProvider({
                 id: 'demo',
                 title: 'Demo',
-                sections: [{ id: 's', title: 'S', settings: [{ key: 'motd', type: 'string', default: 'default', apply: (v: CliConfigValue) => void applied.push(v) }] }],
+                sections: [{ id: 's', title: 'S', settings: [{ key: 'motd', type: 'string', default: 'default', apply: (v: QdConfigValue) => void applied.push(v) }] }],
             });
             return { provider, applied };
         };

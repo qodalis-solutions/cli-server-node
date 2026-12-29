@@ -14,5 +14,5 @@ export {
     renderTemplate,
     renderConfig,
     renderCommandTemplate,
-} from '@qodalis/cli-server-abstractions';
-export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
+export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from '@qodalis/server-abstractions';

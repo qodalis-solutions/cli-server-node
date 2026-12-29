@@ -1,5 +1,5 @@
 import { IPublicApiUsageStore } from './usage-store';
-import { PublicApiQuota, PublicApiQuotaResolver, QcliCaller, UNLIMITED, dayBefore, dayWindow, normalizeLimit } from './quota';
+import { PublicApiQuota, PublicApiQuotaResolver, QdUserCaller, UNLIMITED, dayBefore, dayWindow, normalizeLimit } from './quota';
 
 /** Days shown in a token's usage (the last one today). */
 export const USAGE_DAYS = 30;
@@ -89,7 +89,7 @@ export class PublicApiUsageService {
         const user = typeof userId === 'string' && userId ? await this.users.getUser(userId) : undefined;
         if (!user) throw new PublicApiError(404, 'user not found');
         const permissions = this.users.authService ? await this.users.authService.getEffectivePermissions(user) : [];
-        const caller: QcliCaller = { userId: user.id, userName: user.name, tokenId: null, audience: null, permissions };
+        const caller: QdUserCaller = { userId: user.id, userName: user.name, tokenId: null, audience: null, permissions };
         const resolver = this.quota();
         const resolved = resolver ? await resolver(caller) : UNLIMITED;
         const quota: PublicApiQuota = {

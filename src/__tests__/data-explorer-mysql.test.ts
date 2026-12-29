@@ -130,13 +130,13 @@ import {
     DataExplorerOperationContext,
     DataExplorerObject,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { MysqlDataExplorerProvider } from '../../plugins/data-explorer-mysql/mysql-data-explorer-provider';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 
 type Call = (typeof h.state.calls)[number];
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 
 function options(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
     return { name: 'my', description: 'MySQL', language: DataExplorerLanguage.Sql, dialect: 'mysql', defaultOutputFormat: DataExplorerOutputFormat.Table, readOnly: true, ...extra };
@@ -641,11 +641,11 @@ describe('export', () => {
 
 describe('through the routes', () => {
     let dir: string;
-    let cli: CliServerResult;
+    let cli: QdServerResult;
 
     beforeAll(async () => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-my-routes-'));
-        cli = createCliServer({
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-my-routes-'));
+        cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -901,7 +901,7 @@ describe('access', () => {
 
 describe('exact numeric parameters (coordinator item C)', () => {
     it('wraps the placeholder of a numeric string in CAST(? AS SIGNED) or DECIMAL(65,s), so MySQL compares it exactly and not as a double', async () => {
-        const { exactNumericParameters } = await import('@qodalis/cli-server-abstractions');
+        const { exactNumericParameters } = await import('@qodalis/server-abstractions');
         streaming([field('n', 3)], [[1]]);
         const parameters = exactNumericParameters({ big: '9007199254740993', dec: '12345678901234567890.25', n: 5 }, { big: 'integer', dec: 'decimal', n: 'integer' }, 'mysql');
         await provider().executeAsync({ ...ctx('SELECT n FROM t WHERE a = @big AND b = @dec AND c = @n'), parameters });

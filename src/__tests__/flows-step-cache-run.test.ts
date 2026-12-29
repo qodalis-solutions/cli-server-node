@@ -3,9 +3,9 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { guardedFetch, type GuardedFetchFn } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
+import { guardedFetch, type GuardedFetchFn } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { SYSTEM_CALLER } from '../../plugins/flows/service';
 import { V1, runCommand } from './command-test-helpers';
 
@@ -25,8 +25,8 @@ async function rig(options: { cacheNamespaces?: string[] } = {}) {
     closers.push(() => void server.close());
     const port = (server.address() as AddressInfo).port;
     const local: GuardedFetchFn = (url, o) => guardedFetch(url, { ...o, allowPrivate: true });
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setHttpClient(local).setSettings(() => ({ cacheNamespaces: options.cacheNamespaces ?? [] })).build();
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setHttpClient(local).setSettings(() => ({ cacheNamespaces: options.cacheNamespaces ?? [] })).build();
     cli.mountPlugin(flows);
     closers.push(async () => {
         await flows.dispose();

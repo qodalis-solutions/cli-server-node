@@ -7,8 +7,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { createConfigSecretResolver } from '../secrets/secret-settings';
@@ -32,8 +32,8 @@ describe('changing how a connection is trusted asks for the credentials again', 
     ];
     for (const c of cases) {
         it(`${c.type}: ${Object.keys(c.change)[0]}`, async () => {
-            const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-rereview-trust-'));
-            const cli = createCliServer({ dataDir } as never);
+            const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-rereview-trust-'));
+            const cli = createQdServer({ dataDir } as never);
             const { plugin, tokens } = await protect(cli, { cw: ['connections:read', 'connections:write', 'secrets:read', 'commands:execute'] });
             // removed last, after what still writes there has stopped
             closers.push(async () => {
@@ -65,9 +65,9 @@ describe('changing how a connection is trusted asks for the credentials again', 
 
 describe('a name with @ is never resolved by a reference (the fixture list)', () => {
     it('is refused like a missing secret, and an administrator hears why', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-rereview-at-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-rereview-at-'));
         closers.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-        const vault = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger: { debug() {}, info() {}, warn() {}, error() {} } } as never);
+        const vault = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 's.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }), logger: { debug() {}, info() {}, warn() {}, error() {} } } as never);
         await vault.start();
         closers.push(() => vault.stop());
         await vault.set('db', 'a-base-value-12345');

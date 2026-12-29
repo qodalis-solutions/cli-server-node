@@ -12,7 +12,7 @@
  * - A string is always a string: a value starting with `=` is stored as text, never as a formula.
  */
 import ExcelJS from 'exceljs';
-import { formatValue, orderedDatasets, type IReportExporter, type ReportBlock, type ReportColumn, type ReportDatasetResult, type ReportDefinition, type ReportRun } from '@qodalis/cli-server-plugin-reports';
+import { formatValue, orderedDatasets, type IReportExporter, type ReportBlock, type ReportColumn, type ReportDatasetResult, type ReportDefinition, type ReportRun } from '@qodalis/server-plugin-reports';
 
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 

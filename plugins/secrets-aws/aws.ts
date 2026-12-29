@@ -6,17 +6,17 @@
 import { createHash, createHmac } from 'node:crypto';
 import {
     addConfigHints,
-    type CliConfigSettingDefinition,
-    type CliConfigVisibleWhen,
-    type CliConfigValue,
-    type CliSecretBackendClient,
-    type CliSecretBackendContext,
-    type CliSecretBackendHealth,
-    type CliSecretBackendItem,
-    type CliSecretBackendVersion,
-    type CliSecretType,
-    type ICliSecretBackend,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigSettingDefinition,
+    type QdConfigVisibleWhen,
+    type QdConfigValue,
+    type QdSecretBackendClient,
+    type QdSecretBackendContext,
+    type QdSecretBackendHealth,
+    type QdSecretBackendItem,
+    type QdSecretBackendVersion,
+    type QdSecretType,
+    type IQdSecretBackend,
+} from '@qodalis/server-abstractions';
 
 export const AWS_BACKEND_ID = 'aws-secrets-manager';
 const MAX_SECRETS = 5000;
@@ -33,10 +33,10 @@ export interface AwsSecretsOptions {
     env?: Record<string, string | undefined>;
 }
 
-const NOT_SERVER_CREDENTIALS: CliConfigVisibleWhen = { key: 'useServerCredentials', anyOf: [{ key: 'useServerCredentials', equals: false }, { key: 'useServerCredentials', equals: null }] };
+const NOT_SERVER_CREDENTIALS: QdConfigVisibleWhen = { key: 'useServerCredentials', anyOf: [{ key: 'useServerCredentials', equals: false }, { key: 'useServerCredentials', equals: null }] };
 
-export function awsSettingDefinitions(): CliConfigSettingDefinition[] {
-    const settings: CliConfigSettingDefinition[] = [
+export function awsSettingDefinitions(): QdConfigSettingDefinition[] {
+    const settings: QdConfigSettingDefinition[] = [
         { key: 'region', label: 'Region', description: 'The AWS region of the secrets (eu-north-1)', type: 'string', default: '', validation: { required: true, max: 40 } },
         { key: 'accessKeyId', label: 'Access key id', description: 'The access key of an IAM user or role. Leave it empty only with "Use the server\'s AWS credentials"', type: 'string', default: '', validation: { max: 128 } },
         { key: 'useServerCredentials', label: 'Use the server\'s AWS credentials', description: 'Sign with the credentials the server itself runs with (the environment variables AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY), so this mount can reach everything the server\'s account can. Off: the keys above are required', type: 'boolean', default: false },
@@ -119,9 +119,9 @@ interface Config {
     prefix: string;
 }
 
-const text = (settings: Record<string, CliConfigValue>, key: string): string => (typeof settings[key] === 'string' ? (settings[key] as string).trim() : '');
+const text = (settings: Record<string, QdConfigValue>, key: string): string => (typeof settings[key] === 'string' ? (settings[key] as string).trim() : '');
 
-function configOf(settings: Record<string, CliConfigValue>, env: Record<string, string | undefined>): Config {
+function configOf(settings: Record<string, QdConfigValue>, env: Record<string, string | undefined>): Config {
     const region = text(settings, 'region');
     if (!region) throw new Error('region is required');
     if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Error('region is not an AWS region (eu-north-1)');
@@ -152,13 +152,13 @@ function configOf(settings: Record<string, CliConfigValue>, env: Record<string, 
     };
 }
 
-class AwsClient implements CliSecretBackendClient {
-    put?: CliSecretBackendClient['put'];
-    delete?: CliSecretBackendClient['delete'];
+class AwsClient implements QdSecretBackendClient {
+    put?: QdSecretBackendClient['put'];
+    delete?: QdSecretBackendClient['delete'];
 
     constructor(
         private readonly config: Config,
-        private readonly context: CliSecretBackendContext,
+        private readonly context: QdSecretBackendContext,
         private readonly now: () => number,
         private readonly sleep: (ms: number) => Promise<void>,
     ) {
@@ -227,7 +227,7 @@ class AwsClient implements CliSecretBackendClient {
         return vaultName.startsWith(this.config.prefix) ? vaultName.slice(this.config.prefix.length) : undefined;
     }
 
-    async health(): Promise<CliSecretBackendHealth> {
+    async health(): Promise<QdSecretBackendHealth> {
         try {
             await this.call('ListSecrets', { MaxResults: 1 });
             return { ok: true };
@@ -236,7 +236,7 @@ class AwsClient implements CliSecretBackendClient {
         }
     }
 
-    async list(prefix: string): Promise<CliSecretBackendItem[]> {
+    async list(prefix: string): Promise<QdSecretBackendItem[]> {
         const wanted = this.full(prefix);
         const names: string[] = [];
         let token: string | undefined;
@@ -251,7 +251,7 @@ class AwsClient implements CliSecretBackendClient {
             if (names.length > MAX_SECRETS) throw new Error(`more than ${MAX_SECRETS} secrets: narrow the mount with a name prefix`);
             token = typeof page.NextToken === 'string' ? page.NextToken : undefined;
         } while (token);
-        const items: Array<CliSecretBackendItem | undefined> = new Array(names.length);
+        const items: Array<QdSecretBackendItem | undefined> = new Array(names.length);
         let next = 0;
         const worker = async (): Promise<void> => {
             while (next < names.length) {
@@ -260,14 +260,14 @@ class AwsClient implements CliSecretBackendClient {
             }
         };
         await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, names.length) }, worker));
-        return items.filter((i): i is CliSecretBackendItem => i !== undefined);
+        return items.filter((i): i is QdSecretBackendItem => i !== undefined);
     }
 
-    async get(name: string): Promise<CliSecretBackendItem | undefined> {
+    async get(name: string): Promise<QdSecretBackendItem | undefined> {
         return this.read(name);
     }
 
-    private async read(name: string, versionId?: string): Promise<CliSecretBackendItem | undefined> {
+    private async read(name: string, versionId?: string): Promise<QdSecretBackendItem | undefined> {
         try {
             const r = await this.call('GetSecretValue', { SecretId: this.full(name), ...(versionId ? { VersionId: versionId } : {}) });
             return this.item(name, r);
@@ -279,8 +279,8 @@ class AwsClient implements CliSecretBackendClient {
         }
     }
 
-    private item(name: string, r: Record<string, any>): CliSecretBackendItem {
-        const base: CliSecretBackendItem = { name };
+    private item(name: string, r: Record<string, any>): QdSecretBackendItem {
+        const base: QdSecretBackendItem = { name };
         if (typeof r.CreatedDate === 'number') base.createdAt = new Date(r.CreatedDate * 1000).toISOString();
         if (typeof r.SecretString === 'string') {
             const s = r.SecretString as string;
@@ -298,7 +298,7 @@ class AwsClient implements CliSecretBackendClient {
         return { ...base, type: 'text', value: '' };
     }
 
-    private async write(name: string, item: { type: CliSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
+    private async write(name: string, item: { type: QdSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
         const binary = item.type === 'file' && typeof item.fields?.content === 'string';
         const content = binary ? { SecretBinary: item.fields!.content as string } : { SecretString: item.type === 'text' || item.fields === undefined ? (item.value ?? '') : JSON.stringify(item.fields) };
         try {
@@ -316,12 +316,12 @@ class AwsClient implements CliSecretBackendClient {
         return true;
     }
 
-    async versions(name: string): Promise<CliSecretBackendVersion[]> {
+    async versions(name: string): Promise<QdSecretBackendVersion[]> {
         const all = await this.versionIds(name);
         return all.map((v, i) => ({ version: i + 1, ...(v.createdAt ? { createdAt: v.createdAt } : {}), ...(v.stages.includes('AWSCURRENT') ? { current: true } : {}) }));
     }
 
-    async getVersion(name: string, version: number): Promise<CliSecretBackendItem | undefined> {
+    async getVersion(name: string, version: number): Promise<QdSecretBackendItem | undefined> {
         const id = (await this.versionIds(name))[version - 1]?.id;
         return id ? this.read(name, id) : undefined;
     }
@@ -359,7 +359,7 @@ async function readLimited(res: Response): Promise<string> {
 }
 
 /** The backend `aws-secrets-manager`. */
-export function awsSecretsBackend(options: AwsSecretsOptions = {}): ICliSecretBackend {
+export function awsSecretsBackend(options: AwsSecretsOptions = {}): IQdSecretBackend {
     const now = options.now ?? Date.now;
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     return {

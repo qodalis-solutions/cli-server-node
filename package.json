@@ -1,11 +1,11 @@
 {
-    "name": "@qodalis/cli-server-node",
-    "version": "3.0.0",
+    "name": "@qodalis/server-node",
+    "version": "3.1.0",
     "description": "Qodalis server for Node.js: Express, plugins, an HTTP and WebSocket API. Use it as a library in an existing Express app or run it standalone",
     "main": "dist/src/index.js",
     "types": "dist/src/index.d.ts",
     "bin": {
-        "qodalis-cli-server": "dist/src/server.js"
+        "qodalis-server": "dist/src/server.js"
     },
     "files": [
         "dist",
@@ -30,23 +30,24 @@
         "qodalis",
         "terminal",
         "commands",
-        "cli-server",
+        "server",
         "command-processor"
     ],
     "author": "Nicolae Lupei <nicolae.lupei@qodalis.com>",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node"
+        "url": "https://github.com/qodalis-solutions/server-node"
     },
     "homepage": "https://qodalis.com/",
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:packages/abstractions",
-        "@qodalis/cli-server-plugin-data-explorer": "file:plugins/data-explorer",
-        "@qodalis/cli-server-plugin-docs": "file:plugins/docs",
-        "@qodalis/cli-server-plugin-filesystem": "file:plugins/filesystem",
-        "@qodalis/cli-server-plugin-jobs": "file:plugins/jobs",
-        "@qodalis/cli-server-plugin-public-api": "file:plugins/public-api",
+        "@qodalis/server-abstractions": "file:packages/abstractions",
+        "@qodalis/server-plugin-data-explorer": "file:plugins/data-explorer",
+        "@qodalis/server-plugin-databases": "file:plugins/databases",
+        "@qodalis/server-plugin-docs": "file:plugins/docs",
+        "@qodalis/server-plugin-filesystem": "file:plugins/filesystem",
+        "@qodalis/server-plugin-jobs": "file:plugins/jobs",
+        "@qodalis/server-plugin-public-api": "file:plugins/public-api",
         "cors": "^2.8.5",
         "express": "^4.22.3",
         "multer": "^2.5.0",
@@ -55,9 +56,9 @@
     },
     "optionalDependencies": {
         "@elastic/elasticsearch": "^8.16.0",
-        "@qodalis/cli-server-plugin-filesystem-json": "file:plugins/filesystem-json",
-        "@qodalis/cli-server-plugin-filesystem-s3": "file:plugins/filesystem-s3",
-        "@qodalis/cli-server-plugin-filesystem-sqlite": "file:plugins/filesystem-sqlite",
+        "@qodalis/server-plugin-filesystem-json": "file:plugins/filesystem-json",
+        "@qodalis/server-plugin-filesystem-s3": "file:plugins/filesystem-s3",
+        "@qodalis/server-plugin-filesystem-sqlite": "file:plugins/filesystem-sqlite",
         "amqplib": "^2.4.5",
         "better-sqlite3": "^13.0.3",
         "ioredis": "^5.4.0",

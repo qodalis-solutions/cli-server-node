@@ -1,6 +1,6 @@
 /**
  * The OS provider never removes or moves an allowed root itself
- * (`DELETE /api/qcli/fs/rm?path=<root>` used to wipe the whole share).
+ * (`DELETE /api/qd/fs/rm?path=<root>` used to wipe the whole share).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import express from 'express';
 import request from 'supertest';
-import { OsFileStorageProvider, PermissionDeniedError } from '@qodalis/cli-server-plugin-filesystem';
+import { OsFileStorageProvider, PermissionDeniedError } from '@qodalis/server-plugin-filesystem';
 import { createFilesystemRouter } from '../controllers/filesystem-controller';
 
 describe('OsFileStorageProvider: allowed roots', () => {
@@ -18,7 +18,7 @@ describe('OsFileStorageProvider: allowed roots', () => {
     let provider: OsFileStorageProvider;
 
     beforeEach(() => {
-        base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-roots-')));
+        base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qd-roots-')));
         root = path.join(base, 'share');
         other = path.join(base, 'other');
         fs.mkdirSync(path.join(root, 'sub'), { recursive: true });

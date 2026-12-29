@@ -1,11 +1,11 @@
 /** The shared command action: ordered commands, stop at the first failure, refusals as exit code 1. */
 import { describe, it, expect } from 'vitest';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import { ICliCommandProcessor } from '../abstractions';
-import { COMMANDS_EXECUTOR_SERVICE, CliCaller, CliPluginCommandExecutor, CliStructuredResponse, runCommandAction } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, QdCaller, CliPluginCommandExecutor, CliStructuredResponse, runCommandAction } from '@qodalis/server-abstractions';
 
-const caller: CliCaller = { userId: 'u1', userName: 'ann', permissions: ['commands:execute'] };
+const caller: QdCaller = { userId: 'u1', userName: 'ann', permissions: ['commands:execute'] };
 
 /** An executor answering from a table: `ok:<text>` exits 0, `fail:<n>:<text>` exits n. */
 function fake(): { executor: CliPluginCommandExecutor; ran: string[] } {
@@ -62,7 +62,7 @@ describe('command action', () => {
 
     it('a permission refusal surfaces as exit code 1 with the permission_denied text', async () => {
         const proc: ICliCommandProcessor = { command: 'secret', description: 's', author: DefaultLibraryAuthor, version: '1.0.0', requiredPermissions: ['secret:read'], handleAsync: async () => 'x' };
-        const cli = createCliServer({ configure: (b) => b.addProcessor(proc) });
+        const cli = createQdServer({ configure: (b) => b.addProcessor(proc) });
         const executor = cli.builder.pluginServices.get(COMMANDS_EXECUTOR_SERVICE) as CliPluginCommandExecutor;
         const res = await runCommandAction({ executor }, { commands: ['secret', 'secret'] }, caller);
         expect(res.exitCode).toBe(1);

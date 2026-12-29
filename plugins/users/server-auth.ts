@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'http';
-import type { AuditEntry, AuditQueryOptions } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, AuditQueryOptions } from '@qodalis/server-abstractions';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import {
     AuthService,
@@ -14,7 +14,7 @@ import {
 import { RequestAuthenticator, PASSWORD_CHANGE_REQUIRED } from './middleware/auth-middleware';
 import { forbidden, unauthorized } from './errors';
 import { hasPermission } from './permissions';
-import { QcliCaller, SessionMetadata, UsersPermissionCatalog } from './models';
+import { QdUserCaller, SessionMetadata, UsersPermissionCatalog } from './models';
 import { hashToken } from './security';
 
 /**
@@ -22,9 +22,9 @@ import { hashToken } from './security';
  * accepted (e.g. `POST /sessions/ws-ticket`). Symbol keys survive object spread
  * (the server copies contexts) and are skipped by `JSON.stringify`.
  */
-export const EXTERNAL_REQUEST: unique symbol = Symbol('qcli.users.externalRequest');
+export const EXTERNAL_REQUEST: unique symbol = Symbol('qd.users.externalRequest');
 
-/** Identity handed to the CLI server (same shape as `CliServerAuthContext` in `@qodalis/cli-server-node`). */
+/** Identity handed to the CLI server (same shape as `QdServerAuthContext` in `@qodalis/server-node`). */
 export interface UsersServerAuthContext {
     userId: string;
     userName: string;
@@ -40,18 +40,18 @@ export interface UsersServerAuthContext {
     [EXTERNAL_REQUEST]?: Request | IncomingMessage;
 }
 
-/** The server the provider is installed into (`ICliServerAuth.attachToServer`). */
+/** The server the provider is installed into (`IQdServerAuth.attachToServer`). */
 export interface UsersServerAttachment {
     allowedOrigins?: string[];
     broadcast: (msg: Record<string, unknown>) => void;
-    /** The server's event bus (structurally `ICliEventBus`). */
-    eventBus?: import('@qodalis/cli-server-abstractions').ICliEventBus;
+    /** The server's event bus (structurally `IQdEventBus`). */
+    eventBus?: import('@qodalis/server-abstractions').IQdEventBus;
     /** The server's runtime options (`externalAuthentication` is set from the auth adapter). */
     serverOptions?: { externalAuthentication: boolean };
-    /** The server's permission catalog (structurally core's `CliPermissionCatalog`). */
+    /** The server's permission catalog (structurally core's `QdPermissionCatalog`). */
     permissions?: UsersPermissionCatalog;
     /** False when the server serves no CLI routes; a guard-only plugin needs exactly that. */
-    cliRoutes?: boolean;
+    qdRoutes?: boolean;
 }
 
 /**
@@ -59,16 +59,16 @@ export interface UsersServerAttachment {
  * request (the public-api plugin) leaves a function taking that count back. Any later guard
  * that refuses the request runs it before answering, so a refused request is not counted.
  */
-export const ON_REFUSED: unique symbol = Symbol.for('qcli.onRefused') as never;
+export const ON_REFUSED: unique symbol = Symbol.for('qd.onRefused') as never;
 
 /** Guard-only mode on a server with CLI routes (or on none): fails closed. */
-export const GUARD_ONLY_NEEDS_NO_CLI_ROUTES = 'guard-only needs cliRoutes: false';
+export const GUARD_ONLY_NEEDS_NO_QD_ROUTES = 'guard-only needs qdRoutes: false';
 
-const OWN_ROUTES = /^\/api\/v1\/qcli\/(sessions|users|groups|tokens|link|permissions)(\/.*)?$/;
+const OWN_ROUTES = /^\/api\/v1\/qd\/(sessions|users|groups|tokens|link|permissions)(\/.*)?$/;
 
 /**
  * The users plugin as the CLI server's auth provider (implements
- * `ICliServerAuth` structurally) and as the Qodalis Console's auth provider.
+ * `IQdServerAuth` structurally) and as the Qodalis Console's auth provider.
  */
 export class UsersServerAuth {
     constructor(
@@ -76,7 +76,7 @@ export class UsersServerAuth {
         private readonly authenticator: RequestAuthenticator,
         readonly protectServer: boolean,
         private readonly onAttach: (server: UsersServerAttachment) => void,
-        /** Guard-only mode: accepted only by a server without CLI routes (`cliRoutes: false`). */
+        /** Guard-only mode: accepted only by a server without CLI routes (`qdRoutes: false`). */
         readonly guardOnly = false,
     ) {
         this.serverReady = !guardOnly;
@@ -174,8 +174,8 @@ export class UsersServerAuth {
 
     attachToServer(server: UsersServerAttachment): void {
         if (this.guardOnly) {
-            if (server.cliRoutes !== false) {
-                throw new Error(GUARD_ONLY_NEEDS_NO_CLI_ROUTES);
+            if (server.qdRoutes !== false) {
+                throw new Error(GUARD_ONLY_NEEDS_NO_QD_ROUTES);
             }
             this.serverReady = true;
         }
@@ -297,7 +297,7 @@ export class UsersServerAuth {
 
     /**
      * Express middleware for host-app routes: requires a users session or API token (sets
-     * `req.qcliAuth` and `req.qcliCaller`). Auth errors keep their status (401/403);
+     * `req.qdAuth` and `req.qdCaller`). Auth errors keep their status (401/403);
      * unexpected errors are logged and answered with 500 `{ error: 'internal server error' }`.
      */
     requireAuth(): RequestHandler {
@@ -326,8 +326,8 @@ export class UsersServerAuth {
                 const slot = req as Request & { [ON_REFUSED]?: () => Promise<void> };
                 const takeBack = slot[ON_REFUSED];
                 delete slot[ON_REFUSED];
-                delete req.qcliCaller;
-                delete req.qcliAuth;
+                delete req.qdCaller;
+                delete req.qdAuth;
                 const answer = () => {
                     if (!res.headersSent) res.status(status).json({ error });
                 };
@@ -337,7 +337,7 @@ export class UsersServerAuth {
             if (!this.serverReady) {
                 if (!this.notReadyLogged) {
                     this.notReadyLogged = true;
-                    console.error(`[users] ${GUARD_ONLY_NEEDS_NO_CLI_ROUTES}: mount the plugin on createCliServer({ cliRoutes: false })`);
+                    console.error(`[users] ${GUARD_ONLY_NEEDS_NO_QD_ROUTES}: mount the plugin on createQdServer({ qdRoutes: false })`);
                 }
                 refuse(500, 'internal server error');
                 return;
@@ -353,8 +353,8 @@ export class UsersServerAuth {
                         refuse(403, `forbidden: missing permission ${missing.join(', ')}`);
                         return;
                     }
-                    req.qcliAuth = ctx;
-                    req.qcliCaller = toQcliCaller(ctx);
+                    req.qdAuth = ctx;
+                    req.qdCaller = toQdUserCaller(ctx);
                     next();
                 },
                 (err: { status?: number; message?: string }) => {
@@ -373,7 +373,7 @@ export class UsersServerAuth {
 }
 
 /** The caller of a guarded host route, from an authenticated context. */
-export function toQcliCaller(ctx: AuthContext): QcliCaller {
+export function toQdUserCaller(ctx: AuthContext): QdUserCaller {
     return {
         userId: ctx.user.id,
         userName: ctx.user.name,

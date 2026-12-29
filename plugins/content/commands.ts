@@ -1,24 +1,24 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliPaging,
+    QdPaging,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { ContentError, ContentPermissions, type ArticleStatus } from './model';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) one who may do everything. */
 export function terminalCaller(): ContentCaller {
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     if (!caller) return SYSTEM_CALLER;
-    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasCliPermission(caller.permissions, p) };
+    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasQdPermission(caller.permissions, p) };
 }
 
 const errorText = (err: unknown) => (err instanceof ContentError || err instanceof Error ? err.message : String(err));
@@ -47,13 +47,13 @@ class ArticlesListProcessor extends ContentProcessor {
         new CliCommandParameterDescriptor('source', 'Only the articles of this importer source', false, 'string'),
         new CliCommandParameterDescriptor('q', 'Text in the title, excerpt or body', false, 'string'),
         jsonParam,
-        ...CliPaging.parameters(),
+        ...QdPaging.parameters(),
     ];
     examples = [{ command: 'content articles list --status draft --source ecb', description: 'Drafts imported from the source ecb' }];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const args = command.args ?? {};
             const query = this.service.parseArticleQuery(
                 { ...(args.status ? { status: String(args.status) } : {}), ...(args.source ? { source: String(args.source) } : {}), ...(args.q ? { q: String(args.q) } : {}) },
@@ -169,11 +169,11 @@ class SourcesListProcessor extends ContentProcessor {
     command = 'list';
     description = 'Lists the feed importer sources: interval, last fetch and last error';
     requiredPermissions = [ContentPermissions.Sources];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const size = Math.min(Math.max(page.take, 1), 100);
             const { items, total } = await this.service.listSources({ page: Math.floor(page.skip / size) + 1, size });
             if (command.args?.json) {
@@ -238,11 +238,11 @@ class CommentsQueueProcessor extends ContentProcessor {
     command = 'queue';
     description = 'Lists the comments awaiting moderation';
     requiredPermissions = [ContentPermissions.ModerateComments];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command, 20);
+            const page = QdPaging.from(command, 20);
             const size = Math.min(page.take, 100);
             const { items, total } = await this.service.listAdminComments({ status: 'pending', size: String(size), page: String(Math.floor(page.skip / size) + 1) });
             if (command.args?.json) {

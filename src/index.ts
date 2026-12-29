@@ -16,9 +16,9 @@ export {
     ICliModule,
     CliModule,
     ICliProcessorFilter,
-    CliTablePage,
-    CliPageRequest,
-    CliPaging,
+    QdTablePage,
+    QdPageRequest,
+    QdPaging,
     DEFAULT_TAKE,
     MAX_TAKE,
 } from './abstractions';
@@ -26,7 +26,7 @@ export {
 // Models
 export {
     CliServerOutput,
-    CliServerResponse,
+    QdServerResponse,
     CliServerCommandDescriptor,
     CliServerCommandParameterDescriptorDto,
     CliServerCommandExampleDto,
@@ -46,61 +46,61 @@ export {
     CliCommandUsageStatsResponse,
     CliOutputLimits,
     DEFAULT_MAX_TABLE_ROWS,
-    CliEventSocketManager,
-    CliShellSessionManager,
-    CliShellSessionInfo,
-    CliLogSocketManager,
-    CliShellOptions,
-    CliShellEnvOptions,
-    CliShellAuthMode,
-    CliShellAuthorizeContext,
+    QdEventSocketManager,
+    QdShellSessionManager,
+    QdShellSessionInfo,
+    QdLogSocketManager,
+    QdShellOptions,
+    QdShellEnvOptions,
+    QdShellAuthMode,
+    QdShellAuthorizeContext,
     ShellCloseCodes,
 } from './services';
 
 // Server events
-export { CliEventBus, publishCommandExecuted } from './services';
+export { QdEventBus, publishCommandExecuted } from './services';
 export { CliPluginCommandExecutorService, parseRawCommand } from './services/cli-plugin-command-executor';
-export { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
-export { CliEventSubscribersRegistry } from './events/cli-event-subscribers';
+export { QdEventCatalog, EVENTS_CATALOG_SERVICE } from './events/qd-event-catalog';
+export { QdEventSubscribersRegistry } from './events/qd-event-subscribers';
 export { MemoryEventTransport } from './events/memory-event-transport';
 export { CustomEventTypes } from './events/custom-event-types';
 export { withFileStorageEvents } from './filesystem/file-storage-events';
 export {
-    CliEvent,
-    CliEventAudience,
-    CliEventHandler,
-    CliEventPublishOptions,
-    CliEventDeclaration,
-    CliEventAudienceSpec,
-    CliEventSubscribeOptions,
-    CliEventGroup,
-    CliEventGroupStats,
-    CliEventDeadLetter,
-    CliEventTransportHost,
-    CliEventTransportStats,
-    ICliEventTransport,
+    QdEvent,
+    QdEventAudience,
+    QdEventHandler,
+    QdEventPublishOptions,
+    QdEventDeclaration,
+    QdEventAudienceSpec,
+    QdEventSubscribeOptions,
+    QdEventGroup,
+    QdEventGroupStats,
+    QdEventDeadLetter,
+    QdEventTransportHost,
+    QdEventTransportStats,
+    IQdEventTransport,
     eventFields,
-    ICliEventBus,
-    CliEventBroadcastFn,
-    CliEventPermissions,
-    cliEventPatternMatches,
-    toCliEventMessage,
-    cliEventBusFromBroadcast,
-    cliEventBusWithSource,
-    resolveCliEventBus,
-} from '@qodalis/cli-server-abstractions';
+    IQdEventBus,
+    QdEventBroadcastFn,
+    QdEventPermissions,
+    qdEventPatternMatches,
+    toQdEventMessage,
+    qdEventBusFromBroadcast,
+    qdEventBusWithSource,
+    resolveQdEventBus,
+} from '@qodalis/server-abstractions';
 
 // Server auth (implemented by the users plugin)
 export {
-    CliServerAuthContext,
-    CliServerAuthError,
-    CliServerAuditEntry,
-    CliServerSessionEvent,
-    CliServerRuntimeOptions,
-    ICliServerAuth,
-    CliServerPermissions,
+    QdServerAuthContext,
+    QdServerAuthError,
+    QdServerAuditEntry,
+    QdServerSessionEvent,
+    QdServerRuntimeOptions,
+    IQdServerAuth,
+    QdServerPermissions,
     authHasPermission,
-    HOST_TOKENS_CANNOT_USE_CLI_ROUTES,
+    HOST_TOKENS_CANNOT_USE_QD_ROUTES,
     isOriginAllowed,
     isSameOrigin,
     requestOrigin,
@@ -112,7 +112,7 @@ export {
     authorizeWsUpgrade,
     rejectUpgrade,
     hostTokenRefusal,
-    isCliRoute,
+    isQdRoute,
     isUnderPrefix,
     ANONYMOUS_ADMIN_PERMISSIONS,
     anonymousAdminRefusal,
@@ -120,7 +120,7 @@ export {
 
 // MCP endpoint
 export {
-    CliMcpOptions,
+    QdMcpOptions,
     MCP_PROTOCOL_VERSIONS,
     MCP_SERVER_NAME,
     MCP_SERVER_VERSION,
@@ -153,68 +153,68 @@ export {
 
 // Config providers
 export {
-    CliConfigRegistry,
-    CliConfigService,
-    CliConfigServiceOptions,
-    CliConfigAuditSink,
-    CliConfigAuditChange,
+    QdConfigRegistry,
+    QdConfigService,
+    QdConfigServiceOptions,
+    QdConfigAuditSink,
+    QdConfigAuditChange,
     CliConfigCommandProcessor,
-    CliServerConfigProvider,
-    CliHostConfigProvider,
-    CliHostEnvironmentOptions,
-    CliHostOption,
+    QdServerConfigProvider,
+    QdHostConfigProvider,
+    QdHostEnvironmentOptions,
+    QdHostOption,
     isSecretEnvironmentVariable,
     createCorsConfigProvider,
     createMcpConfigProvider,
     createFilesystemConfigProvider,
-    CliCorsMode,
+    QdCorsMode,
     DEFAULT_CONFIG_PROVIDER_ORDER,
 } from './config';
 export {
-    CliConfigEntryType,
-    CliConfigSource,
-    CliConfigValue,
-    CliConfigValidation,
-    CliConfigEntry,
-    CliConfigSection,
-    CliConfigContext,
-    ICliConfigProvider,
-    ICliConfigWriter,
-    CliConfigErrors,
-    CliConfigUpdateResult,
-    CliConfigEntryView,
-    CliConfigSectionView,
-    CliConfigProviderView,
-    CliConfigUpdateRequest,
-    CliConfigUpdateResponse,
-    CliConfigError,
-    CliConfigStoreUnavailableError,
-    CliConfigConflictError,
-    CliConfigValidationError,
-    CliConfigPermissions,
-    CLI_CONFIG_CHANGED_EVENT,
-    CLI_CONFIG_AUDIT_EVENT,
-    ICliConfigService,
-    ICliConfigStore,
-    CliConfigStoredSection,
+    QdConfigEntryType,
+    QdConfigSource,
+    QdConfigValue,
+    QdConfigValidation,
+    QdConfigEntry,
+    QdConfigSection,
+    QdConfigContext,
+    IQdConfigProvider,
+    IQdConfigWriter,
+    QdConfigErrors,
+    QdConfigUpdateResult,
+    QdConfigEntryView,
+    QdConfigSectionView,
+    QdConfigProviderView,
+    QdConfigUpdateRequest,
+    QdConfigUpdateResponse,
+    QdConfigError,
+    QdConfigStoreUnavailableError,
+    QdConfigConflictError,
+    QdConfigValidationError,
+    QdConfigPermissions,
+    QD_CONFIG_CHANGED_EVENT,
+    QD_CONFIG_AUDIT_EVENT,
+    IQdConfigService,
+    IQdConfigStore,
+    QdConfigStoredSection,
     InMemoryConfigStore,
     JsonFileConfigStore,
     JsonFileConfigStoreOptions,
-    CliConfigStoreKind,
-    CliConfigStoreDescription,
-    CliConfigStorageKind,
-    CliConfigProviderStorage,
-    CliConfigListView,
-    describeCliConfigStore,
-    describeCliConfigStoreLine,
-    describeCliConfigStoreName,
-    CliStoredConfigProvider,
-    CliStoredConfigProviderOptions,
-    CliConfigSettingDefinition,
-    CliConfigSectionDefinition,
+    QdConfigStoreKind,
+    QdConfigStoreDescription,
+    QdConfigStorageKind,
+    QdConfigProviderStorage,
+    QdConfigListView,
+    describeQdConfigStore,
+    describeQdConfigStoreLine,
+    describeQdConfigStoreName,
+    QdStoredConfigProvider,
+    QdStoredConfigProviderOptions,
+    QdConfigSettingDefinition,
+    QdConfigSectionDefinition,
     createCustomConfigProvider,
-    cliConfigContext,
-} from '@qodalis/cli-server-abstractions';
+    qdConfigContext,
+} from '@qodalis/server-abstractions';
 
 // Output v2: typed blocks, the output object of `handleOutputAsync`, prompts, the downgrade to v1
 export {
@@ -257,45 +257,45 @@ export {
     CliPromptAnswer,
     CliPromptAsker,
     CliPromptUnavailableError,
-    CliSessionUnavailableError,
+    QdSessionUnavailableError,
     runCliOutputMethod,
     hasOutputMethod,
     col,
     span,
     icon,
     columnKey,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 export { CliPromptStreams, CliPromptStream, DEFAULT_PROMPT_TIMEOUT_SECONDS } from './services/cli-prompt-streams';
 
 // Controllers
-export { createCliController, CliControllerOptions } from './controllers/cli-controller';
-export { createCliVersionController } from './controllers/cli-version-controller';
+export { createQdController, QdControllerOptions } from './controllers/qd-controller';
+export { createQdVersionController } from './controllers/qd-version-controller';
 export { createFilesystemRouter } from './controllers/filesystem-controller';
 
 // Extensions
-export { CliBuilder } from './extensions';
+export { QdBuilder } from './extensions';
 
 // Permission catalog
 export {
-    CliPermission,
-    CliPermissionInput,
-    CliPermissionSurface,
-    CliPermissionCatalog,
+    QdPermission,
+    QdPermissionInput,
+    QdPermissionSurface,
+    QdPermissionCatalog,
     CORE_PERMISSIONS,
-} from './permissions/cli-permission-catalog';
+} from './permissions/qd-permission-catalog';
 
 // Jobs plugin (re-export for backward compatibility)
 export {
-    CliJobsBuilder,
-    CliJobScheduler,
-    CliJobExecutionContext,
-    CliJobLogger,
+    QdJobsBuilder,
+    QdJobScheduler,
+    QdJobExecutionContext,
+    QdJobLogger,
     InMemoryJobStorageProvider,
     JobDto,
     JobError,
     parseInterval,
-    createCliJobsController,
-} from '@qodalis/cli-server-plugin-jobs';
+    createQdJobsController,
+} from '@qodalis/server-plugin-jobs';
 
 // Filesystem (legacy)
 export { FileSystemOptions, FileSystemApiOptions, DEFAULT_MAX_UPLOAD_BYTES, FileSystemPathValidator } from './filesystem';
@@ -314,16 +314,16 @@ export {
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
-} from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
 
 // Filesystem JSON provider
-export { JsonFileStorageProvider, JsonFileProviderOptions } from '@qodalis/cli-server-plugin-filesystem-json';
+export { JsonFileStorageProvider, JsonFileProviderOptions } from '@qodalis/server-plugin-filesystem-json';
 
 // Filesystem SQLite provider
-export { SqliteFileStorageProvider, SqliteProviderOptions } from '@qodalis/cli-server-plugin-filesystem-sqlite';
+export { SqliteFileStorageProvider, SqliteProviderOptions } from '@qodalis/server-plugin-filesystem-sqlite';
 
 // Filesystem S3 provider
-export { S3FileStorageProvider, S3ProviderOptions } from '@qodalis/cli-server-plugin-filesystem-s3';
+export { S3FileStorageProvider, S3ProviderOptions } from '@qodalis/server-plugin-filesystem-s3';
 
 // Processors
 export { CliHttpCommandProcessor } from './processors/cli-http-command-processor';
@@ -332,16 +332,16 @@ export { CliHttpCommandProcessor } from './processors/cli-http-command-processor
 export { Logger, createLogger } from './utils/logger';
 
 // Server factory
-export { getCliCaller, runAsCliCaller } from './auth/cli-caller';
-export { createCliServer, CliServerOptions, CliServerResult, CliServerMcp, MountablePlugin } from './create-cli-server';
+export { getQdCaller, runAsQdCaller } from './auth/qd-caller';
+export { createQdServer, QdServerOptions, QdServerResult, QdServerMcp, MountablePlugin } from './create-qd-server';
 
 // Restart: the pending list, the modes and the graceful shutdown
 export {
-    CliServerRestart,
-    CliServerRestartOptions,
-    CliServerRestartContext,
-    CliServerRestartRuntime,
-    CliServerRestartServices,
+    QdServerRestart,
+    QdServerRestartOptions,
+    QdServerRestartContext,
+    QdServerRestartRuntime,
+    QdServerRestartServices,
     DEFAULT_RESTART_EXIT_CODE,
     DEFAULT_RESTART_DRAIN_TIMEOUT_MS,
     RESTART_NOT_SUPPORTED,
@@ -349,27 +349,27 @@ export {
     createRestartController,
 } from './restart';
 export {
-    CLI_SERVER_RESTART_PERMISSION,
-    CLI_SERVER_RESTART_REQUIRED_EVENT,
-    CLI_SERVER_RESTARTING_EVENT,
-    CLI_SERVER_RESTART_AUDIT_EVENT,
-    CLI_SERVER_RESTART_CLOSE_CODE,
-    CliServerRestartMode,
-    CliServerSupervisor,
-    CliRestartRequirement,
-    CliRestartRequirementInput,
-    CliServerRestartStatus,
-    CliServerRestartRequest,
-    CliServerRestartError,
-    ICliServerRestart,
-} from '@qodalis/cli-server-abstractions';
+    QD_SERVER_RESTART_PERMISSION,
+    QD_SERVER_RESTART_REQUIRED_EVENT,
+    QD_SERVER_RESTARTING_EVENT,
+    QD_SERVER_RESTART_AUDIT_EVENT,
+    QD_SERVER_RESTART_CLOSE_CODE,
+    QdServerRestartMode,
+    QdServerSupervisor,
+    QdRestartRequirement,
+    QdRestartRequirementInput,
+    QdServerRestartStatus,
+    QdServerRestartRequest,
+    QdServerRestartError,
+    IQdServerRestart,
+} from '@qodalis/server-abstractions';
 // Server plugins installed at runtime (from the marketplace): the loader and the entry point contract
 export {
-    CliServerPlugins,
-    CliServerPluginsOptions,
-    CliServerPluginsHost,
+    QdServerPlugins,
+    QdServerPluginsOptions,
+    QdServerPluginsHost,
     DEFAULT_DATA_DIR,
-    QCLI_DATA_DIR_ENV,
+    QD_DATA_DIR_ENV,
     resolveDataDir,
     SHARED_PACKAGES,
     isValidServerPluginName,
@@ -379,21 +379,21 @@ export {
     serverPluginManifestOf,
 } from './server-plugins';
 export {
-    CLI_SERVER_PLUGIN_KIND,
-    CLI_SERVER_PLUGINS_DIR,
-    CLI_SERVER_PLUGINS_FILE,
-    CLI_PLUGINS_INSTALL_PERMISSION,
-    CliServerPluginManifest,
-    CliPluginLogger,
-    CliPluginBuilder,
-    CliPluginSettingsOptions,
-    CliPluginContext,
-    CliPluginEntryResult,
-    CliPluginEntry,
-    CliServerPluginRecord,
-    CliServerPluginStatus,
-    CliServerPluginState,
-    ICliServerPlugins,
-} from '@qodalis/cli-server-abstractions';
+    QD_SERVER_PLUGIN_KIND,
+    QD_SERVER_PLUGINS_DIR,
+    QD_SERVER_PLUGINS_FILE,
+    QD_PLUGINS_INSTALL_PERMISSION,
+    QdServerPluginManifest,
+    QdPluginLogger,
+    QdPluginBuilder,
+    QdPluginSettingsOptions,
+    QdPluginContext,
+    QdPluginEntryResult,
+    QdPluginEntry,
+    QdServerPluginRecord,
+    QdServerPluginStatus,
+    QdServerPluginState,
+    IQdServerPlugins,
+} from '@qodalis/server-abstractions';
 export * from './notifications';
 export * from './health';

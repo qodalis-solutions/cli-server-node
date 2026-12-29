@@ -1,22 +1,22 @@
 /** The tasks plugin mounted on a server with the users plugin: callers with the permissions of a table, an `api` function and the events the plugin published. */
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import type { CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
-import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
+import type { QdEvent } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
+import { QdTasksBuilder, type QdTasksPluginResult } from '../../plugins/tasks/index';
 import { protect } from './command-test-helpers';
 import { countingConnection, realDatabase, type StoreKind } from './tasks-test-helpers';
 
-export const TASKS = '/api/v1/qcli/tasks';
+export const TASKS = '/api/v1/qd/tasks';
 
 export interface TasksWorld {
-    cli: CliServerResult;
-    tasks: CliTasksPluginResult;
+    cli: QdServerResult;
+    tasks: QdTasksPluginResult;
     /** The statements the SQL store ran (empty for memory). */
     statements: string[];
     ids: Record<string, string>;
     tokens: Record<string, string>;
-    events: CliEvent[];
+    events: QdEvent[];
     /** The users plugin (absent for an anonymous server): tests count or change what it knows. */
     users?: Awaited<ReturnType<typeof protect>>['plugin'];
     api(method: 'get' | 'post' | 'put' | 'delete', path: string, who?: string, body?: object): request.Test;
@@ -27,11 +27,11 @@ export interface WorldOptions {
     store?: StoreKind;
     /** Users by name with their permissions (a group of their own holds them); the account `root` always exists. */
     users?: Record<string, string[]>;
-    configure?: (builder: CliTasksBuilder) => void;
+    configure?: (builder: QdTasksBuilder) => void;
     /** The server without the users plugin: everyone is the system. */
     anonymous?: boolean;
     /** Options of the server itself (its notifications are kept in memory unless given). */
-    server?: CliServerOptions;
+    server?: QdServerOptions;
 }
 
 const open: Array<() => Promise<void>> = [];
@@ -42,8 +42,8 @@ export async function disposeWorlds(): Promise<void> {
 }
 
 export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld> {
-    const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...options.server });
-    const builder = new CliTasksBuilder().background(false);
+    const cli = createQdServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...options.server });
+    const builder = new QdTasksBuilder().background(false);
     let db: Database.Database | undefined;
     let statements: string[] = [];
     let clearAfterReady: (() => Promise<void>) | undefined;
@@ -67,7 +67,7 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     await clearAfterReady?.();
     // A running server has started its events: the cache then listens for the events that drop its entries
     await cli.startEvents();
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     cli.eventBus.subscribe('task:*', (e) => void events.push(e));
     let tokens: Record<string, string> = {};
     let usersPlugin: TasksWorld['users'];

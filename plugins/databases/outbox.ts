@@ -1,25 +1,25 @@
 import { randomUUID } from 'crypto';
-import { MAX_SCHEDULED_DATA_BYTES, qcliTableName, resolveEventDelay, type CliEventAudience, type CliEventPublishOptions, type CliEventRelay } from '@qodalis/cli-server-abstractions';
-import type { CliSqlDialect, CliSqlSession } from './connection';
+import { MAX_SCHEDULED_DATA_BYTES, qdTableName, resolveEventDelay, type QdEventAudience, type QdEventPublishOptions, type QdEventRelay } from '@qodalis/server-abstractions';
+import type { QdSqlDialect, QdSqlSession } from './connection';
 import { acquireLock, quoteIdent, quoteTable, releaseLock, tableExists } from './dialects';
-import { CliMigrationRunner } from './runner';
-import { codeSource, type CliMigrationSource } from './sources';
+import { QdMigrationRunner } from './runner';
+import { codeSource, type QdMigrationSource } from './sources';
 
-/** The migration source of the outbox table (`qcli-events-outbox`), added to a database the first time its outbox is used. */
-export const OUTBOX_MIGRATION_SOURCE = 'qcli-events-outbox';
+/** The migration source of the outbox table (`qd-events-outbox`), added to a database the first time its outbox is used. */
+export const OUTBOX_MIGRATION_SOURCE = 'qd-events-outbox';
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; time: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; long: string; time: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', long: 'text', time: 'varchar(30)' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', long: 'longtext', time: 'varchar(30)' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', long: 'nvarchar(max)', time: 'varchar(30)' },
     sqlite: { key: 'TEXT', short: 'TEXT', long: 'TEXT', time: 'TEXT' },
 };
 
-type TableOptions = Pick<NonNullable<ConstructorParameters<typeof CliMigrationRunner>[1]>, 'tablePrefix' | 'schema' | 'tables'>;
+type TableOptions = Pick<NonNullable<ConstructorParameters<typeof QdMigrationRunner>[1]>, 'tablePrefix' | 'schema' | 'tables'>;
 
-/** `QcliEventOutbox`: the events written in the transaction of a change and not yet relayed. */
-export function outboxMigrations(options: TableOptions = {}): CliMigrationSource {
-    const table = qcliTableName('EventOutbox', options);
+/** `QdEventOutbox`: the events written in the transaction of a change and not yet relayed. */
+export function outboxMigrations(options: TableOptions = {}): QdMigrationSource {
+    const table = qdTableName('EventOutbox', options);
     const schema = options.schema;
     return codeSource(OUTBOX_MIGRATION_SOURCE, [
         {
@@ -44,7 +44,7 @@ export function outboxMigrations(options: TableOptions = {}): CliMigrationSource
 }
 
 /** What a caller may set on an outbox event besides its audience: the envelope fields and the source the event is published as. */
-export interface CliEventOutboxEnqueueOptions extends CliEventPublishOptions {
+export interface QdEventOutboxEnqueueOptions extends QdEventPublishOptions {
     /**
      * Deliver the event after this many seconds (at most 7 days). The outbox stores the absolute time (`notBefore`, computed here), so an outage of the
      * relay does not push the event later: a row relayed after its time is published at once; before it, the event waits in the scheduled events store (contract 28.1).
@@ -52,7 +52,7 @@ export interface CliEventOutboxEnqueueOptions extends CliEventPublishOptions {
     delaySeconds?: number;
 }
 
-export interface CliEventOutboxOptions {
+export interface QdEventOutboxOptions {
     /** How often rows are relayed (default 1,000 ms). */
     relayMs?: number;
     /** Rows relayed per cycle (default 100). */
@@ -70,9 +70,9 @@ const stamp = (): string => {
 /**
  * The outbox of one database (contract section 7): `enqueue(session, ...)` writes the event in the caller's transaction, a relay
  * publishes the rows to the events transport in order and deletes them. One relay at a time per database (the migration lock
- * `qcli-outbox:<database>`, held while relaying; SQLite has one writer and needs none). A row stays when the transport refuses.
+ * `qd-outbox:<database>`, held while relaying; SQLite has one writer and needs none). A row stays when the transport refuses.
  */
-export class CliEventOutbox {
+export class QdEventOutbox {
     private readonly table: string;
     private readonly schema?: string;
     private _ready!: Promise<void>;
@@ -88,11 +88,11 @@ export class CliEventOutbox {
 
     constructor(
         readonly database: string,
-        private readonly runner: CliMigrationRunner,
-        private readonly relay: () => CliEventRelay | undefined,
-        private readonly options: CliEventOutboxOptions = {},
+        private readonly runner: QdMigrationRunner,
+        private readonly relay: () => QdEventRelay | undefined,
+        private readonly options: QdEventOutboxOptions = {},
     ) {
-        this.table = qcliTableName('EventOutbox', runner.options);
+        this.table = qdTableName('EventOutbox', runner.options);
         this.schema = runner.options.schema;
         const source = outboxMigrations(runner.options);
         // The databases page shows the source; its own runner applies it now (the main runner would apply every pending migration)
@@ -101,7 +101,7 @@ export class CliEventOutbox {
         } catch {
             // already added
         }
-        const own = new CliMigrationRunner(`${database}:outbox`, { connection: runner.connection, tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables }).addSource(source);
+        const own = new QdMigrationRunner(`${database}:outbox`, { connection: runner.connection, tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables }).addSource(source);
         this.makeReady = () => {
             const attempt = own.up({ trigger: 'startup', wait: true }).then((run) => {
                 if ('status' in run && run.status === 'failed') throw new Error(`event outbox schema: ${run.error}`);
@@ -119,7 +119,7 @@ export class CliEventOutbox {
      * The handle of one plugin: every event it enqueues is stamped with `source`, whatever the options say, so it cannot enqueue as another
      * plugin. The relay publishes a row with the source stamped here. The host's own handle (this object) may name any source.
      */
-    forSource(source: string): { readonly database: string; enqueue: CliEventOutbox['enqueue']; ready(): Promise<void> } {
+    forSource(source: string): { readonly database: string; enqueue: QdEventOutbox['enqueue']; ready(): Promise<void> } {
         return {
             database: this.database,
             enqueue: (session, type, data, audience, options) => this.enqueue(session, type, data, audience, { ...options, source }),
@@ -139,7 +139,7 @@ export class CliEventOutbox {
      * Writes the event in the caller's transaction (the caller owns it: the row appears with the change and goes with a rollback);
      * answers the event id. The relay publishes it as `options.source` (default `core`) with the given id.
      */
-    async enqueue(session: CliSqlSession, type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventOutboxEnqueueOptions): Promise<string> {
+    async enqueue(session: QdSqlSession, type: string, data?: Record<string, unknown>, audience?: QdEventAudience, options?: QdEventOutboxEnqueueOptions): Promise<string> {
         const id = options?.id || randomUUID();
         const { id: _id, delaySeconds, ...rest } = options ?? {};
         if (delaySeconds !== undefined && rest.notBefore !== undefined) throw new Error('give notBefore or delaySeconds, not both');
@@ -206,7 +206,7 @@ export class CliEventOutbox {
         // SQLite: no lock, and no session held while publishing (the transport may use the same connection)
         if (connection.dialect === 'sqlite') return this.relayRows(relay, (fn) => connection.session(fn));
         return connection.session(async (db) => {
-            const key = `qcli-outbox:${this.database}`;
+            const key = `qd-outbox:${this.database}`;
             if (!(await acquireLock(db, key, false))) return 0;
             try {
                 return await this.relayRows(relay, (fn) => fn(db));
@@ -216,7 +216,7 @@ export class CliEventOutbox {
         });
     }
 
-    private async relayRows(relay: CliEventRelay, use: <T>(fn: (db: CliSqlSession) => Promise<T>) => Promise<T>): Promise<number> {
+    private async relayRows(relay: QdEventRelay, use: <T>(fn: (db: QdSqlSession) => Promise<T>) => Promise<T>): Promise<number> {
         const batch = this.options.batch ?? 100;
         const now = Date.now();
         for (const [id, at] of this.deferred) if (at <= now) this.deferred.delete(id);
@@ -241,7 +241,7 @@ export class CliEventOutbox {
         };
         // Started in order, so one transport batch keeps it; a refused row stays, the others are deleted
         const results = await Promise.allSettled(
-            rows.map((r) => relay.publish(String(r.Type), parse<Record<string, unknown>>(r.DataJson, {}), parse<CliEventAudience>(r.AudienceJson, {}), { ...parse<CliEventPublishOptions>(r.OptionsJson, {}), id: String(r.Id) })),
+            rows.map((r) => relay.publish(String(r.Type), parse<Record<string, unknown>>(r.DataJson, {}), parse<QdEventAudience>(r.AudienceJson, {}), { ...parse<QdEventPublishOptions>(r.OptionsJson, {}), id: String(r.Id) })),
         );
         // A row the bus refuses for good (its stamped source does not own the type, or it is over a limit) is removed, or it would block the relay for ever
         const refusedForGood = (r: PromiseSettledResult<void>) => r.status === 'rejected' && (r.reason as { refused?: boolean })?.refused === true;

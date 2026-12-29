@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CliEvent, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { QdEvent, IQdEventBus } from '@qodalis/server-abstractions';
 import { FlowsError } from '../../plugins/flows/errors';
 import { FlowsService, SYSTEM_CALLER, type FlowsCaller } from '../../plugins/flows/service';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
@@ -14,7 +14,7 @@ function setup(over: { limits?: boolean; closeRunTasks?: (runId: string) => Prom
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry);
     const events: Array<{ type: string; data: Record<string, unknown>; audience?: unknown; source?: string }> = [];
-    const bus: ICliEventBus = {
+    const bus: IQdEventBus = {
         async publish(type, data, audience, options) {
             events.push({ type, data: data ?? {}, audience, source: (options as { source?: string } | undefined)?.source });
         },
@@ -674,8 +674,8 @@ describe('flows service: events and audit', () => {
     });
 
     it('the source of the events is flows', async () => {
-        const seen: CliEvent[] = [];
-        const real = (await import('@qodalis/cli-server-abstractions')).cliEventBusFromBroadcast(() => undefined);
+        const seen: QdEvent[] = [];
+        const real = (await import('@qodalis/server-abstractions')).qdEventBusFromBroadcast(() => undefined);
         real.subscribe('*', (e) => void seen.push(e));
         const store = new MemoryFlowsStore();
         const registry = new FlowStepRegistry();

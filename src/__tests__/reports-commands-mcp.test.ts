@@ -56,13 +56,13 @@ describe('reports commands', () => {
     });
 
     it('export answers a link to the file (the web terminal opens it); runs lists the stored runs', async () => {
-        const h = await start({ configure: (b) => void b.publicBaseUrl('https://qcli.test') });
+        const h = await start({ configure: (b) => void b.publicBaseUrl('https://qd.test') });
         const res = await runCommand(h.cli, 'reports export sales --format csv --dataset daily', undefined, { outputVersion: 2 });
         expect(res.exitCode).toBe(0);
         const link = res.body.outputs.find((o: any) => o.type === 'link');
-        expect(link.url).toMatch(/^https:\/\/qcli\.test\/api\/qcli\/reports\/files\//);
+        expect(link.url).toMatch(/^https:\/\/qd\.test\/api\/qd\/reports\/files\//);
         expect(link.text).toBe('sales-daily-2026-12-19-1030.csv');
-        const file = await request(h.cli.app).get(link.url.replace('https://qcli.test', ''));
+        const file = await request(h.cli.app).get(link.url.replace('https://qd.test', ''));
         expect(file.headers['content-disposition']).toContain('sales-daily-2026-12-19-1030.csv');
         const runs = await runCommand(h.cli, 'reports runs sales', undefined, { outputVersion: 2 });
         expect(runs.body.outputs.find((o: any) => o.type === 'table').rows).toHaveLength(1);

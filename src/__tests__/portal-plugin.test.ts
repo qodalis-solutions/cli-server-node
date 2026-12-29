@@ -9,18 +9,18 @@ import path from 'path';
 import express from 'express';
 import { spawnSync } from 'child_process';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { CliDocsBuilder, DocsPluginResult } from '@qodalis/cli-server-plugin-docs';
-import { CliPublicApiBuilder, PublicApiPluginResult } from '@qodalis/cli-server-plugin-public-api';
-import { CliPortalBuilder, isSafePathPrefix, resolvePortalSiteDir } from '@qodalis/cli-server-plugin-portal';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdDocsBuilder, DocsPluginResult } from '@qodalis/server-plugin-docs';
+import { QdPublicApiBuilder, PublicApiPluginResult } from '@qodalis/server-plugin-public-api';
+import { QdPortalBuilder, isSafePathPrefix, resolvePortalSiteDir } from '@qodalis/server-plugin-portal';
 import { ROOT_PASS } from './users-test-helpers';
 
 const SITE = path.join(__dirname, 'fixtures', 'portal-site');
 const DOCS = path.join(__dirname, 'fixtures', 'docs');
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
     docs: DocsPluginResult;
     api: PublicApiPluginResult;
@@ -34,12 +34,12 @@ afterEach(() => {
 });
 
 async function start(): Promise<Harness> {
-    const cli = createCliServer();
-    const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
+    const cli = createQdServer();
+    const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
     await users.ready;
     cli.mountPlugin(users);
-    const docs = new CliDocsBuilder().addFolder(DOCS).build();
-    const api = new CliPublicApiBuilder().setUsers(users).setOpenApi({ openapi: '3.1.0', info: { title: 'Stub', version: '1' }, paths: {} }).build();
+    const docs = new QdDocsBuilder().addFolder(DOCS).build();
+    const api = new QdPublicApiBuilder().setUsers(users).setOpenApi({ openapi: '3.1.0', info: { title: 'Stub', version: '1' }, paths: {} }).build();
     cli.mountPlugin(docs);
     cli.mountPlugin(api);
     disposables.push(() => {
@@ -51,7 +51,7 @@ async function start(): Promise<Harness> {
 }
 
 const portal = () =>
-    new CliPortalBuilder()
+    new QdPortalBuilder()
         .setSiteDir(SITE)
         .setName('RateBell API')
         .addFooterLink({ label: 'Terms', url: '/terms' })
@@ -61,38 +61,38 @@ describe('portal plugin', () => {
     it('portal.json: both sections', async () => {
         const h = await start();
         h.cli.mountPlugin(portal().addSection(h.docs).addSection(h.api).build());
-        const res = await request(h.cli.app).get('/qcli/portal/portal.json');
+        const res = await request(h.cli.app).get('/qd/portal/portal.json');
         expect(res.status).toBe(200);
         expect(res.headers['cache-control']).toBe('no-cache');
         expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
         expect(res.text).toBe(
             '{"name":"RateBell API","logo":null,"theme":{"mode":"system","dark":{},"light":{"primary":"#0a7"}},' +
                 '"footerLinks":[{"label":"Terms","url":"/terms"}],' +
-                '"docs":{"title":"Guides","pages":"/qcli/docs/pages"},' +
-                '"api":{"title":"API reference","openapi":"/qcli/api/openapi.json","swagger":"/qcli/api/swagger"}}',
+                '"docs":{"title":"Guides","pages":"/qd/docs/pages"},' +
+                '"api":{"title":"API reference","openapi":"/qd/api/openapi.json","swagger":"/qd/api/swagger"}}',
         );
     });
 
     it('portal.json: docs only', async () => {
         const h = await start();
         h.cli.mountPlugin(portal().addSection(h.docs).build());
-        const body = (await request(h.cli.app).get('/qcli/portal/portal.json')).body;
-        expect(body.docs).toEqual({ title: 'Guides', pages: '/qcli/docs/pages' });
+        const body = (await request(h.cli.app).get('/qd/portal/portal.json')).body;
+        expect(body.docs).toEqual({ title: 'Guides', pages: '/qd/docs/pages' });
         expect(body.api).toBeNull();
     });
 
     it('portal.json: api only', async () => {
         const h = await start();
         h.cli.mountPlugin(portal().addSection(h.api).build());
-        const body = (await request(h.cli.app).get('/qcli/portal/portal.json')).body;
+        const body = (await request(h.cli.app).get('/qd/portal/portal.json')).body;
         expect(body.docs).toBeNull();
-        expect(body.api).toEqual({ title: 'API reference', openapi: '/qcli/api/openapi.json', swagger: '/qcli/api/swagger' });
+        expect(body.api).toEqual({ title: 'API reference', openapi: '/qd/api/openapi.json', swagger: '/qd/api/swagger' });
     });
 
     it('portal.json: no sections, defaults', async () => {
         const h = await start();
-        h.cli.mountPlugin(new CliPortalBuilder().setSiteDir(SITE).build());
-        expect((await request(h.cli.app).get('/qcli/portal/portal.json')).body).toEqual({
+        h.cli.mountPlugin(new QdPortalBuilder().setSiteDir(SITE).build());
+        expect((await request(h.cli.app).get('/qd/portal/portal.json')).body).toEqual({
             name: 'Documentation',
             logo: null,
             theme: { mode: 'system', dark: {}, light: {} },
@@ -102,7 +102,7 @@ describe('portal plugin', () => {
         });
     });
 
-    it.each(['/qcli/portal', '/qcli/portal/', '/qcli/portal/guides/auth', '/qcli/portal/reference', '/qcli/portal/reference/Rates'])(
+    it.each(['/qd/portal', '/qd/portal/', '/qd/portal/guides/auth', '/qd/portal/reference', '/qd/portal/reference/Rates'])(
         'index for site route %s',
         async (p) => {
             const h = await start();
@@ -111,7 +111,7 @@ describe('portal plugin', () => {
             expect(res.status).toBe(200);
             expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
             expect(res.headers['cache-control']).toBe('no-cache');
-            expect(res.text).toContain('<base href="/qcli/portal/" />');
+            expect(res.text).toContain('<base href="/qd/portal/" />');
             expect(res.text).not.toContain('<base href="/" />');
             const head = await request(h.cli.app).head(p);
             expect(head.status).toBe(200);
@@ -122,24 +122,24 @@ describe('portal plugin', () => {
     it('assets served', async () => {
         const h = await start();
         h.cli.mountPlugin(portal().build());
-        const app = await request(h.cli.app).get('/qcli/portal/assets/app.js');
+        const app = await request(h.cli.app).get('/qd/portal/assets/app.js');
         expect(app.status).toBe(200);
         expect(app.headers['cache-control']).toBe('public, max-age=31536000, immutable');
         expect(app.text).toContain('portal');
-        const icon = await request(h.cli.app).get('/qcli/portal/favicon.svg');
+        const icon = await request(h.cli.app).get('/qd/portal/favicon.svg');
         expect(icon.status).toBe(200);
         expect(icon.headers['content-type']).toMatch(/^image\/svg\+xml/);
     });
 
     it.each<[string, string]>([
-        ['GET', '/qcli/portal/other'],
-        ['GET', '/qcli/portal/assets/missing.js'],
-        ['GET', '/qcli/portal/assets/..%2Findex.html'],
-        ['GET', '/qcli/portal/guides/a/b'],
-        ['GET', '/qcli/portal/index.html'],
-        ['GET', '/qcli/portal/Reference'],
-        ['POST', '/qcli/portal/'],
-        ['DELETE', '/qcli/portal/portal.json'],
+        ['GET', '/qd/portal/other'],
+        ['GET', '/qd/portal/assets/missing.js'],
+        ['GET', '/qd/portal/assets/..%2Findex.html'],
+        ['GET', '/qd/portal/guides/a/b'],
+        ['GET', '/qd/portal/index.html'],
+        ['GET', '/qd/portal/Reference'],
+        ['POST', '/qd/portal/'],
+        ['DELETE', '/qd/portal/portal.json'],
     ])('other paths fall through: %s %s', async (method, p) => {
         const h = await start();
         h.cli.mountPlugin(portal().build());
@@ -176,14 +176,14 @@ describe('portal plugin', () => {
         expect((await request(h.cli.app).get('/portal.json')).status).toBe(200);
         expect((await request(h.cli.app).get('/assets/app.js')).status).toBe(200);
         // the other plugins' routes still answer
-        expect((await request(h.cli.app).get('/qcli/docs/pages')).status).toBe(200);
-        expect((await request(h.cli.app).get('/qcli/api/openapi.json')).status).toBe(200);
-        expect((await request(h.cli.app).get('/api/qcli/versions')).status).toBe(200);
+        expect((await request(h.cli.app).get('/qd/docs/pages')).status).toBe(200);
+        expect((await request(h.cli.app).get('/qd/api/openapi.json')).status).toBe(200);
+        expect((await request(h.cli.app).get('/api/qd/versions')).status).toBe(200);
         expect((await request(h.cli.app).get('/nothing-here')).status).toBe(404);
     });
 
     it.each([
-        ['/qcli/portal', '/proxy/qcli/portal/'],
+        ['/qd/portal', '/proxy/qd/portal/'],
         ['/', '/proxy/'],
     ])('under a path prefix (mount %s): portal.json URLs and <base href> include it', async (mount, href) => {
         const h = await start();
@@ -192,12 +192,12 @@ describe('portal plugin', () => {
         outer.use('/proxy', h.cli.app);
         const at = mount === '/' ? '/proxy' : `/proxy${mount}`;
         const json = (await request(outer).get(`${at}/portal.json`)).body;
-        expect(json.docs).toEqual({ title: 'Guides', pages: '/proxy/qcli/docs/pages' });
-        expect(json.api).toEqual({ title: 'API reference', openapi: '/proxy/qcli/api/openapi.json', swagger: '/proxy/qcli/api/swagger' });
+        expect(json.docs).toEqual({ title: 'Guides', pages: '/proxy/qd/docs/pages' });
+        expect(json.api).toEqual({ title: 'API reference', openapi: '/proxy/qd/api/openapi.json', swagger: '/proxy/qd/api/swagger' });
         const page = await request(outer).get(`${at}/guides/auth`);
         expect(page.text).toContain(`<base href="${href}" />`);
         // without a prefix nothing changes
-        expect((await request(h.cli.app).get(mount === '/' ? '/portal.json' : `${mount}/portal.json`)).body.docs.pages).toBe('/qcli/docs/pages');
+        expect((await request(h.cli.app).get(mount === '/' ? '/portal.json' : `${mount}/portal.json`)).body.docs.pages).toBe('/qd/docs/pages');
     });
 
     it('a path base starting with // or /\\ answers 400 invalid path base', async () => {
@@ -223,15 +223,15 @@ describe('portal plugin', () => {
     it('no site serves nothing', async () => {
         const h = await start();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-portal-'));
+        const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-portal-'));
         h.cli.mountPlugin(portal().setSiteDir(empty).addSection(h.docs).build());
-        expect((await request(h.cli.app).get('/qcli/portal/')).status).toBe(404);
-        expect((await request(h.cli.app).get('/qcli/portal/portal.json')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/portal/')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/portal/portal.json')).status).toBe(404);
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn).toHaveBeenCalledWith('[qcli] portal site not found; the portal is not served');
+        expect(warn).toHaveBeenCalledWith('[qd] portal site not found; the portal is not served');
     });
 
-    it.each<[string, (b: CliPortalBuilder) => void, string]>([
+    it.each<[string, (b: QdPortalBuilder) => void, string]>([
         ['long name', (b) => b.setName('x'.repeat(81)), 'portal name must be 1-80 characters without control characters'],
         ['empty name', (b) => b.setName(''), 'portal name must be 1-80 characters without control characters'],
         ['control characters', (b) => b.setName('a\nb'), 'portal name must be 1-80 characters without control characters'],
@@ -248,17 +248,17 @@ describe('portal plugin', () => {
         ],
         ['link url', (b) => b.addFooterLink({ label: 'Files', url: 'ftp://x' }), 'invalid portal footer link: Files'],
         ['empty label', (b) => b.addFooterLink({ label: '', url: '/x' }), 'invalid portal footer link: '],
-        ['path', (b) => b.setPath('qcli'), 'invalid portal path: qcli'],
+        ['path', (b) => b.setPath('qd'), 'invalid portal path: qd'],
         ['trailing slash', (b) => b.setPath('/docs/'), 'invalid portal path: /docs/'],
     ])('invalid options throw: %s', (_name, configure, message) => {
-        const builder = new CliPortalBuilder().setSiteDir(SITE);
+        const builder = new QdPortalBuilder().setSiteDir(SITE);
         configure(builder);
         expect(() => builder.build()).toThrow(message);
     });
 
     it('valid options', async () => {
         const h = await start();
-        const built = new CliPortalBuilder()
+        const built = new QdPortalBuilder()
             .setSiteDir(SITE)
             .setPath('/developers')
             .setLogoUrl('data:image/png;base64,iVBORw0KGgo=')
@@ -274,17 +274,17 @@ describe('portal plugin', () => {
 
     it('duplicate section throws', async () => {
         const h = await start();
-        const other = new CliDocsBuilder().setBasePath('/more/docs').build();
-        expect(() => new CliPortalBuilder().setSiteDir(SITE).addSection(h.docs).addSection(other).build()).toThrow(
+        const other = new QdDocsBuilder().setBasePath('/more/docs').build();
+        expect(() => new QdPortalBuilder().setSiteDir(SITE).addSection(h.docs).addSection(other).build()).toThrow(
             'portal section already registered: docs',
         );
     });
 
     it('the plugin result', async () => {
         const built = portal().build();
-        expect(built.prefix).toBe('/qcli/portal');
-        expect(built.cliRoutes).toBe(false);
-        expect(built.installedPlugin.id).toBe('@qodalis/cli-server-plugin-portal');
+        expect(built.prefix).toBe('/qd/portal');
+        expect(built.qdRoutes).toBe(false);
+        expect(built.installedPlugin.id).toBe('@qodalis/server-plugin-portal');
     });
 
     it.each(['before', 'after'])('public prefixes never open a host route under them (host routes registered %s mounting)', async (when) => {
@@ -308,16 +308,16 @@ describe('portal plugin', () => {
         }
         expect(reached).toEqual([]);
         // the CLI's own routes still need a token
-        expect((await request(h.cli.app).get('/api/v1/qcli/commands')).status).toBe(401);
+        expect((await request(h.cli.app).get('/api/v1/qd/commands')).status).toBe(401);
     });
 
-    it.each(['/api', '/api/v1', '/api/v1/qcli/docs', '/ws', '/API'])('a portal mount holding or inside CLI routes is refused: %s', (mount) => {
-        expect(() => new CliPortalBuilder().setSiteDir(SITE).setPath(mount).build()).toThrow(`invalid portal path: ${mount}`);
+    it.each(['/api', '/api/v1', '/api/v1/qd/docs', '/ws', '/API'])('a portal mount holding or inside CLI routes is refused: %s', (mount) => {
+        expect(() => new QdPortalBuilder().setSiteDir(SITE).setPath(mount).build()).toThrow(`invalid portal path: ${mount}`);
     });
 
     it('resolves the site: explicit alone, else the npm package, the sibling repo (checkouts only), the bundled copy', () => {
-        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-portal-resolve-'));
-        const repo = path.join(root, 'cli-server-node');
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-portal-resolve-'));
+        const repo = path.join(root, 'server-node');
         const pkg = path.join(repo, 'plugins', 'portal');
         const site = (dir: string) => {
             fs.mkdirSync(dir, { recursive: true });
@@ -333,13 +333,13 @@ describe('portal plugin', () => {
         expect(resolvePortalSiteDir(undefined, path.join(pkg, 'dist'), noNpm)).toBe(bundled);
 
         // a sibling next to an installed package (no checkout) is never used
-        const sibling = site(path.join(root, 'cli-server-dashboard', 'portal', 'dist'));
+        const sibling = site(path.join(root, 'qodalis-console', 'portal', 'dist'));
         expect(resolvePortalSiteDir(undefined, path.join(pkg, 'dist'), noNpm)).toBe(bundled);
-        fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: '@qodalis/cli-server-node' }));
+        fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: '@qodalis/server-node' }));
         fs.mkdirSync(path.join(repo, '.git'));
         expect(resolvePortalSiteDir(undefined, path.join(pkg, 'dist'), noNpm)).toBe(sibling);
 
-        const npm = site(path.join(root, 'node_modules', '@qodalis', 'cli-server-portal', 'dist'));
+        const npm = site(path.join(root, 'node_modules', '@qodalis', 'server-portal', 'dist'));
         expect(resolvePortalSiteDir(undefined, path.join(pkg, 'dist'), () => npm)).toBe(npm);
 
         expect(resolvePortalSiteDir(SITE, path.join(pkg, 'dist'), () => npm)).toBe(SITE);
@@ -351,8 +351,8 @@ describe('portal plugin', () => {
         ['--publish', 1],
         ['', 0],
     ])('copy-portal.js without a site source: %s exits %d', (flag, code) => {
-        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-copy-portal-'));
-        const scripts = path.join(root, 'a', 'cli-server-node', 'plugins', 'portal', 'scripts');
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-copy-portal-'));
+        const scripts = path.join(root, 'a', 'server-node', 'plugins', 'portal', 'scripts');
         fs.mkdirSync(scripts, { recursive: true });
         fs.copyFileSync(path.join(__dirname, '..', '..', 'plugins', 'portal', 'scripts', 'copy-portal.js'), path.join(scripts, 'copy-portal.js'));
         const result = spawnSync(process.execPath, [path.join(scripts, 'copy-portal.js'), ...(flag ? [flag] : [])], { cwd: root, encoding: 'utf8' });
@@ -363,7 +363,7 @@ describe('portal plugin', () => {
     it('public on a protected server under /api: pages, assets, deep links; the CLI still needs a token', async () => {
         const h = await start();
         expect(h.users.protectServer).toBe(true);
-        const docs = new CliDocsBuilder().setBasePath('/api/docs').addFolder(DOCS).build();
+        const docs = new QdDocsBuilder().setBasePath('/api/docs').addFolder(DOCS).build();
         h.cli.mountPlugin(docs);
         h.cli.mountPlugin(portal().setPath('/api/developers').addSection(docs).addSection(h.api).build());
         for (const p of [
@@ -383,7 +383,7 @@ describe('portal plugin', () => {
         }
         // an unknown asset falls through to the gate-free 404, never a sign-in
         expect((await request(h.cli.app).get('/api/developers/assets/missing.js')).status).toBe(404);
-        expect((await request(h.cli.app).get('/api/v1/qcli/commands')).status).toBe(401);
+        expect((await request(h.cli.app).get('/api/v1/qd/commands')).status).toBe(401);
         expect((await request(h.cli.app).get('/api/other')).status).toBe(401);
         // segment boundary: a longer name is not under the public prefix
         expect((await request(h.cli.app).get('/api/developersx/assets/app.js')).status).toBe(401);

@@ -1,4 +1,4 @@
-import { FlowStepError, hasCliPermission, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type FlowStepType } from '@qodalis/server-abstractions';
 import type { FlowRunRecord, FlowsStore } from './store';
 import type { FlowsCaller, FlowsService } from './service';
 import { MAX_TRIGGER_HOPS } from './triggers';
@@ -22,7 +22,7 @@ export class SubflowService {
                 if (hops >= MAX_TRIGGER_HOPS) throw new FlowStepError('too_deep', `flows start each other ${hops} levels deep (at most ${MAX_TRIGGER_HOPS - 1})`);
                 const wait = c.wait !== false;
                 const permissions = ctx.caller.permissions ?? [];
-                const caller: FlowsCaller = { userId: ctx.caller.userId, userName: ctx.caller.userName, permissions, can: (p) => hasCliPermission(permissions, p) };
+                const caller: FlowsCaller = { userId: ctx.caller.userId, userName: ctx.caller.userName, permissions, can: (p) => hasQdPermission(permissions, p) };
                 let runId: string;
                 try {
                     ({ runId } = await this.service().startRun(flow, { input: c.input === undefined || c.input === null ? {} : c.input }, caller, { kind: 'flow', parent: { runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1 }, wait, hops, correlationId: ctx.context.run.correlationId, ...(typeof ctx.rawConfig?.flow === 'string' && ctx.rawConfig.flow.includes('{{') ? { templatedName: true as const } : {}) }));

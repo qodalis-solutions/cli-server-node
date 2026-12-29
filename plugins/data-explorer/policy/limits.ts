@@ -1,7 +1,7 @@
 import {
     DataExplorerCaller,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 // The source options that keep data from leaking (spec: web-cli
 // docs/superpowers/specs/2026-11-12-data-explorer-hardening-design.md).

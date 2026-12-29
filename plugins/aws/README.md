@@ -1,20 +1,20 @@
-# @qodalis/cli-server-plugin-aws
+# @qodalis/server-plugin-aws
 
-AWS cloud resource management plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides commands for managing S3, EC2, Lambda, CloudWatch, SNS, SQS, IAM, DynamoDB, and ECS resources directly from the CLI.
+AWS cloud resource management plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Provides commands for managing S3, EC2, Lambda, CloudWatch, SNS, SQS, IAM, DynamoDB, and ECS resources directly from the CLI.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-aws
+npm install @qodalis/server-plugin-aws
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { AwsModule } from '@qodalis/cli-server-plugin-aws';
+import { createQdServer } from '@qodalis/server-node';
+import { AwsModule } from '@qodalis/server-plugin-aws';
 
-const { app } = createCliServer({
+const { app } = createQdServer({
     configure: (builder) => {
         builder.addModule(new AwsModule());
     },

@@ -1,25 +1,25 @@
-# @qodalis/cli-server-plugin-data-explorer
+# @qodalis/server-plugin-data-explorer
 
-Data explorer plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides a REST API for querying and browsing data sources through pluggable provider backends. Handles provider registration, query execution with timeout enforcement, and row-limit truncation.
+Data explorer plugin for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Provides a REST API for querying and browsing data sources through pluggable provider backends. Handles provider registration, query execution with timeout enforcement, and row-limit truncation.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-data-explorer
+npm install @qodalis/server-plugin-data-explorer
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
+import { createQdServer } from '@qodalis/server-node';
 import {
     DataExplorerBuilder,
     createDataExplorerController,
     DataExplorerExecutor,
-} from '@qodalis/cli-server-plugin-data-explorer';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 
-const { app } = createCliServer({});
+const { app } = createQdServer({});
 
 const deBuilder = new DataExplorerBuilder()
     .addProvider(myProvider, {
@@ -34,12 +34,12 @@ const deBuilder = new DataExplorerBuilder()
 const executor = new DataExplorerExecutor(deBuilder.registry);
 const controller = createDataExplorerController(deBuilder.registry, executor);
 
-app.use('/api/v1/qcli/data-explorer', controller);
+app.use('/api/v1/qd/data-explorer', controller);
 ```
 
 ## REST API
 
-All endpoints are mounted at the path you choose (typically `/api/v1/qcli/data-explorer`).
+All endpoints are mounted at the path you choose (typically `/api/v1/qd/data-explorer`).
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -68,7 +68,7 @@ A SQL query can use named parameters: `"query": "SELECT * FROM orders WHERE regi
 - `INTO @a, @b` (also `FETCH c INTO @a`): the names of the list after `INTO`.
 - A `SELECT`, `SET` or `DECLARE` inside parentheses (a subquery) neither ends nor starts a list of the outer statement. In a script, a name one statement declares is the script's own variable in the others too.
 
-`declaredNames(query, style)` and `ignoredParameterMessages(query, parameters, style)` of `@qodalis/cli-server-abstractions` are the rule; `bindNamedParameters(query, parameters, style, declared?)` answers `declared` and `ignored` besides `sql` and `values`. The cases are shared with the Python and .NET servers (`2026-12-27-sql-declared-names-vectors.json`).
+`declaredNames(query, style)` and `ignoredParameterMessages(query, parameters, style)` of `@qodalis/server-abstractions` are the rule; `bindNamedParameters(query, parameters, style, declared?)` answers `declared` and `ignored` besides `sql` and `values`. The cases are shared with the Python and .NET servers (`2026-12-27-sql-declared-names-vectors.json`).
 
 A script, or one statement whose provider answers several result sets (several recordsets of a SQL Server batch, the hits and the `aggregations` of an Elasticsearch search), is answered in `results`, one set each with its `statement` label; the top-level `columns` and `rows` mirror the first set. Every set gets the row cap, the column policy and the value normalisation.
 
@@ -150,8 +150,8 @@ client sends the same request again with `confirmationToken`. Nothing else makes
 First call (nothing runs):
 
 ```bash
-curl -s -X POST "$SERVER/api/qcli/data-explorer/execute" \
-  -H "Authorization: Bearer $QCLI_TOKEN" -H "Content-Type: application/json" \
+curl -s -X POST "$SERVER/api/qd/data-explorer/execute" \
+  -H "Authorization: Bearer $QD_TOKEN" -H "Content-Type: application/json" \
   -d '{"source":"crm","query":"DELETE FROM orders WHERE status = @status","parameters":{"status":"void"}}'
 ```
 
@@ -173,8 +173,8 @@ curl -s -X POST "$SERVER/api/qcli/data-explorer/execute" \
 Second call, after the person agreed: the same source, text and parameters, plus the token of that answer.
 
 ```bash
-curl -s -X POST "$SERVER/api/qcli/data-explorer/execute" \
-  -H "Authorization: Bearer $QCLI_TOKEN" -H "Content-Type: application/json" \
+curl -s -X POST "$SERVER/api/qd/data-explorer/execute" \
+  -H "Authorization: Bearer $QD_TOKEN" -H "Content-Type: application/json" \
   -d '{"source":"crm","query":"DELETE FROM orders WHERE status = @status","parameters":{"status":"void"},"confirmationToken":"v1.m5k2x9ab.3f9c1d7a5e2b4c60a1d8e7f2.9b1e..."}'
 # { "success": true, "source": "crm", "columns": [], "rows": [], "affectedRows": 12, ... }
 ```
@@ -303,7 +303,7 @@ are ready, so a refusal is still a JSON error with its status (the answer then h
 and no `Content-Disposition`). A failure after the first rows ends the stream and drops the connection, so the client
 sees a broken download and not a silently short file. Headers: `Content-Type` (`text/csv; charset=utf-8`,
 `application/json` or `application/x-ndjson`), `Content-Disposition: attachment; filename="<source>-<yyyyMMdd-HHmmss>.<ext>"`
-(UTC; the source name keeps only letters, digits, `-` and `_`), `X-Qcli-Export-Max-Rows` (the source's `exportMaxRows`)
+(UTC; the source name keeps only letters, digits, `-` and `_`), `X-Qd-Export-Max-Rows` (the source's `exportMaxRows`)
 and `Cache-Control: no-store`. The export stops at `exportMaxRows` rows, so a client that received exactly that many
 knows there may be more. The column policy applies, and the audit log gets a `data_export` entry.
 
@@ -357,7 +357,7 @@ or is cut reports every statement that did not run (see "Execute"). Every POST b
 ### Saved queries
 
 Named queries a person keeps on the server, private by default and optionally shared with everyone who may use the
-source. Routes (under `/api/qcli/data-explorer`, each needs `data:query` like every route there):
+source. Routes (under `/api/qd/data-explorer`, each needs `data:query` like every route there):
 
 | Route | Answer |
 |---|---|
@@ -399,7 +399,7 @@ hold it; no other default group does. Setting `savedQueries` of the plugin picks
 |---|---|
 | `auto` (default) | `database` when the setting `database` resolves to a SQL connection (a name, or empty with a default SQL connection), else `json`; `none` keeps the file |
 | `json` | one file, `<plugin data dir>/saved-queries.json`, rewritten through a temp file and a rename after each change; one server process owns it; a corrupt file is renamed to `saved-queries.corrupt-<timestamp>.json` and the store starts empty (one warning) |
-| `database` | a table of the named database (`QcliDataExplorerSavedQueries`, made by the databases plugin's migrations, source `qcli-data-explorer`; PostgreSQL, MySQL, SQL Server, SQLite); an update is `UPDATE ... WHERE Id = ? AND Version = ?`, so a lost race is a conflict |
+| `database` | a table of the named database (`QdDataExplorerSavedQueries`, made by the databases plugin's migrations, source `qd-data-explorer`; PostgreSQL, MySQL, SQL Server, SQLite); an update is `UPDATE ... WHERE Id = ? AND Version = ?`, so a lost race is a conflict |
 | `memory` | in memory, lost on a restart |
 | `off` | no saved queries: the routes answer 404 and `capabilities.savedQueries` is `false` |
 
@@ -435,7 +435,7 @@ strings, dates as ISO 8601 text and bytes as `{ $binary, size }`.
 
 ### MCP tools
 
-With the MCP endpoint on (`createCliServer({ mcp: true })`) AI clients get one tool per operation of the API. Every tool needs
+With the MCP endpoint on (`createQdServer({ mcp: true })`) AI clients get one tool per operation of the API. Every tool needs
 `data:query` (an API token's scopes decide who sees it), runs as the same caller through the same executor, so the source's
 permissions, `allowedObjects`, masks, row cap, rate limit and audit entries apply unchanged, and answers the REST answer as
 structured JSON (a big integer stays a string). A failure is a tool error (`isError`) whose structured content has `error` and,
@@ -466,7 +466,7 @@ deprecated alias to keep.
 ### Server command
 
 The plugin registers the server command `data` (the plugin's entry, `builder.addPlugin(dataExplorerPluginEntry)`; nothing else to
-set up). It is the data explorer for anything that runs **server commands**: the web terminal through `/api/v1/qcli/execute`,
+set up). It is the data explorer for anything that runs **server commands**: the web terminal through `/api/v1/qd/execute`,
 scripts, and an AI plugin that executes server commands. It is not the browser-side [`data-explorer`](https://www.npmjs.com/package/@qodalis/cli-data-explorer)
 plugin: that one runs in the browser and talks to the HTTP API; `data` runs on the server, as the calling user. It needs `data:query`,
 and every sub-command goes through the same functions as the `data_*` MCP tools (`DataExplorerFacade`), so the source's
@@ -506,7 +506,7 @@ data browse crm users --sort created --desc --size 20 --fields id,email
 - **Output** is output v2: a result set is a table whose headers carry the column types (`id (int4)`), several result sets follow
   one after another, a `Truncated` note says when the row cap cut the rows, `describe`, `count` and `access` are key-value blocks
   and tables, `explain` a tree or code, `export` the content as a code block (at most `--max-rows` rows, default 1000, up to
-  10,000; large exports belong to `POST /api/qcli/data-explorer/export`, which streams a file). Text from the database is written
+  10,000; large exports belong to `POST /api/qd/data-explorer/export`, which streams a file). Text from the database is written
   with control sequences spelled out (`\x1b`), never sent to the terminal. Errors name the code (`read_only: ...`) and never carry
   a connection string.
 - **`--json`** prints exactly the JSON the matching REST route answers, nothing else (a 64-bit integer or a decimal stays the string
@@ -539,10 +539,10 @@ data browse crm users --sort created --desc --size 20 --fields id,email
 
 ## Plugins: the `data-explorer` service
 
-A plugin queries the sources through the service the server shares as `data-explorer` (`context.services.get('data-explorer')`, an `ICliDataExplorerService` of `@qodalis/cli-server-abstractions`). It exists from the start, whatever the plugin's load order, and reads the sources when called, so sources added later (the `SOURCE` phase) are seen.
+A plugin queries the sources through the service the server shares as `data-explorer` (`context.services.get('data-explorer')`, an `IQdDataExplorerService` of `@qodalis/server-abstractions`). It exists from the start, whatever the plugin's load order, and reads the sources when called, so sources added later (the `SOURCE` phase) are seen.
 
 ```ts
-const explorer = context.services.get<ICliDataExplorerService>('data-explorer')!;
+const explorer = context.services.get<IQdDataExplorerService>('data-explorer')!;
 explorer.sources();                       // [{ name, language, dialect?, readOnly: true, description }]
 await explorer.schema('shop');            // allowed tables, without dropped columns (throws: unknown source, no schema support)
 explorer.canQuery(caller, 'shop');        // the API's check: data:query and the source's requiredPermissions
@@ -574,7 +574,7 @@ const result = await explorer.execute({
 | `terms` | `{ object, field, namespace? }` | from `kind` | What the source calls its objects and fields (`table`/`column`, `collection`/`field`, `key`, `index`) |
 | `relations` | `boolean` | `true` | Set `false` to switch the relations diagram off on a source whose provider can list relations |
 | `access` | `boolean` | `true` | Set `false` to switch the access report off |
-| `exportMaxRows` | `number` | `100000` | Most rows an export delivers (sent up front in `X-Qcli-Export-Max-Rows`) |
+| `exportMaxRows` | `number` | `100000` | Most rows an export delivers (sent up front in `X-Qd-Export-Max-Rows`) |
 | `templates` | `array` | `[]` | Predefined query templates |
 | `parameters` | `array` | `[]` | Configurable source parameters |
 | `requiredPermissions` | `string[]` | -- | Permissions the caller needs besides `data:query`; other callers do not see the source (ignored on an open server) |
@@ -743,19 +743,19 @@ The rules below were checked against live servers (SQL Server 2019, MySQL 8.4) a
 
 | Package | Database |
 |---|---|
-| `@qodalis/cli-server-plugin-data-explorer-sql` | SQLite |
-| `@qodalis/cli-server-plugin-data-explorer-postgres` | PostgreSQL |
-| `@qodalis/cli-server-plugin-data-explorer-mysql` | MySQL |
-| `@qodalis/cli-server-plugin-data-explorer-mssql` | Microsoft SQL Server |
-| `@qodalis/cli-server-plugin-data-explorer-mongo` | MongoDB |
-| `@qodalis/cli-server-plugin-data-explorer-elasticsearch` | Elasticsearch |
-| `@qodalis/cli-server-plugin-data-explorer-redis` | Redis |
+| `@qodalis/server-plugin-data-explorer-sql` | SQLite |
+| `@qodalis/server-plugin-data-explorer-postgres` | PostgreSQL |
+| `@qodalis/server-plugin-data-explorer-mysql` | MySQL |
+| `@qodalis/server-plugin-data-explorer-mssql` | Microsoft SQL Server |
+| `@qodalis/server-plugin-data-explorer-mongo` | MongoDB |
+| `@qodalis/server-plugin-data-explorer-elasticsearch` | Elasticsearch |
+| `@qodalis/server-plugin-data-explorer-redis` | Redis |
 
 ## Console page
 
 The Qodalis Console's Data explorer page is `@qodalis/console-module-data-explorer`, copied into this package at build
-(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/data-explorer/dist`, else `cli-server-dashboard/modules/data-explorer/dist`,
-else the npm package under its new or old name, `@qodalis/cli-dashboard-module-data-explorer`) and served at `/qcli/modules/data-explorer` (outside the API, so the Console loads it without a token); it shows for
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/data-explorer/dist`,
+else the npm package) and served at `/qd/modules/data-explorer` (outside the API, so the Console loads it without a token); it shows for
 users with `data:query`. The server registers it when a data explorer provider is added (it serves the data explorer API). `builder.setConsoleModuleDir('data-explorer', dir)` serves another build, `false` leaves the page out.
 
 ## Terminal commands
@@ -786,7 +786,7 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the rules every source adde
 
 Every setting needs a restart. Set them on the Config page or with `config set data-explorer.settings.<key> <value>`, then
 restart. Nothing is required. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
-with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
+with that status and its `missing` settings (installed.json, `GET /api/v1/qd/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
 The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
@@ -798,9 +798,9 @@ load order. Options of a setting's key are its defaults (origin `code` on the Co
 saved setting overrides them at the next start. Read from code only: nothing.
 
 ```ts
-import { dataExplorerPluginEntry } from '@qodalis/cli-server-plugin-data-explorer';
+import { dataExplorerPluginEntry } from '@qodalis/server-plugin-data-explorer';
 
-const cli = createCliServer({
+const cli = createQdServer({
     configure: (builder) => builder.addPlugin(dataExplorerPluginEntry, { forceReadOnly: true, maxRows: 500 }),
 });
 await cli.serverPlugins.ready(); // before listening

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { hasCliPermission, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/server-abstractions';
 
 /** Dependency providing access to connected WebSocket client metadata. */
 export interface WsClientsDeps {
@@ -25,10 +25,10 @@ export function createWsClientsController(deps: WsClientsDeps): Router {
 
     router.get('/', (req: Request, res: Response): void => {
         // The caller as the users plugin's gate or the Console session knows them (the static admin of password mode has no list: may do everything)
-        const gate = (req as Request & { qcliServerAuth?: { permissions: string[] } }).qcliServerAuth;
+        const gate = (req as Request & { qdServerAuth?: { permissions: string[] } }).qdServerAuth;
         const user = (req as Request & { user?: { permissions?: unknown } }).user;
         const permissions = gate?.permissions ?? (Array.isArray(user?.permissions) ? (user!.permissions as string[]) : ['*']);
-        if (!hasCliPermission(permissions, WS_CLIENTS_PERMISSION)) {
+        if (!hasQdPermission(permissions, WS_CLIENTS_PERMISSION)) {
             res.status(403).json({ error: `forbidden: missing permission ${WS_CLIENTS_PERMISSION}` });
             return;
         }

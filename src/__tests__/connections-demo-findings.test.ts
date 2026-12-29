@@ -4,31 +4,31 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { dataExplorerConnectionTester, describeConnectionError, type CliPluginLogger, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { dataExplorerConnectionTester, describeConnectionError, type QdPluginLogger, type QdResolvedConnection } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { testReachable } from '../connections/connection-test';
 import { settingsUsingConnection } from '../connections/connection-settings';
 import { sqlConnectionTester } from '../../plugins/databases/plugin';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
 const closers: Array<() => void> = [];
 afterEach(() => {
     for (const c of closers.splice(0).reverse()) c();
 });
 
 async function service() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-demo-findings-'));
-    const secrets = new CliSecrets({
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-demo-findings-'));
+    const secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 3).toString('hex') }, dataDir: dir, allowGenerated: false }),
         logger: logger(),
     });
     await secrets.start();
-    const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
+    const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger: logger(), dataDir: dir });
     await connections.start();
     closers.push(() => {
         connections.stop();
@@ -104,14 +104,14 @@ describe('describeConnectionError', () => {
 describe('what the tests answer when the server is down', () => {
     it('the TCP fallback says connection refused with the host and port', async () => {
         const port = await closedPort();
-        const resolved: CliResolvedConnection = { name: 'x', type: 'weird', kind: 'weird', settings: { host: '127.0.0.1', port } };
+        const resolved: QdResolvedConnection = { name: 'x', type: 'weird', kind: 'weird', settings: { host: '127.0.0.1', port } };
         const result = await testReachable(resolved, undefined, 2000);
         expect(result).toEqual({ ok: false, message: `connection refused (127.0.0.1:${port})` });
     });
 
     it('the SQL tester answers the same for a postgres connection to a closed port, without the password or the connection string', async () => {
         const port = await closedPort();
-        const resolved: CliResolvedConnection = { name: 'pg', type: 'postgres', kind: 'sql', settings: { host: 'localhost', port, username: 'alice', password: 'hunter2hunter2' }, connectionString: `postgres://alice:hunter2hunter2@localhost:${port}/db` };
+        const resolved: QdResolvedConnection = { name: 'pg', type: 'postgres', kind: 'sql', settings: { host: 'localhost', port, username: 'alice', password: 'hunter2hunter2' }, connectionString: `postgres://alice:hunter2hunter2@localhost:${port}/db` };
         const result = await sqlConnectionTester('postgres', os.tmpdir())(resolved);
         expect(result.ok).toBe(false);
         expect(result.message).toBe(`connection refused (localhost:${port})`);
@@ -132,7 +132,7 @@ describe('the data explorer tester (mongodb, redis, elasticsearch, mssql, mysql,
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
         closers.push(() => server.close());
         const port = (server.address() as net.AddressInfo).port;
-        const connection = { name: 'm', type: 'redis', kind: 'redis', settings: { host: '127.0.0.1', port, username: 'bob' } } as CliResolvedConnection;
+        const connection = { name: 'm', type: 'redis', kind: 'redis', settings: { host: '127.0.0.1', port, username: 'bob' } } as QdResolvedConnection;
         const failing = (message: string) => ({ type: 'x', language: 'sql', defaultOutputFormat: 'table', create: () => { throw new Error(message); } }) as never;
         expect((await dataExplorerConnectionTester(failing(''))(connection)).message).toBe('the connection could not be opened');
         expect((await dataExplorerConnectionTester(failing('WRONGPASS invalid username-password pair'))(connection)).message).toBe('authentication failed for user bob');

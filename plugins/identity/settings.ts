@@ -1,4 +1,4 @@
-import { CliStoredConfigProvider, type CliConfigSettingDefinition } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider, type QdConfigSettingDefinition } from '@qodalis/server-abstractions';
 
 /** The live settings of the identity plugin (config provider `identity`, section `settings`). */
 export interface IdentitySettings {
@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: IdentitySettings = {
 };
 
 /** The settings, with `defaults` (the code's options) as the defaults. */
-export function identitySettingDefinitions(defaults: Partial<IdentitySettings> = {}): CliConfigSettingDefinition[] {
+export function identitySettingDefinitions(defaults: Partial<IdentitySettings> = {}): QdConfigSettingDefinition[] {
     const d = { ...DEFAULT_SETTINGS, ...defaults };
     return [
         { key: 'signUp', label: 'Sign-up', description: 'A person who signs in with a provider and has no account gets one', type: 'boolean', default: d.signUp },
@@ -38,8 +38,8 @@ export function identitySettingDefinitions(defaults: Partial<IdentitySettings> =
 }
 
 /** A provider of the settings, for a plugin that was not given one (the entry gives the server's). */
-export function createIdentitySettingsProvider(defaults: Partial<IdentitySettings> = {}): CliStoredConfigProvider {
-    return new CliStoredConfigProvider({
+export function createIdentitySettingsProvider(defaults: Partial<IdentitySettings> = {}): QdStoredConfigProvider {
+    return new QdStoredConfigProvider({
         id: IDENTITY_SETTINGS_ID,
         title: 'Identity',
         description: 'Sign-in with external providers: sign-up, linking and the password form',
@@ -51,7 +51,7 @@ export function createIdentitySettingsProvider(defaults: Partial<IdentitySetting
 const list = (value: unknown): string[] => (Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []).map((v) => String(v).trim()).filter(Boolean);
 
 /** The effective settings of a provider: the stored value, else the default. */
-export function readIdentitySettings(provider: Pick<CliStoredConfigProvider, 'value'>): IdentitySettings {
+export function readIdentitySettings(provider: Pick<QdStoredConfigProvider, 'value'>): IdentitySettings {
     const flag = (key: string, fallback: boolean) => {
         const v = provider.value('settings', key);
         return typeof v === 'boolean' ? v : fallback;

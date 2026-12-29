@@ -9,35 +9,35 @@ import * as os from 'os';
 import * as path from 'path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { createCliServer, CliServerOptions } from '../create-cli-server';
-import { CliHostConfigProvider, DEFAULT_ENVIRONMENT_ALLOW, isSecretEnvironmentVariable } from '../config/providers/host-config-provider';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliJobsBuilder, HISTORY_PRUNE_JOB_ID } from '@qodalis/cli-server-plugin-jobs';
-import { CliDatabaseConfigStore, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { createQdServer, QdServerOptions } from '../create-qd-server';
+import { QdHostConfigProvider, DEFAULT_ENVIRONMENT_ALLOW, isSecretEnvironmentVariable } from '../config/providers/host-config-provider';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdJobsBuilder, HISTORY_PRUNE_JOB_ID } from '@qodalis/server-plugin-jobs';
+import { QdDatabaseConfigStore, sqliteConnection } from '@qodalis/server-plugin-databases';
 import { LogRingBuffer, createLogsConfigProvider } from '../../plugins/admin';
 import {
     JsonFileConfigStore,
-    cliConfigContext,
-    type CliConfigProviderView,
-    type CliConfigSectionView,
-} from '@qodalis/cli-server-abstractions';
+    qdConfigContext,
+    type QdConfigProviderView,
+    type QdConfigSectionView,
+} from '@qodalis/server-abstractions';
 
-const all = cliConfigContext(undefined, 'api');
-const MCP = '/api/qcli/mcp';
+const all = qdConfigContext(undefined, 'api');
+const MCP = '/api/qd/mcp';
 
-function section(view: CliConfigProviderView, id: string): CliConfigSectionView {
+function section(view: QdConfigProviderView, id: string): QdConfigSectionView {
     const s = view.sections.find((x) => x.id === id);
     if (!s) throw new Error(`no section ${id}`);
     return s;
 }
-const valueOf = (s: CliConfigSectionView, key: string) => s.entries.find((e) => e.key === key)?.value;
+const valueOf = (s: QdConfigSectionView, key: string) => s.entries.find((e) => e.key === key)?.value;
 
 const temp: string[] = [];
 afterEach(() => {
     for (const dir of temp.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 function tempDir(): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-config-providers-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-config-providers-'));
     temp.push(dir);
     return dir;
 }
@@ -49,22 +49,22 @@ async function mcpCall(app: any, method: string, params: Record<string, unknown>
 
 describe('built-in providers', () => {
     it('registered on every server, in order; filesystem only with a filesystem', async () => {
-        const plain = createCliServer({});
+        const plain = createQdServer({});
         expect(plain.builder.configProviders.map((p) => p.id)).toEqual(['server', 'host', 'cors', 'secrets', 'mcp', 'custom']);
-        const withFs = createCliServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
+        const withFs = createQdServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
         expect(withFs.builder.configProviders.map((p) => p.id)).toContain('filesystem');
         expect(plain.config).toBe(plain.builder.config);
     });
 
     it('a host provider with a built-in id replaces the built-in', async () => {
-        const cli = createCliServer({
+        const cli = createQdServer({
             configure: (b) => b.addConfigProvider({ id: 'custom', title: 'Mine', getSections: () => [] }),
         });
         expect((await cli.config.get('custom', all)).title).toBe('Mine');
     });
 
     it('server: the process, read-only', async () => {
-        const view = await createCliServer({}).config.get('server', all);
+        const view = await createQdServer({}).config.get('server', all);
         expect(view.writable).toBe(false);
         const runtime = section(view, 'runtime');
         expect(valueOf(runtime, 'platform')).toBe('node');
@@ -79,12 +79,12 @@ describe('host: options and environment, secrets masked', () => {
     it('names and URLs that hold secrets', () => {
         for (const name of [
             'DB_PASSWORD', 'JWT_SECRET', 'GITHUB_TOKEN', 'API_KEY', 'STRIPE_APIKEY', 'KEY', 'AWS_SECRET_ACCESS_KEY', 'PRIVATE_KEY_PATH',
-            'SESSION_COOKIE', 'SENTRY_DSN', 'CONNECTION_STRING', 'QCLI_ADMIN_PASSWORD', 'BASIC_AUTH', 'TERM_SESSION_ID', 'SSH_PASSPHRASE',
+            'SESSION_COOKIE', 'SENTRY_DSN', 'CONNECTION_STRING', 'QD_ADMIN_PASSWORD', 'BASIC_AUTH', 'TERM_SESSION_ID', 'SSH_PASSPHRASE',
             'DB_PASS', 'MONGO_CONN', 'REDIS_CONNSTR', 'GPG_KEYRING', 'ssh_auth_sock', 'Oauth_Client', 'X_CREDENTIALS',
         ]) {
             expect(isSecretEnvironmentVariable(name, 'x'), name).toBe(true);
         }
-        for (const name of ['PATH', 'HOME', 'NODE_ENV', 'PORT', 'PWD', 'HOST', 'TZ', 'LANG', 'QCLI_PORT']) {
+        for (const name of ['PATH', 'HOME', 'NODE_ENV', 'PORT', 'PWD', 'HOST', 'TZ', 'LANG', 'QD_PORT']) {
             expect(isSecretEnvironmentVariable(name, 'x')).toBe(false);
         }
         expect(isSecretEnvironmentVariable('DATABASE_URL', 'postgres://user:pw@db:5432/app')).toBe(true);
@@ -94,53 +94,53 @@ describe('host: options and environment, secrets masked', () => {
         expect(isSecretEnvironmentVariable('MY_THING', 'x', ['MY_*'])).toBe(true);
     });
 
-    it('shows only QCLI_* and a few harmless variables by default; allow adds names, secrets still masked', () => {
-        expect([...DEFAULT_ENVIRONMENT_ALLOW]).toEqual(['QCLI_*', 'NODE_ENV', 'PORT', 'HOST', 'TZ', 'LANG']);
+    it('shows only QD_* and a few harmless variables by default; allow adds names, secrets still masked', () => {
+        expect([...DEFAULT_ENVIRONMENT_ALLOW]).toEqual(['QD_*', 'NODE_ENV', 'PORT', 'HOST', 'TZ', 'LANG']);
         const env = {
             PATH: '/usr/bin', HOME: '/home/x', TERM_SESSION_ID: 'abc', SSH_AUTH_SOCK: '/tmp/ssh', AWS_ACCESS_KEY_ID: 'AKIA',
-            NODE_ENV: 'production', PORT: '8047', HOST: '0.0.0.0', TZ: 'UTC', LANG: 'en_US.UTF-8', QCLI_URL: 'https://a:b@x.io', QCLI_MODE: 'demo', APP_REGION: 'eu',
+            NODE_ENV: 'production', PORT: '8047', HOST: '0.0.0.0', TZ: 'UTC', LANG: 'en_US.UTF-8', QD_URL: 'https://a:b@x.io', QD_MODE: 'demo', APP_REGION: 'eu',
         };
-        const keys = (o: object) => new CliHostConfigProvider(() => [], o, env).getSections()[1].entries.map((e) => e.key);
-        expect(keys({})).toEqual(['HOST', 'LANG', 'NODE_ENV', 'PORT', 'QCLI_MODE', 'QCLI_URL', 'TZ']);
-        expect(keys({ allow: ['APP_*', 'TERM_SESSION_ID'] })).toEqual(['APP_REGION', 'HOST', 'LANG', 'NODE_ENV', 'PORT', 'QCLI_MODE', 'QCLI_URL', 'TERM_SESSION_ID', 'TZ']);
-        const entries = new CliHostConfigProvider(() => [], { allow: ['TERM_SESSION_ID'] }, env).getSections()[1].entries;
+        const keys = (o: object) => new QdHostConfigProvider(() => [], o, env).getSections()[1].entries.map((e) => e.key);
+        expect(keys({})).toEqual(['HOST', 'LANG', 'NODE_ENV', 'PORT', 'QD_MODE', 'QD_URL', 'TZ']);
+        expect(keys({ allow: ['APP_*', 'TERM_SESSION_ID'] })).toEqual(['APP_REGION', 'HOST', 'LANG', 'NODE_ENV', 'PORT', 'QD_MODE', 'QD_URL', 'TERM_SESSION_ID', 'TZ']);
+        const entries = new QdHostConfigProvider(() => [], { allow: ['TERM_SESSION_ID'] }, env).getSections()[1].entries;
         expect(entries.find((e) => e.key === 'TERM_SESSION_ID')).toMatchObject({ type: 'secret', value: null, isSet: true });
-        expect(entries.find((e) => e.key === 'QCLI_URL')).toMatchObject({ type: 'secret', value: null });
-        expect(entries.find((e) => e.key === 'QCLI_MODE')).toMatchObject({ value: 'demo' });
+        expect(entries.find((e) => e.key === 'QD_URL')).toMatchObject({ type: 'secret', value: null });
+        expect(entries.find((e) => e.key === 'QD_MODE')).toMatchObject({ value: 'demo' });
         expect(JSON.stringify(entries)).not.toMatch(/\/usr\/bin|abc|AKIA|a:b@/);
     });
 
     it('lists the environment sorted, masks secrets, include / exclude', () => {
-        const env = { ZED: 'z', ALPHA: 'a', DB_PASSWORD: 'hunter2', EMPTY_TOKEN: '', npm_config_x: '1', DATABASE_URL: 'mysql://u:p@h/db', QCLI_PORT: '8047' };
-        const host = new CliHostConfigProvider(() => [{ key: 'basePath', value: '/api/qcli' }], { include: ['*'] }, env);
+        const env = { ZED: 'z', ALPHA: 'a', DB_PASSWORD: 'hunter2', EMPTY_TOKEN: '', npm_config_x: '1', DATABASE_URL: 'mysql://u:p@h/db', QD_PORT: '8047' };
+        const host = new QdHostConfigProvider(() => [{ key: 'basePath', value: '/api/qd' }], { include: ['*'] }, env);
         const [options, environment] = host.getSections();
-        expect(options.entries).toEqual([{ key: 'basePath', type: 'string', value: '/api/qcli' }]);
-        expect(environment.entries.map((e) => e.key)).toEqual(['ALPHA', 'DATABASE_URL', 'DB_PASSWORD', 'EMPTY_TOKEN', 'QCLI_PORT', 'ZED']);
+        expect(options.entries).toEqual([{ key: 'basePath', type: 'string', value: '/api/qd' }]);
+        expect(environment.entries.map((e) => e.key)).toEqual(['ALPHA', 'DATABASE_URL', 'DB_PASSWORD', 'EMPTY_TOKEN', 'QD_PORT', 'ZED']);
         expect(environment.entries.find((e) => e.key === 'DB_PASSWORD')).toEqual({ key: 'DB_PASSWORD', type: 'secret', value: null, isSet: true, sensitive: true, source: 'environment' });
         expect(environment.entries.find((e) => e.key === 'EMPTY_TOKEN')).toMatchObject({ isSet: false });
         expect(environment.entries.find((e) => e.key === 'DATABASE_URL')).toMatchObject({ type: 'secret', value: null });
         expect(environment.entries.find((e) => e.key === 'ALPHA')).toEqual({ key: 'ALPHA', type: 'string', value: 'a', source: 'environment' });
         expect(JSON.stringify(environment)).not.toMatch(/hunter2|u:p@h/);
 
-        const only = new CliHostConfigProvider(() => [], { include: ['QCLI_*', 'ZED'], exclude: ['ZED'], secrets: ['QCLI_PORT'] }, env);
-        expect(only.getSections()[1].entries).toEqual([{ key: 'QCLI_PORT', type: 'secret', value: null, isSet: true, sensitive: true, source: 'environment' }]);
+        const only = new QdHostConfigProvider(() => [], { include: ['QD_*', 'ZED'], exclude: ['ZED'], secrets: ['QD_PORT'] }, env);
+        expect(only.getSections()[1].entries).toEqual([{ key: 'QD_PORT', type: 'secret', value: null, isSet: true, sensitive: true, source: 'environment' }]);
     });
 
     it('through the server: options typed, secrets never in the response', async () => {
-        process.env.QCLI_CFGTEST_SECRET_TOKEN = 'do-not-show-me';
+        process.env.QD_CFGTEST_SECRET_TOKEN = 'do-not-show-me';
         try {
-            const cli = createCliServer({ basePath: '/api/custom', maxTableRows: 50, config: { environment: { include: ['QCLI_CFGTEST_*'] } } });
+            const cli = createQdServer({ basePath: '/api/custom', maxTableRows: 50, config: { environment: { include: ['QD_CFGTEST_*'] } } });
             const view = await cli.config.get('host', all);
             const options = section(view, 'options');
             expect(valueOf(options, 'basePath')).toBe('/api/custom');
             expect(options.entries.find((e) => e.key === 'maxTableRows')).toMatchObject({ type: 'number', value: 50 });
             expect(options.entries.find((e) => e.key === 'enableShell')).toMatchObject({ type: 'boolean', value: false });
             expect(section(view, 'environment').entries).toEqual([
-                expect.objectContaining({ key: 'QCLI_CFGTEST_SECRET_TOKEN', value: null, isSet: true, sensitive: true }),
+                expect.objectContaining({ key: 'QD_CFGTEST_SECRET_TOKEN', value: null, isSet: true, sensitive: true }),
             ]);
             expect(JSON.stringify(view)).not.toContain('do-not-show-me');
         } finally {
-            delete process.env.QCLI_CFGTEST_SECRET_TOKEN;
+            delete process.env.QD_CFGTEST_SECRET_TOKEN;
         }
     });
 });
@@ -149,34 +149,34 @@ describe('cors: allowed origins at runtime', () => {
     const origin = 'https://new.example';
 
     it('a new origin gets CORS headers right away; reset restores the start list', async () => {
-        const cli = createCliServer({ allowedOrigins: ['https://old.example'] });
+        const cli = createQdServer({ allowedOrigins: ['https://old.example'] });
         const view = await cli.config.get('cors', all);
         const cors = section(view, 'cors');
         expect(valueOf(cors, 'mode')).toBe('origins');
         expect(valueOf(cors, 'allowedOrigins')).toEqual(['https://old.example']);
         expect(cors.entries.find((e) => e.key === 'allowedOrigins')).toMatchObject({ type: 'string[]', editor: 'origins', mutable: true });
 
-        const before = await request(cli.app).get('/api/v1/qcli/version').set('Origin', origin);
+        const before = await request(cli.app).get('/api/v1/qd/version').set('Origin', origin);
         expect(before.headers['access-control-allow-origin']).toBeUndefined();
 
         await cli.config.update('cors', 'cors', { changes: { allowedOrigins: ['https://old.example', origin] } }, all);
-        const after = await request(cli.app).get('/api/v1/qcli/version').set('Origin', origin);
+        const after = await request(cli.app).get('/api/v1/qd/version').set('Origin', origin);
         expect(after.headers['access-control-allow-origin']).toBe(origin);
 
         await cli.config.update('cors', 'cors', { changes: { allowedOrigins: null } }, all);
-        const reset = await request(cli.app).get('/api/v1/qcli/version').set('Origin', origin);
+        const reset = await request(cli.app).get('/api/v1/qd/version').set('Origin', origin);
         expect(reset.headers['access-control-allow-origin']).toBeUndefined();
     });
 
     it('a server started without origins can add some (CORS middleware is always ready)', async () => {
-        const cli = createCliServer({});
-        expect((await request(cli.app).get('/api/v1/qcli/version').set('Origin', origin)).headers['access-control-allow-origin']).toBeUndefined();
+        const cli = createQdServer({});
+        expect((await request(cli.app).get('/api/v1/qd/version').set('Origin', origin)).headers['access-control-allow-origin']).toBeUndefined();
         await cli.config.update('cors', 'cors', { changes: { allowedOrigins: [origin] } }, all);
-        expect((await request(cli.app).get('/api/v1/qcli/version').set('Origin', origin)).headers['access-control-allow-origin']).toBe(origin);
+        expect((await request(cli.app).get('/api/v1/qd/version').set('Origin', origin)).headers['access-control-allow-origin']).toBe(origin);
     });
 
     it('the MCP endpoint follows the live list (DNS-rebinding check)', async () => {
-        const cli = createCliServer({ mcp: true, allowedOrigins: [] });
+        const cli = createQdServer({ mcp: true, allowedOrigins: [] });
         const init = { jsonrpc: '2.0', id: 1, method: 'ping', params: {} };
         expect((await request(cli.app).post(MCP).set('Origin', origin).send(init)).status).toBe(403);
         await cli.config.update('cors', 'cors', { changes: { allowedOrigins: [origin] } }, all);
@@ -184,7 +184,7 @@ describe('cors: allowed origins at runtime', () => {
     });
 
     it('validates each origin', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         for (const bad of ['example.com', 'https://a.example/path', 'ftp://a.example', '*', 'https://a.example:99999']) {
             await expect(cli.config.update('cors', 'cors', { changes: { allowedOrigins: [bad] } }, all)).rejects.toMatchObject({
                 status: 400,
@@ -195,18 +195,18 @@ describe('cors: allowed origins at runtime', () => {
     });
 
     it('the mode reflects the cors option and is read-only', async () => {
-        const modes: Array<[CliServerOptions['cors'], string]> = [[true, 'permissive'], [false, 'disabled'], [{ origin: true }, 'custom'], [undefined, 'origins']];
+        const modes: Array<[QdServerOptions['cors'], string]> = [[true, 'permissive'], [false, 'disabled'], [{ origin: true }, 'custom'], [undefined, 'origins']];
         for (const [option, mode] of modes) {
-            const cli = createCliServer({ cors: option });
+            const cli = createQdServer({ cors: option });
             expect(valueOf(section(await cli.config.get('cors', all), 'cors'), 'mode')).toBe(mode);
         }
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         await expect(cli.config.update('cors', 'cors', { changes: { mode: 'permissive' } }, all)).rejects.toMatchObject({ errors: { mode: 'read-only' } });
     });
 
     it("never changes the host's own array", async () => {
         const origins = ['https://a.example'];
-        const cli = createCliServer({ allowedOrigins: origins });
+        const cli = createQdServer({ allowedOrigins: origins });
         await cli.config.update('cors', 'cors', { changes: { allowedOrigins: ['https://b.example'] } }, all);
         expect(origins).toEqual(['https://a.example']);
     });
@@ -216,7 +216,7 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
     const names = async (app: any) => (await mcpCall(app, 'tools/list')).result.tools.map((t: any) => t.name) as string[];
 
     it('read-only hides config_set (and other writing tools); a call is refused', async () => {
-        const cli = createCliServer({ mcp: true });
+        const cli = createQdServer({ mcp: true });
         expect(await names(cli.app)).toEqual(expect.arrayContaining(['config_list', 'config_get', 'config_set']));
         await cli.config.update('mcp', 'mcp', { changes: { readOnly: true } }, all);
         const listed = await names(cli.app);
@@ -231,7 +231,7 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
     });
 
     it('allow-list and deny-list; empty allows every tool', async () => {
-        const cli = createCliServer({ mcp: { exclude: ['server_info'] } });
+        const cli = createQdServer({ mcp: { exclude: ['server_info'] } });
         expect(await names(cli.app)).not.toContain('server_info');
         await cli.config.update('mcp', 'mcp', { changes: { tools: ['config_*'], exclude: [] } }, all);
         expect((await names(cli.app)).sort()).toEqual(['config_get', 'config_list', 'config_set']);
@@ -242,7 +242,7 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
     });
 
     it('instructions are returned by initialize', async () => {
-        const cli = createCliServer({ mcp: { instructions: 'first' } });
+        const cli = createQdServer({ mcp: { instructions: 'first' } });
         const init = async () => (await mcpCall(cli.app, 'initialize', { protocolVersion: '2025-06-18' })).result.instructions;
         expect(await init()).toBe('first');
         await cli.config.update('mcp', 'mcp', { changes: { instructions: 'second' } }, all);
@@ -252,9 +252,9 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
     });
 
     it('validates tool patterns; read-only when MCP is off', async () => {
-        const on = createCliServer({ mcp: true });
+        const on = createQdServer({ mcp: true });
         await expect(on.config.update('mcp', 'mcp', { changes: { tools: ['Bad Name'] } }, all)).rejects.toMatchObject({ status: 400 });
-        const off = createCliServer({});
+        const off = createQdServer({});
         const view = section(await off.config.get('mcp', all), 'mcp');
         expect(valueOf(view, 'enabled')).toBe(false);
         expect(view.mutable).toBe(false);
@@ -263,7 +263,7 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
 
     it("never changes the host's mcp object", async () => {
         const options = { tools: ['a_*'] };
-        const cli = createCliServer({ mcp: options });
+        const cli = createQdServer({ mcp: options });
         await cli.config.update('mcp', 'mcp', { changes: { tools: ['b_*'], readOnly: true } }, all);
         expect(options).toEqual({ tools: ['a_*'] });
     });
@@ -271,12 +271,12 @@ describe('mcp: tool lists and read-only mode at runtime', () => {
 
 describe('filesystem: the upload limit at runtime', () => {
     it('a lower limit refuses larger uploads with 413; storage and roots are read-only', async () => {
-        const cli = createCliServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider(), { maxUploadBytes: 1000 }) });
+        const cli = createQdServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider(), { maxUploadBytes: 1000 }) });
         const view = section(await cli.config.get('filesystem', all), 'filesystem');
         expect(valueOf(view, 'maxUploadBytes')).toBe(1000);
         expect(view.entries.find((e) => e.key === 'allowedPaths')).toMatchObject({ mutable: false });
         expect(view.entries.find((e) => e.key === 'storage')).toMatchObject({ mutable: false });
-        const upload = () => request(cli.app).post('/api/qcli/fs/upload').field('path', '/a.txt').attach('file', Buffer.alloc(500), 'a.txt');
+        const upload = () => request(cli.app).post('/api/qd/fs/upload').field('path', '/a.txt').attach('file', Buffer.alloc(500), 'a.txt');
         expect((await upload()).status).toBe(200);
         await cli.config.update('filesystem', 'filesystem', { changes: { maxUploadBytes: 100 } }, all);
         const refused = await upload();
@@ -291,8 +291,8 @@ describe('filesystem: the upload limit at runtime', () => {
 
 describe('jobs: history retention defaults at runtime', () => {
     it('changes the scheduler, registers the prune job when needed, validates durations', async () => {
-        const jobs = new CliJobsBuilder().build();
-        const cli = createCliServer({});
+        const jobs = new QdJobsBuilder().build();
+        const cli = createQdServer({});
         cli.mountPlugin(jobs);
         const view = section(await cli.config.get('jobs', all), 'history');
         expect(valueOf(view, 'maxAge')).toBeNull();
@@ -314,8 +314,8 @@ describe('jobs: history retention defaults at runtime', () => {
     });
 
     it('defaults come from the plugin options', async () => {
-        const jobs = new CliJobsBuilder({ history: { maxAge: 7 * 86_400_000, failedMaxRunsPerJob: 5, pruneInterval: '6h' } }).build();
-        const cli = createCliServer({});
+        const jobs = new QdJobsBuilder({ history: { maxAge: 7 * 86_400_000, failedMaxRunsPerJob: 5, pruneInterval: '6h' } }).build();
+        const cli = createQdServer({});
         cli.mountPlugin(jobs);
         const view = section(await cli.config.get('jobs', all), 'history');
         expect(valueOf(view, 'maxAge')).toBe('7d');
@@ -365,14 +365,14 @@ describe('logs: the admin log buffer', () => {
 describe('persistence', () => {
     it('JSON file store: a change survives a restart and is applied at startup', async () => {
         const file = path.join(tempDir(), 'config.json');
-        const first = createCliServer({ config: { store: new JsonFileConfigStore(file) } });
+        const first = createQdServer({ config: { store: new JsonFileConfigStore(file) } });
         await first.config.ready();
         await first.config.update('cors', 'cors', { changes: { allowedOrigins: ['https://kept.example'] } }, all);
         await first.config.update('custom', 'custom', { changes: { motd: 'hello' } }, all);
 
-        const second = createCliServer({ configure: (b) => b.setConfigStore(new JsonFileConfigStore(file)) });
+        const second = createQdServer({ configure: (b) => b.setConfigStore(new JsonFileConfigStore(file)) });
         await second.config.ready();
-        const res = await request(second.app).get('/api/v1/qcli/version').set('Origin', 'https://kept.example');
+        const res = await request(second.app).get('/api/v1/qd/version').set('Origin', 'https://kept.example');
         expect(res.headers['access-control-allow-origin']).toBe('https://kept.example');
         const cors = section(await second.config.get('cors', all), 'cors');
         expect(cors.entries.find((e) => e.key === 'allowedOrigins')).toMatchObject({ value: ['https://kept.example'], source: 'file' });
@@ -382,11 +382,11 @@ describe('persistence', () => {
 
     it('database store: applied once ready (a plugin mounted later included)', async () => {
         const db = new Database(':memory:');
-        const store = new CliDatabaseConfigStore({ connection: sqliteConnection(db) });
+        const store = new QdDatabaseConfigStore({ connection: sqliteConnection(db) });
         await store.write('jobs', 'history', { maxRunsPerJob: 7 });
         await store.write('mcp', 'mcp', { readOnly: true });
-        const cli = createCliServer({ mcp: true, config: { store } });
-        const jobs = new CliJobsBuilder().build();
+        const cli = createQdServer({ mcp: true, config: { store } });
+        const jobs = new QdJobsBuilder().build();
         cli.mountPlugin(jobs);
         await cli.config.ready();
         expect(jobs.scheduler.historyDefaults).toEqual({ maxRunsPerJob: 7 });
@@ -398,7 +398,7 @@ describe('persistence', () => {
     });
 
     it('the store cannot change once the server is created', () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         expect(() => cli.builder.setConfigStore(new JsonFileConfigStore(path.join(tempDir(), 'x.json')))).toThrow(
             'the config store must be set before the server is created',
         );

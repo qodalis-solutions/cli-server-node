@@ -1,15 +1,15 @@
 /** `commands.executor` for plugins: commands run as a caller, refused without their permissions, never run unchecked. */
 import { describe, it, expect } from 'vitest';
-import { CliCommandParameterDescriptor } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor } from '@qodalis/server-abstractions';
 import { parseRawCommand } from '../services/cli-plugin-command-executor';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { ICliCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { COMMANDS_EXECUTOR_SERVICE, CliCaller, CliEvent, CliPluginCommandExecutor, getCliCaller, missingPermissions } from '@qodalis/cli-server-abstractions';
-import { guardedFetch as moved } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, QdCaller, QdEvent, CliPluginCommandExecutor, getQdCaller, missingPermissions } from '@qodalis/server-abstractions';
+import { guardedFetch as moved } from '@qodalis/server-abstractions';
 import { guardedFetch } from '../../plugins/messaging/safe-http';
 
-const caller = (permissions: string[], extra: Partial<CliCaller> = {}): CliCaller => ({ userId: 'u1', userName: 'ann', permissions, ...extra });
+const caller = (permissions: string[], extra: Partial<QdCaller> = {}): QdCaller => ({ userId: 'u1', userName: 'ann', permissions, ...extra });
 
 function proc(command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCommandProcessor {
     return { command, description: command, author: DefaultLibraryAuthor, version: '1.0.0', handleAsync: async () => `${command} ok`, ...opts };
@@ -17,9 +17,9 @@ function proc(command: string, opts: Partial<ICliCommandProcessor> = {}): ICliCo
 
 function setup() {
     const ran: string[] = [];
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => {
-            b.addProcessor(proc('who', { handleAsync: async () => (ran.push('who'), getCliCaller()?.userId ?? 'nobody') }));
+            b.addProcessor(proc('who', { handleAsync: async () => (ran.push('who'), getQdCaller()?.userId ?? 'nobody') }));
             b.addProcessor(proc('secret', { requiredPermissions: ['secret:read'], handleAsync: async () => (ran.push('secret'), 'the secret') }));
             b.addProcessor(proc('blocked', { handleAsync: async () => (ran.push('blocked'), 'ran') }));
             b.addProcessor(
@@ -59,14 +59,14 @@ describe('commands.executor', () => {
         expect(executor.text(res)).toBe('u1');
     });
 
-    it('the command sees the caller through getCliCaller', async () => {
+    it('the command sees the caller through getQdCaller', async () => {
         const seen: unknown[] = [];
-        const cli = createCliServer({ configure: (b) => b.addProcessor(proc('peek', { handleAsync: async () => (seen.push(getCliCaller()), 'ok') })) });
+        const cli = createQdServer({ configure: (b) => b.addProcessor(proc('peek', { handleAsync: async () => (seen.push(getQdCaller()), 'ok') })) });
         const executor = cli.builder.pluginServices.get(COMMANDS_EXECUTOR_SERVICE) as CliPluginCommandExecutor;
         const c = caller(['commands:execute'], { sessionId: 's1' });
         await executor.execute('peek', c);
         expect(seen).toEqual([c]);
-        expect(getCliCaller()).toBeUndefined();
+        expect(getQdCaller()).toBeUndefined();
     });
 
     it('refuses a command whose permission the caller lacks and does not run it', async () => {
@@ -120,7 +120,7 @@ describe('commands.executor', () => {
 
     it('command:executed is published', async () => {
         const { cli, executor } = setup();
-        const events: CliEvent[] = [];
+        const events: QdEvent[] = [];
         cli.eventBus.subscribe('command:executed', (e) => void events.push(e));
         await executor.execute('who', caller(['*']));
         await executor.execute('secret', caller(['commands:execute']));
@@ -131,7 +131,7 @@ describe('commands.executor', () => {
 
     it('passes the abort signal to the executor', async () => {
         let aborted: boolean | undefined;
-        const cli = createCliServer({
+        const cli = createQdServer({
             configure: (b) =>
                 b.addProcessor(proc('wait', { handleAsync: async (_c, signal) => (aborted = signal?.aborted, 'done') })),
         });

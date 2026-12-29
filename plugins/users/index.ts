@@ -1,9 +1,9 @@
-export { CliUsersBuilder, generatePassword } from './cli-users-builder';
-export { UsersServerAuth, EXTERNAL_REQUEST, toQcliCaller, GUARD_ONLY_NEEDS_NO_CLI_ROUTES, ON_REFUSED } from './server-auth';
+export { QdUsersBuilder, generatePassword } from './qd-users-builder';
+export { UsersServerAuth, EXTERNAL_REQUEST, toQdUserCaller, GUARD_ONLY_NEEDS_NO_QD_ROUTES, ON_REFUSED } from './server-auth';
 export type { UsersServerAuthContext, UsersServerAttachment } from './server-auth';
 export { RequestAuthenticator } from './middleware/auth-middleware';
 export { hashToken, isOriginAllowed, isSameOrigin, requestOrigin, RateLimiter, clientIp } from './security';
-export type { UsersPluginResult } from './cli-users-builder';
+export type { UsersPluginResult } from './qd-users-builder';
 export type {
     UsersModuleOptions,
     AuthAdapter,
@@ -33,24 +33,24 @@ export type {
     ApiTokenUsage,
     ApiTokenUsageDay,
     TokenUsageProvider,
-    QcliCaller,
+    QdUserCaller,
     ApiTokenCreateOptions,
     CreatedApiToken,
     CreateApiTokenResult,
-    CliPermission,
+    QdPermission,
     UsersPermissionCatalog,
 } from './models';
-export type { ICliUserStore, ICliSessionStore, ICliCredentialStore, ICliAuditStore, ICliGroupStore, ICliApiTokenStore } from './stores/interfaces';
+export type { IQdUserStore, IQdSessionStore, IQdCredentialStore, IQdAuditStore, IQdGroupStore, IQdApiTokenStore } from './stores/interfaces';
 export { pruneAudit } from './stores/interfaces';
 export { usersInstalledPlugin } from './package-info';
-export type { CliInstalledPlugin } from './package-info';
+export type { QdInstalledPlugin } from './package-info';
 export { InMemoryApiTokenStore } from './stores/in-memory-api-token-store';
 export { InMemoryUserStore, type InMemoryUserStoreOptions } from './stores/in-memory-user-store';
 export { InMemorySessionStore } from './stores/in-memory-session-store';
 export { InMemoryCredentialStore } from './stores/in-memory-credential-store';
-// The audit log moved to @qodalis/cli-server-plugin-audit; re-exported for existing imports.
-export { InMemoryAuditStore, CliAuditBuilder } from '@qodalis/cli-server-plugin-audit';
-export type { CliAuditPluginResult } from '@qodalis/cli-server-plugin-audit';
+// The audit log moved to @qodalis/server-plugin-audit; re-exported for existing imports.
+export { InMemoryAuditStore, QdAuditBuilder } from '@qodalis/server-plugin-audit';
+export type { QdAuditPluginResult } from '@qodalis/server-plugin-audit';
 export { InMemoryGroupStore } from './stores/in-memory-group-store';
 export {
     AuthService,
@@ -64,7 +64,7 @@ export {
     HOST_TOKENS_NEED_PERMISSIONS,
     NOT_A_HOST_PERMISSION,
     EXPIRY_CONFLICT,
-    HOST_TOKENS_CANNOT_USE_CLI_ROUTES,
+    HOST_TOKENS_CANNOT_USE_QD_ROUTES,
     HOST_TOKEN_REQUIRED,
     isHostToken,
     hostTokenRefused,
@@ -93,11 +93,6 @@ export {
     USERS_CONSOLE_MODULE,
     tokensConsolePage,
     usersConsolePages,
-    USERS_DASHBOARD_MODULE,
-    TOKENS_DASHBOARD_MODULE,
-    ACCOUNT_DASHBOARD_MODULE,
-    tokensDashboardPage,
-    usersDashboardPages,
 } from './console-page';
 export { createUsersConfigProvider, UsersConfigFacts } from './users-config-provider';
 /** The plugin's entry point (`builder.addPlugin(usersPluginEntry, options)`; what the marketplace loads). */

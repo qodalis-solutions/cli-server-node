@@ -1,19 +1,21 @@
 import Redis from 'ioredis';
 import {
-    CliConfigConflictError,
-    CliConfigStoreUnavailableError,
-    applyCliConfigChanges,
-    cloneCliConfigValue,
-    type CliConfigSource,
-    type CliConfigStoreDescription,
-    type CliConfigStoredSection,
-    type CliConfigValue,
-    type ICliConfigStore,
-} from '@qodalis/cli-server-abstractions';
+    QdConfigConflictError,
+    QdConfigStoreUnavailableError,
+    applyQdConfigChanges,
+    cloneQdConfigValue,
+    type QdConfigSource,
+    type QdConfigStoreDescription,
+    type QdConfigStoredSection,
+    type QdConfigValue,
+    type IQdConfigStore,
+} from '@qodalis/server-abstractions';
 import { RedisFailFast, RedisUnavailableError, redisNotReached } from './fail-fast';
 
-/** The key prefix when none is given: `qcli:config:<provider>:<section>`. */
-export const DEFAULT_REDIS_CONFIG_KEY_PREFIX = 'qcli:config:';
+/** The key prefix when none is given: `qd:config:<provider>:<section>`. */
+export const DEFAULT_REDIS_CONFIG_KEY_PREFIX = 'qd:config:';
+/** The 3.0.0 key prefix (`qcli:config:`): sections found under it are copied to the new prefix. Allowed by scripts/check-names.allow. */
+const OLD_KEY_PREFIX = 'qcli:config:';
 /** How long a command waits for Redis before it fails, in ms. */
 export const DEFAULT_REDIS_COMMAND_TIMEOUT_MS = 2000;
 
@@ -47,7 +49,7 @@ return out
 `;
 
 /** The Redis commands the store uses: an ioredis client fits (`new Redis(...)`). */
-export interface CliRedisConfigClient {
+export interface QdRedisConfigClient {
     hgetall(key: string): Promise<Record<string, string>>;
     eval(script: string, numberOfKeys: number, ...args: Array<string | number>): Promise<unknown>;
     ping?(): Promise<unknown>;
@@ -57,13 +59,13 @@ export interface CliRedisConfigClient {
     readonly options?: { host?: string; port?: number; db?: number; path?: string };
 }
 
-/** Options of {@link CliRedisConfigStore}: a `client` or a `url`. */
-export interface CliRedisConfigStoreOptions {
+/** Options of {@link QdRedisConfigStore}: a `client` or a `url`. */
+export interface QdRedisConfigStoreOptions {
     /** A connected client (ioredis), shared with the app; the store never closes it. */
-    client?: CliRedisConfigClient;
+    client?: QdRedisConfigClient;
     /** A Redis URL (`redis://[:password@]host:6379/0`, `rediss://` for TLS): the store creates its client and `close()` ends it. */
     url?: string;
-    /** Prepended to every key (default `qcli:config:`): `qcli:config:<provider>:<section>`. */
+    /** Prepended to every key (default `qd:config:`): `qd:config:<provider>:<section>`. */
     keyPrefix?: string;
     /** Expire a section this many seconds after its last change (default none: kept until deleted). */
     ttlSeconds?: number;
@@ -75,21 +77,21 @@ export interface CliRedisConfigStoreOptions {
 
 /**
  * Keeps writable config settings in Redis (source `database`): one hash per provider section
- * (`qcli:config:<provider>:<section>`) with the fields `values` (JSON), `version` and
+ * (`qd:config:<provider>:<section>`) with the fields `values` (JSON), `version` and
  * `updatedAt`. A write reads the section, applies the changes and stores them with a Lua script
  * that checks the version first, so servers sharing the Redis never lose a change: a stale
- * expected version is refused ({@link CliConfigConflictError}), a write without one is retried.
+ * expected version is refused ({@link QdConfigConflictError}), a write without one is retried.
  *
  * Use it for every provider, or for some only, next to other stores:
  *
  * ```ts
- * const redisStore = new CliRedisConfigStore({ url: process.env.REDIS_URL });
- * createCliServer({ config: { store: new JsonFileConfigStore('config.json'), stores: { jobs: redisStore } } });
+ * const redisStore = new QdRedisConfigStore({ url: process.env.REDIS_URL });
+ * createQdServer({ config: { store: new JsonFileConfigStore('config.json'), stores: { jobs: redisStore } } });
  * ```
  */
-export class CliRedisConfigStore implements ICliConfigStore {
-    readonly source: CliConfigSource = 'database';
-    readonly client: CliRedisConfigClient;
+export class QdRedisConfigStore implements IQdConfigStore {
+    readonly source: QdConfigSource = 'database';
+    readonly client: QdRedisConfigClient;
     readonly keyPrefix: string;
     private readonly ttlSeconds: number;
     private readonly maxRetries: number;
@@ -98,7 +100,7 @@ export class CliRedisConfigStore implements ICliConfigStore {
     /** Contract 40: after a command was not answered, calls fail at once for a second. */
     private readonly gate = new RedisFailFast();
 
-    constructor(options: CliRedisConfigStoreOptions) {
+    constructor(options: QdRedisConfigStoreOptions) {
         const timeout = options.commandTimeoutMs;
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1)) throw new Error('commandTimeoutMs must be a whole number of milliseconds');
         this.commandTimeoutMs = timeout ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
@@ -110,10 +112,10 @@ export class CliRedisConfigStore implements ICliConfigStore {
             // (a Redis that hangs) fails after the timeout, as the cache store's do
             const client = new Redis(options.url, { lazyConnect: true, connectTimeout: this.commandTimeoutMs, commandTimeout: this.commandTimeoutMs });
             client.on('error', () => undefined);
-            this.client = client as unknown as CliRedisConfigClient;
+            this.client = client as unknown as QdRedisConfigClient;
             this.ownsClient = true;
         } else {
-            throw new Error('CliRedisConfigStore needs a client or a url');
+            throw new Error('QdRedisConfigStore needs a client or a url');
         }
         this.keyPrefix = options.keyPrefix ?? DEFAULT_REDIS_CONFIG_KEY_PREFIX;
         const ttl = options.ttlSeconds;
@@ -122,8 +124,8 @@ export class CliRedisConfigStore implements ICliConfigStore {
         this.maxRetries = Math.max(0, options.maxRetries ?? 10);
     }
 
-    /** `cache:6379/0, prefix qcli:config`: host, port, database and key prefix; never the password or user. */
-    describe(): CliConfigStoreDescription {
+    /** `cache:6379/0, prefix qd:config`: host, port, database and key prefix; never the password or user. */
+    describe(): QdConfigStoreDescription {
         const o = this.client.options ?? {};
         const where = o.path ? o.path : `${o.host ?? 'localhost'}:${o.port ?? 6379}`;
         const prefix = this.keyPrefix.replace(/:+$/, '');
@@ -137,7 +139,7 @@ export class CliRedisConfigStore implements ICliConfigStore {
 
     /**
      * One command through the fail-fast gate. A Redis that cannot be reached (no answer in time, refused, or the window of the last failure still open)
-     * is a {@link CliConfigStoreUnavailableError}: the API answers 503 `store_unavailable`, not a server error (contract 40).
+     * is a {@link QdConfigStoreUnavailableError}: the API answers 503 `store_unavailable`, not a server error (contract 40).
      */
     private async call<T>(command: () => Promise<T>): Promise<T> {
         try {
@@ -145,7 +147,7 @@ export class CliRedisConfigStore implements ICliConfigStore {
         } catch (err) {
             if (!redisNotReached(err)) throw err;
             const reason = err instanceof RedisUnavailableError ? err.reason : ((err as Error)?.message ?? String(err));
-            throw new CliConfigStoreUnavailableError(`the settings store (Redis) cannot be reached: ${reason}`);
+            throw new QdConfigStoreUnavailableError(`the settings store (Redis) cannot be reached: ${reason}`);
         }
     }
 
@@ -154,8 +156,22 @@ export class CliRedisConfigStore implements ICliConfigStore {
         return `${this.keyPrefix}${provider}:${section}`;
     }
 
-    async read(provider: string, section: string): Promise<CliConfigStoredSection> {
-        return parseHash(await this.call(() => this.client.hgetall(this.keyOf(provider, section))));
+    async read(provider: string, section: string): Promise<QdConfigStoredSection> {
+        const current = parseHash(await this.call(() => this.client.hgetall(this.keyOf(provider, section))));
+        if (current.version !== 0 || this.keyPrefix !== DEFAULT_REDIS_CONFIG_KEY_PREFIX) return current;
+        return this.copyFromOldKey(provider, section, current);
+    }
+
+    /**
+     * Upgrade from 3.0.0, whose keys were `qcli:config:<provider>:<section>`: a section with nothing under the new key
+     * is copied from the old one the first time it is read (the old key is left to expire or be deleted by hand).
+     */
+    private async copyFromOldKey(provider: string, section: string, current: QdConfigStoredSection): Promise<QdConfigStoredSection> {
+        const old = parseHash(await this.call(() => this.client.hgetall(`${OLD_KEY_PREFIX}${provider}:${section}`)));
+        if (old.version === 0 && Object.keys(old.values).length === 0) return current;
+        const key = this.keyOf(provider, section);
+        await this.call(() => this.client.eval(REDIS_CONFIG_WRITE_SCRIPT, 1, key, 0, JSON.stringify(old.values), new Date().toISOString(), this.ttlSeconds));
+        return parseHash(await this.call(() => this.client.hgetall(key)));
     }
 
     async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
@@ -167,24 +183,24 @@ export class CliRedisConfigStore implements ICliConfigStore {
     async write(
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion?: number,
-    ): Promise<CliConfigStoredSection> {
+    ): Promise<QdConfigStoredSection> {
         const key = this.keyOf(provider, section);
         for (let attempt = 0; ; attempt++) {
             const current = await this.read(provider, section);
             if (expectedVersion !== undefined && expectedVersion !== current.version) {
-                throw new CliConfigConflictError(String(current.version));
+                throw new QdConfigConflictError(String(current.version));
             }
-            const values = applyCliConfigChanges(current.values, changes);
+            const values = applyQdConfigChanges(current.values, changes);
             const reply = await this.call(() =>
                 this.client.eval(REDIS_CONFIG_WRITE_SCRIPT, 1, key, current.version, JSON.stringify(values), new Date().toISOString(), this.ttlSeconds),
             );
             const [ok, version] = Array.isArray(reply) ? reply.map(Number) : [NaN, NaN];
-            if (ok === 1) return { values: cloneCliConfigValue(values) as Record<string, CliConfigValue>, version };
+            if (ok === 1) return { values: cloneQdConfigValue(values) as Record<string, QdConfigValue>, version };
             if (ok !== 0 || !Number.isFinite(version)) throw new Error(`unexpected reply from Redis: ${JSON.stringify(reply)}`);
             // Another write came first
-            if (expectedVersion !== undefined) throw new CliConfigConflictError(String(version));
+            if (expectedVersion !== undefined) throw new QdConfigConflictError(String(version));
             if (attempt >= this.maxRetries) throw new Error(`config section ${provider}.${section}: too many concurrent writes`);
         }
     }
@@ -201,12 +217,12 @@ export class CliRedisConfigStore implements ICliConfigStore {
 }
 
 /** A section from its hash: `{ values: {}, version: 0 }` when missing; unreadable values read as empty. */
-function parseHash(hash: Record<string, string> | null | undefined): CliConfigStoredSection {
+function parseHash(hash: Record<string, string> | null | undefined): QdConfigStoredSection {
     if (!hash || Object.keys(hash).length === 0) return { values: {}, version: 0 };
-    let values: Record<string, CliConfigValue> = {};
+    let values: Record<string, QdConfigValue> = {};
     try {
         const parsed = JSON.parse(hash.values ?? '{}');
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) values = parsed as Record<string, CliConfigValue>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) values = parsed as Record<string, QdConfigValue>;
     } catch {
         values = {};
     }

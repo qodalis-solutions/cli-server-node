@@ -4,12 +4,12 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpdateChecker, UPDATES_FILE, type UpdateCheckerDeps } from '../../plugins/admin/index';
-import { CliCache } from '../cache/cli-cache';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { response } from './console-marketplace-test-helpers';
 
 const REGISTRY = 'https://registry.test';
-const CORE = '@qodalis/cli-server-node';
+const CORE = '@qodalis/server-node';
 const HOUR = 3_600_000;
 
 /** A store both copies share, as Redis is. */
@@ -35,7 +35,7 @@ afterEach(() => {
 
 function copy(store: MemoryCacheStore, over: Partial<UpdateCheckerDeps> = {}, intervalMs = 6 * HOUR) {
     const fetch = vi.fn(async (url: string) => (url === `${REGISTRY}/${CORE.replace('/', '%2f')}/latest` ? response(200, { name: CORE, version: '1.0.0-beta.99' }) : response(404, {})));
-    const cache = new CliCache({ store });
+    const cache = new QdCache({ store });
     const checker = new UpdateChecker({ serverVersion: () => '1.0.0-beta.33', npmRegistry: REGISTRY, fetch, cache: () => cache.namespace('admin'), ...over } as UpdateCheckerDeps, { intervalMs });
     return { checker, fetch, cache };
 }
@@ -85,7 +85,7 @@ describe('the update check on the cache service', () => {
     });
 
     it('without a cache, or when the file is the only memory, the checker works as before (the file is the cold start)', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-updates-cache-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-updates-cache-'));
         dirs.push(dir);
         const file = join(dir, UPDATES_FILE);
         writeFileSync(file, JSON.stringify({ checkedAt: '2026-12-20T10:00:00.000Z', server: null, consolePlugins: [], serverPlugins: [], codePlugins: [], count: 0 }));

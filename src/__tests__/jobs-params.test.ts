@@ -1,13 +1,13 @@
 /** Parameters and templates of runtime jobs (contract section 7b), on a server WITHOUT the flows plugin, and jobs that run any action. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliJobsBuilder, SYSTEM_JOBS_CALLER, type CliJobsPluginResult } from '../../plugins/jobs/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdJobsBuilder, SYSTEM_JOBS_CALLER, type QdJobsPluginResult } from '../../plugins/jobs/index';
 import { protect, runCommand } from './command-test-helpers';
 import { canonicalizeJob, validateJob } from '../../plugins/jobs/definitions/model';
 
-const V1 = '/api/v1/qcli';
-const running: Array<{ cli: CliServerResult; jobs: CliJobsPluginResult }> = [];
+const V1 = '/api/v1/qd';
+const running: Array<{ cli: QdServerResult; jobs: QdJobsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, jobs } of running.splice(0)) {
         await jobs.scheduler.stop();
@@ -19,12 +19,12 @@ afterEach(async () => {
 
 async function start(users?: Record<string, string[]>) {
     const ran: string[] = [];
-    const cli = createCliServer({
+    const cli = createQdServer({
         allowAnonymousAdmin: true,
         mcp: true,
         configure: (b) => b.addProcessor({ command: 'echo', description: 'echo', version: '1.0.0', acceptsValue: true, handleAsync: async (c: any) => (ran.push(String(c.value ?? '')), String(c.value ?? '')) } as never),
     });
-    const jobs = new CliJobsBuilder().setCommandExecutor(() => cli.builder.pluginServices.get('commands.executor') as never).build(cli.eventBus);
+    const jobs = new QdJobsBuilder().setCommandExecutor(() => cli.builder.pluginServices.get('commands.executor') as never).build(cli.eventBus);
     cli.mountPlugin(jobs);
     running.push({ cli, jobs });
     await jobs.ready;
@@ -33,7 +33,7 @@ async function start(users?: Record<string, string[]>) {
 }
 
 const greet = { name: 'greet', params: [{ name: 'name', type: 'string', default: 'world' }], permissions: ['commands:execute'], run: { type: 'command', commands: ['echo Hello, {{ params.name }}'] } };
-const wait = async (jobs: CliJobsPluginResult, id: string) => {
+const wait = async (jobs: QdJobsPluginResult, id: string) => {
     for (let i = 0; i < 100; i++) {
         const run = (await jobs.scheduler.queryExecutions({ jobIds: [id], limit: 1 })).items[0];
         if (run && run.status !== 'running') return run;

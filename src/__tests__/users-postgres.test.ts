@@ -2,19 +2,19 @@ import express from 'express';
 import request from 'supertest';
 import { Pool } from 'pg';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createPostgresUsersStores } from '../../plugins/users-postgres/index';
 import { identityStoreContract } from './identity-test-helpers';
 
-/** Runs when QCLI_TEST_POSTGRES holds a connection string to an empty database the tests may wipe. */
-const url = process.env.QCLI_TEST_POSTGRES;
-const PREFIX = 'QcliIt';
+/** Runs when QD_TEST_POSTGRES holds a connection string to an empty database the tests may wipe. */
+const url = process.env.QD_TEST_POSTGRES;
+const PREFIX = 'QdIt';
 const TABLES = ['Identities', 'Users', 'Groups', 'Credentials', 'Sessions', 'ApiTokens', 'AuditEntries', 'Migrations', 'MigrationRuns'].map((t) => `"${PREFIX}${t}"`);
 /** The first version's tables (never on npm, live on plugins.qodalis.com). */
 const V1 = ['qcli_users', 'qcli_groups', 'qcli_credentials', 'qcli_sessions', 'qcli_api_tokens', 'qcli_audit', 'qcli_schema_migrations'];
-const BASE = '/api/v1/qcli';
+const BASE = '/api/v1/qd';
 const ROOT_PASS = 'root-pass-1234';
 
 describe.skipIf(!url)('users plugin on PostgreSQL', () => {
@@ -31,7 +31,7 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
     async function startServer() {
         const stores = createPostgresUsersStores(pool, { tablePrefix: PREFIX });
         await stores.init();
-        const plugin = new CliUsersBuilder()
+        const plugin = new QdUsersBuilder()
             .setUserStore(stores.userStore)
             .setGroupStore(stores.groupStore)
             .setCredentialStore(stores.credentialStore)
@@ -109,17 +109,17 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         // a token has no session: the permissions route answers for it
         const viaToken = await request(second.app).get(`${BASE}/permissions`).set({ Authorization: `Bearer ${token.body.token}` });
         expect(viaToken.status).toBe(200);
-        expect((await request(second.app).get(`${BASE}/permissions`).set({ Authorization: 'Bearer qcli_pat_wrong' })).status).toBe(401);
+        expect((await request(second.app).get(`${BASE}/permissions`).set({ Authorization: 'Bearer qd_pat_wrong' })).status).toBe(401);
         expect((await request(second.app).post(`${BASE}/sessions`).send({ username: 'mo', password: 'mo-pass' })).status).toBe(201);
         expect((await second.stores.auditStore.getEntries({ event: 'login' })).length).toBeGreaterThanOrEqual(3);
         second.plugin.dispose();
     });
 
-    it('applies the schema once, also when two servers start together, recorded as qcli-users', async () => {
+    it('applies the schema once, also when two servers start together, recorded as qd-users', async () => {
         const stores = createPostgresUsersStores(pool, { tablePrefix: PREFIX });
         await Promise.all([stores.init(), stores.init()]);
         const { rows } = await pool.query(`SELECT "Source", "Id" FROM "${PREFIX}Migrations" ORDER BY "Id"`);
-        expect(rows).toEqual([{ Source: 'qcli-users', Id: '1' }, { Source: 'qcli-users', Id: '2' }]);
+        expect(rows).toEqual([{ Source: 'qd-users', Id: '1' }, { Source: 'qd-users', Id: '2' }]);
         await stores.init();
         const tables = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_name LIKE '${PREFIX}%' ORDER BY table_name`);
         expect(tables.rows.map((r) => r.table_name)).toEqual(
@@ -127,7 +127,7 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         );
     });
 
-    it('adopts the first version\'s qcli_* tables with their data: renamed tables, columns and indexes', async () => {
+    it('adopts the first version\'s qd_* tables with their data: renamed tables, columns and indexes', async () => {
         await pool.query(readFileSync(join(__dirname, 'fixtures/users-postgres-v1.sql'), 'utf8'));
         await pool.query('CREATE TABLE qcli_schema_migrations (id integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
         await pool.query("INSERT INTO qcli_schema_migrations (id, name) VALUES (1, 'users, groups, credentials, sessions, api tokens, audit')");
@@ -140,7 +140,7 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         await stores.init();
         expect(await stores.userStore.getUser('mo')).toMatchObject({ id: 'u1', email: 'mo@example.com', groups: ['admin'] });
         expect(await stores.auditStore.getEntries()).toEqual([{ event: 'login' }]);
-        const left = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'qcli\\_%'`);
+        const left = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'qd\\_%'`);
         expect(left.rows).toEqual([]);
         const indexes = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = '${PREFIX}Users' ORDER BY indexname`);
         expect(indexes.rows.map((r) => r.indexname)).toEqual([`IX_${PREFIX}Users_Email`, `IX_${PREFIX}Users_Name`, `PK_${PREFIX}Users`]);
@@ -167,7 +167,7 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         expect((await apiTokenStore.getTokens()).map((t) => t.id)).toEqual(['t3']);
     });
 
-    it('keeps the identity links (QcliIdentities): the store contract, unique per account and per provider, deleted with the user', async () => {
+    it('keeps the identity links (QdIdentities): the store contract, unique per account and per provider, deleted with the user', async () => {
         const stores = createPostgresUsersStores(pool, { tablePrefix: PREFIX });
         await stores.init();
         const a = await stores.userStore.createUser({ name: 'ann', email: 'ann@example.com' });

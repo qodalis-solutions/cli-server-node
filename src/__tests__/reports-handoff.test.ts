@@ -17,7 +17,7 @@ afterEach(async () => {
 
 async function split(options: { workerPollMs?: number; workerDir?: string; store?: ReportsStore; apiScheduler?: boolean } = {}) {
     const store = options.store ?? new MemoryReportsStore();
-    const files = mkdtempSync(join(tmpdir(), 'qcli-reports-shared-'));
+    const files = mkdtempSync(join(tmpdir(), 'qd-reports-shared-'));
     cleanups.push(() => rmSync(files, { recursive: true, force: true }));
     const worker: Harness = await startReports('memory', { scheduler: true, configure: (b) => void b.useStore(store).filesDir(options.workerDir ?? files).addExporter(fakePdf).workPoll(options.workerPollMs ?? 0).waitPoll(10) });
     const api: Harness = await startReports('memory', { scheduler: options.apiScheduler !== false, configure: (b) => void b.useStore(store).filesDir(files).background(false).workPoll(0).waitPoll(10) });
@@ -163,7 +163,7 @@ describe('exports handed to the worker', () => {
     });
 
     it('a worker whose files directory is not the API\'s fails the status with file_unavailable', async () => {
-        const other = mkdtempSync(join(tmpdir(), 'qcli-reports-other-'));
+        const other = mkdtempSync(join(tmpdir(), 'qd-reports-other-'));
         cleanups.push(() => rmSync(other, { recursive: true, force: true }));
         const { worker, a } = await split({ workerDir: other });
         const { runId } = (await a('get', '/sales/export?format=pdf')).body;
@@ -235,7 +235,7 @@ describe('run now handed to the worker', () => {
 
     it('a worker that runs the background work answers inline (200) when it has every format; with a missing one it hands over or says no worker', async () => {
         const store = new MemoryReportsStore();
-        const files = mkdtempSync(join(tmpdir(), 'qcli-reports-shared-'));
+        const files = mkdtempSync(join(tmpdir(), 'qd-reports-shared-'));
         cleanups.push(() => rmSync(files, { recursive: true, force: true }));
         const worker = await startReports('memory', { scheduler: true, configure: (b) => void b.useStore(store).filesDir(files).addExporter(fakePdf).workPoll(0) });
         const plain = await startReports('memory', { scheduler: true, configure: (b) => void b.useStore(store).filesDir(files).workPoll(0) });
@@ -260,16 +260,16 @@ describe('capabilities and entry points', () => {
     it('/capabilities lists the local formats and the formats only a live worker has', async () => {
         const { api, worker } = await split();
         await api.plugin.service.liveWorkerFormats();
-        const caps = (await request(api.cli.app).get('/api/v1/qcli/capabilities')).body.reports;
+        const caps = (await request(api.cli.app).get('/api/v1/qd/capabilities')).body.reports;
         expect(caps.formats.map((f: any) => f.format)).not.toContain('pdf');
         expect(caps.queuedFormats).toEqual(['pdf']);
         expect(caps.timeoutSeconds).toBe(60);
-        const own = (await request(worker.cli.app).get('/api/v1/qcli/capabilities')).body.reports;
+        const own = (await request(worker.cli.app).get('/api/v1/qd/capabilities')).body.reports;
         expect(own.formats.map((f: any) => f.format)).toContain('pdf');
         expect(own.queuedFormats).toEqual([]);
         api.clock.now = new Date('2026-12-19T10:34:30.000Z');
         await api.plugin.service.liveWorkerFormats();
-        expect((await request(api.cli.app).get('/api/v1/qcli/capabilities')).body.reports.queuedFormats).toEqual([]);
+        expect((await request(api.cli.app).get('/api/v1/qd/capabilities')).body.reports.queuedFormats).toEqual([]);
     });
 
     it('the terminal waits for the worker and prints the link; a failure and a timeout say so', async () => {
@@ -290,7 +290,7 @@ describe('capabilities and entry points', () => {
 
     it('MCP reports_export answers queued with the run id and reports_run_status follows it', async () => {
         const store = new MemoryReportsStore();
-        const files = mkdtempSync(join(tmpdir(), 'qcli-reports-shared-'));
+        const files = mkdtempSync(join(tmpdir(), 'qd-reports-shared-'));
         cleanups.push(() => rmSync(files, { recursive: true, force: true }));
         const worker = await startReports('memory', { scheduler: true, configure: (b) => void b.useStore(store).filesDir(files).addExporter(fakePdf).workPoll(0) });
         const api = await startReports('memory', { scheduler: true, server: { mcp: true }, configure: (b) => void b.useStore(store).filesDir(files).background(false).workPoll(0) });

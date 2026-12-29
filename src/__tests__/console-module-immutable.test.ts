@@ -5,14 +5,14 @@ import request from 'supertest';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { consoleModulePage } from '@qodalis/cli-server-abstractions';
+import { consoleModulePage } from '@qodalis/server-abstractions';
 
 const dirs: string[] = [];
 afterEach(() => void dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 describe('console module static files', () => {
     it('v equal to the current hash: immutable; another v, none, or another file: no-cache', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-module-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-module-'));
         dirs.push(dir);
         writeFileSync(join(dir, 'extension.js'), 'console.log(1)');
         writeFileSync(join(dir, 'extension.css'), 'a{}');

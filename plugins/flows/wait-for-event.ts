@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { eventGroupDeclaration, checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowEventWaitSpec, type FlowSignalResult, type FlowStepEvents, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, checkEventTrigger, hasQdPermission, eventTriggers, triggerRequirement, FlowStepError, type QdNormalizedDeclaration, type QdEvent, type QdPluginLogger, type FlowEventWaitSpec, type FlowSignalResult, type FlowStepEvents, type FlowStepType, type IQdEventBus } from '@qodalis/server-abstractions';
 import { isTruthy, evaluate, parseExpression } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
@@ -51,7 +51,7 @@ export class EventWaiters {
     private readonly warned = new Set<string>();
 
     constructor(
-        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; count?: (flowId: string, outcome: 'resumed' | 'failed') => void; events?: { find(type: string): CliNormalizedDeclaration | undefined }; registry?: { get(type: string): FlowStepType | undefined } },
+        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: IQdEventBus; clock: () => Date; logger?: QdPluginLogger; count?: (flowId: string, outcome: 'resumed' | 'failed') => void; events?: { find(type: string): QdNormalizedDeclaration | undefined }; registry?: { get(type: string): FlowStepType | undefined } },
     ) {}
 
     /**
@@ -120,8 +120,8 @@ export class EventWaiters {
         // A batch group: one call at a time per copy with what is ready, no timer (a host bus without batches gets the events one by one)
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, source: '@qodalis/cli-server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
-            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, source: '@qodalis/cli-server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) });
+            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, source: '@qodalis/server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
+            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, source: '@qodalis/server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }
@@ -151,7 +151,7 @@ export class EventWaiters {
     // ------------------------------------------------------------------ events
 
     /** One call of the batch group: what the transport had ready (at most 200 events), in one read of the waits. No timer. */
-    private async collect(events: CliEvent[]): Promise<void> {
+    private async collect(events: QdEvent[]): Promise<void> {
         if (this.disposed) return;
         const relevant = events.filter((event) => {
             const declared = this.options.events?.find(event.type);
@@ -160,7 +160,7 @@ export class EventWaiters {
         if (relevant.length) await this.process(relevant);
     }
 
-    private async process(events: CliEvent[]): Promise<void> {
+    private async process(events: QdEvent[]): Promise<void> {
         const types = new Set<string>(events.map((e) => e.type));
         const rows = await this.options.store.eventWaitsOfTypes([...types]);
         if (rows.length === 0) return;
@@ -185,7 +185,7 @@ export class EventWaiters {
                     continue;
                 }
                 // A permission-scoped type (or an internal one: events:admin) reaches only a run whose flow holds that permission; the wait stays
-                const refused = checkEventTrigger(this.options.events?.find(event.type), (p) => hasCliPermission(stored.permissions ?? [], p));
+                const refused = checkEventTrigger(this.options.events?.find(event.type), (p) => hasQdPermission(stored.permissions ?? [], p));
                 if (refused) {
                     this.skipped++;
                     if (!this.warned.has(`${row.runId}:${event.type}`)) {

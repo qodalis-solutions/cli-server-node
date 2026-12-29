@@ -1,6 +1,6 @@
-import { DataExplorerSourceError, type DataExplorerSourceRecord } from '@qodalis/cli-server-abstractions';
+import { DataExplorerSourceError, type DataExplorerSourceRecord } from '@qodalis/server-abstractions';
 
-export type { DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
+export type { DataExplorerSourceStore } from '@qodalis/server-abstractions';
 
 /** Refuses a write whose expected version is not the stored one (0: the record must not exist). */
 export function checkSourceVersion(name: string, current: DataExplorerSourceRecord | undefined, expectedVersion: number | undefined): void {

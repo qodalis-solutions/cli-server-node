@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliCommandProcessor } from '../abstractions';
 import { CliCommandRegistry } from '../services/cli-command-registry';
-import { processorPermissions } from '../auth/cli-server-auth-gate';
+import { processorPermissions } from '../auth/qd-server-auth-gate';
 import { CliHashCommandProcessor } from '../../demo/src/processors/cli-hash-command-processor';
 import { commandInputSchema } from '../mcp/providers/commands-provider';
 import { validateMcpArguments } from '../mcp/mcp-schema';
@@ -38,12 +38,12 @@ class ThingsProcessor extends CliCommandProcessor {
 }
 
 function app() {
-    return createCliServer({ configure: (b) => b.addProcessor(new ThingsProcessor()) }).app;
+    return createQdServer({ configure: (b) => b.addProcessor(new ThingsProcessor()) }).app;
 }
 
 describe('Command metadata', () => {
     it('GET /commands sends aliases, examples, documentation, module, icon, allowed values and parameter examples', async () => {
-        const res = await request(app()).get('/api/v1/qcli/commands').expect(200);
+        const res = await request(app()).get('/api/v1/qd/commands').expect(200);
         const things = res.body.find((c: any) => c.command === 'things');
         expect(things).toMatchObject({
             aliases: ['th'],
@@ -63,9 +63,9 @@ describe('Command metadata', () => {
 
     it('runs a command and a sub-command by alias', async () => {
         const a = app();
-        const root = await request(a).post('/api/v1/qcli/execute').send({ command: 'TH', chainCommands: [], args: {} });
+        const root = await request(a).post('/api/v1/qd/execute').send({ command: 'TH', chainCommands: [], args: {} });
         expect(root.body).toMatchObject({ exitCode: 0, outputs: [{ type: 'text', value: 'things' }] });
-        const sub = await request(a).post('/api/v1/qcli/execute').send({ command: 'th', chainCommands: ['sh'], value: '7', args: {} });
+        const sub = await request(a).post('/api/v1/qd/execute').send({ command: 'th', chainCommands: ['sh'], value: '7', args: {} });
         expect(sub.body).toMatchObject({ exitCode: 0, outputs: [{ type: 'text', value: 'show 7' }] });
     });
 

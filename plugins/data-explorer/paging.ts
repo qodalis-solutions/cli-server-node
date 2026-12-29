@@ -1,5 +1,5 @@
 /**
- * The paging rule of the list endpoints, kept here (a copy of the helpers of `@qodalis/cli-server-abstractions`) so this
+ * The paging rule of the list endpoints, kept here (a copy of the helpers of `@qodalis/server-abstractions`) so this
  * package also runs with an older abstractions package installed: `page` ≥ 1 and `size` 1..100 (default 20), else 400
  * `{ error, field }`; the answer is `{ items, total }`.
  */

@@ -1,4 +1,4 @@
-import { isBareSecretReference, readsSecrets, secretNameRead, SECRET_EXPRESSION_MESSAGE } from '@qodalis/cli-server-abstractions';
+import { isBareSecretReference, readsSecrets, secretNameRead, SECRET_EXPRESSION_MESSAGE } from '@qodalis/server-abstractions';
 import { parseExpression, parseTemplate, type FlowExpressionNode } from './expression';
 import type { FlowIssue } from './model';
 

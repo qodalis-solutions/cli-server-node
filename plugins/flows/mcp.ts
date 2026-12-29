@@ -7,7 +7,7 @@ import type { FlowActionsService } from './actions/service';
 import type { FlowTasksService } from './tasks/service';
 import { parseActionText } from './actions/parse';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
 type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };

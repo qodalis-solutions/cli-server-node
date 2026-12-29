@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'crypto';
-import type { FlowStepContext, FlowStepResult, ICliCache } from '@qodalis/cli-server-abstractions';
+import type { FlowStepContext, FlowStepResult, IQdCache } from '@qodalis/server-abstractions';
 
 /** The cache namespace of step results (contract 35.6). */
 export const STEP_CACHE_NAMESPACE = 'flows.steps';
@@ -61,7 +61,7 @@ export const stepCacheTag = (flowId: string): string => `flow:${flowId}`;
 
 export interface StepCacheDeps {
     /** The view of the namespace {@link STEP_CACHE_NAMESPACE}; undefined without a cache service (the step then just runs). */
-    cache: () => ICliCache | undefined;
+    cache: () => IQdCache | undefined;
     /** The key the entry keys are keyed with ({@link StepCacheKey.get}); undefined (or a failure) means the step just runs, uncached. */
     key: () => Promise<Buffer | undefined>;
 }

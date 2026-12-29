@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'http';
 import { AddressInfo } from 'net';
-import { CliActionError, GuardedFetchFn, guardedFetch, hostAllowed, runHttpAction } from '@qodalis/cli-server-abstractions';
+import { QdActionError, GuardedFetchFn, guardedFetch, hostAllowed, runHttpAction } from '@qodalis/server-abstractions';
 
 const local: GuardedFetchFn = (url, options) => guardedFetch(url, { ...options, allowPrivate: true });
 const deps = { fetch: local };
@@ -55,12 +55,12 @@ afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()));
 });
 
-const fails = async (p: Promise<unknown>): Promise<CliActionError> => {
+const fails = async (p: Promise<unknown>): Promise<QdActionError> => {
     try {
         await p;
     } catch (err) {
-        expect(err).toBeInstanceOf(CliActionError);
-        return err as CliActionError;
+        expect(err).toBeInstanceOf(QdActionError);
+        return err as QdActionError;
     }
     throw new Error('expected an error');
 };

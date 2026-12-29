@@ -1,6 +1,6 @@
-import { CliPageRequest } from '../abstractions';
+import { QdPageRequest } from '../abstractions';
 import { CliServerOutput } from '../models';
-import { CliServerResponse } from '../models';
+import { QdServerResponse } from '../models';
 
 /** Fluent interface for building a structured CLI server response with typed output blocks. */
 export interface ICliResponseBuilder {
@@ -14,14 +14,14 @@ export interface ICliResponseBuilder {
      * more rows follow (query one row more than `take` to find out).
      * @param headers - Column headers.
      * @param rows - The rows shown.
-     * @param page - The rows that were asked for (`CliPaging.from(command)`).
+     * @param page - The rows that were asked for (`QdPaging.from(command)`).
      * @param options - `total`: all rows of the result, when known; `hasMore`: whether more rows
      * follow, defaulting to `page.skip + rows.length < total` (false without a total).
      */
     writePagedTable(
         headers: string[],
         rows: string[][],
-        page: CliPageRequest,
+        page: QdPageRequest,
         options?: { total?: number; hasMore?: boolean },
     ): void;
     /** Appends a list output block. */
@@ -33,7 +33,7 @@ export interface ICliResponseBuilder {
     /** Sets the exit code for the response. */
     setExitCode(code: number): void;
     /** Builds and returns the final structured response. */
-    build(): CliServerResponse;
+    build(): QdServerResponse;
 }
 
 /** Default implementation of {@link ICliResponseBuilder} that accumulates output blocks. */
@@ -52,7 +52,7 @@ export class CliResponseBuilder implements ICliResponseBuilder {
     writePagedTable(
         headers: string[],
         rows: string[][],
-        page: CliPageRequest,
+        page: QdPageRequest,
         options: { total?: number; hasMore?: boolean } = {},
     ): void {
         const { total } = options;
@@ -89,7 +89,7 @@ export class CliResponseBuilder implements ICliResponseBuilder {
         this._exitCode = code;
     }
 
-    build(): CliServerResponse {
+    build(): QdServerResponse {
         return {
             exitCode: this._exitCode,
             outputs: this._outputs,

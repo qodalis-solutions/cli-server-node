@@ -1,7 +1,7 @@
-import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS } from '@qodalis/cli-server-plugin-data-explorer';
-import type { DataAnswer, DataCall, DataExplorerSavedQueryStore, SavedQueryAuditEntry } from '@qodalis/cli-server-plugin-data-explorer';
-import { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
-import { CliServerPermissions as P } from '../../auth/cli-server-auth';
+import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS } from '@qodalis/server-plugin-data-explorer';
+import type { DataAnswer, DataCall, DataExplorerSavedQueryStore, SavedQueryAuditEntry } from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerCaller } from '@qodalis/server-abstractions';
+import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { renderRows } from '../mcp-render';
 import { McpPropertySchema, McpTool, McpToolCallContext, McpToolProvider, McpToolResult, mcpJson, mcpObjectSchema } from '../mcp-types';
 
@@ -96,7 +96,7 @@ const savedFields: Record<string, McpPropertySchema> = {
 const QUERY_TOOL_NOTE =
     " The source's read-only rule, allowed objects, masked columns, row cap and rate limit apply. A statement that changes data is not run on the first call: the answer says what it would change and gives a confirmationToken; after the person agrees, call again with the same arguments and that confirmationToken (single use, valid for 5 minutes).";
 /**
- * The `data_*` tools: every operation of the data explorer API (`/api/qcli/data-explorer`) as a tool, over the same
+ * The `data_*` tools: every operation of the data explorer API (`/api/qd/data-explorer`) as a tool, over the same
  * registry, executor and saved query service, as the same caller, so the source's permissions, rate limit, allowed
  * objects, masked columns, read-only rules and audit entries apply unchanged. Each tool needs `data:query` (an API
  * token's scopes decide who sees the tools); what the routes ask of a caller on top of it (`data:manage` for shared

@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -15,9 +15,9 @@ afterEach(() => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-activity-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-activity-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir } as never);
+    const cli = createQdServer({ dataDir } as never);
     const audit: Array<Record<string, any>> = [];
     // like the real stores: `q` is looked for in the event, user, actor and details, never in the properties
     cli.builder.setConfigAuditStore({

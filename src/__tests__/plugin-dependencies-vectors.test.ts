@@ -16,12 +16,12 @@ import {
     pluginIdOfPackage,
     resolvePluginDependencies,
     satisfiesPluginVersionRange,
-    type CliPluginGraphNode,
-} from '@qodalis/cli-server-abstractions';
+    type QdPluginGraphNode,
+} from '@qodalis/server-abstractions';
 
 interface Scenario {
     name: string;
-    plugins: Array<CliPluginGraphNode>;
+    plugins: Array<QdPluginGraphNode>;
     host?: Array<{ id: string; version?: string }>;
     failAtLoad?: string[];
     expected: {
@@ -40,7 +40,7 @@ const vectors = JSON.parse(readFileSync(path.join(__dirname, 'fixtures/plugin-de
 };
 
 /** The vectors' defaults: version 1.0.0, order 50, source code. */
-const withDefaults = (p: CliPluginGraphNode): CliPluginGraphNode => ({ version: '1.0.0', order: 50, source: 'code', ...p });
+const withDefaults = (p: QdPluginGraphNode): QdPluginGraphNode => ({ version: '1.0.0', order: 50, source: 'code', ...p });
 
 /** Loads in order like the server does: a plugin whose hard dependency did not load is not-loaded. */
 function simulateLoad(scenario: Scenario) {
@@ -146,9 +146,9 @@ describe('plugin dependencies module', () => {
     });
 
     it('derives the id of a host package', () => {
-        expect(pluginIdOfPackage('@qodalis/cli-server-plugin-users')).toBe('users');
-        expect(pluginIdOfPackage('qodalis-cli-server-plugin-users-postgres')).toBe('users-postgres');
-        expect(pluginIdOfPackage('Qodalis.Cli.Plugin.Users.Postgres')).toBe('users-postgres');
+        expect(pluginIdOfPackage('@qodalis/server-plugin-users')).toBe('users');
+        expect(pluginIdOfPackage('qodalis-server-plugin-users-postgres')).toBe('users-postgres');
+        expect(pluginIdOfPackage('Qodalis.Server.Plugin.Users.Postgres')).toBe('users-postgres');
         expect(pluginIdOfPackage('@acme/billing')).toBe('billing');
     });
 });

@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-jobs",
-    "version": "3.0.0",
-    "description": "Background job scheduler plugin for Qodalis CLI server — provides job scheduling, execution history, and REST API",
+    "name": "@qodalis/server-plugin-jobs",
+    "version": "3.1.0",
+    "description": "Background job scheduler plugin for Qodalis server — provides job scheduling, execution history, and REST API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -22,19 +22,19 @@
         "jobs",
         "scheduler",
         "background-jobs",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/jobs"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0",
         "cron-parser": "^5.10.7",
         "express": "^4.21.0",
         "yaml": "2.9.1"

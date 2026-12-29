@@ -2,10 +2,10 @@ import { AuditEntry } from './audit-entry';
 import { AuditQueryOptions } from './audit-query-options';
 
 /**
- * Where the audit log is kept. The audit plugin (`@qodalis/cli-server-plugin-audit`)
+ * Where the audit log is kept. The audit plugin (`@qodalis/server-plugin-audit`)
  * keeps it in memory by default; implement this to keep it elsewhere.
  */
-/** What {@link ICliAuditStore.statistics} answers. */
+/** What {@link IQdAuditStore.statistics} answers. */
 export interface AuditStatistics {
     total: number;
     /** Entries per bucket, `buckets` long. */
@@ -22,7 +22,7 @@ export interface AuditStatistics {
     newest: number | null;
 }
 
-export interface ICliAuditStore {
+export interface IQdAuditStore {
     log(entry: AuditEntry): Promise<void>;
     /** Newest first. */
     getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]>;
@@ -43,6 +43,6 @@ export interface ICliAuditStore {
 }
 
 /** Deletes the audit entries recorded before `before` (`store.prune`); 0 when the store keeps everything. */
-export async function pruneAudit(store: ICliAuditStore, before: Date): Promise<number> {
+export async function pruneAudit(store: IQdAuditStore, before: Date): Promise<number> {
     return store.prune ? store.prune(before) : 0;
 }

@@ -10,8 +10,8 @@ import * as http from 'http';
 import { readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import type { AddressInfo } from 'net';
-import { createCliServer } from '../create-cli-server';
-import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/server-abstractions';
 import { CliDemoCommandProcessor } from '../../demo/src/processors/cli-demo-command-processor';
 
 const DEMO_DIR = path.resolve(__dirname, '../../demo');
@@ -89,7 +89,7 @@ describe('output v2 routes', () => {
     let app: any;
 
     beforeAll(async () => {
-        const server = createCliServer({
+        const server = createQdServer({
             maxTableRows: 3,
             promptTimeoutSeconds: 2,
             configure: (builder) => {
@@ -101,7 +101,7 @@ describe('output v2 routes', () => {
         app = server.app;
         httpServer = http.createServer(app);
         await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
-        base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/api/v1/qcli`;
+        base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/api/v1/qd`;
     });
 
     afterAll(async () => {
@@ -109,7 +109,7 @@ describe('output v2 routes', () => {
     });
 
     it('capabilities: outputVersion 2 and prompts', async () => {
-        const res = await request(app).get('/api/v1/qcli/capabilities').expect(200);
+        const res = await request(app).get('/api/v1/qd/capabilities').expect(200);
         expect(res.body.outputVersion).toBe(2);
         expect(res.body.prompts).toBe(true);
     });
@@ -121,7 +121,7 @@ describe('output v2 routes', () => {
         ] as const) {
             it(`stream for a v${version} request equals ${path.basename(file)}`, async () => {
                 const res = await request(app)
-                    .post('/api/v1/qcli/execute/stream')
+                    .post('/api/v1/qd/execute/stream')
                     .send(demoCommand(version === 2 ? { outputVersion: 2 } : {}))
                     .buffer(true)
                     .parse((r, cb) => {
@@ -139,26 +139,26 @@ describe('output v2 routes', () => {
         }
 
         it('/execute (v2) holds the last version of each id', async () => {
-            const res = await request(app).post('/api/v1/qcli/execute').send(demoCommand({ outputVersion: 2 })).expect(200);
+            const res = await request(app).post('/api/v1/qd/execute').send(demoCommand({ outputVersion: 2 })).expect(200);
             const progress = res.body.outputs.filter((o: any) => o.type === 'progress');
             expect(progress).toEqual([{ type: 'progress', id: 'g1', label: 'Finished', value: 2, total: 2, done: true }]);
             expect(res.body.outputs).toHaveLength(14);
         });
 
         it('/execute (v1) equals the v1 stream', async () => {
-            const res = await request(app).post('/api/v1/qcli/execute').send(demoCommand()).expect(200);
+            const res = await request(app).post('/api/v1/qd/execute').send(demoCommand()).expect(200);
             const expected = readFileSync(EXPECTED_V1, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
             expect(res.body).toEqual({ exitCode: 0, outputs: expected });
         });
 
         it('--prompt on /execute: not interactive, the default (yes) is taken', async () => {
-            const res = await request(app).post('/api/v1/qcli/execute').send(demoCommand({ outputVersion: 2 }, { prompt: true })).expect(200);
+            const res = await request(app).post('/api/v1/qd/execute').send(demoCommand({ outputVersion: 2 }, { prompt: true })).expect(200);
             expect(res.body.outputs.at(-2)).toEqual({ type: 'text', value: 'Answer: yes' });
         });
     });
 
     it('ids and the table limit on /execute v2: last version at the first position; rows and row commands cut', async () => {
-        const res = await request(app).post('/api/v1/qcli/execute').send({ command: 'many', chainCommands: [], rawCommand: 'many', args: {}, outputVersion: 2 }).expect(200);
+        const res = await request(app).post('/api/v1/qd/execute').send({ command: 'many', chainCommands: [], rawCommand: 'many', args: {}, outputVersion: 2 }).expect(200);
         expect(res.body.outputs[1]).toEqual({ type: 'text', id: 'x', value: 'two' });
         const table = res.body.outputs[2];
         expect(table.rows).toEqual([
@@ -172,7 +172,7 @@ describe('output v2 routes', () => {
     });
 
     it('the same on v1: first version of an id, the table downgraded after the limit', async () => {
-        const res = await request(app).post('/api/v1/qcli/execute').send({ command: 'many', chainCommands: [], rawCommand: 'many', args: {} }).expect(200);
+        const res = await request(app).post('/api/v1/qd/execute').send({ command: 'many', chainCommands: [], rawCommand: 'many', args: {} }).expect(200);
         expect(res.body.outputs).toEqual([
             { type: 'text', value: 'first', style: 'info' },
             { type: 'text', value: 'one' },
@@ -190,7 +190,7 @@ describe('output v2 routes', () => {
     });
 
     it('a prompt without default on a non-interactive request: exit 1 and one error text', async () => {
-        const res = await request(app).post('/api/v1/qcli/execute').send({ command: 'ask', chainCommands: [], rawCommand: 'ask', args: {}, outputVersion: 2 }).expect(200);
+        const res = await request(app).post('/api/v1/qd/execute').send({ command: 'ask', chainCommands: [], rawCommand: 'ask', args: {}, outputVersion: 2 }).expect(200);
         expect(res.body).toEqual({
             exitCode: 1,
             outputs: [{ type: 'text', value: 'This command needs an answer (Sure?). Run it in an interactive terminal, or pass --yes', style: 'error' }],
@@ -198,7 +198,7 @@ describe('output v2 routes', () => {
     });
 
     it('the confirm flag answers yes without asking', async () => {
-        const res = await request(app).post('/api/v1/qcli/execute').send(demoCommand({ outputVersion: 2 }, { prompt: true, yes: true })).expect(200);
+        const res = await request(app).post('/api/v1/qd/execute').send(demoCommand({ outputVersion: 2 }, { prompt: true, yes: true })).expect(200);
         expect(res.body.outputs.at(-2)).toEqual({ type: 'text', value: 'Answer: yes' });
     });
 
@@ -282,10 +282,10 @@ describe('output v2 routes', () => {
             },
         );
         expect(statuses).toEqual([404, 204]);
-        const unknown = await request(app).post('/api/v1/qcli/execute/stream/answer').send({ streamId: 'nope', id: 'p1', value: true });
+        const unknown = await request(app).post('/api/v1/qd/execute/stream/answer').send({ streamId: 'nope', id: 'p1', value: true });
         expect(unknown.status).toBe(404);
         expect(unknown.body.error).toBeTruthy();
-        const after = await request(app).post('/api/v1/qcli/execute/stream/answer').send({ streamId, id: 'p1', value: true });
+        const after = await request(app).post('/api/v1/qd/execute/stream/answer').send({ streamId, id: 'p1', value: true });
         expect(after.status).toBe(404);
     });
 

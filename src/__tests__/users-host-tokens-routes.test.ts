@@ -10,19 +10,19 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
-import { CliUsersBuilder, InMemoryApiTokenStore, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
-import type { ApiToken, ICliApiTokenStore } from '../../plugins/users/index';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { QdUsersBuilder, InMemoryApiTokenStore, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
+import type { ApiToken, IQdApiTokenStore } from '../../plugins/users/index';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const HOST_TEXT = 'forbidden: host tokens cannot use CLI routes';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     plugin: UsersPluginResult;
-    admin: CliAdminPluginResult;
+    admin: QdAdminPluginResult;
     server: http.Server;
     port: number;
     userId: string;
@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 async function start(options: UsersModuleOptions = {}, userPermissions = ['*'], server: { mcp?: boolean } = {}): Promise<Harness> {
-    const cli = createCliServer({
+    const cli = createQdServer({
         enableShell: true,
         mcp: server.mcp,
         shell: { sessionCheckIntervalMs: 60_000 },
@@ -54,11 +54,11 @@ async function start(options: UsersModuleOptions = {}, userPermissions = ['*'], 
         { name: 'rates:read', description: 'Official exchange rates', group: 'Rates' },
         { name: 'banks:read', description: 'Banks and their buy and sell rates', group: 'Rates' },
     ]);
-    const plugin = new CliUsersBuilder()
+    const plugin = new QdUsersBuilder()
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000, ...options })
         .build();
     await plugin.ready;
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setCredentials('dashadmin', 'dashpass')
         .setJwtSecret('test-secret')
         .setAuthProvider(plugin.serverAuth)
@@ -68,7 +68,7 @@ async function start(options: UsersModuleOptions = {}, userPermissions = ['*'], 
     cli.mountPlugin(plugin);
     // The host's own API, under /api like the CLI's
     cli.app.get('/api/rates', plugin.requirePermission('rates:read'), (req, res) => {
-        res.json({ user: req.qcliAuth?.user.name, rates: [] });
+        res.json({ user: req.qdAuth?.user.name, rates: [] });
     });
     const groupName = 'customers';
     await plugin.groupStore.createGroup({ name: groupName, permissions: userPermissions });
@@ -113,7 +113,7 @@ describe('host tokens on host routes under /api', () => {
     it('the same token is refused on the CLI routes, the admin API and the sockets', async () => {
         const h = await start();
         const { token } = await h.plugin.apiTokens.create(h.userId, { name: 'rates', audience: 'host', permissions: ['rates:read'] });
-        for (const path of [`${BASE}/commands`, `${BASE}/tokens`, `${BASE}/status`, `${BASE}/plugins`, '/api/qcli/commands', '/api/qcli/fs/ls']) {
+        for (const path of [`${BASE}/commands`, `${BASE}/tokens`, `${BASE}/status`, `${BASE}/plugins`, '/api/qd/commands', '/api/qd/fs/ls']) {
             const res = await request(h.cli.app).get(path).set(auth(token));
             expect(res.status, path).toBe(403);
             expect(res.body, path).toEqual({ error: HOST_TEXT });
@@ -122,18 +122,18 @@ describe('host tokens on host routes under /api', () => {
         expect(exec.body).toEqual({ error: HOST_TEXT });
 
         const header = { Authorization: `Bearer ${token}` };
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
-        expect(await socketOutcome(h.port, '/ws/qcli/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
+        expect(await socketOutcome(h.port, '/ws/qd/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
         // the events and logs sockets refuse the upgrade itself (HTTP 403)
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', header)).toEqual({ status: 403 });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/logs', header)).toEqual({ status: 403 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', header)).toEqual({ status: 403 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/logs', header)).toEqual({ status: 403 });
     });
 
     it('cli tokens, sessions and anonymous requests behave as before on /api/rates and the sockets', async () => {
         const h = await start();
-        const cliToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli', permissions: ['rates:read'] });
-        expect((await request(h.cli.app).get('/api/rates').set(auth(cliToken.token))).status).toBe(200);
-        const noRates = await h.plugin.apiTokens.create(h.userId, { name: 'cli2', permissions: ['commands:execute'] });
+        const qdToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli', permissions: ['rates:read'] });
+        expect((await request(h.cli.app).get('/api/rates').set(auth(qdToken.token))).status).toBe(200);
+        const noRates = await h.plugin.apiTokens.create(h.userId, { name: 'qd2', permissions: ['commands:execute'] });
         const denied = await request(h.cli.app).get('/api/rates').set(auth(noRates.token));
         expect(denied.status).toBe(403);
         expect(denied.body).toEqual({ error: 'forbidden: missing permission rates:read' });
@@ -143,15 +143,15 @@ describe('host tokens on host routes under /api', () => {
         const anonymous = await request(h.cli.app).get('/api/rates');
         expect(anonymous.status).toBe(401);
         expect(anonymous.body).toEqual({ error: 'unauthorized' });
-        const bad = await request(h.cli.app).get('/api/rates').set(auth('qcli_pat_nope'));
+        const bad = await request(h.cli.app).get('/api/rates').set(auth('qd_pat_nope'));
         expect(bad.status).toBe(401);
 
         // a bearer on the socket upgrade is still not a ticket
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: `Bearer ${cliToken.token}` })).toEqual({
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: `Bearer ${qdToken.token}` })).toEqual({
             code: 4401,
             reason: 'login required',
         });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', { Authorization: `Bearer ${root.token}` })).toEqual({ status: 401 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', { Authorization: `Bearer ${root.token}` })).toEqual({ status: 401 });
     });
 
     it('the shell closes 4403 with the plugin text when a ticket is refused (password change required)', async () => {
@@ -159,7 +159,7 @@ describe('host tokens on host routes under /api', () => {
         const root = await login(h.cli.app, 'root', ROOT_PASS);
         const ticket = (await request(h.cli.app).post(`${BASE}/sessions/ws-ticket`).set(auth(root.token)).expect(201)).body.ticket;
         await h.plugin.userStore.updateUser(root.userId, { mustChangePassword: true });
-        expect(await socketOutcome(h.port, `/ws/v1/qcli/shell?ticket=${ticket}`)).toEqual({ code: 4403, reason: 'password change required' });
+        expect(await socketOutcome(h.port, `/ws/v1/qd/shell?ticket=${ticket}`)).toEqual({ code: 4403, reason: 'password change required' });
     });
 });
 
@@ -167,7 +167,7 @@ describe('fail-closed audience', () => {
     async function startWithStoredAudience(audience: unknown) {
         const inner = new InMemoryApiTokenStore();
         const rewrite = (t: ApiToken | undefined) => (t ? ({ ...t, audience } as unknown as ApiToken) : t);
-        const store: ICliApiTokenStore = {
+        const store: IQdApiTokenStore = {
             createToken: async (t) => rewrite(await inner.createToken(t))!,
             getTokenByHash: async (hash) => rewrite(await inner.getTokenByHash(hash)),
             getToken: async (id) => rewrite(await inner.getToken(id)),
@@ -229,7 +229,7 @@ describe('ApiTokenManager: user id required', () => {
 
 describe('shell close reasons', () => {
     it('keep the provider text up to 123 UTF-8 bytes, else forbidden', async () => {
-        const { closeReason } = await import('../services/cli-shell-session-manager');
+        const { closeReason } = await import('../services/qd-shell-session-manager');
         expect(closeReason(HOST_TEXT)).toBe(HOST_TEXT);
         expect(closeReason('x'.repeat(123))).toBe('x'.repeat(123));
         expect(closeReason('x'.repeat(124))).toBe('forbidden');
@@ -239,14 +239,14 @@ describe('shell close reasons', () => {
     });
 });
 
-describe('socket probe of a qcli_pat_ bearer', () => {
+describe('socket probe of a qd_pat_ bearer', () => {
     it('reads the token store only: lastUsedAt is not written', async () => {
         const h = await start();
         const host = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
         const cli = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: `Bearer ${host.token}` })).toEqual({ code: 4403, reason: HOST_TEXT });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', { Authorization: `Bearer ${host.token}` })).toEqual({ status: 403 });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: `Bearer ${cli.token}` })).toEqual({ code: 4401, reason: 'login required' });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: `Bearer ${host.token}` })).toEqual({ code: 4403, reason: HOST_TEXT });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', { Authorization: `Bearer ${host.token}` })).toEqual({ status: 403 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: `Bearer ${cli.token}` })).toEqual({ code: 4401, reason: 'login required' });
         expect((await h.plugin.apiTokenStore.getToken(host.apiToken.id))!.lastUsedAt).toBeUndefined();
         expect((await h.plugin.apiTokenStore.getToken(cli.apiToken.id))!.lastUsedAt).toBeUndefined();
     });
@@ -254,8 +254,8 @@ describe('socket probe of a qcli_pat_ bearer', () => {
     it('never calls the external auth adapter', async () => {
         const adapter = vi.fn(() => null);
         const h = await start({ authAdapter: adapter });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: 'Bearer qcli_pat_anything' })).toEqual({ code: 4401, reason: 'login required' });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', { Authorization: 'Bearer qcli_pat_anything' })).toEqual({ status: 401 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: 'Bearer qd_pat_anything' })).toEqual({ code: 4401, reason: 'login required' });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', { Authorization: 'Bearer qd_pat_anything' })).toEqual({ status: 401 });
         expect(adapter).not.toHaveBeenCalled();
     });
 
@@ -263,8 +263,8 @@ describe('socket probe of a qcli_pat_ bearer', () => {
         const adapter = vi.fn(() => null);
         const h = await start({ authAdapter: adapter, apiTokensWithExternalAuth: true });
         const host = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: `Bearer ${host.token}` })).toEqual({ code: 4403, reason: HOST_TEXT });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', { Authorization: 'Bearer qcli_pat_unknown' })).toEqual({ code: 4401, reason: 'login required' });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: `Bearer ${host.token}` })).toEqual({ code: 4403, reason: HOST_TEXT });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', { Authorization: 'Bearer qd_pat_unknown' })).toEqual({ code: 4401, reason: 'login required' });
         expect(adapter).not.toHaveBeenCalled();
         expect((await h.plugin.apiTokenStore.getToken(host.apiToken.id))!.lastUsedAt).toBeUndefined();
     });
@@ -273,7 +273,7 @@ describe('socket probe of a qcli_pat_ bearer', () => {
 describe('host tokens on an unguarded host route under /api', () => {
     const openRoute = (h: Harness) =>
         h.cli.app.get('/api/open', (req, res) => {
-            res.json({ serverAuth: req.qcliServerAuth ?? null, qcliAuth: req.qcliAuth ?? null, hostToken: req.qcliHostToken ?? null });
+            res.json({ serverAuth: req.qdServerAuth ?? null, qdAuth: req.qdAuth ?? null, hostToken: req.qdHostToken ?? null });
         });
 
     it('reaches the route unauthenticated, marked as a host token', async () => {
@@ -282,13 +282,13 @@ describe('host tokens on an unguarded host route under /api', () => {
         const { token } = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
         const res = await request(h.cli.app).get('/api/open').set(auth(token));
         expect(res.status).toBe(200);
-        expect(res.body).toEqual({ serverAuth: null, qcliAuth: null, hostToken: true });
+        expect(res.body).toEqual({ serverAuth: null, qdAuth: null, hostToken: true });
 
         // the same for a host token whose user must change their password
         await h.plugin.userStore.updateUser(h.userId, { mustChangePassword: true });
         const pending = await request(h.cli.app).get('/api/open').set(auth(token));
         expect(pending.status).toBe(200);
-        expect(pending.body).toEqual({ serverAuth: null, qcliAuth: null, hostToken: true });
+        expect(pending.body).toEqual({ serverAuth: null, qdAuth: null, hostToken: true });
     });
 
     it('cli tokens and sessions are authenticated by the gate and not marked', async () => {
@@ -307,12 +307,12 @@ describe('path variants with a host token', () => {
     it('every spelling of a CLI route is refused with the host-token text', async () => {
         const h = await start({}, ['*'], { mcp: true });
         const { token } = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
-        for (const path of ['/API/V1/QCLI/commands', '//api/v1/qcli/commands', '/api/v1/qcli/commands/', '/api/v1/qcli//commands']) {
+        for (const path of ['/API/V1/QD/commands', '//api/v1/qd/commands', '/api/v1/qd/commands/', '/api/v1/qd//commands']) {
             const res = await request(h.cli.app).get(path).set(auth(token));
             expect(res.status, path).toBe(403);
             expect(res.body, path).toEqual({ error: HOST_TEXT });
         }
-        for (const path of ['/api/qcli/mcp/', '/API/QCLI/MCP']) {
+        for (const path of ['/api/qd/mcp/', '/API/QD/MCP']) {
             const res = await request(h.cli.app)
                 .post(path)
                 .set(auth(token))
@@ -329,7 +329,7 @@ describe('path variants with a host token', () => {
         const router = Router();
         router.get('/items', (_req, res) => res.json({ items: [] }));
         h.cli.mountPlugin({ prefix: '/api/custom', router });
-        h.cli.app.get('/api/customers', h.plugin.requireAuth(), (req, res) => res.json({ user: req.qcliAuth?.user.name }));
+        h.cli.app.get('/api/customers', h.plugin.requireAuth(), (req, res) => res.json({ user: req.qdAuth?.user.name }));
         const { token } = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
 
         for (const path of ['/api/custom/items', '/API/Custom/items/', '/api/custom']) {
@@ -351,14 +351,14 @@ describe('host tokens on an unprotected server', () => {
     const probes = (app: Harness['cli']['app']): [string, () => request.Test][] => [
         ['GET /commands', () => request(app).get(`${BASE}/commands`)],
         ['POST /execute', () => request(app).post(`${BASE}/execute`).send({ command: 'echo', value: 'hi', chainCommands: [], args: {} })],
-        ['GET /api/qcli/fs/ls', () => request(app).get('/api/qcli/fs/ls?path=/')],
-        ['GET /api/qcli/data-explorer/sources', () => request(app).get('/api/qcli/data-explorer/sources')],
+        ['GET /api/qd/fs/ls', () => request(app).get('/api/qd/fs/ls?path=/')],
+        ['GET /api/qd/data-explorer/sources', () => request(app).get('/api/qd/data-explorer/sources')],
         ['GET /jobs', () => request(app).get(`${BASE}/jobs`)],
         [
-            'POST /api/qcli/mcp',
+            'POST /api/qd/mcp',
             () =>
                 request(app)
-                    .post('/api/qcli/mcp')
+                    .post('/api/qd/mcp')
                     .set('Content-Type', 'application/json')
                     .set('Accept', 'application/json, text/event-stream')
                     .send(MCP_BODY),
@@ -375,15 +375,15 @@ describe('host tokens on an unprotected server', () => {
             expect(refused.body, name).toEqual({ error: HOST_TEXT });
             const anonymous = await probe();
             expect(anonymous.status, name).not.toBe(403);
-            const withCli = await probe().set(auth(cli.token));
-            expect(withCli.status, name).toBe(anonymous.status);
+            const withQd = await probe().set(auth(cli.token));
+            expect(withQd.status, name).toBe(anonymous.status);
         }
         expect((await request(h.cli.app).get(`${BASE}/commands`)).status).toBe(200);
 
         const header = { Authorization: `Bearer ${host.token}` };
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', header)).toEqual({ status: 403 });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/logs', header)).toEqual({ status: 403 });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', header)).toEqual({ status: 403 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/logs', header)).toEqual({ status: 403 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', header)).toEqual({ code: 4403, reason: HOST_TEXT });
 
         // the host's own route under /api still works with the host token
         const rates = await request(h.cli.app).get('/api/rates').set(auth(host.token));
@@ -397,7 +397,7 @@ describe('host tokens on an unprotected server', () => {
         const cli = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
         const open = (headers: Record<string, string>) =>
             new Promise<string>((resolve) => {
-                const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qcli/events`, { headers });
+                const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qd/events`, { headers });
                 ws.on('open', () => {
                     ws.close();
                     resolve('open');
@@ -419,8 +419,8 @@ describe('the Bearer scheme is matched like the authenticator does (case-sensiti
         expect(commands.status).toBe(401);
         expect(commands.body).toEqual({ error: 'unauthorized' });
         expect((await request(h.cli.app).get('/api/rates').set(lower)).status).toBe(401);
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/shell', lower)).toEqual({ code: 4401, reason: 'login required' });
-        expect(await socketOutcome(h.port, '/ws/v1/qcli/events', lower)).toEqual({ status: 401 });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/shell', lower)).toEqual({ code: 4401, reason: 'login required' });
+        expect(await socketOutcome(h.port, '/ws/v1/qd/events', lower)).toEqual({ status: 401 });
         // the exact scheme is refused as a host token
         expect((await request(h.cli.app).get(`${BASE}/commands`).set(auth(host.token))).body).toEqual({ error: HOST_TEXT });
     });
@@ -447,9 +447,9 @@ describe('public CLI routes are not checked for host tokens on an unprotected se
             if (compareBody) expect(bearer.body, name).toEqual(plain.body);
             else expect(Object.keys(bearer.body).sort(), name).toEqual(Object.keys(plain.body).sort());
         };
-        await same('GET /api/qcli/versions', () => request(h.cli.app).get('/api/qcli/versions'));
-        await same('GET /api/v1/qcli/version', () => request(h.cli.app).get(`${BASE}/version`));
-        await same('GET /api/v1/qcli/capabilities', () => request(h.cli.app).get(`${BASE}/capabilities`));
+        await same('GET /api/qd/versions', () => request(h.cli.app).get('/api/qd/versions'));
+        await same('GET /api/v1/qd/version', () => request(h.cli.app).get(`${BASE}/version`));
+        await same('GET /api/v1/qd/capabilities', () => request(h.cli.app).get(`${BASE}/capabilities`));
         await same('POST /sessions (wrong password)', () => request(h.cli.app).post(`${BASE}/sessions`).send({ username: 'root', password: 'nope' }));
         await same('POST /sessions', () => request(h.cli.app).post(`${BASE}/sessions`).send({ username: 'root', password: ROOT_PASS }), false);
         await same('POST /link', () => request(h.cli.app).post(`${BASE}/link`).send({ client: 'tests' }), false);
@@ -465,7 +465,7 @@ describe('public CLI routes are not checked for host tokens on an unprotected se
     it('the protected server treats the same public routes the same way', async () => {
         const h = await start();
         const host = await h.plugin.apiTokens.create(h.userId, { name: 'host', audience: 'host', permissions: ['rates:read'] });
-        expect((await request(h.cli.app).get('/api/qcli/versions').set(auth(host.token))).status).toBe(200);
+        expect((await request(h.cli.app).get('/api/qd/versions').set(auth(host.token))).status).toBe(200);
         expect((await request(h.cli.app).post(`${BASE}/sessions`).set(auth(host.token)).send({ username: 'root', password: ROOT_PASS })).status).toBe(201);
         expect((await request(h.cli.app).post(`${BASE}/link`).set(auth(host.token)).send({ client: 'tests' })).status).toBe(201);
     });

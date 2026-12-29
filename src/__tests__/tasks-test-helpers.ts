@@ -2,7 +2,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { afterAll } from 'vitest';
-import { mssqlConnection, mysqlConnection, postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { mssqlConnection, mysqlConnection, postgresConnection, sqliteConnection, type QdSqlConnection, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import { MemoryTasksStore } from '../../plugins/tasks/memory-store';
 import { SqlTasksStore, TASKS_TABLES } from '../../plugins/tasks/sql-store';
 import type { MemberRecord, ProjectRecord, StatusRecord, TaskRecord } from '../../plugins/tasks/model';
@@ -13,15 +13,15 @@ export const at = (seconds: number): string => new Date(T0 + seconds * 1000).toI
 export const paging = (page = 1, size = 20) => ({ page, size, skip: (page - 1) * size });
 
 /** A SQLite connection that records every statement it runs. */
-export function countingConnection(db: Database.Database): { connection: CliSqlConnection; statements: string[] } {
+export function countingConnection(db: Database.Database): { connection: QdSqlConnection; statements: string[] } {
     const inner = sqliteConnection(db);
     const statements: string[] = [];
-    const connection: CliSqlConnection = {
+    const connection: QdSqlConnection = {
         dialect: inner.dialect,
         database: inner.database,
         session: (fn) =>
             inner.session((session) => {
-                const counted: CliSqlSession = {
+                const counted: QdSqlSession = {
                     dialect: session.dialect,
                     query: (sql, params, options) => (statements.push(sql), session.query(sql, params, options)),
                     exec: (script) => session.exec(script),
@@ -34,9 +34,9 @@ export function countingConnection(db: Database.Database): { connection: CliSqlC
 
 /** The real databases the store tests also run on, from the variables the other SQL tests use (a kind is skipped when its variable is not set). */
 export const REAL_KINDS = [
-    ['postgres', process.env.QCLI_TEST_POSTGRES],
-    ['mysql', process.env.QCLI_TEST_MYSQL],
-    ['mssql', process.env.QCLI_TEST_MSSQL],
+    ['postgres', process.env.QD_TEST_POSTGRES],
+    ['mysql', process.env.QD_TEST_MYSQL],
+    ['mssql', process.env.QD_TEST_MSSQL],
 ].flatMap(([kind, url]) => (url ? [kind as 'postgres' | 'mysql' | 'mssql'] : []));
 
 /** Every kind of store the shared suites run on: memory, SQLite and the real databases that are configured. */
@@ -46,10 +46,10 @@ export type RealKind = (typeof REAL_KINDS)[number];
 
 export interface RealDatabase {
     kind: RealKind;
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     prefix: string;
     /** Opens a second connection pool on the same database (a second server copy). */
-    another(): Promise<{ connection: CliSqlConnection; close(): Promise<void> }>;
+    another(): Promise<{ connection: QdSqlConnection; close(): Promise<void> }>;
     /** Empties the tasks tables (the schema stays: one per kind and test file). */
     clear(): Promise<void>;
 }
@@ -57,26 +57,26 @@ export interface RealDatabase {
 const realDatabases = new Map<RealKind, Promise<RealDatabase>>();
 const closers: Array<() => Promise<void>> = [];
 
-export async function openPool(kind: RealKind): Promise<{ connection: CliSqlConnection; close(): Promise<void> }> {
+export async function openPool(kind: RealKind): Promise<{ connection: QdSqlConnection; close(): Promise<void> }> {
     if (kind === 'postgres') {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { Pool } = require('pg') as typeof import('pg');
-        const pool = new Pool({ connectionString: process.env.QCLI_TEST_POSTGRES, max: 10 });
+        const pool = new Pool({ connectionString: process.env.QD_TEST_POSTGRES, max: 10 });
         return { connection: postgresConnection(pool as never), close: () => pool.end() };
     }
     if (kind === 'mysql') {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const mysql = require('mysql2/promise') as typeof import('mysql2/promise');
-        const pool = mysql.createPool({ uri: process.env.QCLI_TEST_MYSQL, multipleStatements: true, connectionLimit: 10 });
+        const pool = mysql.createPool({ uri: process.env.QD_TEST_MYSQL, multipleStatements: true, connectionLimit: 10 });
         return { connection: mysqlConnection(pool as never), close: () => pool.end() };
     }
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mssql = require('mssql') as typeof import('mssql');
-    const pool = await new mssql.ConnectionPool(process.env.QCLI_TEST_MSSQL!).connect();
+    const pool = await new mssql.ConnectionPool(process.env.QD_TEST_MSSQL!).connect();
     const inner = mssqlConnection(pool as never);
     // SQL Server under emulation (a container of another architecture) drops some of the many connections a run opens (one per session): a session that
     // could not connect is opened again. A session that failed after it ran something is not repeated.
-    const connection: CliSqlConnection = {
+    const connection: QdSqlConnection = {
         dialect: inner.dialect,
         database: inner.database,
         async session(fn) {

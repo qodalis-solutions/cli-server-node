@@ -5,9 +5,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { CliSecretBackendClient, CliSecretBackendContext } from '@qodalis/cli-server-abstractions';
-import { azureSecretsPluginEntry, azureKeyVaultBackend, azureSettingDefinitions, AZURE_BACKEND_ID } from '@qodalis/cli-server-plugin-secrets-azure';
-import { createCliServer } from '../create-cli-server';
+import type { QdSecretBackendClient, QdSecretBackendContext } from '@qodalis/server-abstractions';
+import { azureSecretsPluginEntry, azureKeyVaultBackend, azureSettingDefinitions, AZURE_BACKEND_ID } from '@qodalis/server-plugin-secrets-azure';
+import { createQdServer } from '../create-qd-server';
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
 const CLIENT = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -109,8 +109,8 @@ async function fakeAzure(): Promise<Fake> {
     return { url: base, items, state, tokens, now, close };
 }
 
-const context = (over: Partial<CliSecretBackendContext> = {}): CliSecretBackendContext => ({ mount: 'az', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
-const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<CliSecretBackendContext> = {}): CliSecretBackendClient =>
+const context = (over: Partial<QdSecretBackendContext> = {}): QdSecretBackendContext => ({ mount: 'az', readOnly: false, timeoutMs: 2000, logger: { debug() {}, info() {}, warn() {} }, ...over });
+const connect = (fake: Fake, settings: Record<string, unknown> = {}, ctx: Partial<QdSecretBackendContext> = {}): QdSecretBackendClient =>
     azureKeyVaultBackend({ now: () => fake.now.value }).connect({ vaultUrl: fake.url, authorityHost: fake.url, tenantId: TENANT, clientId: CLIENT, clientSecret: CLIENT_SECRET, ...settings } as never, context(ctx));
 const add = (fake: Fake, name: string, value: string, extra: Partial<Item['versions'][number]> = {}, versions = 1) => {
     const list: Item['versions'] = [];
@@ -258,8 +258,8 @@ describe('the azure-key-vault backend', () => {
 
 describe('the plugin entry', () => {
     it('registers the backend azure-key-vault on the server', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-azure-plugin-'));
-        const cli = createCliServer({ dataDir });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-azure-plugin-'));
+        const cli = createQdServer({ dataDir });
         try {
             cli.builder.addPlugin(azureSecretsPluginEntry);
             await cli.serverPlugins.ready();

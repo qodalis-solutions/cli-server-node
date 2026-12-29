@@ -1,14 +1,14 @@
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import type { ICliReports } from '@qodalis/cli-server-plugin-reports';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import type { IQdReports } from '@qodalis/server-plugin-reports';
 import { BrowserPool, DEFAULT_SETTINGS, PAGE_SIZES, type PdfSettings } from './browser';
 import { createPdfExporter, createPngExporter } from './exporters';
 
-export const plugin: CliPluginEntryInfo = { id: 'reports-pdf', package: '@qodalis/cli-server-plugin-reports-pdf', title: 'Reports: PDF', icon: '📕', requires: { reports: '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'reports-pdf', package: '@qodalis/server-plugin-reports-pdf', title: 'Reports: PDF', icon: '📕', requires: { reports: '*' } };
 
 /** After the reports plugin (70). */
 export const order = 71;
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     { key: 'chromiumPath', label: 'Chromium path', description: "The Chromium or Chrome executable; empty: Playwright's managed Chromium (npx playwright install chromium)", type: 'string', default: '', validation: { max: 500 } },
     { key: 'pageSize', label: 'Page size', description: 'Paper size of the PDF', type: 'enum', default: 'A4', validation: { options: [...PAGE_SIZES] } },
     { key: 'landscape', label: 'Landscape', description: 'Print landscape instead of portrait', type: 'boolean', default: false },
@@ -16,8 +16,8 @@ export const settings: CliConfigSettingDefinition[] = [
 ];
 
 /** Adds the `pdf` and `png` exporters to the reports plugin; the browser starts with the first export and closes on shutdown. */
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const reports = context.services.get<ICliReports>('reports');
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
+    const reports = context.services.get<IQdReports>('reports');
     if (!reports) throw new Error('the reports plugin is not loaded: add it (builder.addPlugin) before reports-pdf');
     const provider = await context.settings({ title: 'Reports: PDF', description: 'PDF and PNG export through headless Chromium', settings });
     // Read on every export: a changed setting applies to the next one

@@ -1,8 +1,8 @@
 import { createHmac } from 'crypto';
-import { CHANNELS, maskAddress, ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
+import { CHANNELS, maskAddress, ProviderError, ProviderSettingsError, type IQdMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
 
 /** Logs the message and counts it delivered (development). */
-class ConsoleProvider implements ICliMessageProvider {
+class ConsoleProvider implements IQdMessageProvider {
     readonly type = 'console';
     readonly channels = CHANNELS;
     readonly attachments = true;
@@ -17,7 +17,7 @@ class ConsoleProvider implements ICliMessageProvider {
 }
 
 /** Keeps the message in the capture inbox (a Console tab, `GET /capture`): a fake inbox for development and tests. */
-class CaptureProvider implements ICliMessageProvider {
+class CaptureProvider implements IQdMessageProvider {
     readonly type = 'capture';
     readonly channels = CHANNELS;
     readonly attachments = true;
@@ -31,8 +31,8 @@ class CaptureProvider implements ICliMessageProvider {
     }
 }
 
-/** POSTs the message as JSON to a URL, signed: `X-Qcli-Signature: sha256=<hex HMAC of the body with the secret>`. */
-class WebhookProvider implements ICliMessageProvider {
+/** POSTs the message as JSON to a URL, signed: `X-Qd-Signature: sha256=<hex HMAC of the body with the secret>`. */
+class WebhookProvider implements IQdMessageProvider {
     readonly type = 'webhook';
     readonly channels = ['chat'] as const;
     readonly attachments = true;
@@ -45,7 +45,7 @@ class WebhookProvider implements ICliMessageProvider {
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
         const body = JSON.stringify({ id: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null, ...(m.attachments?.length ? { attachments: m.attachments.map(({ name, contentType, size, content }) => ({ name, contentType, size, content })) } : {}) });
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (this.secret) headers['X-Qcli-Signature'] = `sha256=${createHmac('sha256', this.secret).update(body).digest('hex')}`;
+        if (this.secret) headers['X-Qd-Signature'] = `sha256=${createHmac('sha256', this.secret).update(body).digest('hex')}`;
         let res: { ok: boolean; status: number; headers: { get(name: string): string | null } };
         try {
             res = this.deps.guardedFetch ? await this.deps.guardedFetch(this.url, { method: 'POST', headers, body }) : await this.deps.fetch(this.url, { method: 'POST', headers, body });
@@ -84,7 +84,7 @@ export const webhookProviderType: ProviderType = {
     channels: ['chat'],
     settings: [
         { key: 'url', label: 'URL', type: 'string', required: true, description: 'Receives a JSON POST per message' },
-        { key: 'secret', label: 'Secret', type: 'string', secret: true, description: 'Signs the body: X-Qcli-Signature: sha256=<hex HMAC>' },
+        { key: 'secret', label: 'Secret', type: 'string', secret: true, description: 'Signs the body: X-Qd-Signature: sha256=<hex HMAC>' },
     ],
     create(id, settings, deps) {
         const url = String(settings.url ?? '').trim();

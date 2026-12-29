@@ -474,7 +474,7 @@
     "claimMarginMs": 10000
   },
   "eventTypeValidation": {
-    "about": "cliEventLimitProblem for a type (contract 30): control characters (C0, DEL, C1) are refused; the problem is a 400 invalid_event.",
+    "about": "qdEventLimitProblem for a type (contract 30): control characters (C0, DEL, C1) are refused; the problem is a 400 invalid_event.",
     "cases": [
       {
         "type": "user:created",

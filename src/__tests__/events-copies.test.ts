@@ -3,8 +3,8 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliEventBus } from '../services/cli-event-bus';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdEventBus } from '../services/qd-event-bus';
 import {
     COPY_TTL_MS,
     CopiesService,
@@ -18,7 +18,7 @@ import {
     type Heartbeat,
 } from '../events/copies';
 import { LOG_REMOTE_PER_SECOND, RemoteLogs, validateRemoteLog, type RemoteLogEntry } from '../events/remote-logs';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { CORE_EVENT_DECLARATIONS } from '../events/core-event-declarations';
 import { Hub, HubTransport } from './copies-test-helpers';
 import { V1, protect } from './command-test-helpers';
@@ -70,7 +70,7 @@ const source = (over: Partial<CopiesSource> = {}): CopiesSource => ({
 });
 
 describe('the copies service', () => {
-    const buses: CliEventBus[] = [];
+    const buses: QdEventBus[] = [];
     const services: CopiesService[] = [];
     beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }));
     afterEach(async () => {
@@ -80,9 +80,9 @@ describe('the copies service', () => {
     });
 
     async function copy(hub: Hub | undefined, id: string, over: Partial<CopiesSource> = {}, start = true) {
-        const catalog = new CliEventCatalog();
+        const catalog = new QdEventCatalog();
         catalog.add('core', CORE_EVENT_DECLARATIONS);
-        const bus = new CliEventBus({ instanceId: id, catalog: () => catalog, ...(hub ? { transport: new HubTransport(hub) } : {}) });
+        const bus = new QdEventBus({ instanceId: id, catalog: () => catalog, ...(hub ? { transport: new HubTransport(hub) } : {}) });
         buses.push(bus);
         await bus.start();
         const service = new CopiesService(bus, source(over));
@@ -227,7 +227,7 @@ describe('the copies service', () => {
 });
 
 describe('a warning of another copy reaches this copy\'s logs', () => {
-    const buses: CliEventBus[] = [];
+    const buses: QdEventBus[] = [];
     const logs: RemoteLogs[] = [];
     beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }));
     afterEach(async () => {
@@ -236,7 +236,7 @@ describe('a warning of another copy reaches this copy\'s logs', () => {
         vi.useRealTimers();
     });
     async function node(hub: Hub | undefined, id: string) {
-        const bus = new CliEventBus({ instanceId: id, ...(hub ? { transport: new HubTransport(hub) } : {}) });
+        const bus = new QdEventBus({ instanceId: id, ...(hub ? { transport: new HubTransport(hub) } : {}) });
         buses.push(bus);
         await bus.start();
         const got: RemoteLogEntry[] = [];
@@ -294,8 +294,8 @@ describe('a warning of another copy reaches this copy\'s logs', () => {
 });
 
 describe('the API', () => {
-    const open: CliServerResult[] = [];
-    const peers: Array<{ bus: CliEventBus; service: CopiesService }> = [];
+    const open: QdServerResult[] = [];
+    const peers: Array<{ bus: QdEventBus; service: CopiesService }> = [];
     beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
     afterEach(async () => {
         for (const p of peers.splice(0)) {
@@ -311,13 +311,13 @@ describe('the API', () => {
         vi.useRealTimers();
     });
     const server = (hub?: Hub) => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         if (hub) cli.eventBus.useTransport(new HubTransport(hub));
         open.push(cli);
         return cli;
     };
     async function peer(hub: Hub, id: string) {
-        const bus = new CliEventBus({ instanceId: id, transport: new HubTransport(hub) });
+        const bus = new QdEventBus({ instanceId: id, transport: new HubTransport(hub) });
         await bus.start();
         const service = new CopiesService(bus, source());
         const p = { bus, service };
@@ -339,7 +339,7 @@ describe('the API', () => {
     it('ready stays 503 while a plugin is still starting', async () => {
         const cli = server();
         let release!: () => void;
-        cli.mountPlugin({ prefix: '/api/v1/qcli/slow', router: (_q: unknown, _s: unknown, n: () => void) => n(), ready: new Promise<void>((r) => (release = r)) } as never);
+        cli.mountPlugin({ prefix: '/api/v1/qd/slow', router: (_q: unknown, _s: unknown, n: () => void) => n(), ready: new Promise<void>((r) => (release = r)) } as never);
         await cli.startEvents();
         await request(cli.app).get(`${V1}/status/ready`).expect(503);
         release();

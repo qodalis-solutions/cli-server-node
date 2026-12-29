@@ -1,16 +1,16 @@
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     columnExists,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import {
     ArticleConflictError,
     toIso,
@@ -27,16 +27,16 @@ import {
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import type { ContentStore } from './store';
 
-/** The migration source of the content tables (`qcli-content`). */
-export const CONTENT_MIGRATION_SOURCE = 'qcli-content';
+/** The migration source of the content tables (`qd-content`). */
+export const CONTENT_MIGRATION_SOURCE = 'qd-content';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Content...`. */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Content...`. */
 export const CONTENT_TABLES = ['ContentArticles', 'ContentSlugs', 'ContentCategories', 'ContentArticleCategories', 'ContentTags', 'ContentTerms', 'ContentRevisions', 'ContentSources', 'ContentComments', 'ContentReports', 'ContentSettings'] as const;
 type TableBase = (typeof CONTENT_TABLES)[number];
 
-export interface ContentTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface ContentTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; url: string; desc: string; feed: string; email: string; title: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; url: string; desc: string; feed: string; email: string; title: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', desc: 'varchar(1000)', feed: 'varchar(2000)', email: 'varchar(320)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', desc: 'varchar(1000)', feed: 'varchar(2000)', email: 'varchar(320)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', url: 'nvarchar(700)', desc: 'nvarchar(1000)', feed: 'nvarchar(2000)', email: 'nvarchar(320)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
@@ -47,15 +47,15 @@ const TYPES: Record<CliSqlDialect, { key: string; short: string; url: string; de
  * The type with a case-sensitive comparison where the database's default is not (MySQL and SQL Server): slugs, links, tags
  * and taxonomy terms differing only in case are different values, as in PostgreSQL and SQLite.
  */
-const caseSensitive = (dialect: CliSqlDialect, type: string): string =>
+const caseSensitive = (dialect: QdSqlDialect, type: string): string =>
     dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_BIN2_UTF8` : type;
 
 function tableNames(options: ContentTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(CONTENT_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(CONTENT_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
 
-/** The content tables as migrations (source `qcli-content`). */
-export function contentMigrations(options: ContentTableOptions = {}): CliMigrationSource {
+/** The content tables as migrations (source `qd-content`). */
+export function contentMigrations(options: ContentTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
     return codeSource(CONTENT_MIGRATION_SOURCE, [
@@ -171,7 +171,7 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
     ]);
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -193,21 +193,21 @@ const likeEscape = (s: string) => s.replace(/[!%_]/g, (c) => `!${c}`);
 const CHUNK = 400;
 
 export interface SqlContentStoreOptions extends ContentTableOptions {
-    connection: CliSqlConnection;
-    /** The migration history tables (`QcliMigrations`) when they are not named like the content tables: the databases plugin's. */
+    connection: QdSqlConnection;
+    /** The migration history tables (`QdMigrations`) when they are not named like the content tables: the databases plugin's. */
     history?: ContentTableOptions;
 }
 
 /**
- * The content plugin's tables in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QcliContentArticles` and its
- * siblings, created by the migration source `qcli-content` when the store is created (`ready`). Dates are ISO 8601 UTC
+ * The content plugin's tables in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QdContentArticles` and its
+ * siblings, created by the migration source `qd-content` when the store is created (`ready`). Dates are ISO 8601 UTC
  * text, which sorts and compares like dates in every dialect.
  */
 export class SqlContentStore implements ContentStore {
     readonly kind = 'database' as const;
     readonly ready: Promise<void>;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
 
@@ -217,21 +217,21 @@ export class SqlContentStore implements ContentStore {
         this.names = tableNames(options);
         this.migrationSource = contentMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('content', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('content', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`content schema: ${run.error}`);
         });
         this.ready.catch(() => undefined);
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         await this.ready;
         return this.connection.session((db) =>
             fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)),
         );
     }
 
-    private async tx<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
+    private async tx<T>(fn: (db: QdSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
             // A deadlock rolls the transaction back before anything is committed: it is run once more, and only then is it a 409
@@ -250,14 +250,14 @@ export class SqlContentStore implements ContentStore {
         });
     }
 
-    private static page(dialect: CliSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
+    private static page(dialect: QdSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, take] };
         return { sql: ' LIMIT ? OFFSET ?', params: [take, skip] };
     }
 
     // ------------------------------------------------------------ articles
 
-    private async hydrate(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, rows: Row[]): Promise<ArticleRecord[]> {
+    private async hydrate(db: QdSqlSession, t: (b: TableBase) => string, q: (n: string) => string, rows: Row[]): Promise<ArticleRecord[]> {
         const ids = rows.map((r) => String(r.Id));
         const cats = new Map<string, string[]>();
         const tags = new Map<string, string[]>();

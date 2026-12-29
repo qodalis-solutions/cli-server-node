@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { CliReportsBuilder, MemoryReportsStore, scheduleJobId, type DeliveredFile, type ReportRun, type ReportSchedule } from '../../plugins/reports/index';
+import { QdReportsBuilder, MemoryReportsStore, scheduleJobId, type DeliveredFile, type ReportRun, type ReportSchedule } from '../../plugins/reports/index';
 import { startMessaging, FakeProvider, type Harness as MessagingHarness } from './messaging/messaging-test-helpers';
 import { ADMIN, FakeExplorer, FakeScheduler, sampleReport, startReports, type Harness } from './reports/reports-test-helpers';
 
@@ -129,18 +129,18 @@ describe('schedules', () => {
 
     it('hook delivery: the host gets the run, the files (bytes, signed links) and the schedule', async () => {
         const delivered: Array<{ run: ReportRun; files: DeliveredFile[]; schedule: ReportSchedule }> = [];
-        const { h, api } = await start({ configure: (b) => b.useDelivery({ deliver: (run, files, schedule) => void delivered.push({ run, files, schedule }) }).publicBaseUrl('https://qcli.test') });
+        const { h, api } = await start({ configure: (b) => b.useDelivery({ deliver: (run, files, schedule) => void delivered.push({ run, files, schedule }) }).publicBaseUrl('https://qd.test') });
         const s = (await api('post', '/sales/schedules', schedule({ delivery: { kind: 'hook' } }))).body;
-        expect((await request(h.cli.app).get('/api/v1/qcli/capabilities')).body.reports.delivery).toEqual(['hook']);
+        expect((await request(h.cli.app).get('/api/v1/qd/capabilities')).body.reports.delivery).toEqual(['hook']);
         await h.scheduler!.run(scheduleJobId(s.id));
         expect(delivered).toHaveLength(1);
         const [d] = delivered;
         expect(d.schedule.id).toBe(s.id);
         expect(d.files.map((f) => [f.format, f.name])).toEqual([['csv', 'sales-2026-12-19-1230.csv'], ['html', 'sales-2026-12-19-1230.html']]);
         expect(d.files[0].bytes.toString('utf8')).toContain('Day,Amount');
-        expect(d.files[1].url).toMatch(/^https:\/\/qcli\.test\/api\/qcli\/reports\/files\//);
+        expect(d.files[1].url).toMatch(/^https:\/\/qd\.test\/api\/qd\/reports\/files\//);
         // the link in the delivery works
-        expect((await request(h.cli.app).get(d.files[1].url.replace('https://qcli.test', ''))).status).toBe(200);
+        expect((await request(h.cli.app).get(d.files[1].url.replace('https://qd.test', ''))).status).toBe(200);
     });
 
     it('a hook schedule without a registered hook fails the job (delivery_failed); delivery null only stores', async () => {
@@ -159,14 +159,14 @@ describe('schedules', () => {
             const m = await startMessaging('memory', { configure: (b) => void b.addProvider(p, 10) });
             messagings.push(m);
             const service = m.plugin.service as any;
-            const r = await start({ messaging: service, configure: (b) => void b.publicBaseUrl('https://qcli.test') });
+            const r = await start({ messaging: service, configure: (b) => void b.publicBaseUrl('https://qd.test') });
             return { ...r, p, service };
         }
 
         it('attaches the files when the provider supports attachments (default template: subject, stats, file names)', async () => {
             const { h, api, p, service } = await withMessaging(true);
             const s = (await api('post', '/sales/schedules', schedule({ delivery: { kind: 'messaging', channel: 'email', to: ['ana@example.com'], attach: true } }))).body;
-            expect((await request(h.cli.app).get('/api/v1/qcli/capabilities')).body.reports).toMatchObject({ delivery: ['messaging'], attachments: true });
+            expect((await request(h.cli.app).get('/api/v1/qd/capabilities')).body.reports).toMatchObject({ delivery: ['messaging'], attachments: true });
             await h.scheduler!.run(scheduleJobId(s.id));
             await service.tick();
             expect(p.sent).toHaveLength(1);
@@ -186,9 +186,9 @@ describe('schedules', () => {
             await service.tick();
             const sent = p.sent[0];
             expect(sent.attachments ?? []).toHaveLength(0);
-            const links = (sent.text!.match(/https:\/\/qcli\.test\/api\/qcli\/reports\/files\/\S+/g) ?? []);
+            const links = (sent.text!.match(/https:\/\/qd\.test\/api\/qd\/reports\/files\/\S+/g) ?? []);
             expect(links).toHaveLength(2);
-            expect((await request(h.cli.app).get(links[0].replace('https://qcli.test', ''))).status).toBe(200);
+            expect((await request(h.cli.app).get(links[0].replace('https://qd.test', ''))).status).toBe(200);
         });
 
         it('user:<id> recipients go to the user, addresses to the addresses; a missing messaging plugin fails the delivery', async () => {
@@ -209,7 +209,7 @@ describe('schedules', () => {
         const apiH = await startReports('memory', { scheduler: true, configure: (b) => void b.useStore(store).background(false) });
         harnesses.push(apiH);
         const workerScheduler = new FakeScheduler();
-        const worker = new CliReportsBuilder().useStore(store).useJobs(workerScheduler).useDataExplorer(new FakeExplorer()).setConsoleDir(false).build();
+        const worker = new QdReportsBuilder().useStore(store).useJobs(workerScheduler).useDataExplorer(new FakeExplorer()).setConsoleDir(false).build();
         await worker.ready;
         worker.setEventBus(apiH.cli.eventBus);
         const api = (method: 'get' | 'post' | 'put' | 'delete', path: string, body?: object) => {

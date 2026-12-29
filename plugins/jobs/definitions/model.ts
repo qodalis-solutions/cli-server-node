@@ -3,8 +3,8 @@
  * the canonical form and the validation. JSON is camelCase; YAML writes the same keys in snake_case (yaml.ts).
  */
 import { CronExpressionParser } from 'cron-parser';
-import { validateRunKind, canonicalizeParameters, checkTemplate, expressionRoots, isBareSecretReference, parseTemplate, readsSecrets, SECRET_EXPRESSION_MESSAGE, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
-import { normalizeJobTags, isValidTimeZone } from '../cli-job-scheduler';
+import { validateRunKind, canonicalizeParameters, checkTemplate, expressionRoots, isBareSecretReference, parseTemplate, readsSecrets, SECRET_EXPRESSION_MESSAGE, validateParameters, type ParameterDefinition } from '@qodalis/server-abstractions';
+import { normalizeJobTags, isValidTimeZone } from '../qd-job-scheduler';
 import { parseInterval } from '../interval-parser';
 
 export type JobOrigin = 'ui' | 'file' | 'code';

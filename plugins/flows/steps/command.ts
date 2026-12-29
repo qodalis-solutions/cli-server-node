@@ -1,4 +1,4 @@
-import { FlowStepError, missingPermissions, runCommandAction, type CliPluginCommandExecutor, type FlowStepContext, type FlowStepResult } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, missingPermissions, runCommandAction, type CliPluginCommandExecutor, type FlowStepContext, type FlowStepResult } from '@qodalis/server-abstractions';
 
 /** The text of a failed command kept in the error message. */
 const MAX_MESSAGE = 2000;

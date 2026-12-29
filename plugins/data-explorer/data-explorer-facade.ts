@@ -10,7 +10,7 @@
  * of the answer that listed it (`confirmation_required`, `ok` false, `confirmation` set): there is no other way.
  */
 import { Writable } from 'stream';
-import { DataExplorerCaller, DataExplorerErrorCode, DataExplorerExecuteRequest, DataExplorerResult, scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, DataExplorerErrorCode, DataExplorerExecuteRequest, DataExplorerResult, scrubSecrets } from '@qodalis/server-abstractions';
 import type { DataExplorerRegistry } from './data-explorer-registry';
 import type { DataExplorerExecutor } from './data-explorer-executor';
 import { DATA_EXPLORER_EXPORT_FORMATS, DataExplorerExportFormat, writeExport } from './data-explorer-export';

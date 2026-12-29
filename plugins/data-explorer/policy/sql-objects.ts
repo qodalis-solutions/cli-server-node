@@ -1,4 +1,4 @@
-import { DataExplorerDialect } from '@qodalis/cli-server-abstractions';
+import { DataExplorerDialect } from '@qodalis/server-abstractions';
 import {
     SqlToken,
     SqlTokenList,

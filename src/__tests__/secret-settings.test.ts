@@ -5,29 +5,29 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-    CliConfigError,
-    CliStoredConfigProvider,
+    QdConfigError,
+    QdStoredConfigProvider,
     InMemoryConfigStore,
-    cliConfigContext,
-    type CliPluginLogger,
-} from '@qodalis/cli-server-abstractions';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService } from '../config/cli-config-service';
-import { CliSecrets } from '../secrets/cli-secrets';
-import { loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
+    qdConfigContext,
+    type QdPluginLogger,
+} from '@qodalis/server-abstractions';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService } from '../config/qd-config-service';
+import { QdSecrets } from '../secrets/qd-secrets';
+import { loadSecretKeys, type QdSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
 import { createConfigSecretResolver, findPlainTextSettings, migratePlainTextSettings, settingsUsing } from '../secrets/secret-settings';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
-const keysOf = (byte: number): CliSecretKeys => loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
-const ctx = cliConfigContext(undefined, 'api');
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
+const keysOf = (byte: number): QdSecretKeys => loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
+const ctx = qdConfigContext(undefined, 'api');
 const LITERAL = 'literal-api-key-123';
 
 let dir: string;
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secret-settings-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secret-settings-'));
 });
 afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -35,7 +35,7 @@ afterEach(() => {
 
 function billing() {
     const applied: unknown[] = [];
-    const provider = new CliStoredConfigProvider({
+    const provider = new QdStoredConfigProvider({
         id: 'billing',
         title: 'Billing',
         sections: [
@@ -52,20 +52,20 @@ function billing() {
     return { provider, applied };
 }
 
-async function rig(options: { secretStore?: ConstructorParameters<typeof CliSecrets>[0]['store']; keys?: CliSecretKeys; before?: (store: InMemoryConfigStore) => Promise<void> } = {}) {
+async function rig(options: { secretStore?: ConstructorParameters<typeof QdSecrets>[0]['store']; keys?: QdSecretKeys; before?: (store: InMemoryConfigStore) => Promise<void> } = {}) {
     const configStore = new InMemoryConfigStore();
     await options.before?.(configStore);
-    const registry = new CliConfigRegistry();
+    const registry = new QdConfigRegistry();
     registry.setStore(configStore);
     const { provider, applied } = billing();
     registry.add(provider);
     registry.start();
     await registry.ready();
-    const secrets = new CliSecrets({ store: options.secretStore ?? new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: options.keys ?? keysOf(1), logger: logger() });
+    const secrets = new QdSecrets({ store: options.secretStore ?? new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: options.keys ?? keysOf(1), logger: logger() });
     await secrets.start();
     registry.setSecretResolver(createConfigSecretResolver(secrets));
     secrets.addUsageProvider((name) => settingsUsing(registry, name));
-    const service = new CliConfigService(registry);
+    const service = new QdConfigService(registry);
     const entry = async (key = 'apiKey') => (await service.get('billing', ctx)).sections[0].entries.find((e) => e.key === key)!;
     const set = (changes: Record<string, unknown>) => service.update('billing', 'invoices', { changes: changes as never }, ctx);
     return { configStore, registry, provider, applied, secrets, service, entry, set };
@@ -114,12 +114,12 @@ describe('secret settings as references', () => {
         await r.set({ other: LITERAL });
         await r.secrets.set('mine', 'plugin-owned-value', { owner: 'some-plugin' });
         for (const name of ['nope', 'config:billing:invoices:other', 'mine']) {
-            const err = (await r.set({ apiKey: { secretRef: name } }).catch((e) => e)) as CliConfigError;
-            expect(err).toBeInstanceOf(CliConfigError);
+            const err = (await r.set({ apiKey: { secretRef: name } }).catch((e) => e)) as QdConfigError;
+            expect(err).toBeInstanceOf(QdConfigError);
             expect(err.status).toBe(400);
             expect(Object.keys(err.errors ?? {})).toEqual(['apiKey']);
         }
-        const bad = (await r.set({ apiKey: { secretRef: 'no spaces allowed' } }).catch((e) => e)) as CliConfigError;
+        const bad = (await r.set({ apiKey: { secretRef: 'no spaces allowed' } }).catch((e) => e)) as QdConfigError;
         expect(bad.status).toBe(400);
         r.secrets.stop();
     });
@@ -153,7 +153,7 @@ describe('secret settings as references', () => {
 
         // a record sealed under a key this server does not have
         const file = path.join(dir, 'lost.json');
-        const lost = new CliSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(7), logger: logger() });
+        const lost = new QdSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(7), logger: logger() });
         await lost.start();
         await lost.set('shared-y', 'sealed-under-seven');
         lost.stop();
@@ -199,7 +199,7 @@ describe('secret settings as references', () => {
     it('a stale version is refused before the vault is touched', async () => {
         const r = await rig();
         await r.set({ dueDays: 10 });
-        const err = (await r.service.update('billing', 'invoices', { changes: { apiKey: LITERAL }, version: '0' }, ctx).catch((e) => e)) as CliConfigError;
+        const err = (await r.service.update('billing', 'invoices', { changes: { apiKey: LITERAL }, version: '0' }, ctx).catch((e) => e)) as QdConfigError;
         expect(err.status).toBe(409);
         expect(await r.secrets.describe('config:billing:invoices:apiKey')).toBeUndefined();
         r.secrets.stop();
@@ -214,7 +214,7 @@ describe('secret settings in a server', () => {
 
     it('a provider registered before the vault gets the resolver; GET /secrets/{name} lists the settings; status lists plain-text ones; migrate moves them', async () => {
         const { provider } = billing();
-        const cli = createCliServer({ dataDir: dir, configure: (b) => void b.addConfigProvider(provider) });
+        const cli = createQdServer({ dataDir: dir, configure: (b) => void b.addConfigProvider(provider) });
         const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:admin', 'config:read', 'config:write', 'commands:execute'] });
         closers.push(() => plugin.dispose());
         await cli.serverPlugins.ready();

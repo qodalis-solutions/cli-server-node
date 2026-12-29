@@ -9,7 +9,7 @@ import { permissionMatches, hasPermission } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, TestServer, auth, createTestServer, createUser, createGroup, login } from './users-test-helpers';
 
 describe('permissionMatches', () => {
-    it('follows cliPermissionMatches semantics', () => {
+    it('follows qdPermissionMatches semantics', () => {
         expect(permissionMatches('*', 'users:read')).toBe(true);
         expect(permissionMatches('users:*', 'users:read')).toBe(true);
         expect(permissionMatches('USERS:READ', 'users:read')).toBe(true);

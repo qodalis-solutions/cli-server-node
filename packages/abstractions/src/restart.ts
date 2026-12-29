@@ -1,20 +1,20 @@
 /**
  * Restarting the server from the Console, the `admin restart` command or the API
- * (`/api/v1/qcli/server/restart`), and the list of changes waiting for a restart.
- * The server implements {@link ICliServerRestart} (`builder.restart`); plugins mark
+ * (`/api/v1/qd/server/restart`), and the list of changes waiting for a restart.
+ * The server implements {@link IQdServerRestart} (`builder.restart`); plugins mark
  * their own pending changes with `markRequired`.
  */
 
-/** The permission `POST /api/v1/qcli/server/restart` and `admin restart` need. */
-export const CLI_SERVER_RESTART_PERMISSION = 'server:restart';
+/** The permission `POST /api/v1/qd/server/restart` and `admin restart` need. */
+export const QD_SERVER_RESTART_PERMISSION = 'server:restart';
 /** Published when the pending list changes (`{ pending }`, audience `admin:access`). */
-export const CLI_SERVER_RESTART_REQUIRED_EVENT = 'server:restart-required';
+export const QD_SERVER_RESTART_REQUIRED_EVENT = 'server:restart-required';
 /** Published when a restart starts (`{ reason, by, pending, mode }`, audience `admin:access`). */
-export const CLI_SERVER_RESTARTING_EVENT = 'server:restarting';
+export const QD_SERVER_RESTARTING_EVENT = 'server:restarting';
 /** The audit event of a restart. */
-export const CLI_SERVER_RESTART_AUDIT_EVENT = 'server.restart';
+export const QD_SERVER_RESTART_AUDIT_EVENT = 'server.restart';
 /** The WebSocket close code sent to every socket when the server restarts (RFC 6455: service restart). */
-export const CLI_SERVER_RESTART_CLOSE_CODE = 1012;
+export const QD_SERVER_RESTART_CLOSE_CODE = 1012;
 
 /**
  * How the server restarts:
@@ -25,13 +25,13 @@ export const CLI_SERVER_RESTART_CLOSE_CODE = 1012;
  * - `handler`: graceful shutdown, then the host's function;
  * - `auto` (default): `exit` when a supervisor is detected, otherwise restarting is not supported.
  */
-export type CliServerRestartMode = 'auto' | 'exit' | 'self' | 'handler';
+export type QdServerRestartMode = 'auto' | 'exit' | 'self' | 'handler';
 
 /** A supervisor that starts the process again when it exits. */
-export type CliServerSupervisor = 'docker' | 'systemd' | 'pm2' | 'kubernetes';
+export type QdServerSupervisor = 'docker' | 'systemd' | 'pm2' | 'kubernetes';
 
 /** A change that takes effect only after a restart, as `markRequired` takes it. */
-export interface CliRestartRequirementInput {
+export interface QdRestartRequirementInput {
     /** Unique key: marking the same id again keeps the first entry (e.g. `config:cors.cors.mode`). */
     id: string;
     /** Who marked it: `config`, a plugin's id, ... */
@@ -41,29 +41,29 @@ export interface CliRestartRequirementInput {
 }
 
 /** A pending change as listed by the API. */
-export interface CliRestartRequirement extends CliRestartRequirementInput {
+export interface QdRestartRequirement extends QdRestartRequirementInput {
     /** When it was marked (ISO 8601). */
     since: string;
 }
 
-/** `GET /api/v1/qcli/server/restart`. */
-export interface CliServerRestartStatus {
+/** `GET /api/v1/qd/server/restart`. */
+export interface QdServerRestartStatus {
     /** The server can restart itself (from the Console, the command or the API). */
     supported: boolean;
     /** The mode in effect (`auto` resolves to `exit`); null when not supported. */
-    mode: Exclude<CliServerRestartMode, 'auto'> | null;
+    mode: Exclude<QdServerRestartMode, 'auto'> | null;
     /** The supervisor detected, also with an explicit mode; null when none. */
-    supervisor: CliServerSupervisor | null;
+    supervisor: QdServerSupervisor | null;
     /** Why it is not supported (only when `supported` is false). */
     reason?: string;
     /** When this process started serving (ISO 8601): it changes once the server restarted. */
     startedAt: string;
     /** Changes waiting for a restart, oldest first; empty after every start. */
-    pending: CliRestartRequirement[];
+    pending: QdRestartRequirement[];
 }
 
 /** Who asks for a restart, and why. */
-export interface CliServerRestartRequest {
+export interface QdServerRestartRequest {
     /** Free text kept in the audit log (at most 500 characters). */
     reason?: string;
     /** The signed-in caller; absent on a server without sign-in. */
@@ -73,32 +73,32 @@ export interface CliServerRestartRequest {
 }
 
 /** A refused restart: 409 not supported or already restarting, 403 without sign-in, 400 bad input. */
-export class CliServerRestartError extends Error {
+export class QdServerRestartError extends Error {
     constructor(
         readonly status: number,
         message: string,
     ) {
         super(message);
-        this.name = 'CliServerRestartError';
+        this.name = 'QdServerRestartError';
     }
 }
 
-/** The server's restart service (`builder.restart` / `createCliServer().restart`). */
-export interface ICliServerRestart {
+/** The server's restart service (`builder.restart` / `createQdServer().restart`). */
+export interface IQdServerRestart {
     /** When this process started serving (ISO 8601). */
     readonly startedAt: string;
     /** True once a restart was accepted. */
     readonly restarting: boolean;
-    status(): CliServerRestartStatus;
+    status(): QdServerRestartStatus;
     /** The pending changes (copies), oldest first. */
-    pending(): CliRestartRequirement[];
+    pending(): QdRestartRequirement[];
     /** Adds a pending change (nothing happens when the id is already pending); publishes `server:restart-required`. */
-    markRequired(requirement: CliRestartRequirementInput): void;
+    markRequired(requirement: QdRestartRequirementInput): void;
     /** Removes a pending change (e.g. a setting set back to its value at start); true when it was pending. */
     clearRequired(id: string): boolean;
     /**
      * Accepts a restart: audits it, publishes `server:restarting` and resolves; the graceful shutdown and the
-     * mode's action follow in the background. Rejects with {@link CliServerRestartError}.
+     * mode's action follow in the background. Rejects with {@link QdServerRestartError}.
      */
-    restart(request?: CliServerRestartRequest): Promise<{ restarting: true; pending: string[] }>;
+    restart(request?: QdServerRestartRequest): Promise<{ restarting: true; pending: string[] }>;
 }

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { DataExplorerCaller, DataExplorerErrorCode, DataExplorerExecuteRequest, scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, DataExplorerErrorCode, DataExplorerExecuteRequest, scrubSecrets } from '@qodalis/server-abstractions';
 import { BadRequest, MAX_BROWSE_PAGE_SIZE, MAX_CURSOR_LENGTH, MAX_OBJECTS_PAGE_SIZE, MAX_REQUEST_ID_LENGTH, MAX_RELATIONS_LIMIT, isRecord, optionalInteger, optionalParameterTypes, optionalParameters, optionalRequestId, optionalString, postFailureParts, refusalParts, requireString } from './data-explorer-input';
 import { matchesText, pageOf, readPaging, sendPagingError } from './paging';
 import { DataExplorerRegistry } from './data-explorer-registry';
@@ -12,7 +12,7 @@ import { scrubJsonErrors, scrubbedErrorHandler } from './data-explorer-scrub';
 import { canManageSavedQueries } from './saved-queries/service';
 import type { SavedQueryAuditEntry } from './saved-queries/service';
 import type { DataExplorerSavedQueryStore } from './saved-queries/store';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
 
 /** Options of the data explorer routes. */
 export interface DataExplorerControllerOptions {
@@ -428,7 +428,7 @@ export function createDataExplorerController(
                 res.status(200);
                 res.setHeader('Content-Type', type.contentType);
                 res.setHeader('Content-Disposition', `attachment; filename="${exportFileName(source, format as DataExplorerExportFormat)}"`);
-                res.setHeader('X-Qcli-Export-Max-Rows', String(max && max > 0 ? Math.floor(max) : DEFAULT_EXPORT_MAX_ROWS));
+                res.setHeader('X-Qd-Export-Max-Rows', String(max && max > 0 ? Math.floor(max) : DEFAULT_EXPORT_MAX_ROWS));
                 res.setHeader('Cache-Control', 'no-store');
                 sent.writer = writeExport(format as DataExplorerExportFormat, res);
                 return sent.writer;

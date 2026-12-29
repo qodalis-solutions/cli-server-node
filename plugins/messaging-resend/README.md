@@ -1,14 +1,14 @@
-# @qodalis/cli-server-plugin-messaging-resend
+# @qodalis/server-plugin-messaging-resend
 
-Resend email (API and delivery webhooks) provider for the [messaging plugin](../messaging/README.md) of the Qodalis CLI server.
+Resend email (API and delivery webhooks) provider for the [messaging plugin](../messaging/README.md) of the Qodalis server.
 
 ```bash
-npm install @qodalis/cli-server-plugin-messaging @qodalis/cli-server-plugin-messaging-resend
+npm install @qodalis/server-plugin-messaging @qodalis/server-plugin-messaging-resend
 ```
 
 ```ts
-import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
-new CliMessagingBuilder().registerProviderType(resendProviderType); // then create a provider of type `resend` in the Console
+import { resendProviderType } from '@qodalis/server-plugin-messaging-resend';
+new QdMessagingBuilder().registerProviderType(resendProviderType); // then create a provider of type `resend` in the Console
 ```
 
 | Setting | Meaning |
@@ -22,7 +22,7 @@ Channel `email`. `POST /emails` with the message id as `Idempotency-Key`. HTTP 4
 is honoured), 401 and 403 too (the key or domain is the settings' fault, the next provider may work), an invalid recipient is
 permanent and suppressed, other 4xx permanent. `test` lists the domains.
 
-Webhook: set the endpoint to `https://<server>/api/qcli/messaging/webhooks/<provider id>` in Resend. The Svix signature
+Webhook: set the endpoint to `https://<server>/api/qd/messaging/webhooks/<provider id>` in Resend. The Svix signature
 (`svix-id`, `svix-timestamp`, `svix-signature`: HMAC-SHA256 of `id.timestamp.body` with the base64 secret after `whsec_`, a
 5 minute tolerance) is checked on the raw body; a bad one is 401. `email.delivered` sets `delivered`; `email.bounced`
 `bounced` (a `Permanent` bounce suppresses the address); `email.complained` `complained` (suppresses); `email.failed`

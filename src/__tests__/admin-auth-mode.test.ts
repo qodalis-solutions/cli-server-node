@@ -1,17 +1,17 @@
 /**
  * The Qodalis Console sign-in through the host application's session
- * (mirrors qodalis-solutions/cli-server-dotnet#29): `GET /api/v1/qcli/auth/mode`,
+ * (mirrors qodalis-solutions/server-dotnet#29): `GET /api/v1/qd/auth/mode`,
  * the `signInUrl` option and `POST /auth/login` in external mode.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { AuthAdapter, CliUsersBuilder, UsersPluginResult, User } from '../../plugins/users/index';
-import { AdminConfig, CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { AuthAdapter, QdUsersBuilder, UsersPluginResult, User } from '../../plugins/users/index';
+import { AdminConfig, QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ADMIN_USER = 'dashadmin';
 const ADMIN_PASS = 'dashpass';
 const ROOT_PASS = 'rootpass1';
@@ -28,9 +28,9 @@ const adapter: AuthAdapter = (req) => {
 };
 
 interface Host {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users?: UsersPluginResult;
-    admin: CliAdminPluginResult;
+    admin: QdAdminPluginResult;
 }
 
 const hosts: Host[] = [];
@@ -45,17 +45,17 @@ afterEach(() => {
 
 type Users = 'none' | 'passwords' | 'external';
 
-async function start(users: Users, signInUrl?: string, configure?: (cli: CliServerResult) => void): Promise<Host> {
-    const cli = createCliServer();
+async function start(users: Users, signInUrl?: string, configure?: (cli: QdServerResult) => void): Promise<Host> {
+    const cli = createQdServer();
     configure?.(cli);
     let usersPlugin: UsersPluginResult | undefined;
     if (users !== 'none') {
-        const b = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000);
+        const b = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000);
         if (users === 'external') b.setAuthAdapter(adapter);
         usersPlugin = b.build((m) => cli.eventSocketManager.broadcastMessage(m));
         await usersPlugin.ready;
     }
-    const builder = new CliAdminBuilder().setCredentials(ADMIN_USER, ADMIN_PASS).setJwtSecret('test-secret').setSignInUrl(signInUrl);
+    const builder = new QdAdminBuilder().setCredentials(ADMIN_USER, ADMIN_PASS).setJwtSecret('test-secret').setSignInUrl(signInUrl);
     if (usersPlugin) builder.setAuthProvider(usersPlugin.serverAuth);
     const admin = builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
     admin.logBuffer.restoreConsole();
@@ -70,7 +70,7 @@ async function start(users: Users, signInUrl?: string, configure?: (cli: CliServ
 const login = (h: Host, username: string, password: string) =>
     request(h.cli.app).post(`${V1}/auth/login`).send({ username, password });
 
-describe('GET /api/v1/qcli/auth/mode', () => {
+describe('GET /api/v1/qd/auth/mode', () => {
     it('is "password" without the users plugin', async () => {
         const h = await start('none');
         const res = await request(h.cli.app).get(`${V1}/auth/mode`);
@@ -112,7 +112,7 @@ describe('GET /api/v1/qcli/auth/mode', () => {
     });
 });
 
-describe('POST /api/v1/qcli/auth/login in external mode', () => {
+describe('POST /api/v1/qd/auth/login in external mode', () => {
     it('answers 501 EXTERNAL_AUTH and never accepts the static credentials', async () => {
         const h = await start('external', 'https://app.example.com/sign-in');
         const res = await login(h, ADMIN_USER, ADMIN_PASS);
@@ -185,8 +185,8 @@ describe('signInUrl', () => {
     }
 
     it('an invalid one fails at startup (build)', () => {
-        const cli = createCliServer();
-        const builder = new CliAdminBuilder().setSignInUrl('javascript:alert(1)');
+        const cli = createQdServer();
+        const builder = new QdAdminBuilder().setSignInUrl('javascript:alert(1)');
         expect(() =>
             builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} }),
         ).toThrow(/signInUrl/);
@@ -201,7 +201,7 @@ describe('signInUrl', () => {
 describe('status.enabledFeatures', () => {
     it('reports "jobs" once the jobs plugin is mounted and "filesystem" when configured', async () => {
         const h = await start('none', undefined, (cli) => cli.builder.setFileStorageProvider(new InMemoryFileStorageProvider()));
-        h.cli.mountPlugin(new CliJobsBuilder().build());
+        h.cli.mountPlugin(new QdJobsBuilder().build());
         const token = (await login(h, ADMIN_USER, ADMIN_PASS)).body.token;
         const res = await request(h.cli.app).get(`${V1}/status`).set('Authorization', `Bearer ${token}`);
         expect(res.status).toBe(200);

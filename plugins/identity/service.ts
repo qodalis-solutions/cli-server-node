@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'crypto';
 import type { Request } from 'express';
-import { registerPluginHealth, type CliPluginHealthHandle } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, type QdPluginHealthHandle } from '@qodalis/server-abstractions';
 import {
     ADMIN_GROUP,
     EMAIL_RE,
@@ -12,7 +12,7 @@ import {
     type DirectoryCaller,
     type User,
     type UsersPluginResult,
-} from '@qodalis/cli-server-plugin-users';
+} from '@qodalis/server-plugin-users';
 import {
     COOKIE_MAX_AGE_SECONDS,
     COOKIE_NAME,
@@ -40,8 +40,8 @@ import {
     PROVIDER_ID_PATTERN,
     isLinkConflict,
     type IdentityProfile,
-    type ICliIdentityProvider,
-    type ICliIdentityStore,
+    type IQdIdentityProvider,
+    type IQdIdentityStore,
     type IdentityErrorCode,
     type IdentitySignUpHook,
 } from './model';
@@ -62,7 +62,7 @@ export interface IdentityLogger {
 }
 
 export interface IdentityServiceOptions {
-    store: ICliIdentityStore;
+    store: IQdIdentityStore;
     /** The live settings (the config provider's values). */
     settings: () => IdentitySettings;
     /** The address the provider redirects to; absent: the request's own origin. */
@@ -94,11 +94,11 @@ const err = (status: number, code: string, message: string) => new HttpError(sta
 
 /** The sign-in flow: attempts, callbacks, accounts, links. */
 export class IdentityService {
-    readonly store: ICliIdentityStore;
-    private readonly providerList: ICliIdentityProvider[] = [];
+    readonly store: IQdIdentityStore;
+    private readonly providerList: IQdIdentityProvider[] = [];
     /** The health list (contract 37): one entry per sign-in provider, `identity:<provider id>`. */
     private healthServices?: { get<T = unknown>(name: string): T | undefined };
-    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
+    private readonly healthHandles = new Map<string, QdPluginHealthHandle>();
     private readonly key: Buffer;
     private readonly flowLimiter = new RateLimiter(FLOW_RATE_LIMIT, 60_000);
     private readonly intentLimiter = new RateLimiter(INTENT_RATE_LIMIT, 60_000);
@@ -133,7 +133,7 @@ export class IdentityService {
 
     // ------------------------------------------------------------ providers
 
-    addProvider(provider: ICliIdentityProvider): void {
+    addProvider(provider: IQdIdentityProvider): void {
         if (!provider || typeof provider.id !== 'string' || !PROVIDER_ID_PATTERN.test(provider.id)) {
             throw new Error(`[identity] invalid provider id: ${provider?.id} (use ${PROVIDER_ID_PATTERN})`);
         }
@@ -149,7 +149,7 @@ export class IdentityService {
         for (const provider of this.providerList) this.listHealth(provider);
     }
 
-    private listHealth(provider: ICliIdentityProvider): void {
+    private listHealth(provider: IQdIdentityProvider): void {
         if (!this.healthServices || this.healthHandles.has(provider.id)) return;
         this.healthHandles.set(provider.id, registerPluginHealth(this.healthServices, `identity:${provider.id}`, `Sign-in: ${provider.title}`, `${provider.title} sign-in`));
     }
@@ -161,21 +161,21 @@ export class IdentityService {
     }
 
     /** Every registered provider, in registration order. */
-    registered(): ICliIdentityProvider[] {
+    registered(): IQdIdentityProvider[] {
         return [...this.providerList];
     }
 
     /** Configured and enabled. */
-    isUsable(provider: ICliIdentityProvider): boolean {
+    isUsable(provider: IQdIdentityProvider): boolean {
         return provider.configured() && (provider.enabled?.() ?? true);
     }
 
     /** The usable provider with this id. */
-    usable(id: unknown): ICliIdentityProvider | undefined {
+    usable(id: unknown): IQdIdentityProvider | undefined {
         return typeof id === 'string' ? this.providerList.find((p) => p.id === id && this.isUsable(p)) : undefined;
     }
 
-    private view(provider: ICliIdentityProvider): ProviderView {
+    private view(provider: IQdIdentityProvider): ProviderView {
         return { id: provider.id, title: provider.title, icon: (KNOWN_ICONS as readonly string[]).includes(provider.icon ?? '') ? provider.icon! : 'key' };
     }
 
@@ -311,7 +311,7 @@ export class IdentityService {
      */
     private async finishLink(
         req: Request,
-        provider: ICliIdentityProvider,
+        provider: IQdIdentityProvider,
         profile: IdentityProfile,
         attempt: AttemptCookie,
         returnTo: string,
@@ -386,7 +386,7 @@ export class IdentityService {
 
     private async finishSignIn(
         req: Request,
-        provider: ICliIdentityProvider,
+        provider: IQdIdentityProvider,
         profile: IdentityProfile,
         returnTo: string,
         clearCookie: string,
@@ -449,7 +449,7 @@ export class IdentityService {
     }
 
     /** A new user and its link, or the code of the refusal. */
-    private async signUp(provider: ICliIdentityProvider, profile: IdentityProfile, settings: IdentitySettings): Promise<User | IdentityErrorCode> {
+    private async signUp(provider: IQdIdentityProvider, profile: IdentityProfile, settings: IdentitySettings): Promise<User | IdentityErrorCode> {
         if (!settings.signUp || this.users.authService.usersReadOnly) return 'sign_up_disabled';
         if (settings.allowedEmailDomains.length > 0) {
             const domain = profile.email?.split('@')[1];

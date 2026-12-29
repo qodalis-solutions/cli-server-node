@@ -1,5 +1,5 @@
-export { CliIdentityBuilder } from './builder';
-export type { CliIdentityPluginResult } from './builder';
+export { QdIdentityBuilder } from './builder';
+export type { QdIdentityPluginResult } from './builder';
 export { IdentityService, IDENTITY_PREFIX, INTENT_TTL_SECONDS, baseName, pickUserName, placeholderEmail } from './service';
 export type { IdentityServiceOptions, IdentityLogger, ProviderView, LinkView } from './service';
 export { InMemoryIdentityStore } from './memory-store';
@@ -12,8 +12,8 @@ export {
     PROVIDER_ID_PATTERN,
 } from './model';
 export type {
-    ICliIdentityProvider,
-    ICliIdentityStore,
+    IQdIdentityProvider,
+    IQdIdentityStore,
     IdentityProfile,
     IdentityLink,
     IdentitySignUpHook,

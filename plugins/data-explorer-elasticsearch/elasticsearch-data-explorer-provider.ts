@@ -20,9 +20,9 @@ import {
     DataExplorerSchemaColumn,
     DataExplorerProviderOptions,
     attemptAccess,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { Client, Serializer } from '@elastic/elasticsearch';
-import { CLI_INSTALLED_PLUGIN, dataExplorerElasticsearchInstalledPlugin } from './package-info';
+import { QD_INSTALLED_PLUGIN, dataExplorerElasticsearchInstalledPlugin } from './package-info';
 import {
     ACCESS_CLUSTER_PRIVILEGES,
     ACCESS_INDEX_PRIVILEGES,
@@ -134,7 +134,7 @@ const cell = (value: unknown): string | undefined => (value === null || value ==
  */
 export class ElasticsearchDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerElasticsearchInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerElasticsearchInstalledPlugin;
 
     /** Browse by page and sort (`from`/`size`, up to 10,000 documents); an abort cancels the HTTP request. */
     readonly capabilities: Partial<DataExplorerCapabilities> = { browse: 'page', browseSort: true, cancel: 'request', parameters: false };

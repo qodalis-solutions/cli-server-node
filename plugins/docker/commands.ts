@@ -8,19 +8,19 @@ import {
     CliCommandProcessor,
     CliModule,
     CliPromptUnavailableError,
-    CliSessionUnavailableError,
+    QdSessionUnavailableError,
     col,
     getPositionals,
     splitShellWords,
     quoteShellWord,
-    getCliCaller,
-    hasCliPermission,
+    getQdCaller,
+    hasQdPermission,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliModule,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { DockerError } from './engine';
 import { DockerPermissions } from './controller';
 import { EXEC_SOCKET_PATH } from './exec-socket';
@@ -57,9 +57,9 @@ const flag = (command: CliProcessCommand, name: string, alias?: string): boolean
     return false;
 };
 const callerOf = (): DockerCaller => {
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     const name = caller?.userName;
-    return { ...(name ? { name } : {}), signedIn: !!caller, admin: caller ? hasCliPermission((caller as { permissions?: string[] }).permissions, 'docker:admin') : true };
+    return { ...(name ? { name } : {}), signedIn: !!caller, admin: caller ? hasQdPermission((caller as { permissions?: string[] }).permissions, 'docker:admin') : true };
 };
 
 /** `Error: <message>` (error style); exit code 1. */
@@ -75,7 +75,7 @@ async function guarded(out: ICliOutput, body: () => Promise<number | void>): Pro
         return (await body()) ?? 0;
     } catch (err) {
         // the framework writes the one error of a prompt or a session nobody can answer
-        if (err instanceof CliPromptUnavailableError || err instanceof CliSessionUnavailableError) throw err;
+        if (err instanceof CliPromptUnavailableError || err instanceof QdSessionUnavailableError) throw err;
         return fail(out, err);
     }
 }
@@ -577,7 +577,7 @@ class ExecProcessor extends DockerProcessor {
      * Output v2: the standard output as a text block, then the standard error as a warning-toned text block, a warning
      * when the output was cut at 1 MB. The exit code of the command is the exit code of this one. The command is the words
      * after the container; one quoted word with spaces is split like a shell line. Without a command, or with
-     * `-it` / `-i` / `-t` / `--interactive` / `--tty`, it ends with a `session` block (path `/ws/v1/qcli/docker/exec`,
+     * `-it` / `-i` / `-t` / `--interactive` / `--tty`, it ends with a `session` block (path `/ws/v1/qd/docker/exec`,
      * params `host`, `container` (the name), `cmd` (the command words as a shell line, when given), `user` (when given),
      * title the container's name) after the rules passed; a request that cannot open sessions gets the executor's error
      * `This command opens an interactive session (<container>). Run it in a web CLI terminal, version 2.12 or newer`.

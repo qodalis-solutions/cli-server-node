@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's Tasks page: `@qodalis/console-module-tasks`, served at `/qcli/modules/tasks`. */
-export const TASKS_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Tasks page: `@qodalis/console-module-tasks`, served at `/qd/modules/tasks`. */
+export const TASKS_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'tasks',
     title: 'Tasks',
     titles: {
@@ -24,6 +24,6 @@ export const TASKS_CONSOLE_MODULE: CliConsoleModuleInfo = {
     search: '/list?q=',
 };
 
-export function tasksConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function tasksConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-tasks', require), TASKS_CONSOLE_MODULE);
 }

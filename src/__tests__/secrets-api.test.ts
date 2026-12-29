@@ -1,10 +1,10 @@
-/** The secrets API (`/api/v1/qcli/secrets`): permissions, status codes, values never in a body, reveal with a reason, audit, redaction. */
+/** The secrets API (`/api/v1/qd/secrets`): permissions, status codes, values never in a body, reveal with a reason, audit, redaction. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { createLogger } from '../utils/logger';
 import { V1, protect } from './command-test-helpers';
 
@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 async function rig(options: { env?: Record<string, string> } = {}) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-api-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-api-'));
     const saved: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(options.env ?? {})) {
         saved[k] = process.env[k];
@@ -25,7 +25,7 @@ async function rig(options: { env?: Record<string, string> } = {}) {
         for (const [k, v] of Object.entries(saved)) (v === undefined ? delete process.env[k] : (process.env[k] = v));
         fs.rmSync(dataDir, { recursive: true, force: true });
     });
-    const cli = createCliServer({ dataDir });
+    const cli = createQdServer({ dataDir });
     const audit: Array<Record<string, unknown>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
     const { plugin, tokens } = await protect(cli, {
@@ -192,16 +192,16 @@ describe('the secrets API', () => {
         expect(fs.statSync(path.join(dataDir, 'secrets.json')).mode & 0o777).toBe(0o600);
     });
 
-    it('QCLI_SECRETS_KEY gives keySource env and no key file; a malformed one stops createCliServer', async () => {
-        const { cli, tokens, dataDir } = await rig({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 5).toString('base64') } });
+    it('QD_SECRETS_KEY gives keySource env and no key file; a malformed one stops createQdServer', async () => {
+        const { cli, tokens, dataDir } = await rig({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 5).toString('base64') } });
         await request(cli.app).put(`${V1}/secrets/x`).set(bearer(tokens.writer)).send({ value: 'v' }).expect(201);
         expect((await request(cli.app).get(`${V1}/secrets/status`).set(bearer(tokens.writer))).body).toMatchObject({ keySource: 'env' });
         expect(fs.existsSync(path.join(dataDir, 'secrets.key'))).toBe(false);
-        process.env.QCLI_SECRETS_KEY = 'not a key';
+        process.env.QD_SECRETS_KEY = 'not a key';
         try {
-            expect(() => createCliServer({ dataDir })).toThrow(/QCLI_SECRETS_KEY/);
+            expect(() => createQdServer({ dataDir })).toThrow(/QD_SECRETS_KEY/);
         } finally {
-            process.env.QCLI_SECRETS_KEY = Buffer.alloc(32, 5).toString('base64');
+            process.env.QD_SECRETS_KEY = Buffer.alloc(32, 5).toString('base64');
         }
     });
 
@@ -217,10 +217,10 @@ describe('the secrets API', () => {
     });
 
     it('a wrong master key lists the secrets as unreadable, rejects reveal with the kid, and the server runs', async () => {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-api-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-api-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
         const make = async (key: number) => {
-            const cli = createCliServer({ dataDir, secrets: { key: Buffer.alloc(32, key) } });
+            const cli = createQdServer({ dataDir, secrets: { key: Buffer.alloc(32, key) } });
             const { plugin, tokens } = await protect(cli, { w: ['secrets:read', 'secrets:write', 'secrets:reveal'] });
             await cli.serverPlugins.ready();
             closers.push(() => plugin.dispose());

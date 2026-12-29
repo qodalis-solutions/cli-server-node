@@ -4,10 +4,10 @@
  */
 
 /**
- * The caller of a guarded route (`req.qcliCaller`, set by the users plugin's guards);
- * the same shape as the users plugin's `QcliCaller`.
+ * The caller of a guarded route (`req.qdCaller`, set by the users plugin's guards);
+ * the same shape as the users plugin's `QdUserCaller`.
  */
-export interface QcliCaller {
+export interface QdUserCaller {
     userId: string;
     userName: string;
     /** The API token's id; null for a session or an auth-adapter sign-in. */
@@ -25,7 +25,7 @@ export interface PublicApiQuota {
 }
 
 /** Returns the caller's limits (host-supplied; none = unlimited). May be async. */
-export type PublicApiQuotaResolver = (caller: QcliCaller) => PublicApiQuota | Promise<PublicApiQuota>;
+export type PublicApiQuotaResolver = (caller: QdUserCaller) => PublicApiQuota | Promise<PublicApiQuota>;
 
 export const UNLIMITED: PublicApiQuota = { requestsPerDay: null, requestsPerMinute: null };
 

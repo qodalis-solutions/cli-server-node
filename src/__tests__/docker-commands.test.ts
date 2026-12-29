@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { CliStreamingOutput, runCliOutputMethod, splitShellWords, commandMatches, type CliProcessCommand, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
+import { CliStreamingOutput, runCliOutputMethod, splitShellWords, commandMatches, type CliProcessCommand, type ICliCommandProcessor } from '@qodalis/server-abstractions';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand, runInteractive } from './command-test-helpers';
 
@@ -209,14 +209,14 @@ describe('docker commands: audit, identity and permissions', () => {
 
     it('exec: an interactive session is a session block (sessions: true), an error otherwise; capabilities say sessions', async () => {
         const h = await start();
-        const caps = await request(h.cli.app).get('/api/v1/qcli/capabilities');
+        const caps = await request(h.cli.app).get('/api/v1/qd/capabilities');
         expect(caps.body.sessions).toBe(true);
-        const send = (body: object) => request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: ['exec'], outputVersion: 2, ...body });
+        const send = (body: object) => request(h.cli.app).post('/api/v1/qd/execute').send({ command: 'docker', chainCommands: ['exec'], outputVersion: 2, ...body });
         const without = await send({ rawCommand: 'docker exec web', positionals: ['web'], args: {} });
         expect(without.body.exitCode).toBe(1);
         expect(without.body.outputs[0].value).toContain('interactive session');
         const withSessions = await send({ rawCommand: 'docker exec web', positionals: ['web'], args: {}, sessions: true });
-        expect(withSessions.body.outputs).toEqual([{ type: 'session', path: '/ws/v1/qcli/docker/exec', params: { host: 'local', container: 'web' }, title: 'web' }]);
+        expect(withSessions.body.outputs).toEqual([{ type: 'session', path: '/ws/v1/qd/docker/exec', params: { host: 'local', container: 'web' }, title: 'web' }]);
         // -it swallowed the container: the words are read again from the raw command line
         const it = await send({ rawCommand: 'docker exec -it web sh', positionals: ['sh'], args: { it: 'web' }, sessions: true });
         expect(it.body.outputs[0]).toMatchObject({ type: 'session', params: { container: 'web', cmd: 'sh' } });
@@ -260,12 +260,12 @@ describe('docker commands: audit, identity and permissions', () => {
 
         it('the session block carries the command verbatim: -it web sh -c "echo a; exit 3"', async () => {
             const h = await start();
-            const send = (line: string) => request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: ['exec'], rawCommand: line, positionals: [], args: { it: 'web', c: 'echo a; exit 3' }, outputVersion: 2, sessions: true });
+            const send = (line: string) => request(h.cli.app).post('/api/v1/qd/execute').send({ command: 'docker', chainCommands: ['exec'], rawCommand: line, positionals: [], args: { it: 'web', c: 'echo a; exit 3' }, outputVersion: 2, sessions: true });
             const res = await send('docker exec -it web sh -c "echo a; exit 3"');
             const block = res.body.outputs[0];
             expect(block).toMatchObject({ type: 'session', params: { container: 'web', cmd: 'sh "-c" "echo a; exit 3"' } });
             // the socket splits it back into exactly the words that were typed
-            const { splitShellWords } = await import('@qodalis/cli-server-abstractions');
+            const { splitShellWords } = await import('@qodalis/server-abstractions');
             expect(splitShellWords(block.params.cmd)).toEqual(['sh', '-c', 'echo a; exit 3']);
         });
     });

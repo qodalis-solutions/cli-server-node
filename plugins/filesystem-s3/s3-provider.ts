@@ -5,7 +5,7 @@ import {
     FileStat,
     FileNotFoundError,
     IsADirectoryError,
-} from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
 import {
     S3Client,
     ListObjectsV2Command,
@@ -16,7 +16,7 @@ import {
     HeadObjectCommand,
     CopyObjectCommand,
 } from '@aws-sdk/client-s3';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-plugin-filesystem';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemS3InstalledPlugin } from './package-info';
 
 /** Configuration for the S3-backed file storage provider. */
@@ -42,7 +42,7 @@ export interface S3ProviderOptions {
  */
 export class S3FileStorageProvider implements IFileStorageProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = filesystemS3InstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = filesystemS3InstalledPlugin;
 
     readonly name = 's3';
 

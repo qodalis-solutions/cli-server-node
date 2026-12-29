@@ -2,13 +2,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { DataExplorerExecutor, DataExplorerRegistry, createDataExplorerController } from '@qodalis/cli-server-plugin-data-explorer';
-import { CliCache } from '../cache/cli-cache';
+import { DataExplorerExecutor, DataExplorerRegistry, createDataExplorerController } from '@qodalis/server-plugin-data-explorer';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 
 function setup(withCache = true) {
     const registry = new DataExplorerRegistry();
-    const cache = new CliCache({ store: new MemoryCacheStore() });
+    const cache = new QdCache({ store: new MemoryCacheStore() });
     if (withCache) registry.schemaCache = cache.namespace('data-explorer');
     let version = 0;
     const getSchemaAsync = vi.fn(async () => {

@@ -1,5 +1,5 @@
 /** Turns the answer of PostgreSQL's `EXPLAIN (FORMAT JSON)` into a plan tree. */
-import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/server-abstractions';
 
 /** Keys the label, cost, rows or children already say; every other scalar key becomes a property. */
 const SHOWN_KEYS = new Set(['Node Type', 'Relation Name', 'Index Name', 'Alias', 'Total Cost', 'Plan Rows', 'Plans']);

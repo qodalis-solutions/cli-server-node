@@ -6,7 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { EventCounter, foldPoints, StatsHistory, type StatsSampleInput } from '@qodalis/cli-server-plugin-docker';
+import { EventCounter, foldPoints, StatsHistory, type StatsSampleInput } from '@qodalis/server-plugin-docker';
 import { mapStats } from '../../plugins/docker/shapes';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { ENGINE_FIXTURES, FIXTURE_NOW, FIXTURES_DIR } from './docker/fake-engine';

@@ -1,6 +1,6 @@
 /**
  * The tasks store on the cases a database can get wrong that SQLite hides. The first suite runs on every store (memory, SQLite and, when
- * QCLI_TEST_POSTGRES / QCLI_TEST_MYSQL / QCLI_TEST_MSSQL are set, the real databases): ranks that mix upper and lower case sort by code unit
+ * QD_TEST_POSTGRES / QD_TEST_MYSQL / QD_TEST_MSSQL are set, the real databases): ranks that mix upper and lower case sort by code unit
  * (a case-insensitive or locale collation would put `a` between `Z` and `z`), and link rows are inserted once however often and however
  * concurrently they are added. The second suite runs only on the real databases, on two connection pools at once (two copies of the server):
  * cards moved into one column, and a status deleted while a card is moved into or out of it.
@@ -172,7 +172,7 @@ describe.each(STORE_KINDS)('tasks store: ranks and link rows (%s)', (kind) => {
 // ---------------------------------------------------------------------------------------------------------------------
 // Two copies of the server on one real database
 
-if (!REAL_KINDS.length) describe.skip('tasks store: two copies on one real database (set QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL or QCLI_TEST_MSSQL)', () => it('needs a database', () => undefined));
+if (!REAL_KINDS.length) describe.skip('tasks store: two copies on one real database (set QD_TEST_POSTGRES, QD_TEST_MYSQL or QD_TEST_MSSQL)', () => it('needs a database', () => undefined));
 
 describe.each(REAL_KINDS)('tasks store: two copies of the server on one database (%s)', (kind: RealKind) => {
     const pools: Array<{ close(): Promise<void> }> = [];

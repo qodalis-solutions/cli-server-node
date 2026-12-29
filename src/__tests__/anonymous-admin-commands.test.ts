@@ -8,10 +8,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { protect, runCommand, runInteractive } from './command-test-helpers';
 
 const closers: Array<() => void> = [];
@@ -32,10 +32,10 @@ const sqliteType = (): DataExplorerSourceType => ({
 });
 
 async function rig(options: { protectServer: boolean; allowAnonymousAdmin?: boolean }) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-anon-cmd-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-anon-cmd-'));
     const file = path.join(dir, 'app.db');
     new Database(file).close();
-    const cli = createCliServer({
+    const cli = createQdServer({
         dataDir: dir,
         ...(options.allowAnonymousAdmin !== undefined ? { allowAnonymousAdmin: options.allowAnonymousAdmin } : {}),
         configure: (b) => {
@@ -73,8 +73,8 @@ const WRITING: Array<[string, string]> = [
     ['secrets reveal seed --reason because', 'secrets:reveal'],
     ['secrets migrate', 'secrets:admin'],
     ['secrets rekey', 'secrets:admin'],
-    ['connections add c2 --type sqlite --set file=/tmp/qcli-anon-c2.db', 'connections:write'],
-    ['connections set app --set file=/tmp/qcli-anon-app2.db', 'connections:write'],
+    ['connections add c2 --type sqlite --set file=/tmp/qd-anon-c2.db', 'connections:write'],
+    ['connections set app --set file=/tmp/qd-anon-app2.db', 'connections:write'],
     ['connections rm app', 'connections:write'],
     ['connections test app', 'connections:write'],
     ['connections default app', 'connections:write'],
@@ -89,7 +89,7 @@ const READING = ['secrets list', 'secrets status', 'connections list', 'connecti
 const refused = (r: { status: number; text: string; plain: string }, permission: string): boolean =>
     (r.status === 403 || /sign-in required|forbidden/.test(r.plain)) && (r.status === 403 || r.plain.includes(permission));
 
-async function untouched(cli: CliServerResult): Promise<void> {
+async function untouched(cli: QdServerResult): Promise<void> {
     expect(cli.builder.secrets!.getSync('a')).toBeUndefined();
     expect(cli.builder.secrets!.getSync('seed')).toBe('seed-value-123');
     expect(cli.builder.connections!.get('c2')).toBeUndefined();

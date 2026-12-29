@@ -1,4 +1,4 @@
-import { ICliUserStore, ICliGroupStore } from '../stores/interfaces';
+import { IQdUserStore, IQdGroupStore } from '../stores/interfaces';
 import { Group, User, UpdateUserDto, UserCounts, UsersStats } from '../models';
 import { AuthService } from './auth-service';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
@@ -107,8 +107,8 @@ export function bodyOf(req: { body?: unknown }): Record<string, unknown> {
  */
 export class DirectoryService {
     constructor(
-        private readonly userStore: ICliUserStore,
-        private readonly groupStore: ICliGroupStore,
+        private readonly userStore: IQdUserStore,
+        private readonly groupStore: IQdGroupStore,
         private readonly authService: AuthService,
     ) {}
 

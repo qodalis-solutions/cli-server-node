@@ -1,11 +1,11 @@
 import { ApiToken } from '../models';
-import { ICliApiTokenStore } from './interfaces';
+import { IQdApiTokenStore } from './interfaces';
 
 function copy(token: ApiToken): ApiToken {
     return { ...token, ...(token.permissions ? { permissions: [...token.permissions] } : {}) };
 }
 
-export class InMemoryApiTokenStore implements ICliApiTokenStore {
+export class InMemoryApiTokenStore implements IQdApiTokenStore {
     /** Keyed by token id. */
     private tokens: Map<string, ApiToken> = new Map();
 

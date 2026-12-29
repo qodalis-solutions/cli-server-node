@@ -1,5 +1,5 @@
 /**
- * Shared helpers for terminal-command tests: run a command line through POST /api/v1/qcli/execute the way the web
+ * Shared helpers for terminal-command tests: run a command line through POST /api/v1/qd/execute the way the web
  * terminal sends it, and set up a protected server with users holding chosen permissions.
  */
 import request from 'supertest';
@@ -13,11 +13,11 @@ import {
     type CliProcessCommand,
     type CliPromptAnswer,
     type ICliCommandProcessor,
-} from '@qodalis/cli-server-abstractions';
-import type { CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
+} from '@qodalis/server-abstractions';
+import type { QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
 
-export const V1 = '/api/v1/qcli';
+export const V1 = '/api/v1/qd';
 export const ROOT_PASS = 'rootpass1';
 
 export interface CommandResult {
@@ -35,7 +35,7 @@ export interface CommandResult {
  * other words positionals (and `value`), `--name value` / `-n value` args, a lone `--flag` true. `outputVersion: 2`
  * asks for the v2 blocks (`body.outputs`); without it the outputs are v1.
  */
-export async function runCommand(cli: CliServerResult, line: string, token?: string, options: { outputVersion?: number; headers?: Record<string, string> } = {}): Promise<CommandResult> {
+export async function runCommand(cli: QdServerResult, line: string, token?: string, options: { outputVersion?: number; headers?: Record<string, string> } = {}): Promise<CommandResult> {
     const [command, ...words] = splitShellWords(line);
     const chainCommands: string[] = [];
     const positionals: string[] = [];
@@ -80,7 +80,7 @@ export async function runCommand(cli: CliServerResult, line: string, token?: str
 }
 
 /** The sub-commands of a registered command and their permissions, `{ list: ['x:read'], ... }`. */
-export function subPermissions(cli: CliServerResult, command: string): Record<string, string[] | undefined> {
+export function subPermissions(cli: QdServerResult, command: string): Record<string, string[] | undefined> {
     const processor = cli.registry.findProcessor(command)!;
     return Object.fromEntries((processor.processors ?? []).map((p) => [p.command, p.requiredPermissions]));
 }
@@ -89,8 +89,8 @@ export function subPermissions(cli: CliServerResult, command: string): Record<st
  * Mounts the users plugin (root's password {@link ROOT_PASS}) and creates one user per entry of `users`, each in
  * its own group with those permissions; returns the plugin and a session token per user name (and `root`).
  */
-export async function protect(cli: CliServerResult, users: Record<string, string[]>): Promise<{ plugin: UsersPluginResult; tokens: Record<string, string> }> {
-    const plugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+export async function protect(cli: QdServerResult, users: Record<string, string[]>): Promise<{ plugin: UsersPluginResult; tokens: Record<string, string> }> {
+    const plugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
     await plugin.ready;
     cli.mountPlugin(plugin);
     const login = async (username: string, password: string) => (await request(cli.app).post(`${V1}/sessions`).send({ username, password })).body.token as string;
@@ -120,7 +120,7 @@ export interface InteractiveResult {
  * `answer` answers (`{ value }` or `{ cancelled: true }`). Parses the line as {@link runCommand}; no route, so no
  * permission checks and no caller (an anonymous server).
  */
-export async function runInteractive(cli: CliServerResult, line: string, answer: (prompt: { id: string; kind: string; message: string }) => CliPromptAnswer): Promise<InteractiveResult> {
+export async function runInteractive(cli: QdServerResult, line: string, answer: (prompt: { id: string; kind: string; message: string }) => CliPromptAnswer): Promise<InteractiveResult> {
     const [name, ...words] = splitShellWords(line);
     const chainCommands: string[] = [];
     const positionals: string[] = [];

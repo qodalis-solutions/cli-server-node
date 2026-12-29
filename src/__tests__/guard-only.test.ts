@@ -1,5 +1,5 @@
 /**
- * A second service that only validates tokens: `createCliServer({ cliRoutes: false })`
+ * A second service that only validates tokens: `createQdServer({ qdRoutes: false })`
  * serves none of the CLI's routes or sockets, and a guard-only users plugin serves no
  * routes and seeds nothing, while its guards accept the tokens of the shared stores.
  */
@@ -8,18 +8,18 @@ import http from 'http';
 import { Router } from 'express';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
 import {
-    CliUsersBuilder,
+    QdUsersBuilder,
     InMemoryApiTokenStore,
     InMemoryGroupStore,
     InMemoryUserStore,
     UsersPluginResult,
 } from '../../plugins/users/index';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliAdminBuilder } from '../../plugins/admin';
-import { CliPublicApiBuilder } from '@qodalis/cli-server-plugin-public-api';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdAdminBuilder } from '../../plugins/admin';
+import { QdPublicApiBuilder } from '@qodalis/server-plugin-public-api';
 import { ROOT_PASS, auth } from './users-test-helpers';
 
 const RATES = [{ name: 'rates:read', description: 'Official exchange rates', group: 'Rates' }];
@@ -31,7 +31,7 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function track(cli: CliServerResult, plugin?: UsersPluginResult): void {
+function track(cli: QdServerResult, plugin?: UsersPluginResult): void {
     disposables.push(() => {
         plugin?.dispose();
         cli.eventSocketManager.dispose();
@@ -40,8 +40,8 @@ function track(cli: CliServerResult, plugin?: UsersPluginResult): void {
 }
 
 interface Pair {
-    main: CliServerResult;
-    guard: CliServerResult;
+    main: QdServerResult;
+    guard: QdServerResult;
     guardUsers: UsersPluginResult;
     hostToken: string;
     stores: { userStore: InMemoryUserStore; groupStore: InMemoryGroupStore; apiTokenStore: InMemoryApiTokenStore };
@@ -54,9 +54,9 @@ async function startPair(): Promise<Pair> {
         groupStore: new InMemoryGroupStore(),
         apiTokenStore: new InMemoryApiTokenStore(),
     };
-    const main = createCliServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+    const main = createQdServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
     main.builder.addPermissions(RATES);
-    const mainUsers = new CliUsersBuilder()
+    const mainUsers = new QdUsersBuilder()
         .setOptions({ ...stores, defaultAdminPassword: ROOT_PASS, minPasswordLength: 4 })
         .build();
     await mainUsers.ready;
@@ -66,14 +66,14 @@ async function startPair(): Promise<Pair> {
     const alice = await stores.userStore.createUser({ name: 'alice', email: 'alice@example.com', groups: ['customers'] });
     const { token } = await mainUsers.apiTokens.create(alice.id, { name: 'site', audience: 'host', permissions: ['rates:read'] });
 
-    const guard = createCliServer({ cliRoutes: false, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+    const guard = createQdServer({ qdRoutes: false, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
     guard.builder.addPermissions(RATES);
-    const guardUsers = new CliUsersBuilder().setOptions(stores).setGuardOnly().build();
+    const guardUsers = new QdUsersBuilder().setOptions(stores).setGuardOnly().build();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     guard.mountPlugin(guardUsers);
     track(guard, guardUsers);
     guard.app.get('/host/rates', guardUsers.requireHostToken('rates:read'), (req, res) => {
-        res.json({ user: req.qcliCaller?.userName });
+        res.json({ user: req.qdCaller?.userName });
     });
     return { main, guard, guardUsers, hostToken: token, stores };
 }
@@ -89,21 +89,21 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it.each([
-        ['GET', '/api/v1/qcli/commands'],
-        ['POST', '/api/v1/qcli/execute'],
-        ['POST', '/api/v1/qcli/auth/login'],
-        ['POST', '/api/v1/qcli/sessions'],
-        ['GET', '/api/v1/qcli/tokens'],
-        ['GET', '/api/v1/qcli/permissions'],
-        ['GET', '/api/v1/qcli/audit'],
-        ['GET', '/api/qcli/versions'],
+        ['GET', '/api/v1/qd/commands'],
+        ['POST', '/api/v1/qd/execute'],
+        ['POST', '/api/v1/qd/auth/login'],
+        ['POST', '/api/v1/qd/sessions'],
+        ['GET', '/api/v1/qd/tokens'],
+        ['GET', '/api/v1/qd/permissions'],
+        ['GET', '/api/v1/qd/audit'],
+        ['GET', '/api/qd/versions'],
     ])('%s %s answers 404', async (method, path) => {
         const p = await startPair();
         const agent = request(p.guard.app);
         const res = method === 'GET' ? await agent.get(path) : await agent.post(path).send({ command: 'echo', username: 'root', password: ROOT_PASS });
         expect(res.status).toBe(404);
         // the normal server still serves its routes
-        expect((await request(p.main.app).get('/api/qcli/versions')).status).toBe(200);
+        expect((await request(p.main.app).get('/api/qd/versions')).status).toBe(200);
     });
 
     it('no seeding', async () => {
@@ -112,7 +112,7 @@ describe('guard-only users plugin on a server without CLI routes', () => {
             groupStore: new InMemoryGroupStore(),
             apiTokenStore: new InMemoryApiTokenStore(),
         };
-        const plugin = new CliUsersBuilder().setOptions(stores).setGuardOnly().build();
+        const plugin = new QdUsersBuilder().setOptions(stores).setGuardOnly().build();
         await plugin.ready;
         disposables.push(() => plugin.dispose());
         expect(await stores.userStore.getUsers()).toEqual([]);
@@ -122,21 +122,21 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it('mountPlugin of a CLI plugin logs and skips', async () => {
-        const cli = createCliServer({ cliRoutes: false });
+        const cli = createQdServer({ qdRoutes: false });
         track(cli);
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const jobs = new CliJobsBuilder().build();
+        const jobs = new QdJobsBuilder().build();
         cli.mountPlugin(jobs);
-        expect(warn).toHaveBeenCalledWith('[qcli] CLI routes are turned off; /api/v1/qcli/jobs is not mounted');
-        expect((await request(cli.app).get('/api/v1/qcli/jobs')).status).toBe(404);
+        expect(warn).toHaveBeenCalledWith('[qd] CLI routes are turned off; /api/v1/qd/jobs is not mounted');
+        expect((await request(cli.app).get('/api/v1/qd/jobs')).status).toBe(404);
         // still listed among the installed plugins
-        expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-jobs');
+        expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/server-plugin-jobs');
     });
 
     it('the Qodalis Console serves nothing without CLI routes', async () => {
-        const cli = createCliServer({ cliRoutes: false });
+        const cli = createQdServer({ qdRoutes: false });
         track(cli);
-        const admin = new CliAdminBuilder()
+        const admin = new QdAdminBuilder()
             .setCredentials('dashadmin', 'dashpass')
             .setJwtSecret('test-secret')
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
@@ -144,9 +144,9 @@ describe('guard-only users plugin on a server without CLI routes', () => {
         disposables.push(() => admin.dispose());
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         cli.mountPlugin(admin);
-        expect(warn).toHaveBeenCalledWith('[qcli] the CLI routes are turned off (cliRoutes: false); the Qodalis Console is not served');
-        expect((await request(cli.app).get('/qcli/admin/')).status).toBe(404);
-        expect((await request(cli.app).get('/api/v1/qcli/status')).status).toBe(404);
+        expect(warn).toHaveBeenCalledWith('[qd] the CLI routes are turned off (qdRoutes: false); the Qodalis Console is not served');
+        expect((await request(cli.app).get('/qd/admin/')).status).toBe(404);
+        expect((await request(cli.app).get('/api/v1/qd/status')).status).toBe(404);
     });
 
     it('the catalog still serves host entries', async () => {
@@ -155,7 +155,7 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it('no socket handlers are attached', async () => {
-        const cli = createCliServer({ cliRoutes: false });
+        const cli = createQdServer({ qdRoutes: false });
         track(cli);
         const server = http.createServer(cli.app);
         cli.eventSocketManager.attach(server);
@@ -164,50 +164,50 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it('guard-only fails closed on a server with CLI routes, whatever the order', () => {
-        const users = () => new CliUsersBuilder().setGuardOnly().build();
+        const users = () => new QdUsersBuilder().setGuardOnly().build();
         const a = users();
-        const withRoutes = createCliServer();
+        const withRoutes = createQdServer();
         track(withRoutes, a);
-        expect(() => withRoutes.mountPlugin(a)).toThrow('guard-only needs cliRoutes: false');
+        expect(() => withRoutes.mountPlugin(a)).toThrow('guard-only needs qdRoutes: false');
         const b = users();
         track(withRoutes, b);
-        expect(() => withRoutes.setAuth(b.serverAuth)).toThrow('guard-only needs cliRoutes: false');
+        expect(() => withRoutes.setAuth(b.serverAuth)).toThrow('guard-only needs qdRoutes: false');
         const c = users();
         disposables.push(() => c.dispose());
-        expect(() => createCliServer({ auth: c.serverAuth })).toThrow('guard-only needs cliRoutes: false');
+        expect(() => createQdServer({ auth: c.serverAuth })).toThrow('guard-only needs qdRoutes: false');
         // a normal users plugin there is unchanged
-        const normal = new CliUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
+        const normal = new QdUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
         track(withRoutes, normal);
         expect(() => withRoutes.mountPlugin(normal)).not.toThrow();
     });
 
     it('a guard-only plugin never mounted: its guards answer 500, the CLI is not left open behind them', async () => {
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const users = new CliUsersBuilder().setGuardOnly().build();
+        const users = new QdUsersBuilder().setGuardOnly().build();
         disposables.push(() => users.dispose());
-        const cli = createCliServer();
+        const cli = createQdServer();
         track(cli);
         cli.app.get('/host/rates', users.requireHostToken('rates:read'), (_req, res) => res.json({ ok: true }));
         cli.app.get('/host/me', users.requireAuth(), (_req, res) => res.json({ ok: true }));
-        const api = new CliPublicApiBuilder().setUsers(users).build();
+        const api = new QdPublicApiBuilder().setUsers(users).build();
         cli.app.get('/v1/rates', api.guard('rates:read'), (_req, res) => res.json({ ok: true }));
         for (const p of ['/host/rates', '/host/me', '/v1/rates']) {
-            const res = await request(cli.app).get(p).set(auth('qcli_pat_anything'));
+            const res = await request(cli.app).get(p).set(auth('qd_pat_anything'));
             expect(res.status, p).toBe(500);
             expect(res.body).toEqual({ error: 'internal server error' });
         }
         expect(errors).toHaveBeenCalledTimes(1);
-        expect(String(errors.mock.calls[0][0])).toContain('guard-only needs cliRoutes: false');
+        expect(String(errors.mock.calls[0][0])).toContain('guard-only needs qdRoutes: false');
     });
 
     it('a guard-only plugin mounted on a server with CLI routes: startup error, guards stay closed', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const users = new CliUsersBuilder().setGuardOnly().build();
-        const cli = createCliServer();
+        const users = new QdUsersBuilder().setGuardOnly().build();
+        const cli = createQdServer();
         track(cli, users);
-        expect(() => cli.mountPlugin(users)).toThrow('guard-only needs cliRoutes: false');
+        expect(() => cli.mountPlugin(users)).toThrow('guard-only needs qdRoutes: false');
         // even when the provider is attached directly, bypassing the server's check
-        expect(() => users.serverAuth.attachToServer({ broadcast: () => undefined })).toThrow('guard-only needs cliRoutes: false');
+        expect(() => users.serverAuth.attachToServer({ broadcast: () => undefined })).toThrow('guard-only needs qdRoutes: false');
         cli.app.get('/host/me', users.requireAuth(), (_req, res) => res.json({ ok: true }));
         expect((await request(cli.app).get('/host/me')).status).toBe(500);
     });
@@ -215,13 +215,13 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     it.each(['plugin first', 'server first'])('a guard-only plugin mounted on a server without CLI routes works (%s)', async (order) => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         let users: UsersPluginResult;
-        let cli: CliServerResult;
+        let cli: QdServerResult;
         if (order === 'plugin first') {
-            users = new CliUsersBuilder().setGuardOnly().build();
-            cli = createCliServer({ cliRoutes: false });
+            users = new QdUsersBuilder().setGuardOnly().build();
+            cli = createQdServer({ qdRoutes: false });
         } else {
-            cli = createCliServer({ cliRoutes: false });
-            users = new CliUsersBuilder().setGuardOnly().build();
+            cli = createQdServer({ qdRoutes: false });
+            users = new QdUsersBuilder().setGuardOnly().build();
         }
         track(cli, users);
         // guards registered before mounting answer once the plugin is mounted
@@ -233,19 +233,19 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it('MCP and the sockets answer 404 without CLI routes', async () => {
-        const cli = createCliServer({ cliRoutes: false, mcp: true, enableShell: true, shell: { allowAnonymous: true } });
-        const users = new CliUsersBuilder().setGuardOnly().build();
+        const cli = createQdServer({ qdRoutes: false, mcp: true, enableShell: true, shell: { allowAnonymous: true } });
+        const users = new QdUsersBuilder().setGuardOnly().build();
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         cli.mountPlugin(users);
         track(cli, users);
-        expect((await request(cli.app).post('/api/qcli/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).status).toBe(404);
+        expect((await request(cli.app).post('/api/qd/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).status).toBe(404);
         const server = http.createServer(cli.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(server);
         cli.logSocketManager.attach(server);
         const port = (server.address() as { port: number }).port;
         try {
-            for (const p of ['/ws/v1/qcli/events', '/ws/v1/qcli/shell', '/ws/qcli/logs']) {
+            for (const p of ['/ws/v1/qd/events', '/ws/v1/qd/shell', '/ws/qd/logs']) {
                 const status = await new Promise<number | undefined>((resolve) => {
                     const ws = new WebSocket(`ws://127.0.0.1:${port}${p}`);
                     ws.on('unexpected-response', (_req, res) => {
@@ -268,21 +268,21 @@ describe('guard-only users plugin on a server without CLI routes', () => {
     });
 
     it('default server unchanged', async () => {
-        const cli = createCliServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+        const cli = createQdServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
         track(cli);
-        expect((await request(cli.app).get('/api/v1/qcli/commands')).status).toBe(200);
-        expect((await request(cli.app).get('/api/qcli/versions')).status).toBe(200);
+        expect((await request(cli.app).get('/api/v1/qd/commands')).status).toBe(200);
+        expect((await request(cli.app).get('/api/qd/versions')).status).toBe(200);
         const server = http.createServer(cli.app);
         cli.eventSocketManager.attach(server);
         expect(server.listenerCount('upgrade')).toBe(1);
     });
 });
 
-describe('host-route plugins (cliRoutes: false)', () => {
-    async function unprotected(): Promise<{ cli: CliServerResult; users: UsersPluginResult; token: string }> {
-        const cli = createCliServer();
+describe('host-route plugins (qdRoutes: false)', () => {
+    async function unprotected(): Promise<{ cli: QdServerResult; users: UsersPluginResult; token: string }> {
+        const cli = createQdServer();
         cli.builder.addPermissions(RATES);
-        const users = new CliUsersBuilder()
+        const users = new QdUsersBuilder()
             .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4 })
             .setProtectServer(false)
             .build();
@@ -295,63 +295,63 @@ describe('host-route plugins (cliRoutes: false)', () => {
         return { cli, users, token };
     }
 
-    function stub(prefix: string, cliRoutes?: boolean) {
+    function stub(prefix: string, qdRoutes?: boolean) {
         const router = Router();
         router.get('/ping', (_req, res) => res.json({ ok: true }));
-        return { prefix, router, ...(cliRoutes === undefined ? {} : { cliRoutes }) };
+        return { prefix, router, ...(qdRoutes === undefined ? {} : { qdRoutes }) };
     }
 
     it.each([
         ['a bare /*', ['GET /*']],
-        ['a prefix outside the mount', ['GET /qcli/other/*']],
-        ['a sibling with a longer name', ['GET /qcli/xy/*']],
-        ['an unsupported wildcard method', ['POST /qcli/x/files/*']],
-        ['an exact route outside the mount', ['GET /api/v1/qcli/commands']],
+        ['a prefix outside the mount', ['GET /qd/other/*']],
+        ['a sibling with a longer name', ['GET /qd/xy/*']],
+        ['an unsupported wildcard method', ['POST /qd/x/files/*']],
+        ['an exact route outside the mount', ['GET /api/v1/qd/commands']],
     ])('mountPlugin refuses %s', async (_name, publicRoutes) => {
         const { cli } = await unprotected();
-        const plugin = { ...stub('/qcli/x', false), publicRoutes };
+        const plugin = { ...stub('/qd/x', false), publicRoutes };
         expect(() => cli.mountPlugin(plugin)).toThrow(`invalid public route: ${publicRoutes[0]}`);
     });
 
     it('a CLI plugin cannot declare a public prefix', async () => {
         const { cli } = await unprotected();
-        expect(() => cli.mountPlugin({ ...stub('/qcli/y'), publicRoutes: ['GET /qcli/y/files/*'] })).toThrow(
-            'invalid public route: GET /qcli/y/files/*',
+        expect(() => cli.mountPlugin({ ...stub('/qd/y'), publicRoutes: ['GET /qd/y/files/*'] })).toThrow(
+            'invalid public route: GET /qd/y/files/*',
         );
     });
 
     it("a host-route plugin's exact public entry never opens a CLI route", async () => {
-        const cli = createCliServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
-        const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
+        const cli = createQdServer({ configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+        const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
         await users.ready;
         cli.mountPlugin(users);
         track(cli, users);
         // mounted at the CLI's own prefix: its entry lies under its mount but is a CLI route
-        cli.mountPlugin({ ...stub('/api/v1/qcli', false), publicRoutes: ['GET /api/v1/qcli/commands'] });
-        expect((await request(cli.app).get('/api/v1/qcli/commands')).status).toBe(401);
+        cli.mountPlugin({ ...stub('/api/v1/qd', false), publicRoutes: ['GET /api/v1/qd/commands'] });
+        expect((await request(cli.app).get('/api/v1/qd/commands')).status).toBe(401);
     });
 
-    it('a cliRoutes:false plugin prefix is not a CLI route', async () => {
+    it('a qdRoutes:false plugin prefix is not a CLI route', async () => {
         const { cli, token } = await unprotected();
-        cli.mountPlugin(stub('/qcli/x', false));
-        const res = await request(cli.app).get('/qcli/x/ping').set(auth(token));
+        cli.mountPlugin(stub('/qd/x', false));
+        const res = await request(cli.app).get('/qd/x/ping').set(auth(token));
         expect(res.status).toBe(200);
     });
 
     it('a plugin prefix is a CLI route by default', async () => {
         const { cli, token } = await unprotected();
-        cli.mountPlugin(stub('/qcli/y'));
-        const res = await request(cli.app).get('/qcli/y/ping').set(auth(token));
+        cli.mountPlugin(stub('/qd/y'));
+        const res = await request(cli.app).get('/qd/y/ping').set(auth(token));
         expect(res.status).toBe(403);
         expect(res.body).toEqual({ error: 'forbidden: host tokens cannot use CLI routes' });
     });
 
-    it('a cliRoutes:false plugin is mounted on a server without CLI routes', async () => {
-        const cli = createCliServer({ cliRoutes: false });
+    it('a qdRoutes:false plugin is mounted on a server without CLI routes', async () => {
+        const cli = createQdServer({ qdRoutes: false });
         track(cli);
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        cli.mountPlugin(stub('/qcli/x', false));
+        cli.mountPlugin(stub('/qd/x', false));
         expect(warn).not.toHaveBeenCalled();
-        expect((await request(cli.app).get('/qcli/x/ping')).status).toBe(200);
+        expect((await request(cli.app).get('/qd/x/ping')).status).toBe(200);
     });
 });

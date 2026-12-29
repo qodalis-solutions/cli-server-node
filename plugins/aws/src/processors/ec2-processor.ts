@@ -8,7 +8,7 @@ import {
     ICliCommandProcessor,
     type CliOutputAction,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     EC2Client,
     DescribeInstancesCommand,

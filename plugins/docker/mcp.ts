@@ -2,7 +2,7 @@ import { DockerError } from './engine';
 import { DockerPermissions } from './controller';
 import type { DockerService } from './service';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 // (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array'; items?: { type: 'string' }; description?: string; default?: unknown };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };

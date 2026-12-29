@@ -8,7 +8,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { join, resolve } from 'path';
-import type { CliPluginEntry } from '@qodalis/cli-server-abstractions';
+import type { QdPluginEntry } from '@qodalis/server-abstractions';
 import * as reportsEntry from '../../plugins/reports/plugin';
 import {
     MemoryReportsStore,
@@ -20,13 +20,13 @@ import {
     upgradeDefinition,
     htmlExporter,
     type CompiledQuery,
-    type ICliReports,
+    type IQdReports,
     type IReportDataProvider,
     type ReportDataRequest,
     type ReportDefinition,
 } from '../../plugins/reports/index';
 import { buildWorkbook } from '../../plugins/reports-xlsx/index';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { protect } from './command-test-helpers';
 import { ADMIN, STORES, sampleReport, startReports, type Harness } from './reports/reports-test-helpers';
 
@@ -310,7 +310,7 @@ describe('source rights (canUse)', () => {
 
 describe('a provider shared by a plugin that loads before reports', () => {
     const dirs: string[] = [];
-    const servers: CliServerResult[] = [];
+    const servers: QdServerResult[] = [];
     afterEach(() => {
         for (const s of servers.splice(0)) {
             s.eventSocketManager.dispose();
@@ -319,33 +319,33 @@ describe('a provider shared by a plugin that loads before reports', () => {
         for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
     });
 
-    const startServer = async (configure: (b: any) => void, options: CliServerOptions = {}) => {
+    const startServer = async (configure: (b: any) => void, options: QdServerOptions = {}) => {
         const base = join(resolve(__dirname, '..', '..'), 'node_modules', '.cache');
         mkdirSync(base, { recursive: true });
-        const dir = mkdtempSync(join(base, 'qcli-reports-providers-'));
+        const dir = mkdtempSync(join(base, 'qd-reports-providers-'));
         dirs.push(dir);
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure, ...options });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure, ...options });
         servers.push(cli);
         await cli.serverPlugins.ready();
         return cli;
     };
 
     it('reports.providers:<id> (a provider, or a function taking the service) is added when reports loads', async () => {
-        const direct: CliPluginEntry = { plugin: { id: 'acme-a', package: '@acme/a' }, order: 10, createPlugin: async (context) => { context.services.set(`${REPORTS_PROVIDERS_PREFIX}acme`, acme()); } };
-        const viaFunction: CliPluginEntry = {
+        const direct: QdPluginEntry = { plugin: { id: 'acme-a', package: '@acme/a' }, order: 10, createPlugin: async (context) => { context.services.set(`${REPORTS_PROVIDERS_PREFIX}acme`, acme()); } };
+        const viaFunction: QdPluginEntry = {
             plugin: { id: 'acme-b', package: '@acme/b' },
             order: 11,
             createPlugin: async (context) => {
-                context.services.set(`${REPORTS_PROVIDERS_PREFIX}acme-fn`, (reports: ICliReports) => {
+                context.services.set(`${REPORTS_PROVIDERS_PREFIX}acme-fn`, (reports: IQdReports) => {
                     expect(typeof reports.addDataProvider).toBe('function');
                     return { ...acme(), id: 'acme-fn', title: 'Acme fn' };
                 });
             },
         };
-        const late: CliPluginEntry = {
+        const late: QdPluginEntry = {
             plugin: { id: 'acme-late', package: '@acme/late' },
             order: 90,
-            createPlugin: async (context) => context.services.get<ICliReports>('reports')!.addDataProvider({ ...acme(), id: 'acme-late', title: 'Acme late' }),
+            createPlugin: async (context) => context.services.get<IQdReports>('reports')!.addDataProvider({ ...acme(), id: 'acme-late', title: 'Acme late' }),
         };
         const cli = await startServer((b) => {
             b.addPlugin(direct);
@@ -354,7 +354,7 @@ describe('a provider shared by a plugin that loads before reports', () => {
             b.addPlugin(late);
         });
         expect(cli.serverPlugins.states().map((s) => s.status)).toEqual(['loaded', 'loaded', 'loaded', 'loaded']);
-        const V1 = '/api/v1/qcli/reports';
+        const V1 = '/api/v1/qd/reports';
         expect((await request(cli.app).get(`${V1}/providers`)).body.map((p: any) => p.id)).toEqual(['data-explorer', 'code', 'acme', 'acme-fn', 'acme-late']);
         expect((await request(cli.app).get(`${V1}/sources?provider=acme-fn`)).body.map((s: any) => s.id)).toEqual(['open', 'locked', 'plain']);
         expect((await request(cli.app).post(`${V1}`).send(acmeReport({ datasets: [{ id: 'd', source: { provider: 'acme-fn', source: 'open', query: 'hello' } }] }))).status).toBe(201);
@@ -363,7 +363,7 @@ describe('a provider shared by a plugin that loads before reports', () => {
 
     it('the plugin option dataProviders adds providers too', async () => {
         const cli = await startServer((b) => b.addPlugin(reportsEntry, { dataProviders: [acme()] }));
-        expect((await request(cli.app).get('/api/v1/qcli/reports/providers')).body.map((p: any) => p.id)).toContain('acme');
+        expect((await request(cli.app).get('/api/v1/qd/reports/providers')).body.map((p: any) => p.id)).toContain('acme');
     });
 });
 

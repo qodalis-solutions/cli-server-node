@@ -1,1 +1,1 @@
-export { ICliCommandAuthor, CliCommandAuthor, DefaultLibraryAuthor } from '@qodalis/cli-server-abstractions';
+export { ICliCommandAuthor, CliCommandAuthor, DefaultLibraryAuthor } from '@qodalis/server-abstractions';

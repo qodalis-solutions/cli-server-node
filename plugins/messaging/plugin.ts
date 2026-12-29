@@ -1,20 +1,20 @@
 /**
- * The entry point of the messaging plugin (`qodalis.entry`, `builder.addPlugin`): `ICliMessaging.send` with queued, retried
+ * The entry point of the messaging plugin (`qodalis.entry`, `builder.addPlugin`): `IQdMessaging.send` with queued, retried
  * delivery and failover, templates, the delivery log, suppressions and provider webhooks, with the Console's Messaging page,
- * the `messaging` commands, MCP tools and the admin API (`/api/v1/qcli/messaging`). With a `database` setting it keeps the
- * data in that database of the databases plugin (`QcliMessage*` tables); without one, in memory. Other plugins use it as
- * `context.services.get('messaging')` (an `ICliMessaging`); provider packages register their provider types on it.
+ * the `messaging` commands, MCP tools and the admin API (`/api/v1/qd/messaging`). With a `database` setting it keeps the
+ * data in that database of the databases plugin (`QdMessage*` tables); without one, in memory. Other plugins use it as
+ * `context.services.get('messaging')` (an `IQdMessaging`); provider packages register their provider types on it.
  */
-import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
-import { CliMessagingBuilder, type MessagingJobScheduler } from './builder';
+import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
+import { QdMessagingBuilder, type MessagingJobScheduler } from './builder';
 
-export const plugin: CliPluginEntryInfo = { id: 'messaging', package: '@qodalis/cli-server-plugin-messaging', title: 'Messaging', icon: '✉️' };
+export const plugin: QdPluginEntryInfo = { id: 'messaging', package: '@qodalis/server-plugin-messaging', title: 'Messaging', icon: '✉️' };
 
 /** After the databases plugin and the jobs plugin whose database and scheduler it uses, before the provider packages. */
 export const order = 55;
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -39,16 +39,16 @@ addConfigHints(settings, {
     maxAttachmentBytes: { unit: 'bytes' },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the messages; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the messages; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Messaging', description: 'Email, SMS, push and chat through providers', settings: context.connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
-    const builder = new CliMessagingBuilder();
+    const builder = new QdMessagingBuilder();
     // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
     const named = text('database');
     const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
-    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    const databases = chosen ? context.services.get<QdDatabases>('databases') : undefined;
     if (chosen && !databases) {
         if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before messaging, or empty the database setting');
         context.logger.warn('messaging: the databases plugin is not loaded: the messages stay in memory');
@@ -69,7 +69,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const dev = text('devProvider');
     const resolver = context.options.recipientResolver;
     if (typeof resolver === 'function') builder.setRecipientResolver(resolver as never);
-    const configure = context.options.configure as ((builder: CliMessagingBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdMessagingBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;

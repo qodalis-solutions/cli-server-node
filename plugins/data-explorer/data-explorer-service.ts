@@ -1,11 +1,11 @@
 import {
-    CliDataExplorerRequest,
-    CliDataExplorerSource,
+    QdDataExplorerRequest,
+    QdDataExplorerSource,
     DataExplorerCaller,
     DataExplorerResult,
     DataExplorerSchemaResult,
-    ICliDataExplorerService,
-} from '@qodalis/cli-server-abstractions';
+    IQdDataExplorerService,
+} from '@qodalis/server-abstractions';
 import { DataExplorerExecutor } from './data-explorer-executor';
 import { DataExplorerRegistry } from './data-explorer-registry';
 import { missingPermissions } from './data-explorer-policy';
@@ -25,10 +25,10 @@ const QUERY_PERMISSION = 'data:query';
  * The `data-explorer` service plugins get from `context.services`: the sources, their schemas and a read-only
  * `execute` through the API's executor.
  */
-export class DataExplorerService implements ICliDataExplorerService {
+export class DataExplorerService implements IQdDataExplorerService {
     constructor(private readonly host: DataExplorerServiceHost) {}
 
-    sources(): CliDataExplorerSource[] {
+    sources(): QdDataExplorerSource[] {
         return (this.host.registry()?.getSources() ?? []).map((s) => ({
             name: s.name,
             language: s.language,
@@ -45,7 +45,7 @@ export class DataExplorerService implements ICliDataExplorerService {
         return (await this.host.registry()!.schemaOf(entry))!;
     }
 
-    async execute(request: CliDataExplorerRequest): Promise<DataExplorerResult> {
+    async execute(request: QdDataExplorerRequest): Promise<DataExplorerResult> {
         const executor = this.host.executor();
         if (!executor) {
             return {

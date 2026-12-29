@@ -3,14 +3,14 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
-import { EVENTS_SUBSCRIBERS_SERVICE, type CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliEventBus } from '../services/cli-event-bus';
+import { EVENTS_SUBSCRIBERS_SERVICE, type QdEventSubscribersRegistrar } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdEventBus } from '../services/qd-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
-import { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
+import { QdEventSubscribersRegistry } from '../events/qd-event-subscribers';
 import {
     BUSIEST_PER_INTERVAL,
-    CliEventStats,
+    QdEventStats,
     MAX_COUNTED_SUBSCRIBERS,
     MAX_COUNTED_TYPES,
     MAX_ERROR_CHARS,
@@ -22,7 +22,7 @@ import {
     historyWindow,
     rateOf,
     statsAnswer,
-} from '../events/cli-event-stats';
+} from '../events/qd-event-stats';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
@@ -66,7 +66,7 @@ describe('the counters under a fake clock', () => {
     const T0 = 1_700_000_000_000;
 
     it('counts per type and per subscriber key, with the last error cut', () => {
-        const stats = new CliEventStats(T0);
+        const stats = new QdEventStats(T0);
         stats.publish('a:one', T0);
         stats.publish('a:one', T0 + 5);
         stats.typeDelivered('a:one');
@@ -83,7 +83,7 @@ describe('the counters under a fake clock', () => {
     });
 
     it('keeps at most 2,000 types and 2,000 subscriber keys, the least recently used leave', () => {
-        const stats = new CliEventStats(T0);
+        const stats = new QdEventStats(T0);
         expect([MAX_COUNTED_TYPES, MAX_COUNTED_SUBSCRIBERS]).toEqual([2000, 2000]);
         stats.publish('keep:me', T0);
         for (let i = 0; i < 2100; i++) {
@@ -101,7 +101,7 @@ describe('the counters under a fake clock', () => {
     });
 
     it('rates are per second over the last minute and history points hold the counts of their interval', () => {
-        const stats = new CliEventStats(T0);
+        const stats = new QdEventStats(T0);
         for (let i = 0; i < 8; i++) {
             for (let n = 0; n < 6; n++) stats.publish('a:one', T0 + i * 10_000);
             stats.sample({ now: T0 + (i + 1) * 10_000, gauges: noGauges });
@@ -119,7 +119,7 @@ describe('the counters under a fake clock', () => {
     });
 
     it('records the gauges of the sampler and only the 50 busiest types and subscribers of an interval', () => {
-        const stats = new CliEventStats(T0);
+        const stats = new QdEventStats(T0);
         for (let i = 0; i < 60; i++) {
             for (let n = 0; n <= i; n++) stats.publish(`t:${String(i).padStart(2, '0')}`, T0);
             const c = stats.subscriber(`k${String(i).padStart(2, '0')}`, { kind: 'handler', source: 'core' });
@@ -141,7 +141,7 @@ describe('the counters under a fake clock', () => {
     it('the sampler runs on an unref-ed timer and stops', () => {
         vi.useFakeTimers();
         try {
-            const stats = new CliEventStats();
+            const stats = new QdEventStats();
             let ticks = 0;
             stats.start(async () => {
                 ticks++;
@@ -160,7 +160,7 @@ describe('the counters under a fake clock', () => {
 
 describe('the bus counts deliveries', () => {
     it('handlers, groups, retries and dead letters of a failing group', async () => {
-        const bus = new CliEventBus({ transport: new MemoryEventTransport({ retryDelay: () => 5 }) });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport({ retryDelay: () => 5 }) });
         let broadcast = 0;
         bus.subscribe('a:*', () => void broadcast++, { source: 'plug' });
         bus.subscribe(
@@ -197,7 +197,7 @@ describe('the bus counts deliveries', () => {
     });
 
     it('turned off, nothing is counted', async () => {
-        const bus = new CliEventBus({ stats: false });
+        const bus = new QdEventBus({ stats: false });
         bus.subscribe('a:*', () => undefined);
         await bus.publish('a:one');
         expect(bus.stats).toBeUndefined();
@@ -205,7 +205,7 @@ describe('the bus counts deliveries', () => {
 
     it('counting adds little to a publish: 200,000 publishes with a handler', async () => {
         const run = async (stats: boolean, publishes: number) => {
-            const bus = new CliEventBus({ stats });
+            const bus = new QdEventBus({ stats });
             bus.subscribe('perf:*', () => undefined, { source: 'core' });
             const start = process.hrtime.bigint();
             for (let i = 0; i < publishes; i++) await bus.publish('perf:tick');
@@ -225,7 +225,7 @@ describe('the bus counts deliveries', () => {
 });
 
 describe('GET /events/stats and its routes', () => {
-    const open: CliServerResult[] = [];
+    const open: QdServerResult[] = [];
     afterEach(() => {
         for (const cli of open.splice(0)) {
             cli.eventSocketManager.dispose();
@@ -233,12 +233,12 @@ describe('GET /events/stats and its routes', () => {
             cli.eventBus.stats?.stop();
         }
     });
-    const server = (options: Parameters<typeof createCliServer>[0] = { allowAnonymousAdmin: true }) => {
-        const cli = createCliServer(options);
+    const server = (options: Parameters<typeof createQdServer>[0] = { allowAnonymousAdmin: true }) => {
+        const cli = createQdServer(options);
         open.push(cli);
         return cli;
     };
-    const sampleNow = async (cli: CliServerResult, atMs = Date.now()) => {
+    const sampleNow = async (cli: QdServerResult, atMs = Date.now()) => {
         const input = await cli.eventBus.sampleInput();
         cli.eventBus.stats!.sample({ ...input, now: atMs });
     };
@@ -344,20 +344,20 @@ describe('GET /events/stats and its routes', () => {
 
     it('flows and jobs report started, resumed and failed through the service; each is listed under its own key', async () => {
         const cli = server();
-        const registry = cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
-        const flows: CliEventSubscribersRegistrar = registry.forSource('@qodalis/cli-server-plugin-flows');
+        const registry = cli.builder.pluginServices.get<QdEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
+        const flows: QdEventSubscribersRegistrar = registry.forSource('@qodalis/server-plugin-flows');
         flows.register('flows.triggers', () => [{ kind: 'flow', pattern: 'user:created', id: 'f1', title: 'welcome', link: '/flows/f1' }]);
         flows.count('f1', 'started');
         flows.count('f1', 'started');
         flows.count('f1', 'resumed');
         flows.count('f1', 'failed');
         flows.count('gone', 'started'); // a flow that is not listed (deleted): not shown
-        const jobs = registry.forSource('@qodalis/cli-server-plugin-jobs');
+        const jobs = registry.forSource('@qodalis/server-plugin-jobs');
         jobs.register('jobs.events', () => [{ kind: 'job', pattern: 'job:failed', id: 'def:on-fail', title: 'Tell on failure' }]);
         jobs.count('def:on-fail', 'started');
         const body = (await request(cli.app).get(`${E}/stats?subscribers=100`).expect(200)).body;
         const rows = body.subscribers as Array<Record<string, unknown>>;
-        expect(rows.find((r) => r.key === 'flow~f1')).toMatchObject({ kind: 'flow', id: 'f1', title: 'welcome', delivered: 3, failed: 1, source: '@qodalis/cli-server-plugin-flows' });
+        expect(rows.find((r) => r.key === 'flow~f1')).toMatchObject({ kind: 'flow', id: 'f1', title: 'welcome', delivered: 3, failed: 1, source: '@qodalis/server-plugin-flows' });
         expect(rows.find((r) => r.key === 'job~def%3Aon-fail')).toMatchObject({ kind: 'job', title: 'Tell on failure', delivered: 1 });
         expect(rows.find((r) => r.key === 'flow~gone')).toBeUndefined();
         // a plugin that is neither flows nor jobs and names no kind is not counted
@@ -368,8 +368,8 @@ describe('GET /events/stats and its routes', () => {
     it('does not show a flow to a caller who may not read flows', async () => {
         const cli = server({});
         const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'], full: ['events:read', 'events:admin', 'flows:read'] });
-        const registry = cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
-        const flows = registry.forSource('@qodalis/cli-server-plugin-flows');
+        const registry = cli.builder.pluginServices.get<QdEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
+        const flows = registry.forSource('@qodalis/server-plugin-flows');
         flows.register('flows.triggers', () => [{ kind: 'flow', pattern: 'user:created', id: 'secret-id', title: 'secret flow', readPermission: 'flows:read' }]);
         flows.count('secret-id', 'started');
         const keys = async (who: string) => ((await request(cli.app).get(`${E}/stats?subscribers=100`).set(bearer(tokens[who])).expect(200)).body.subscribers as Array<{ key: string }>).map((s) => s.key);
@@ -399,8 +399,8 @@ describe('GET /events/stats and its routes', () => {
         }
     });
 
-    it('answers enabled: false with QCLI_EVENT_STATS=0', async () => {
-        vi.stubEnv('QCLI_EVENT_STATS', '0');
+    it('answers enabled: false with QD_EVENT_STATS=0', async () => {
+        vi.stubEnv('QD_EVENT_STATS', '0');
         try {
             const cli = server();
             expect((await request(cli.app).get(`${E}/stats`).expect(200)).body).toEqual({ enabled: false });
@@ -447,7 +447,7 @@ describe('GET /events/stats and its routes', () => {
 
 describe('GET /events/subscribers lists one entry per key', () => {
     it('two subscriptions of one source and pattern are one entry with their count', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         try {
             cli.eventBus.subscribe('user:*', () => undefined, { source: 'cache', title: 'Forgets cached sign-ins', system: true });
             cli.eventBus.subscribe('user:*', () => undefined, { source: 'cache', title: 'Drops the cached list', system: true });
@@ -471,7 +471,7 @@ describe('internal traffic in the numbers (contract 27)', () => {
     const T0 = 1_700_000_000_000;
 
     it('the 50 busiest history keeps declared non-internal types in preference to internal ones', () => {
-        const stats = new CliEventStats(T0);
+        const stats = new QdEventStats(T0);
         stats.declared = () => true;
         stats.internal = (type) => type.startsWith('int:');
         for (let i = 0; i < 30; i++) for (let n = 0; n < 100; n++) stats.publish(`int:${i}`, T0);
@@ -484,7 +484,7 @@ describe('internal traffic in the numbers (contract 27)', () => {
     });
 
     it('a local event is not published traffic: no counter, no total', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         let seen = 0;
         bus.subscribe('log:*', () => void seen++, { source: 'core' });
         await bus.publish('log:entry', { level: 'INFO' }, undefined, { local: true });
@@ -496,7 +496,7 @@ describe('internal traffic in the numbers (contract 27)', () => {
     });
 
     it('rows carry internal for a declared internal type, ?internal=0 leaves them out of types but not out of the totals', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         try {
             for (let i = 0; i < 5; i++) await cli.eventBus.publish('server:heartbeat', { n: i });
             await cli.eventBus.publish('order:created', {});

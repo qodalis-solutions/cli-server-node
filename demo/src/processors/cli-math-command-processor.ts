@@ -4,7 +4,7 @@ import {
     CliProcessCommand,
     ICliCommandProcessor,
     ICliOutput,
-} from '@qodalis/cli-server-node';
+} from '@qodalis/server-node';
 
 /** `a <op> b = result` as one text, or the error (exit 1) when --a or --b is not a number. */
 function writeResult(command: CliProcessCommand, out: ICliOutput, op: string, fn: (a: number, b: number) => number): number {

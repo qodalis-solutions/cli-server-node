@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { SecretFieldsError } from '@qodalis/cli-server-abstractions';
+import { SecretFieldsError } from '@qodalis/server-abstractions';
 import { defaultSecretRandom, generateSecret, type SecretRandom } from '../secrets/secret-generate';
 import { SECRET_WORDS } from '../secrets/wordlist';
 

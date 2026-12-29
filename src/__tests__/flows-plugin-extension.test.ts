@@ -6,10 +6,10 @@
 import Database from 'better-sqlite3';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import type { FlowStepType, MyWorkProvider } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import type { FlowStepType, MyWorkProvider } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
 import { stepNameProblem } from '../../plugins/flows/plugin-steps';
@@ -123,8 +123,8 @@ function demoSteps(seen: { accepted: unknown[] }): FlowStepType[] {
 }
 
 interface World {
-    cli: CliServerResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    flows: QdFlowsPluginResult;
     seen: { accepted: unknown[] };
 }
 const worlds: World[] = [];
@@ -137,10 +137,10 @@ afterEach(async () => {
 });
 
 async function start(order: Array<'demo' | 'flows'> = ['demo', 'flows']): Promise<World> {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const seen = { accepted: [] as unknown[] };
-    const demo = { prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+    const demo = { prefix: '/api/v1/qd/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
     for (const name of order) cli.mountPlugin(name === 'demo' ? demo : flows);
     await flows.ready;
     await cli.startEvents();
@@ -221,15 +221,15 @@ describe.each([
 
 describe('the My work provider flows registers with the service tasks', () => {
     const provider = (registered: MyWorkProvider[]) => ({ myWork: { register: (p: MyWorkProvider) => (registered.push(p), () => void registered.splice(registered.indexOf(p), 1)) } });
-    const tasksPlugin = (registered: MyWorkProvider[]) => ({ prefix: '/api/v1/qcli/tasks-fake', router: express.Router(), shared: [{ name: 'tasks', value: provider(registered) }] });
+    const tasksPlugin = (registered: MyWorkProvider[]) => ({ prefix: '/api/v1/qd/tasks-fake', router: express.Router(), shared: [{ name: 'tasks', value: provider(registered) }] });
 
     it.each([
         ['tasks first', ['tasks', 'flows']],
         ['flows first', ['flows', 'tasks']],
     ])('registers once, in either mounting order (%s), with kind approval and source flows', async (_label, order) => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         const registered: MyWorkProvider[] = [];
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
         for (const name of order) cli.mountPlugin(name === 'tasks' ? tasksPlugin(registered) : flows);
         await flows.ready;
         worlds.push({ cli, flows, seen: { accepted: [] } });
@@ -239,8 +239,8 @@ describe('the My work provider flows registers with the service tasks', () => {
     });
 
     it('registers nothing when there is no tasks service', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
         cli.mountPlugin(flows);
         await flows.ready;
         worlds.push({ cli, flows, seen: { accepted: [] } });

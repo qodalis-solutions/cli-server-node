@@ -1,17 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-    CliConfigConflictError,
-    type CliConfigProviderStorage,
-    type CliConfigSource,
-    type CliConfigStoreDescription,
-    type CliConfigValue,
+    QdConfigConflictError,
+    type QdConfigProviderStorage,
+    type QdConfigSource,
+    type QdConfigStoreDescription,
+    type QdConfigValue,
 } from './config-types';
-import { cloneCliConfigValue } from './config-validation';
+import { cloneQdConfigValue } from './config-validation';
 
 /** A section's stored values (the settings changed from their defaults) and its version (0 when nothing is stored). */
-export interface CliConfigStoredSection {
-    values: Record<string, CliConfigValue>;
+export interface QdConfigStoredSection {
+    values: Record<string, QdConfigValue>;
     version: number;
 }
 
@@ -20,20 +20,20 @@ export interface CliConfigStoredSection {
  * section, with a version per section that grows by one on every write. Every provider may have
  * its own store, and one store may serve several providers (its data is keyed by provider and
  * section). Shipped: in memory ({@link InMemoryConfigStore}), a JSON file or a section of the
- * app's JSON settings file ({@link JsonFileConfigStore}), a database (`CliDatabaseConfigStore`
- * of the databases plugin) and Redis (`CliRedisConfigStore`, `@qodalis/cli-server-plugin-config-redis`).
+ * app's JSON settings file ({@link JsonFileConfigStore}), a database (`QdDatabaseConfigStore`
+ * of the databases plugin) and Redis (`QdRedisConfigStore`, `@qodalis/server-plugin-config-redis`).
  * Secrets are stored as given: keep the file, table or keys where only the server can read them.
  */
-export interface ICliConfigStore {
+export interface IQdConfigStore {
     /** The `source` of the settings it holds: `runtime` (memory), `file` or `database` (Redis too). */
-    readonly source: CliConfigSource;
+    readonly source: QdConfigSource;
     /**
      * Where it keeps the settings, shown by `GET /config` (each stored provider's `store`, and
      * `defaultStore`), the Console's Config page and `config list`: the file name, the database
      * and table or the Redis host, never credentials. A store without it is shown as a `custom`
-     * store ({@link describeCliConfigStore}).
+     * store ({@link describeQdConfigStore}).
      */
-    describe?(): CliConfigStoreDescription;
+    describe?(): QdConfigStoreDescription;
     /**
      * Resolves once the store can be used (e.g. its table exists): `server.config.ready()` waits
      * for it, besides every provider's stored values. Optional.
@@ -42,7 +42,7 @@ export interface ICliConfigStore {
     /** Contacts the store; rejects when it does not answer. Optional: a failing store that has it is pinged every 5 seconds until it answers (contract 40). */
     ping?(): Promise<void>;
     /** A section's values; `{ values: {}, version: 0 }` when nothing is stored. */
-    read(provider: string, section: string): Promise<CliConfigStoredSection>;
+    read(provider: string, section: string): Promise<QdConfigStoredSection>;
     /**
      * The versions of the sections asked for, in the same order (0 for a section with nothing stored), in one query without the values: a copy
      * compares them with the versions it holds to find the sections that changed without it hearing of it (contract 36). Optional: without it a
@@ -51,25 +51,25 @@ export interface ICliConfigStore {
     versions?(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]>;
     /**
      * Applies `changes` to a section atomically (`null` removes a key) and returns the section
-     * as stored. With `expectedVersion`, throws {@link CliConfigConflictError} when the stored
+     * as stored. With `expectedVersion`, throws {@link QdConfigConflictError} when the stored
      * version differs.
      */
     write(
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion?: number,
-    ): Promise<CliConfigStoredSection>;
+    ): Promise<QdConfigStoredSection>;
 }
 
 /** The `storage` of a provider whose changes are kept in a config store (the provider view's `store` says which). */
-export const CLI_CONFIG_STORE_STORAGE: Readonly<CliConfigProviderStorage> = Object.freeze({
+export const QD_CONFIG_STORE_STORAGE: Readonly<QdConfigProviderStorage> = Object.freeze({
     kind: 'store',
     description: 'Changes are saved to its config store',
 });
 
 /** A store's description: its own `describe()`, else a `custom` store named after its class. */
-export function describeCliConfigStore(store: ICliConfigStore): CliConfigStoreDescription {
+export function describeQdConfigStore(store: IQdConfigStore): QdConfigStoreDescription {
     if (typeof store.describe === 'function') {
         const d = store.describe();
         return { kind: d.kind, title: d.title, detail: d.detail ?? '', persistent: d.persistent === true };
@@ -78,13 +78,13 @@ export function describeCliConfigStore(store: ICliConfigStore): CliConfigStoreDe
     return { kind: 'custom', title: 'Custom store', detail: name && name !== 'Object' ? name : '', persistent: store.source !== 'runtime' };
 }
 
-/** The store as one line: `JSON file (qcli-demo-config.json), kept across restarts`. */
-export function describeCliConfigStoreLine(store: CliConfigStoreDescription): string {
-    return `${describeCliConfigStoreName(store)}, ${store.persistent ? 'kept across restarts' : 'changes are lost on restart'}`;
+/** The store as one line: `JSON file (qd-demo-config.json), kept across restarts`. */
+export function describeQdConfigStoreLine(store: QdConfigStoreDescription): string {
+    return `${describeQdConfigStoreName(store)}, ${store.persistent ? 'kept across restarts' : 'changes are lost on restart'}`;
 }
 
-/** The store's title and detail: `Redis (cache:6379/0, prefix qcli:config)`, `In memory`. */
-export function describeCliConfigStoreName(store: CliConfigStoreDescription): string {
+/** The store's title and detail: `Redis (cache:6379/0, prefix qd:config)`, `In memory`. */
+export function describeQdConfigStoreName(store: QdConfigStoreDescription): string {
     return `${store.title}${store.detail ? ` (${store.detail})` : ''}`;
 }
 
@@ -96,17 +96,17 @@ function displayPath(filePath: string): string {
     return path.basename(absolute);
 }
 
-type StoredData = Record<string, Record<string, CliConfigStoredSection>>;
+type StoredData = Record<string, Record<string, QdConfigStoredSection>>;
 
 /** Applies changes to stored values: `null` removes the key. */
-export function applyCliConfigChanges(
-    values: Record<string, CliConfigValue>,
-    changes: Record<string, CliConfigValue | null>,
-): Record<string, CliConfigValue> {
-    const next: Record<string, CliConfigValue> = { ...values };
+export function applyQdConfigChanges(
+    values: Record<string, QdConfigValue>,
+    changes: Record<string, QdConfigValue | null>,
+): Record<string, QdConfigValue> {
+    const next: Record<string, QdConfigValue> = { ...values };
     for (const [key, value] of Object.entries(changes)) {
         if (value === null || value === undefined) delete next[key];
-        else next[key] = cloneCliConfigValue(value);
+        else next[key] = cloneQdConfigValue(value);
     }
     return next;
 }
@@ -116,35 +116,35 @@ function writeSection(
     data: StoredData,
     provider: string,
     section: string,
-    changes: Record<string, CliConfigValue | null>,
+    changes: Record<string, QdConfigValue | null>,
     expectedVersion: number | undefined,
-): CliConfigStoredSection {
+): QdConfigStoredSection {
     const current = data[provider]?.[section] ?? { values: {}, version: 0 };
     if (expectedVersion !== undefined && expectedVersion !== current.version) {
-        throw new CliConfigConflictError(String(current.version));
+        throw new QdConfigConflictError(String(current.version));
     }
-    const next = { values: applyCliConfigChanges(current.values, changes), version: current.version + 1 };
+    const next = { values: applyQdConfigChanges(current.values, changes), version: current.version + 1 };
     (data[provider] ??= {})[section] = next;
-    return { values: cloneCliConfigValue(next.values) as Record<string, CliConfigValue>, version: next.version };
+    return { values: cloneQdConfigValue(next.values) as Record<string, QdConfigValue>, version: next.version };
 }
 
-function readSection(data: StoredData, provider: string, section: string): CliConfigStoredSection {
+function readSection(data: StoredData, provider: string, section: string): QdConfigStoredSection {
     const current = data[provider]?.[section];
     return current
-        ? { values: cloneCliConfigValue(current.values) as Record<string, CliConfigValue>, version: current.version }
+        ? { values: cloneQdConfigValue(current.values) as Record<string, QdConfigValue>, version: current.version }
         : { values: {}, version: 0 };
 }
 
 /** Keeps the settings in memory: changes apply at runtime and are lost on restart (source `runtime`). */
-export class InMemoryConfigStore implements ICliConfigStore {
-    readonly source: CliConfigSource = 'runtime';
+export class InMemoryConfigStore implements IQdConfigStore {
+    readonly source: QdConfigSource = 'runtime';
     private readonly data: StoredData = {};
 
-    describe(): CliConfigStoreDescription {
+    describe(): QdConfigStoreDescription {
         return { kind: 'memory', title: 'In memory', detail: '', persistent: false };
     }
 
-    async read(provider: string, section: string): Promise<CliConfigStoredSection> {
+    async read(provider: string, section: string): Promise<QdConfigStoredSection> {
         return readSection(this.data, provider, section);
     }
 
@@ -155,9 +155,9 @@ export class InMemoryConfigStore implements ICliConfigStore {
     async write(
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion?: number,
-    ): Promise<CliConfigStoredSection> {
+    ): Promise<QdConfigStoredSection> {
         return writeSection(this.data, provider, section, changes, expectedVersion);
     }
 }
@@ -166,8 +166,8 @@ export class InMemoryConfigStore implements ICliConfigStore {
 export interface JsonFileConfigStoreOptions {
     /**
      * Keep the settings in this section of an existing JSON settings file (the app's own, like
-     * .NET's appsettings.json) instead of the whole file: `qcli`, or a nested one as `app.qcli` or
-     * `app:qcli`. The rest of the file is kept as it is (re-read on every write); the section is
+     * .NET's appsettings.json) instead of the whole file: `qd`, or a nested one as `app.qd` or
+     * `app:qd`. The rest of the file is kept as it is (re-read on every write); the section is
      * created when missing.
      */
     section?: string;
@@ -185,11 +185,11 @@ function parseStoredData(parsed: unknown): StoredData {
     for (const [provider, sections] of Object.entries(parsed)) {
         if (!isJsonObject(sections)) continue;
         for (const [section, stored] of Object.entries(sections)) {
-            const s = stored as Partial<CliConfigStoredSection> | undefined;
+            const s = stored as Partial<QdConfigStoredSection> | undefined;
             if (!s || typeof s !== 'object') continue;
             const values = isJsonObject(s.values) ? s.values : {};
             const version = typeof s.version === 'number' && Number.isInteger(s.version) && s.version >= 0 ? s.version : 0;
-            (data[provider] ??= {})[section] = { values: values as Record<string, CliConfigValue>, version };
+            (data[provider] ??= {})[section] = { values: values as Record<string, QdConfigValue>, version };
         }
     }
     return data;
@@ -205,13 +205,13 @@ function parseStoredData(parsed: unknown): StoredData {
  *
  * The whole file by default (created with mode 0600; only this process writes it: changes made to
  * it while the server runs are overwritten). With `section`, one section of the app's own
- * settings file: `new JsonFileConfigStore('config/app.json', { section: 'qcli' })` keeps the
- * settings under `"qcli"`, re-reads the file on every write and leaves everything else in it
+ * settings file: `new JsonFileConfigStore('config/app.json', { section: 'qd' })` keeps the
+ * settings under `"qd"`, re-reads the file on every write and leaves everything else in it
  * (keys, order, indentation, the file's mode) as it was.
  */
-export class JsonFileConfigStore implements ICliConfigStore {
-    readonly source: CliConfigSource = 'file';
-    /** The section's path in the file (`['app', 'qcli']`); empty for the whole file. */
+export class JsonFileConfigStore implements IQdConfigStore {
+    readonly source: QdConfigSource = 'file';
+    /** The section's path in the file (`['app', 'qd']`); empty for the whole file. */
     readonly sectionPath: readonly string[];
     private data?: StoredData;
 
@@ -224,8 +224,8 @@ export class JsonFileConfigStore implements ICliConfigStore {
         if (this.sectionPath.some((part) => !part)) throw new Error(`invalid config file section: ${options.section}`);
     }
 
-    /** The file's path relative to the working directory, or its name when outside it; and the section (`config/app.json, section qcli`). */
-    describe(): CliConfigStoreDescription {
+    /** The file's path relative to the working directory, or its name when outside it; and the section (`config/app.json, section qd`). */
+    describe(): QdConfigStoreDescription {
         const section = this.sectionPath.length ? `, section ${this.sectionPath.join('.')}` : '';
         return { kind: 'file', title: 'JSON file', detail: `${displayPath(this.filePath)}${section}`, persistent: true };
     }
@@ -285,7 +285,7 @@ export class JsonFileConfigStore implements ICliConfigStore {
         fs.renameSync(temp, this.filePath);
     }
 
-    async read(provider: string, section: string): Promise<CliConfigStoredSection> {
+    async read(provider: string, section: string): Promise<QdConfigStoredSection> {
         return readSection(this.load(), provider, section);
     }
 
@@ -297,9 +297,9 @@ export class JsonFileConfigStore implements ICliConfigStore {
     async write(
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion?: number,
-    ): Promise<CliConfigStoredSection> {
+    ): Promise<QdConfigStoredSection> {
         const data = this.load();
         const snapshot = JSON.stringify(data);
         const result = writeSection(data, provider, section, changes, expectedVersion);

@@ -1,5 +1,5 @@
 /**
- * The exec WebSocket (`/ws/v1/qcli/docker/exec`): the shell socket's message protocol over a fake exec stream, both
+ * The exec WebSocket (`/ws/v1/qd/docker/exec`): the shell socket's message protocol over a fake exec stream, both
  * paths, the parameters, the refusals (the status of the REST error), tickets and `docker:exec` on a protected server,
  * and the audit entry.
  */
@@ -40,7 +40,7 @@ interface Session {
 }
 
 /** Opens a session: resolves once the socket is open (a refused upgrade, e.g. by origin, rejects with its HTTP status). */
-function open(port: number, query: string, path = '/ws/v1/qcli/docker/exec'): Promise<Session> {
+function open(port: number, query: string, path = '/ws/v1/qd/docker/exec'): Promise<Session> {
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}${path}?${query}`);
         const messages: any[] = [];
@@ -81,7 +81,7 @@ describe('docker exec socket', () => {
 
     it('serves the unversioned path too; cmd, user, cols and rows go to the engine; resize messages resize the exec', async () => {
         const { h, port } = await start();
-        const s = await open(port, 'container=web&cmd=' + encodeURIComponent('bash -l') + '&user=app&cols=100&rows=30', '/ws/qcli/docker/exec');
+        const s = await open(port, 'container=web&cmd=' + encodeURIComponent('bash -l') + '&user=app&cols=100&rows=30', '/ws/qd/docker/exec');
         await until(() => s.messages.length >= 2);
         expect(s.messages[0]).toMatchObject({ type: 'ready', shell: 'bash' });
         expect(h.engine.calls('POST', '/containers/')[0].body).toMatchObject({ Cmd: ['bash', '-l'], User: 'app' });
@@ -137,7 +137,7 @@ describe('docker exec socket', () => {
         harnesses.push(h);
         const cli = h.cli;
         // the server's own origin list
-        const guarded = (await import('../create-cli-server')).createCliServer({ allowedOrigins: ['https://console.example'] });
+        const guarded = (await import('../create-qd-server')).createQdServer({ allowedOrigins: ['https://console.example'] });
         guarded.mountPlugin(h.plugin);
         const server = http.createServer(guarded.app);
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -151,7 +151,7 @@ describe('docker exec socket', () => {
         void cli;
         const port = (server.address() as AddressInfo).port;
         const status = await new Promise<number | undefined>((resolve) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web`, { headers: { Origin: 'https://evil.example' } });
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=web`, { headers: { Origin: 'https://evil.example' } });
             ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
             ws.on('error', () => undefined);
         });
@@ -162,7 +162,7 @@ describe('docker exec socket', () => {
         const { h, port } = await start();
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read', 'docker:manage', 'docker:admin'], exec: ['commands:execute', 'docker:exec'] });
         disposables.push(() => plugin.dispose());
-        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qcli/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
+        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qd/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
         expect(await refused(port, 'container=web')).toEqual({ messages: [], close: { code: 4401, reason: 'login required' } });
         expect(await refused(port, 'container=web&ticket=bogus')).toEqual({ messages: [], close: { code: 4401, reason: 'login required' } });
         expect(await refused(port, `container=web&ticket=${await ticket(tokens.reader)}`)).toEqual({ messages: [], close: { code: 4403, reason: 'forbidden' } });
@@ -213,8 +213,8 @@ describe('docker exec socket', () => {
         const { h, port } = await start({ settings: { allowUnprotected: false } });
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read'], exec: ['commands:execute', 'docker:exec'] });
         disposables.push(() => plugin.dispose());
-        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qcli/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
-        const path = '/ws/qcli/docker/exec';
+        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qd/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
+        const path = '/ws/qd/docker/exec';
         const denied = await open(port, `container=web&ticket=${await ticket(tokens.reader)}`, path);
         expect(await denied.closed).toEqual({ code: 4403, reason: 'forbidden' });
         expect(denied.messages).toEqual([]);

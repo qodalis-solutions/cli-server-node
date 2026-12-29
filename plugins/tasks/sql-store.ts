@@ -1,16 +1,16 @@
-import { qcliTableName, type CliTableNameOptions, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type QdTableNameOptions, type PageRequest } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     codeSource,
     isUniqueViolation,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-    type CliSqlDialect,
-    type CliSqlSession,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
 import type {
     ActivityRecord,
     Anchor,
@@ -48,14 +48,14 @@ import {
     type Updated,
 } from './store';
 
-/** The migration source of the tasks tables (`qcli-tasks`). */
-export const TASKS_MIGRATION_SOURCE = 'qcli-tasks';
+/** The migration source of the tasks tables (`qd-tasks`). */
+export const TASKS_MIGRATION_SOURCE = 'qd-tasks';
 
-/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Tasks` + this: `QcliTasksProjects`, ... */
+/** Base names of the tables; the full name is the prefix (default `Qd`) + `Tasks` + this: `QdTasksProjects`, ... */
 export const TASKS_TABLES = ['Projects', 'Members', 'Statuses', 'Labels', 'Tasks', 'Assignees', 'TaskLabels', 'Comments', 'Activity', 'Watchers', 'Mentions', 'ReminderRuns'] as const;
 type TableBase = (typeof TASKS_TABLES)[number];
 
-export interface TasksTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+export interface TasksTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
 interface Types {
     key: string;
@@ -72,7 +72,7 @@ interface Types {
     rank: string;
 }
 
-const TYPES: Record<CliSqlDialect, Types> = {
+const TYPES: Record<QdSqlDialect, Types> = {
     postgres: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', source: 'varchar(64)', sourceRef: 'varchar(200)', title: 'varchar(1200)', long: 'text', time: 'varchar(30)', int: 'integer', rank: 'varchar(100) COLLATE "C"' },
     mysql: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', source: 'varchar(64)', sourceRef: 'varchar(200)', title: 'varchar(1200)', long: 'longtext', time: 'varchar(30)', int: 'int', rank: 'varchar(100) CHARACTER SET ascii COLLATE ascii_bin' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(64)', name: 'nvarchar(200)', source: 'nvarchar(128)', sourceRef: 'nvarchar(400)', title: 'nvarchar(1200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int', rank: 'varchar(100) COLLATE Latin1_General_BIN2' },
@@ -80,7 +80,7 @@ const TYPES: Record<CliSqlDialect, Types> = {
 };
 
 function tableNames(options: TasksTableOptions): Record<TableBase, string> {
-    return Object.fromEntries(TASKS_TABLES.map((base) => [base, qcliTableName(`Tasks${base}`, options)])) as Record<TableBase, string>;
+    return Object.fromEntries(TASKS_TABLES.map((base) => [base, qdTableName(`Tasks${base}`, options)])) as Record<TableBase, string>;
 }
 
 interface TableIndex {
@@ -90,7 +90,7 @@ interface TableIndex {
 }
 
 /** True when the table has an index of this name. */
-async function indexExists(db: CliSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
+async function indexExists(db: QdSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
     switch (db.dialect) {
         case 'postgres':
             return (await db.query('SELECT 1 FROM pg_indexes WHERE indexname = ? AND tablename = ? AND schemaname = COALESCE(?, current_schema())', [index, table, schema ?? null])).length > 0;
@@ -109,7 +109,7 @@ async function indexExists(db: CliSqlSession, table: string, index: string, sche
 }
 
 /** What the migrations share: the column types of the dialect, and a `create` that makes a table and its indexes one by one (a run that stopped halfway is completed by the next). */
-function tableKit(db: CliSqlSession, names: Record<TableBase, string>, schema: string | undefined) {
+function tableKit(db: QdSqlSession, names: Record<TableBase, string>, schema: string | undefined) {
     const d = db.dialect;
     const t = TYPES[d];
     const q = (name: string) => quoteIdent(d, name);
@@ -131,11 +131,11 @@ function tableKit(db: CliSqlSession, names: Record<TableBase, string>, schema: s
     return { t, col, index, create };
 }
 
-/** The tasks tables as migrations (source `qcli-tasks`: `1` the tables of projects and tasks, `2` the reminder runs, `3` source references of tasks and comments and memberships by subject). */
-export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSource {
+/** The tasks tables as migrations (source `qd-tasks`: `1` the tables of projects and tasks, `2` the reminder runs, `3` source references of tasks and comments and memberships by subject). */
+export function tasksMigrations(options: TasksTableOptions = {}): QdMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
-    const dropTables = (bases: readonly TableBase[]) => async (db: CliSqlSession) => {
+    const dropTables = (bases: readonly TableBase[]) => async (db: QdSqlSession) => {
         for (const base of [...bases].reverse()) {
             if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
         }
@@ -262,7 +262,7 @@ export function isDeadlock(err: unknown): boolean {
     return /deadlock(ed)? (victim|on lock|found)|was deadlocked|deadlock found|deadlock detected/i.test(String(e.message ?? ''));
 }
 
-const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
@@ -273,7 +273,7 @@ type Row = Record<string, unknown>;
 type Table = (base: TableBase) => string;
 type Quote = (name: string) => string;
 interface Ctx {
-    db: CliSqlSession;
+    db: QdSqlSession;
     t: Table;
     q: Quote;
 }
@@ -304,20 +304,20 @@ const PROJECT_COLUMNS = ['Id', 'Key', 'Name', 'Description', 'Private', 'Archive
 const TASK_ROW_COLUMNS = ['Id', 'ProjectId', 'Number', 'Title', 'StatusId', 'Priority', 'ReporterId', 'ParentId', 'DueAt', 'StartAt', 'Rank', 'CompletedAt', 'Version', 'Source', 'SourceRef', 'DeletedAt', 'CreatedAt', 'UpdatedAt'] as const;
 
 export interface SqlTasksStoreOptions extends TasksTableOptions {
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The migration history tables when they are not named like the tasks tables: the databases plugin's. */
     history?: TasksTableOptions;
 }
 
 /**
- * Projects and tasks in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QcliTasksProjects` and its siblings, created by the
- * migration source `qcli-tasks` when the store is created. Dates are ISO 8601 UTC text, documents JSON text. A list filters, orders and
+ * Projects and tasks in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QdTasksProjects` and its siblings, created by the
+ * migration source `qd-tasks` when the store is created. Dates are ISO 8601 UTC text, documents JSON text. A list filters, orders and
  * pages in SQL, then reads the people and labels of its page in two more queries; the number of a new task is taken in its transaction.
  */
 export class SqlTasksStore implements TasksStore {
     readonly kind = 'sql' as const;
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly names: Record<TableBase, string>;
     private readonly schema?: string;
     private readonly _ready: Promise<void>;
@@ -328,7 +328,7 @@ export class SqlTasksStore implements TasksStore {
         this.names = tableNames(options);
         this.migrationSource = tasksMigrations(options);
         const history = options.history ?? options;
-        const runner = new CliMigrationRunner('tasks', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        const runner = new QdMigrationRunner('tasks', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this._ready = SqlTasksStore.migrate(runner);
         this._ready.catch(() => undefined);
     }
@@ -338,7 +338,7 @@ export class SqlTasksStore implements TasksStore {
      * several databases of one server create tables at once (several servers starting together); the migration steps are idempotent,
      * so the run is repeated, as the error says.
      */
-    private static async migrate(runner: CliMigrationRunner): Promise<void> {
+    private static async migrate(runner: QdMigrationRunner): Promise<void> {
         for (let attempt = 1; ; attempt++) {
             const run = await runner.up({ trigger: 'startup', wait: true });
             if (!('status' in run) || run.status !== 'failed') return;
@@ -386,13 +386,13 @@ export class SqlTasksStore implements TasksStore {
         }
     }
 
-    private static paging(dialect: CliSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
+    private static paging(dialect: QdSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
         if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [paging.skip, paging.size] };
         return { sql: ' LIMIT ? OFFSET ?', params: [paging.size, paging.skip] };
     }
 
     /** A row lock for a statement that reads before it writes. */
-    private static lock(dialect: CliSqlDialect): { hint: string; suffix: string } {
+    private static lock(dialect: QdSqlDialect): { hint: string; suffix: string } {
         return { hint: dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '', suffix: dialect === 'postgres' || dialect === 'mysql' ? ' FOR UPDATE' : '' };
     }
 
@@ -403,7 +403,7 @@ export class SqlTasksStore implements TasksStore {
         return rows.length > 0;
     }
 
-    private static limit(dialect: CliSqlDialect, n: number): { sql: string; params: number[] } {
+    private static limit(dialect: QdSqlDialect, n: number): { sql: string; params: number[] } {
         return SqlTasksStore.paging(dialect, { page: 1, size: n, skip: 0 });
     }
 

@@ -7,9 +7,9 @@
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import type { FlowStepType } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<T>(read: () => Promise<T | undefined | false> | T | undefined | false, ms = 8000): Promise<T> {
@@ -72,8 +72,8 @@ function demoSteps(seen: Seen): FlowStepType[] {
 }
 
 interface World {
-    cli: CliServerResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    flows: QdFlowsPluginResult;
     seen: Seen;
 }
 const worlds: World[] = [];
@@ -85,10 +85,10 @@ afterEach(async () => {
     }
 });
 async function start(clock?: () => Date): Promise<World> {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const seen: Seen = { accepted: [], resolved: 0, boomOnResolve: false };
-    const demo = { prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
-    const flows = new CliFlowsBuilder()
+    const demo = { prefix: '/api/v1/qd/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setClock(clock ?? (() => new Date()))
@@ -155,7 +155,7 @@ describe('subscribers and runtime changes', () => {
         const w = await start();
         const id = await publish(w, 'watch', { type: 'trigger.demo', config: { project: 'P' } });
         await until(() => w.flows.triggers.index.pluginTriggers().length === 1 || undefined);
-        const res = await request(w.cli.app).get('/api/v1/qcli/events/subscribers').expect(200);
+        const res = await request(w.cli.app).get('/api/v1/qd/events/subscribers').expect(200);
         const items = (res.body.items ?? res.body) as Array<{ kind: string; pattern: string; id?: string; title?: string }>;
         expect(items).toContainEqual(expect.objectContaining({ kind: 'flow', pattern: 'demo:changed', id, title: 'watch' }));
     });
@@ -266,9 +266,9 @@ describe('lastTriggerError records refusals the flow owner must fix (shape { mes
         await until(() => w.flows.triggers.index.match('demo:changed').length === 1 || undefined);
         await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
         await until(async () => (await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError);
-        const one = await request(w.cli.app).get(`/api/v1/qcli/flows/${id}`).expect(200);
+        const one = await request(w.cli.app).get(`/api/v1/qd/flows/${id}`).expect(200);
         expect(one.body.lastTriggerError).toMatchObject({ code: 'forbidden' });
-        const list = await request(w.cli.app).get('/api/v1/qcli/flows').expect(200);
+        const list = await request(w.cli.app).get('/api/v1/qd/flows').expect(200);
         expect((list.body.items as Array<{ name: string; lastTriggerError?: { code: string } }>).find((f) => f.name === 'shown')?.lastTriggerError).toMatchObject({ code: 'forbidden' });
     });
 

@@ -4,15 +4,15 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { DataExplorerSourceRecord, DataExplorerSourceType, IDataExplorerProvider } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import type { DataExplorerSourceRecord, DataExplorerSourceType, IDataExplorerProvider } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { DataExplorerSourceManager } from '../../plugins/data-explorer/sources/manager';
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const PASSWORD = 'p@ss:w/rd?#%-secret';
 
 let dir: string;
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.builder.connections?.stop();
@@ -61,13 +61,13 @@ function fakeType(calls: Calls, over: Partial<DataExplorerSourceType> = {}): Dat
 }
 
 async function rig(options: { types?: (calls: Calls) => DataExplorerSourceType[]; policy?: boolean; codeSource?: boolean; stored?: DataExplorerSourceRecord[] } = {}) {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-sources-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-sources-'));
     const calls: Calls = { created: [], disposed: [], started: 0 };
     if (options.stored) {
         fs.mkdirSync(path.join(dir, 'data-explorer'));
         fs.writeFileSync(path.join(dir, 'data-explorer', 'sources.json'), JSON.stringify({ items: options.stored }));
     }
-    const cli = createCliServer({
+    const cli = createQdServer({
         dataDir: dir,
         allowAnonymousAdmin: true,
         configure: (b) => {
@@ -85,7 +85,7 @@ async function rig(options: { types?: (calls: Calls) => DataExplorerSourceType[]
     return { cli, calls, manager, connections, db };
 }
 
-const run = (cli: CliServerResult, source: string, query = 'select 1') => request(cli.app).post(`${DE}/execute`).send({ source, query });
+const run = (cli: QdServerResult, source: string, query = 'select 1') => request(cli.app).post(`${DE}/execute`).send({ source, query });
 
 describe('the sources manager', () => {
     it('start opens every stored source and lists code sources with origin code', async () => {
@@ -285,7 +285,7 @@ describe('stored sources across starts, plugins and stores', () => {
         first.cli.builder.secrets?.stop();
         servers.splice(0);
         const calls: Calls = { created: [], disposed: [], started: 0 };
-        const again = createCliServer({ dataDir: folder, allowAnonymousAdmin: true, configure: (b) => void b.addDataExplorerSourceType(fakeType(calls)) });
+        const again = createQdServer({ dataDir: folder, allowAnonymousAdmin: true, configure: (b) => void b.addDataExplorerSourceType(fakeType(calls)) });
         servers.push(again);
         await again.serverPlugins.ready();
         await new Promise((x) => setTimeout(x, 30));
@@ -304,7 +304,7 @@ describe('stored sources across starts, plugins and stores', () => {
         first.cli.builder.connections?.stop();
         first.cli.builder.secrets?.stop();
         servers.splice(0);
-        const bare = createCliServer({ dataDir: folder, allowAnonymousAdmin: true });
+        const bare = createQdServer({ dataDir: folder, allowAnonymousAdmin: true });
         servers.push(bare);
         await bare.serverPlugins.ready();
         await new Promise((x) => setTimeout(x, 30));
@@ -314,9 +314,9 @@ describe('stored sources across starts, plugins and stores', () => {
     });
 
     it('a source a plugin adds from its own settings is listed with origin plugin and cannot be changed', async () => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-sources-'));
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-sources-'));
         const calls: Calls = { created: [], disposed: [], started: 0 };
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -341,7 +341,7 @@ describe('stored sources across starts, plugins and stores', () => {
     });
 
     it('the settings-store backed store keeps records under item.<name> and refuses a stale version', async () => {
-        const { InMemoryConfigStore } = await import('@qodalis/cli-server-abstractions');
+        const { InMemoryConfigStore } = await import('@qodalis/server-abstractions');
         const { ConfigStoreDataExplorerSourceStore } = await import('../../plugins/data-explorer/sources/config-store');
         const store = new ConfigStoreDataExplorerSourceStore(new InMemoryConfigStore());
         const now = new Date().toISOString();

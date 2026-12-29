@@ -1,4 +1,4 @@
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { maskedColumnMessage } from './limits';
 import { asciiLower } from './sql-lexer';
 

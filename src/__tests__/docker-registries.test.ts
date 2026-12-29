@@ -14,7 +14,7 @@ import { runInteractive } from './command-test-helpers';
 import { runCompose } from '../../plugins/docker/compose';
 import { ALL_PASSWORDS, FIXTURE_LOGINS, pluginDataDir, writeStore } from './docker/registry-scenarios';
 import { buildCommandTranscripts, buildRestAnswers } from './docker/transcripts';
-import { MAX_REGISTRIES, RegistryStore, dockerConfigJson, normalizeRegistryServer, registryAuthHeader, registryOfImage, scrub } from '@qodalis/cli-server-plugin-docker';
+import { MAX_REGISTRIES, RegistryStore, dockerConfigJson, normalizeRegistryServer, registryAuthHeader, registryOfImage, scrub } from '@qodalis/server-plugin-docker';
 
 const harnesses: DockerHarness[] = [];
 afterEach(async () => {
@@ -614,7 +614,7 @@ describe('the password is nowhere', () => {
             const r = await runInteractive(h.cli, line, (p) => ({ value: answers[p.message] ?? '' }));
             seen.push(`${line} ${r.exitCode} ${JSON.stringify(r.blocks)} ${r.plain}`);
         }
-        const cmd = await request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: ['registries'], rawCommand: 'docker registries --json', positionals: [], args: { json: true }, outputVersion: 2 });
+        const cmd = await request(h.cli.app).post('/api/v1/qd/execute').send({ command: 'docker', chainCommands: ['registries'], rawCommand: 'docker registries --json', positionals: [], args: { json: true }, outputVersion: 2 });
         seen.push(JSON.stringify(cmd.body));
         await call('delete', '/admin/registries/ghcr.io');
         await call('delete', '/admin/registries/ghcr.io');

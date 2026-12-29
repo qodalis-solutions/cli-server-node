@@ -1,14 +1,14 @@
-# @qodalis/cli-server-plugin-reports-pdf
+# @qodalis/server-plugin-reports-pdf
 
-PDF (`pdf`) and PNG (`png`) export for the [reports plugin](../reports/README.md) of the Qodalis CLI server, through headless
+PDF (`pdf`) and PNG (`png`) export for the [reports plugin](../reports/README.md) of the Qodalis server, through headless
 Chromium ([playwright-core](https://playwright.dev)).
 
 ```bash
-npm install @qodalis/cli-server-plugin-reports @qodalis/cli-server-plugin-reports-pdf
+npm install @qodalis/server-plugin-reports @qodalis/server-plugin-reports-pdf
 ```
 
 ```ts
-import { pdfPluginEntry } from '@qodalis/cli-server-plugin-reports-pdf';
+import { pdfPluginEntry } from '@qodalis/server-plugin-reports-pdf';
 builder.addPlugin(reportsEntry).addPlugin(pdfPluginEntry); // after reports (order 71)
 ```
 

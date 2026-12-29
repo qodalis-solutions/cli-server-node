@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/server-node';
 
 /** Command processor that echoes back the input text, as a shell's echo prints it. */
 export class CliEchoCommandProcessor extends CliCommandProcessor {

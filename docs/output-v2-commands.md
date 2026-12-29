@@ -1,6 +1,6 @@
 # Server commands on output v2: the reference
 
-Every server command of cli-server-node writes output v2 through `handleOutputAsync(command, out)` (spec:
+Every server command of server-node writes output v2 through `handleOutputAsync(command, out)` (spec:
 `web-cli/docs/superpowers/specs/2026-12-03-server-output-v2-design.md`; the API: `packages/abstractions/src/cli-output.ts`).
 This file says, for every command converted or added in the second pass, exactly what it writes: the blocks in order,
 column titles, keys, types and tones, texts, actions, prompts and exit codes, so that the Python and .NET servers can
@@ -240,7 +240,7 @@ Flow:
 7. `info` "Not installed with it (--no-deps): <required ids, ...>." (with `--no-deps` when it requires some)
 8. restart callout and the Restart action when `restartRequired`, else `info` "No restart needed: the server already runs this."
 9. `actions` [Restart] when step 8 added it.
-v1 plain of a plain install: `Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.` / `Restart required: Restart the server to apply it: admin restart (or the Console).` / `Restart: admin restart`.
+v1 plain of a plain install: `Installed weather: @qodalis/server-plugin-weather@1.0.0.` / `Restart required: Restart the server to apply it: admin restart (or the Console).` / `Restart: admin restart`.
 
 ### `admin plugins update <name>[@version]`
 Permission: also `plugins:install`.
@@ -322,8 +322,8 @@ Behaviour change: asks first; scripts and MCP need `--yes`.
 
 ## aws plugin
 
-The Python (`plugins/aws/qodalis_cli_aws`) and .NET (`plugins/aws`) servers have the same aws plugin with the same
-command tree, so every command below is "Node only: no". Sources are under `plugins/aws/src/` of cli-server-node;
+The Python (`plugins/aws/qodalis_server_aws`) and .NET (`plugins/aws`) servers have the same aws plugin with the same
+command tree, so every command below is "Node only: no". Sources are under `plugins/aws/src/` of server-node;
 the shared helpers are in `utils/output-helpers.ts`.
 
 Conventions for every aws command (stated once, referenced below):
@@ -909,7 +909,7 @@ All of these exist in the Node, Python and .NET servers (docs, portal and public
 of the same object as before (byte for byte), exit 0, for v1 and v2 clients alike.
 
 ### `docs` (= `docs list`), `docs list` (alias `ls`)
-Source: `plugins/docs/docs-command.ts`. Node only: no (Python `plugins/docs/qodalis_cli_docs/docs_command.py`, .NET `plugins/docs/CliDocsCommandProcessor.cs`).
+Source: `plugins/docs/docs-command.ts`. Node only: no (Python `plugins/docs/qodalis_server_docs/docs_command.py`, .NET `plugins/docs/CliDocsCommandProcessor.cs`).
 Arguments: flags `--group` (string, no alias, no default: only the pages of this group, compared ignoring case), `--json` (boolean).
 --json: unchanged; prints the page list `[{ slug, title, group, order }]` (after the `--group` filter), `[]` when empty.
 Blocks, in order:
@@ -937,14 +937,14 @@ v1 plain text: identical to before (a `code` block without a title downgrades to
 Behaviour change: errors exit 1 with the error style (were exit 0 plain text).
 
 ### `portal` (= `portal status`), `portal status`
-Source: `plugins/portal/portal-command.ts`. Node only: no (Python `plugins/portal/qodalis_cli_portal/portal_command.py`, .NET `plugins/portal/CliPortalCommandProcessor.cs`). Needs `config:read`.
+Source: `plugins/portal/portal-command.ts`. Node only: no (Python `plugins/portal/qodalis_server_portal/portal_command.py`, .NET `plugins/portal/CliPortalCommandProcessor.cs`). Needs `config:read`.
 Arguments: flag `--json` (boolean).
 --json: unchanged; prints the status `{ name, logo, theme, footerLinks, docs (with pageCount), api, site }`.
 Blocks, in order (the site is "found" when `site.found` is true and `site.source` is set):
-1. `key-value`: Portal (text, the mount path, e.g. `/qcli/portal`), Site (status, value `found` or `not found`, tones {found: success, not found: error}); when found also Source (text: the source's label, one of `setSiteDir`, `@qodalis/cli-server-portal`, `qodalis-console/portal/dist (or cli-server-dashboard/portal/dist)`, `bundled with the plugin`) and Directory (text, the site directory).
-2. `callout` warning, no title, text "The portal is not served: install @qodalis/cli-server-portal or call setSiteDir." (only when not found)
+1. `key-value`: Portal (text, the mount path, e.g. `/qd/portal`), Site (status, value `found` or `not found`, tones {found: success, not found: error}); when found also Source (text: the source's label, one of `setSiteDir`, `@qodalis/server-portal`, `qodalis-console/portal/dist (or cli-server-dashboard/portal/dist)`, `bundled with the plugin`) and Directory (text, the site directory).
+2. `callout` warning, no title, text "The portal is not served: install @qodalis/server-portal or call setSiteDir." (only when not found)
 3. `heading` "Sections" (level 2, no icon)
-4. `table`: columns Section (`section`, code), Title (`title`, text), Pages (`pages`, number), URL (`url`, code); rows: `['docs', <docs title>, <page count or null>, <docs pages URL e.g. /qcli/docs/pages>]` when the docs section exists, then `['api', <api title>, null, <OpenAPI URL e.g. /qcli/api/openapi.json>]` when the API section exists; no rowCommands. Without both sections instead: `info` "No sections: the site shows \"Nothing published yet\"." (the inner quotes are plain double quotes).
+4. `table`: columns Section (`section`, code), Title (`title`, text), Pages (`pages`, number), URL (`url`, code); rows: `['docs', <docs title>, <page count or null>, <docs pages URL e.g. /qd/docs/pages>]` when the docs section exists, then `['api', <api title>, null, <OpenAPI URL e.g. /qd/api/openapi.json>]` when the API section exists; no rowCommands. Without both sections instead: `info` "No sections: the site shows \"Nothing published yet\"." (the inner quotes are plain double quotes).
 5. `heading` "Branding" (level 2, no icon)
 6. `key-value` (all text): name (the portal name), logoUrl (`(none)` without a logo; a `data:` URL as its header up to and including the first comma, then `… (<length> characters)`, e.g. `data:image/png;base64,… (34 characters)`; else the URL), themeMode (`system` | `light` | `dark`), footerLinks (`<label> (<url>)` joined with `, `, or `(none)`).
 7. `callout` info, no title, text "Change the branding with config set portal.branding.<key> <value> (name, logoUrl, themeMode, footerLinks)."
@@ -952,11 +952,11 @@ Blocks, in order (the site is "found" when `site.found` is true and `site.source
 Prompts: none.
 Errors: none (exit 0).
 Exit codes: 0.
-v1 plain text: `Portal: /qcli/portal`, `Site: found`, `Source: setSiteDir`, `Directory: <dir>`, `Sections`, `Section | Title | Pages | URL`, `docs | Guides | 3 | /qcli/docs/pages`, `api | API reference |  | /qcli/api/openapi.json`, `Branding`, `name: ...`, `logoUrl: ...`, `themeMode: ...`, `footerLinks: ...`, the hint, `Branding: config get portal.branding`.
+v1 plain text: `Portal: /qd/portal`, `Site: found`, `Source: setSiteDir`, `Directory: <dir>`, `Sections`, `Section | Title | Pages | URL`, `docs | Guides | 3 | /qd/docs/pages`, `api | API reference |  | /qd/api/openapi.json`, `Branding`, `name: ...`, `logoUrl: ...`, `themeMode: ...`, `footerLinks: ...`, the hint, `Branding: config get portal.branding`.
 Behaviour change: the text layout (key-value lines instead of `Site: found, <source> (<dir>)`, a table for the sections, `name: X` instead of `  name         X`). `formatPortalStatus(status)` is still exported (package index) and still returns the former text; the command no longer uses it.
 
 ### `api` (= `api usage`), `api usage`
-Source: `plugins/public-api/api-command.ts`. Node only: no (Python `plugins/public-api/qodalis_cli_public_api/api_command.py`, .NET `plugins/public-api/Commands/CliApiCommandProcessor.cs`).
+Source: `plugins/public-api/api-command.ts`. Node only: no (Python `plugins/public-api/qodalis_server_public_api/api_command.py`, .NET `plugins/public-api/Commands/CliApiCommandProcessor.cs`).
 Arguments: flags `--user` (string: another account by name or id; needs `tokens:read` unless it is yourself), `--days` (number, default 7, a whole number 1-30, today included), `--json` (boolean).
 --json: unchanged; prints `{ user: { id, name }, days, today, quota, tokens }` (each token's `usage.days` cut to the last `days`).
 Blocks, in order:
@@ -977,7 +977,7 @@ Behaviour change: `alice: 13 request(s) today (every token, revoked ones too)` /
 
 ## weather plugin
 
-Exists in all three servers (Python `plugins/weather/qodalis_cli_weather/weather_module.py`, .NET `plugins/weather/CliWeatherCommandProcessor.cs`). Data from Open-Meteo (header `User-Agent: qodalis-cli/1.0`): the geocoder `https://geocoding-api.open-meteo.com/v1/search?name=<name>&count=10&language=en&format=json` (the place split at its first comma into a name and a qualifier; a `<lat>,<lon>` place is not geocoded), then `https://api.open-meteo.com/v1/forecast?...` (design `web-cli/docs/superpowers/specs/2026-12-07-console-overview-plugin-settings-weather-design.md`, section 1). A non-2xx answer is the error `HTTP <status>: <statusText>`; a place the geocoder does not know is the error `place not found: <place>`; an answer without `current` or `daily.time` is `unexpected answer from Open-Meteo`. Numbers are rounded half away from zero to whole numbers (visibility to one decimal); a value that is not a finite number is `null`. The expected output of every scenario against the shared fixtures (`plugins/weather/fixtures`) is in `plugins/weather/fixtures/expected/commands.v2.jsonl` and `commands.v1.jsonl` (regenerate with `npm run generate:weather-expected`); the Python and .NET servers must produce those lines byte for byte, and the REST answers (`expected/rest/*.json`) as parsed JSON. Attribution: Weather data by Open-Meteo.com (CC BY 4.0).
+Exists in all three servers (Python `plugins/weather/qodalis_server_weather/weather_module.py`, .NET `plugins/weather/CliWeatherCommandProcessor.cs`). Data from Open-Meteo (header `User-Agent: qodalis-cli/1.0`): the geocoder `https://geocoding-api.open-meteo.com/v1/search?name=<name>&count=10&language=en&format=json` (the place split at its first comma into a name and a qualifier; a `<lat>,<lon>` place is not geocoded), then `https://api.open-meteo.com/v1/forecast?...` (design `web-cli/docs/superpowers/specs/2026-12-07-console-overview-plugin-settings-weather-design.md`, section 1). A non-2xx answer is the error `HTTP <status>: <statusText>`; a place the geocoder does not know is the error `place not found: <place>`; an answer without `current` or `daily.time` is `unexpected answer from Open-Meteo`. Numbers are rounded half away from zero to whole numbers (visibility to one decimal); a value that is not a finite number is `null`. The expected output of every scenario against the shared fixtures (`plugins/weather/fixtures`) is in `plugins/weather/fixtures/expected/commands.v2.jsonl` and `commands.v1.jsonl` (regenerate with `npm run generate:weather-expected`); the Python and .NET servers must produce those lines byte for byte, and the REST answers (`expected/rest/*.json`) as parsed JSON. Attribution: Weather data by Open-Meteo.com (CC BY 4.0).
 
 ### `weather`, `weather current`
 Source: `plugins/weather/weather-module.ts`. Node only: no.
@@ -1088,7 +1088,7 @@ Syntax, as in the docker CLI: the options (`-i`, `-t`, `-it`, `--interactive`, `
 Arguments: `--user` (`-u`), `--workdir` (`-w`), `--timeout <s>` (1-300, default 30; `Error: --timeout must be a whole number from 1 to 300`). The command is the words after the container; ONE word containing white space is split like a shell
 line (`docker exec web "ls -la"`). Blocks: the standard output as a `text` block (one trailing newline removed) when not empty, the standard error as a `text` block with style `warning` when not empty, a `text` warning
 "The output was cut at 1 MB." when a stream was cut. Exit code: the command's own. No command: `Error: usage: docker exec <container> <command...>`. A timeout: `Error: the command did not finish in <n> s`, exit 1.
-Interactive: `--interactive` (`-i`), `--tty` (`-t`), `--it`, or no command. After the same checks as a run (read-only, host, container, protected, running; the errors are those of a run, e.g. `Error: container worker is not running`) the output is ONE `session` block: `path` `/ws/v1/qcli/docker/exec`, `params` `{ host, container (the name), cmd? (the words, shell-quoted), user? }`, `title` the container name; exit 0. A request that did not send `sessions: true` ends with the text `This command opens an interactive session (<title>). Run it in a web CLI terminal, version 2.12 or newer` (style `error`, no `Error: ` prefix), exit 1; a v1 client sees `Interactive session: <title>`. `-it` may swallow the container as its value: the words are read again from the raw command line.
+Interactive: `--interactive` (`-i`), `--tty` (`-t`), `--it`, or no command. After the same checks as a run (read-only, host, container, protected, running; the errors are those of a run, e.g. `Error: container worker is not running`) the output is ONE `session` block: `path` `/ws/v1/qd/docker/exec`, `params` `{ host, container (the name), cmd? (the words, shell-quoted), user? }`, `title` the container name; exit 0. A request that did not send `sessions: true` ends with the text `This command opens an interactive session (<title>). Run it in a web CLI terminal, version 2.12 or newer` (style `error`, no `Error: ` prefix), exit 1; a v1 client sees `Interactive session: <title>`. `-it` may swallow the container as its value: the words are read again from the raw command line.
 
 ### `docker images`, `docker images prune`
 `images`: `--json`; table Image (the tags joined by `, `, `<none>` when dangling), ID (code, 12 characters), Size (bytes), Created (datetime), Used by (number). Empty: info "No images."
@@ -1146,7 +1146,7 @@ Containers (`<running> running, <paused> paused, <stopped> stopped`), Images (nu
 
 ## http
 
-Exists in all three servers (Python `src/qodalis_cli/processors/cli_http_command_processor.py`, .NET `src/Qodalis.Cli/Processors/CliHttpCommandProcessor.cs`). Needs `http:request`.
+Exists in all three servers (Python `src/qodalis_server/processors/cli_http_command_processor.py`, .NET `src/Qodalis.Server/Processors/CliHttpCommandProcessor.cs`). Needs `http:request`.
 
 ### `http`
 Source: `src/processors/cli-http-command-processor.ts`. Node only: no.

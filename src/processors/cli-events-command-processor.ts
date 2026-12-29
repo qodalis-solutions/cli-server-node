@@ -4,31 +4,31 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     audienceAllows,
-    cliEventLimitProblem,
+    qdEventLimitProblem,
     resolveEventAudience,
-    cliEventPatternMatches,
+    qdEventPatternMatches,
     col,
     getPositionals,
-    hasCliPermission,
+    hasQdPermission,
     limitWireData,
     queryEventSubscribers,
     resolveEventDelay,
     validateEventData,
-    type CliEvent,
+    type QdEvent,
     type CliStructuredOutput,
     type ICliCommandProcessor,
     type ICliOutput,
     type ICliStreamCommandProcessor,
-    type CliScheduledEvent,
-} from '@qodalis/cli-server-abstractions';
-import type { CliEventCatalog } from '../events/cli-event-catalog';
-import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
-import { eventStats, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
+    type QdScheduledEvent,
+} from '@qodalis/server-abstractions';
+import type { QdEventCatalog } from '../events/qd-event-catalog';
+import type { QdEventSubscribersRegistry } from '../events/qd-event-subscribers';
+import { eventStats, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/qd-event-stats-api';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
-import { CliEventGroupError, CliEventScheduleError, type CliEventBus } from './../services/cli-event-bus';
-import type { CliEventConnection } from '../services/cli-event-socket-manager';
-import { getCliCaller } from '../auth/cli-caller';
-import type { CliServerAuthContext } from '../auth/cli-server-auth';
+import { QdEventGroupError, QdEventScheduleError, type QdEventBus } from './../services/qd-event-bus';
+import type { QdEventConnection } from '../services/qd-event-socket-manager';
+import { getQdCaller } from '../auth/qd-caller';
+import type { QdServerAuthContext } from '../auth/qd-server-auth';
 
 const READ = 'events:read';
 const PUBLISH = 'events:publish';
@@ -74,8 +74,8 @@ const fail = (out: ICliOutput, message: string): number => {
 
 /** Whether the calling terminal holds a permission (everyone, on a server without sign-in). */
 const holds = (permission: string): boolean => {
-    const caller = getCliCaller();
-    return !caller || hasCliPermission(caller.permissions, permission);
+    const caller = getQdCaller();
+    return !caller || hasQdPermission(caller.permissions, permission);
 };
 
 const audienceLabel = (a: unknown): string => (typeof a === 'string' ? a : [(a as { permission?: string }).permission, (a as { user?: boolean }).user ? 'user' : ''].filter(Boolean).join(' or '));
@@ -86,7 +86,7 @@ class EventsCatalogProcessor extends CliCommandProcessor {
     requiredPermissions = [READ];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the type or the description', false, 'string'), ...pageParams, jsonParam];
 
-    constructor(private readonly catalog: CliEventCatalog) {
+    constructor(private readonly catalog: QdEventCatalog) {
         super();
     }
 
@@ -124,8 +124,8 @@ class EventsPublishProcessor extends CliCommandProcessor {
     ];
 
     constructor(
-        private readonly catalog: CliEventCatalog,
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly catalog: QdEventCatalog,
+        private readonly bus: () => QdEventBus | undefined,
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
@@ -152,7 +152,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (declared && declared.publishable !== true) return fail(out, `the event type ${type} is reserved: only the ${declared.source} plugin publishes it`);
         const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
         if (issues.length) return fail(out, `the data does not match ${type}: ${issues.map((i) => i.message).join('; ')}`);
-        const tooBig = cliEventLimitProblem(type, data);
+        const tooBig = qdEventLimitProblem(type, data);
         if (tooBig) return fail(out, `invalid_event: ${tooBig}`);
         // `--delay <seconds>` becomes the absolute time the event is due (contract 28.1)
         const rawDelay = command.args?.delay;
@@ -161,9 +161,9 @@ class EventsPublishProcessor extends CliCommandProcessor {
         const id = randomUUID();
         if (delay.notBefore) {
             try {
-                await bus.publishChecked(type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore, ...(getCliCaller()?.userName ? { requestedBy: getCliCaller()!.userName } : {}) });
+                await bus.publishChecked(type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore, ...(getQdCaller()?.userName ? { requestedBy: getQdCaller()!.userName } : {}) });
             } catch (err) {
-                if (err instanceof CliEventScheduleError) return fail(out, `${err.code}: ${err.message}`);
+                if (err instanceof QdEventScheduleError) return fail(out, `${err.code}: ${err.message}`);
                 throw err;
             }
             this.audit?.('events.publish', `${type} ${id} notBefore=${delay.notBefore}`);
@@ -178,13 +178,13 @@ class EventsPublishProcessor extends CliCommandProcessor {
 }
 
 /** The events the calling terminal may see: its permissions against each event's audience (events:admin sees all). */
-function visibleTo(event: CliEvent, caller = getCliCaller()): boolean {
+function visibleTo(event: QdEvent, caller = getQdCaller()): boolean {
     if (!caller) return !event.audience.internal;
-    if (hasCliPermission(caller.permissions, ADMIN)) return true;
-    return !event.audience.internal && audienceAllows(event.audience, { userId: caller.userId, can: (p) => hasCliPermission(caller.permissions, p) }, true);
+    if (hasQdPermission(caller.permissions, ADMIN)) return true;
+    return !event.audience.internal && audienceAllows(event.audience, { userId: caller.userId, can: (p) => hasQdPermission(caller.permissions, p) }, true);
 }
 
-function line(event: CliEvent, data: Record<string, unknown>): string {
+function line(event: QdEvent, data: Record<string, unknown>): string {
     return printable(`${event.timestamp} ${event.type} [${event.source}] ${JSON.stringify(data)}`);
 }
 
@@ -201,8 +201,8 @@ class EventsListProcessor extends CliCommandProcessor {
     ];
 
     constructor(
-        private readonly catalog: CliEventCatalog,
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly catalog: QdEventCatalog,
+        private readonly bus: () => QdEventBus | undefined,
     ) {
         super();
     }
@@ -216,7 +216,7 @@ class EventsListProcessor extends CliCommandProcessor {
         const admin = holds(ADMIN);
         const all = bus
             .history()
-            .filter((e) => (!type || cliEventPatternMatches(e.type, type)) && (!correlation || e.correlationId === correlation) && (!q || `${e.type} ${e.source}`.toLowerCase().includes(q)) && visibleTo(e))
+            .filter((e) => (!type || qdEventPatternMatches(e.type, type)) && (!correlation || e.correlationId === correlation) && (!q || `${e.type} ${e.source}`.toLowerCase().includes(q)) && visibleTo(e))
             .reverse();
         const page = intArg(command, 'page', 1, 1, 1_000_000);
         const size = intArg(command, 'size', 20, 1, 100);
@@ -248,9 +248,9 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
     refreshMs = 60_000;
 
     constructor(
-        private readonly catalog: CliEventCatalog,
-        private readonly bus: () => CliEventBus | undefined,
-        private readonly revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
+        private readonly catalog: QdEventCatalog,
+        private readonly bus: () => QdEventBus | undefined,
+        private readonly revalidate?: () => ((ctx: QdServerAuthContext) => Promise<QdServerAuthContext | undefined>) | undefined,
     ) {
         super();
     }
@@ -268,7 +268,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
         }
         const patterns = getPositionals(command).length ? getPositionals(command) : ['*'];
         // Who is tailing is fixed now: a handler runs in the publisher's context (or the transport's), so the ambient caller at delivery is someone else
-        let tailer = getCliCaller();
+        let tailer = getQdCaller();
         let admin = holds(ADMIN);
         const offs = patterns.map((pattern) =>
             bus.subscribeUnlisted(pattern, (event) => {
@@ -293,7 +293,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
                     return;
                 }
                 tailer = fresh;
-                admin = hasCliPermission(fresh.permissions, ADMIN);
+                admin = hasQdPermission(fresh.permissions, ADMIN);
             } catch {
                 // a store that fails is tried again next time
             } finally {
@@ -316,7 +316,7 @@ class EventsTransportProcessor extends CliCommandProcessor {
     requiredPermissions = [READ];
     parameters = [jsonParam];
 
-    constructor(private readonly bus: () => CliEventBus | undefined) {
+    constructor(private readonly bus: () => QdEventBus | undefined) {
         super();
     }
 
@@ -345,7 +345,7 @@ class EventsConnectionsProcessor extends CliCommandProcessor {
     requiredPermissions = [ADMIN];
     parameters = [...pageParams, jsonParam];
 
-    constructor(private readonly connections: () => CliEventConnection[]) {
+    constructor(private readonly connections: () => QdEventConnection[]) {
         super();
     }
 
@@ -384,7 +384,7 @@ class EventsSubscribersProcessor extends CliCommandProcessor {
         jsonParam,
     ];
 
-    constructor(private readonly subscribers: CliEventSubscribersRegistry) {
+    constructor(private readonly subscribers: QdEventSubscribersRegistry) {
         super();
     }
 
@@ -423,9 +423,9 @@ class EventsStatsProcessor extends CliCommandProcessor {
     ];
 
     constructor(
-        private readonly bus: () => CliEventBus | undefined,
-        private readonly subscribers: CliEventSubscribersRegistry,
-        private readonly connections: () => CliEventConnection[],
+        private readonly bus: () => QdEventBus | undefined,
+        private readonly subscribers: QdEventSubscribersRegistry,
+        private readonly connections: () => QdEventConnection[],
         private readonly declared: (type: string) => boolean,
     ) {
         super();
@@ -445,7 +445,7 @@ class EventsStatsProcessor extends CliCommandProcessor {
                 return 0;
             }
             if (!answer.enabled) {
-                out.info('The event numbers are off (QCLI_EVENT_STATS=0).');
+                out.info('The event numbers are off (QD_EVENT_STATS=0).');
                 return 0;
             }
             if ('points' in answer && 'type' in answer) {
@@ -499,9 +499,9 @@ class EventsTypesProcessor extends CliCommandProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const [action, type] = getPositionals(command);
         if (!action) {
-            const caller = getCliCaller();
+            const caller = getQdCaller();
             const items = this.custom.list().map((e) => {
-                if (!caller || hasCliPermission(caller.permissions, ADMIN) || audienceAllows(resolveEventAudience(e.audience), { userId: caller.userId, can: (p) => hasCliPermission(caller.permissions, p) }, true)) return e;
+                if (!caller || hasQdPermission(caller.permissions, ADMIN) || audienceAllows(resolveEventAudience(e.audience), { userId: caller.userId, can: (p) => hasQdPermission(caller.permissions, p) }, true)) return e;
                 const { schema: _schema, sample: _sample, ...rest } = e;
                 return rest;
             });
@@ -518,7 +518,7 @@ class EventsTypesProcessor extends CliCommandProcessor {
         }
         if (!holds(ADMIN)) return fail(out, `forbidden: missing permission ${ADMIN}`);
         if (!['add', 'update', 'remove'].includes(action) || !type) return fail(out, 'usage: events types [add|update|remove <type>]');
-        const actor = getCliCaller()?.userName ?? 'terminal';
+        const actor = getQdCaller()?.userName ?? 'terminal';
         try {
             if (action === 'remove') {
                 if (!command.args?.yes) return fail(out, `this removes ${type}: add --yes to confirm`);
@@ -552,7 +552,7 @@ class EventsDeadLettersProcessor extends CliCommandProcessor {
     requiredPermissions = [ADMIN];
     parameters = [groupParam, ...pageParams, jsonParam];
 
-    constructor(private readonly bus: () => CliEventBus | undefined) {
+    constructor(private readonly bus: () => QdEventBus | undefined) {
         super();
     }
 
@@ -600,7 +600,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
     constructor(
         readonly command: 'replay' | 'discard',
         readonly description: string,
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly bus: () => QdEventBus | undefined,
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
@@ -635,7 +635,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
             this.audit?.(event, `${shown} ${audit}`);
             return 0;
         } catch (err) {
-            if (err instanceof CliEventGroupError) {
+            if (err instanceof QdEventGroupError) {
                 this.audit?.(event, `${shown} refused ${err.code}`);
                 return fail(out, `${err.code}: ${err.message}`);
             }
@@ -652,7 +652,7 @@ class EventsGroupsProcessor extends CliCommandProcessor {
     requiredPermissions = [ADMIN];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the group, pattern or title', false, 'string'), ...pageParams, jsonParam];
 
-    constructor(private readonly bus: () => CliEventBus | undefined) {
+    constructor(private readonly bus: () => QdEventBus | undefined) {
         super();
     }
 
@@ -694,7 +694,7 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
     constructor(
         readonly command: 'pause' | 'resume' | 'purge' | 'replay-all' | 'discard-all',
         readonly description: string,
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly bus: () => QdEventBus | undefined,
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
@@ -730,7 +730,7 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
             return 0;
         } catch (err) {
             // Every attempt leaves an entry (contract 30)
-            if (err instanceof CliEventGroupError) {
+            if (err instanceof QdEventGroupError) {
                 this.audit?.(`events.group.${this.command}`, `${shownGroup} refused ${err.code}`);
                 return fail(out, `${err.code}: ${err.message}`);
             }
@@ -745,7 +745,7 @@ class EventsGroupProcessor extends CliCommandProcessor {
     description = 'Operate an event group: pause, resume, purge, replay-all, discard-all (events group <action> <group>)';
     processors: ICliCommandProcessor[];
 
-    constructor(bus: () => CliEventBus | undefined, audit?: (event: string, details: string) => void) {
+    constructor(bus: () => QdEventBus | undefined, audit?: (event: string, details: string) => void) {
         super();
         this.processors = [
             new EventsGroupActionProcessor('pause', 'Stops a group from starting new deliveries; what runs finishes', bus, audit),
@@ -770,8 +770,8 @@ class EventsScheduledProcessor extends CliCommandProcessor {
     parameters = [new CliCommandParameterDescriptor('type', 'An event type, `ns:*` or `*`', false, 'string'), ...pageParams, jsonParam];
 
     constructor(
-        private readonly catalog: CliEventCatalog,
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly catalog: QdEventCatalog,
+        private readonly bus: () => QdEventBus | undefined,
     ) {
         super();
     }
@@ -817,7 +817,7 @@ class EventsCancelProcessor extends CliCommandProcessor {
     requiredPermissions = [OPERATE];
 
     constructor(
-        private readonly bus: () => CliEventBus | undefined,
+        private readonly bus: () => QdEventBus | undefined,
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
@@ -830,7 +830,7 @@ class EventsCancelProcessor extends CliCommandProcessor {
         if (!id) return fail(out, 'usage: events cancel <id>');
         const row = await bus.findScheduled(id);
         // Cancelling needs that the caller could see the row (contract 30)
-        if (!row || !(holds(ADMIN) || visibleTo({ ...row, timestamp: row.requestedAt, audience: row.audience as CliEvent['audience'] } as CliEvent)) || !(await bus.cancelScheduled(id))) {
+        if (!row || !(holds(ADMIN) || visibleTo({ ...row, timestamp: row.requestedAt, audience: row.audience as QdEvent['audience'] } as QdEvent)) || !(await bus.cancelScheduled(id))) {
             this.audit?.('events.scheduled.cancel', `${printable(id).slice(0, 64)} refused unknown_scheduled`);
             return fail(out, `no scheduled event ${id} (it may have gone out already)`);
         }
@@ -853,12 +853,12 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
     private readonly list: EventsCatalogProcessor;
 
     constructor(
-        catalog: CliEventCatalog,
-        bus: () => CliEventBus | undefined,
+        catalog: QdEventCatalog,
+        bus: () => QdEventBus | undefined,
         custom: CustomEventTypes,
-        connections: () => CliEventConnection[],
-        revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
-        subscribers?: CliEventSubscribersRegistry,
+        connections: () => QdEventConnection[],
+        revalidate?: () => ((ctx: QdServerAuthContext) => Promise<QdServerAuthContext | undefined>) | undefined,
+        subscribers?: QdEventSubscribersRegistry,
         audit?: (event: string, details: string) => void,
     ) {
         super();
@@ -884,8 +884,8 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
 
     /** Without a sub-command: the catalog (the root has no permission of its own, so it is checked here). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        const caller = getCliCaller();
-        if (caller && !hasCliPermission(caller.permissions, READ)) {
+        const caller = getQdCaller();
+        if (caller && !hasQdPermission(caller.permissions, READ)) {
             out.error(`Error: forbidden: missing permission ${READ}`);
             return 1;
         }

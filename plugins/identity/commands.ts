@@ -3,14 +3,14 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
-    hasCliPermission,
+    hasQdPermission,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { UsersPermissions, type UsersPluginResult } from '@qodalis/cli-server-plugin-users';
+} from '@qodalis/server-abstractions';
+import { UsersPermissions, type UsersPluginResult } from '@qodalis/server-plugin-users';
 import type { IdentityService } from './service';
 
 const userParam = new CliCommandParameterDescriptor('user', 'The user (default: you); another user needs the users:read permission (users:update to unlink)', false, 'string');
@@ -32,7 +32,7 @@ abstract class IdentityProcessor extends CliCommandProcessor {
 
     /** The user the command is about: `--user`, else the signed-in caller; the permission is needed for someone else. */
     protected async subject(command: CliProcessCommand, permission: string): Promise<{ id: string; name: string; own: boolean } | string> {
-        const caller = getCliCaller();
+        const caller = getQdCaller();
         const named = typeof command.args?.user === 'string' ? command.args.user.trim() : '';
         // The operator's rights apply only when the server is not protected (decided from its configuration, not from the caller's absence)
         const unprotected = !this.users.protectServer;
@@ -41,7 +41,7 @@ abstract class IdentityProcessor extends CliCommandProcessor {
             return { id: caller.userId, name: caller.userName, own: true };
         }
         if (!caller && !unprotected) return 'sign in first';
-        if (caller && !hasCliPermission(caller.permissions, permission)) return `forbidden: missing permission ${permission}`;
+        if (caller && !hasQdPermission(caller.permissions, permission)) return `forbidden: missing permission ${permission}`;
         const user = await this.users.userStore.getUser(named);
         return user ? { id: user.id, name: user.name, own: false } : `user not found: ${named}`;
     }
@@ -104,7 +104,7 @@ class UnlinkProcessor extends IdentityProcessor {
         if (!provider) return fail(out, 'name the provider: identity unlink <provider>');
         const who = await this.subject(command, UsersPermissions.UsersUpdate);
         if (typeof who === 'string') return fail(out, who);
-        const caller = getCliCaller();
+        const caller = getQdCaller();
         // Your own sign-in methods change with a session only, never with an API token
         if (who.own && caller?.tokenId) return fail(out, 'API tokens cannot change sign-in methods');
         try {

@@ -4,26 +4,26 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-    CLI_CONFIG_ENTRY_TYPES,
-    cliConfigContext,
-    cliConfigValuesEqual,
-    cliPermissionMatches,
-    cloneCliConfigValue,
-    formatCliConfigDuration,
-    hasCliPermission,
-    inferCliConfigEntryType,
-    isCliConfigWriter,
-    isCliConfigError,
-    CliConfigError,
-    parseCliConfigDuration,
-    parseCliConfigInput,
-    validateCliConfigValue,
-    type CliConfigEntry,
-} from '@qodalis/cli-server-abstractions';
+    QD_CONFIG_ENTRY_TYPES,
+    qdConfigContext,
+    qdConfigValuesEqual,
+    qdPermissionMatches,
+    cloneQdConfigValue,
+    formatQdConfigDuration,
+    hasQdPermission,
+    inferQdConfigEntryType,
+    isQdConfigWriter,
+    isQdConfigError,
+    QdConfigError,
+    parseQdConfigDuration,
+    parseQdConfigInput,
+    validateQdConfigValue,
+    type QdConfigEntry,
+} from '@qodalis/server-abstractions';
 
-const v = (entry: Pick<CliConfigEntry, 'type' | 'validation' | 'default'>, value: unknown) => validateCliConfigValue(entry, value);
+const v = (entry: Pick<QdConfigEntry, 'type' | 'validation' | 'default'>, value: unknown) => validateQdConfigValue(entry, value);
 
-describe('validateCliConfigValue: types', () => {
+describe('validateQdConfigValue: types', () => {
     it('string', () => {
         expect(v({ type: 'string' }, 'x')).toBeUndefined();
         expect(v({ type: 'string' }, '')).toBeUndefined();
@@ -99,11 +99,11 @@ describe('validateCliConfigValue: types', () => {
     });
 
     it('covers every entry type', () => {
-        expect(CLI_CONFIG_ENTRY_TYPES).toEqual(['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url', 'connection']);
+        expect(QD_CONFIG_ENTRY_TYPES).toEqual(['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url', 'connection']);
     });
 });
 
-describe('validateCliConfigValue: rules', () => {
+describe('validateQdConfigValue: rules', () => {
     it('min / max: string length', () => {
         const entry = { type: 'string' as const, validation: { min: 2, max: 4 } };
         expect(v(entry, 'a')).toBe('must be at least 2 characters');
@@ -170,124 +170,124 @@ describe('validateCliConfigValue: rules', () => {
     });
 });
 
-describe('parseCliConfigInput (terminal values)', () => {
+describe('parseQdConfigInput (terminal values)', () => {
     it('number', () => {
-        expect(parseCliConfigInput('number', ' 42 ')).toBe(42);
-        expect(parseCliConfigInput('number', '-1.5')).toBe(-1.5);
-        expect(() => parseCliConfigInput('number', 'abc')).toThrow('must be a number');
-        expect(() => parseCliConfigInput('number', '')).toThrow('must be a number');
+        expect(parseQdConfigInput('number', ' 42 ')).toBe(42);
+        expect(parseQdConfigInput('number', '-1.5')).toBe(-1.5);
+        expect(() => parseQdConfigInput('number', 'abc')).toThrow('must be a number');
+        expect(() => parseQdConfigInput('number', '')).toThrow('must be a number');
     });
 
     it('boolean', () => {
-        for (const t of ['true', 'YES', 'on', '1']) expect(parseCliConfigInput('boolean', t)).toBe(true);
-        for (const t of ['false', 'No', 'off', '0']) expect(parseCliConfigInput('boolean', t)).toBe(false);
-        expect(() => parseCliConfigInput('boolean', 'maybe')).toThrow('must be true or false');
+        for (const t of ['true', 'YES', 'on', '1']) expect(parseQdConfigInput('boolean', t)).toBe(true);
+        for (const t of ['false', 'No', 'off', '0']) expect(parseQdConfigInput('boolean', t)).toBe(false);
+        expect(() => parseQdConfigInput('boolean', 'maybe')).toThrow('must be true or false');
     });
 
     it('string[]: comma-separated or a JSON array', () => {
-        expect(parseCliConfigInput('string[]', 'a, b ,c')).toEqual(['a', 'b', 'c']);
-        expect(parseCliConfigInput('string[]', '["a,b", "c"]')).toEqual(['a,b', 'c']);
-        expect(parseCliConfigInput('string[]', '')).toEqual([]);
-        expect(parseCliConfigInput('string[]', 'a,,b')).toEqual(['a', 'b']);
-        expect(() => parseCliConfigInput('string[]', '[oops')).toThrow('must be a JSON array or a comma-separated list');
-        expect(() => parseCliConfigInput('string[]', '[')).toThrow();
+        expect(parseQdConfigInput('string[]', 'a, b ,c')).toEqual(['a', 'b', 'c']);
+        expect(parseQdConfigInput('string[]', '["a,b", "c"]')).toEqual(['a,b', 'c']);
+        expect(parseQdConfigInput('string[]', '')).toEqual([]);
+        expect(parseQdConfigInput('string[]', 'a,,b')).toEqual(['a', 'b']);
+        expect(() => parseQdConfigInput('string[]', '[oops')).toThrow('must be a JSON array or a comma-separated list');
+        expect(() => parseQdConfigInput('string[]', '[')).toThrow();
     });
 
     it('json', () => {
-        expect(parseCliConfigInput('json', '{"a":1}')).toEqual({ a: 1 });
-        expect(parseCliConfigInput('json', 'null')).toBeNull();
-        expect(() => parseCliConfigInput('json', '{a')).toThrow('must be JSON');
+        expect(parseQdConfigInput('json', '{"a":1}')).toEqual({ a: 1 });
+        expect(parseQdConfigInput('json', 'null')).toBeNull();
+        expect(() => parseQdConfigInput('json', '{a')).toThrow('must be JSON');
     });
 
     it('everything else as typed', () => {
-        expect(parseCliConfigInput('string', ' spaced ')).toBe(' spaced ');
-        expect(parseCliConfigInput('secret', 'p@ss word')).toBe('p@ss word');
-        expect(parseCliConfigInput('duration', '30m')).toBe('30m');
-        expect(parseCliConfigInput('enum', 'a')).toBe('a');
-        expect(parseCliConfigInput('url', 'https://x')).toBe('https://x');
+        expect(parseQdConfigInput('string', ' spaced ')).toBe(' spaced ');
+        expect(parseQdConfigInput('secret', 'p@ss word')).toBe('p@ss word');
+        expect(parseQdConfigInput('duration', '30m')).toBe('30m');
+        expect(parseQdConfigInput('enum', 'a')).toBe('a');
+        expect(parseQdConfigInput('url', 'https://x')).toBe('https://x');
     });
 });
 
 describe('durations', () => {
     it('parses one unit', () => {
-        expect(parseCliConfigDuration('500ms')).toBe(500);
-        expect(parseCliConfigDuration('30s')).toBe(30_000);
-        expect(parseCliConfigDuration('15m')).toBe(900_000);
-        expect(parseCliConfigDuration('2h')).toBe(7_200_000);
-        expect(parseCliConfigDuration('7d')).toBe(604_800_000);
-        expect(parseCliConfigDuration(' 1h ')).toBe(3_600_000);
-        expect(parseCliConfigDuration('1h30m')).toBeUndefined();
-        expect(parseCliConfigDuration(1000)).toBeUndefined();
+        expect(parseQdConfigDuration('500ms')).toBe(500);
+        expect(parseQdConfigDuration('30s')).toBe(30_000);
+        expect(parseQdConfigDuration('15m')).toBe(900_000);
+        expect(parseQdConfigDuration('2h')).toBe(7_200_000);
+        expect(parseQdConfigDuration('7d')).toBe(604_800_000);
+        expect(parseQdConfigDuration(' 1h ')).toBe(3_600_000);
+        expect(parseQdConfigDuration('1h30m')).toBeUndefined();
+        expect(parseQdConfigDuration(1000)).toBeUndefined();
     });
 
     it('formats in the largest unit that divides', () => {
-        expect(formatCliConfigDuration(0)).toBe('0s');
-        expect(formatCliConfigDuration(1500)).toBe('1500ms');
-        expect(formatCliConfigDuration(90_000)).toBe('90s');
-        expect(formatCliConfigDuration(1_800_000)).toBe('30m');
-        expect(formatCliConfigDuration(86_400_000)).toBe('1d');
-        expect(() => formatCliConfigDuration(-1)).toThrow();
+        expect(formatQdConfigDuration(0)).toBe('0s');
+        expect(formatQdConfigDuration(1500)).toBe('1500ms');
+        expect(formatQdConfigDuration(90_000)).toBe('90s');
+        expect(formatQdConfigDuration(1_800_000)).toBe('30m');
+        expect(formatQdConfigDuration(86_400_000)).toBe('1d');
+        expect(() => formatQdConfigDuration(-1)).toThrow();
     });
 
     it('round-trips', () => {
         for (const text of ['250ms', '45s', '5m', '6h', '30d']) {
-            expect(formatCliConfigDuration(parseCliConfigDuration(text)!)).toBe(text);
+            expect(formatQdConfigDuration(parseQdConfigDuration(text)!)).toBe(text);
         }
     });
 });
 
 describe('helpers', () => {
     it('infers the type of a free value', () => {
-        expect(inferCliConfigEntryType(true)).toBe('boolean');
-        expect(inferCliConfigEntryType(3)).toBe('number');
-        expect(inferCliConfigEntryType(['a'])).toBe('string[]');
-        expect(inferCliConfigEntryType([1])).toBe('json');
-        expect(inferCliConfigEntryType({ a: 1 })).toBe('json');
-        expect(inferCliConfigEntryType('x')).toBe('string');
-        expect(inferCliConfigEntryType(null)).toBe('string');
+        expect(inferQdConfigEntryType(true)).toBe('boolean');
+        expect(inferQdConfigEntryType(3)).toBe('number');
+        expect(inferQdConfigEntryType(['a'])).toBe('string[]');
+        expect(inferQdConfigEntryType([1])).toBe('json');
+        expect(inferQdConfigEntryType({ a: 1 })).toBe('json');
+        expect(inferQdConfigEntryType('x')).toBe('string');
+        expect(inferQdConfigEntryType(null)).toBe('string');
     });
 
     it('clones and compares JSON values', () => {
         const value = { a: [1, 2] };
-        const copy = cloneCliConfigValue(value);
+        const copy = cloneQdConfigValue(value);
         expect(copy).toEqual(value);
         expect(copy).not.toBe(value);
-        expect(cloneCliConfigValue('x')).toBe('x');
-        expect(cliConfigValuesEqual(['a'], ['a'])).toBe(true);
-        expect(cliConfigValuesEqual(['a'], ['b'])).toBe(false);
-        expect(cliConfigValuesEqual(1, 1)).toBe(true);
-        expect(cliConfigValuesEqual(null, {})).toBe(false);
+        expect(cloneQdConfigValue('x')).toBe('x');
+        expect(qdConfigValuesEqual(['a'], ['a'])).toBe(true);
+        expect(qdConfigValuesEqual(['a'], ['b'])).toBe(false);
+        expect(qdConfigValuesEqual(1, 1)).toBe(true);
+        expect(qdConfigValuesEqual(null, {})).toBe(false);
     });
 
     it('permission matching: wildcards, case-insensitive', () => {
-        expect(cliPermissionMatches('*', 'config:write')).toBe(true);
-        expect(cliPermissionMatches('config:*', 'config:read')).toBe(true);
-        expect(cliPermissionMatches('*:read', 'config:read')).toBe(true);
-        expect(cliPermissionMatches('*:read', 'config:write')).toBe(false);
-        expect(cliPermissionMatches('CONFIG:READ', 'config:read')).toBe(true);
-        expect(cliPermissionMatches('config', 'config:read')).toBe(false);
-        expect(hasCliPermission(['files:read', 'config:read'], 'config:read')).toBe(true);
-        expect(hasCliPermission(undefined, 'config:read')).toBe(false);
+        expect(qdPermissionMatches('*', 'config:write')).toBe(true);
+        expect(qdPermissionMatches('config:*', 'config:read')).toBe(true);
+        expect(qdPermissionMatches('*:read', 'config:read')).toBe(true);
+        expect(qdPermissionMatches('*:read', 'config:write')).toBe(false);
+        expect(qdPermissionMatches('CONFIG:READ', 'config:read')).toBe(true);
+        expect(qdPermissionMatches('config', 'config:read')).toBe(false);
+        expect(hasQdPermission(['files:read', 'config:read'], 'config:read')).toBe(true);
+        expect(hasQdPermission(undefined, 'config:read')).toBe(false);
     });
 
     it('contexts: without a caller everything is allowed', () => {
-        expect(cliConfigContext(undefined).hasPermission('config:write')).toBe(true);
-        const ctx = cliConfigContext({ userName: 'ann', permissions: ['config:read'] }, 'api');
+        expect(qdConfigContext(undefined).hasPermission('config:write')).toBe(true);
+        const ctx = qdConfigContext({ userName: 'ann', permissions: ['config:read'] }, 'api');
         expect(ctx.hasPermission('config:read')).toBe(true);
         expect(ctx.hasPermission('config:write')).toBe(false);
         expect(ctx.via).toBe('api');
         expect(ctx.caller?.userName).toBe('ann');
-        expect(cliConfigContext({ userName: 'bob' }).hasPermission('config:read')).toBe(false);
+        expect(qdConfigContext({ userName: 'bob' }).hasPermission('config:read')).toBe(false);
     });
 
     it('writers and errors are recognised by shape', () => {
-        expect(isCliConfigWriter({ validate: () => ({}), update: async () => ({}) })).toBe(true);
-        expect(isCliConfigWriter({ getSections: () => [] })).toBe(false);
-        expect(isCliConfigWriter(undefined)).toBe(false);
-        const err = new CliConfigError(409, 'version conflict', undefined, '4');
-        expect(isCliConfigError(err)).toBe(true);
+        expect(isQdConfigWriter({ validate: () => ({}), update: async () => ({}) })).toBe(true);
+        expect(isQdConfigWriter({ getSections: () => [] })).toBe(false);
+        expect(isQdConfigWriter(undefined)).toBe(false);
+        const err = new QdConfigError(409, 'version conflict', undefined, '4');
+        expect(isQdConfigError(err)).toBe(true);
         expect(err.toJSON()).toEqual({ error: 'version conflict', version: '4' });
-        expect(new CliConfigError(400, 'validation failed', { a: 'bad' }).toJSON()).toEqual({ error: 'validation failed', errors: { a: 'bad' } });
-        expect(isCliConfigError(new Error('x'))).toBe(false);
+        expect(new QdConfigError(400, 'validation failed', { a: 'bad' }).toJSON()).toEqual({ error: 'validation failed', errors: { a: 'bad' } });
+        expect(isQdConfigError(new Error('x'))).toBe(false);
     });
 });

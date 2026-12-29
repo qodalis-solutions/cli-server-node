@@ -1,15 +1,15 @@
 /**
- * Groups as queues on RabbitMQ (contract 28). Runs when QCLI_TEST_RABBITMQ is set, e.g. `docker run --rm -d -p 55672:5672 rabbitmq:4`
- * and QCLI_TEST_RABBITMQ=amqp://guest:guest@localhost:55672. Every test uses an exchange of its own.
+ * Groups as queues on RabbitMQ (contract 28). Runs when QD_TEST_RABBITMQ is set, e.g. `docker run --rm -d -p 55672:5672 rabbitmq:4`
+ * and QD_TEST_RABBITMQ=amqp://guest:guest@localhost:55672. Every test uses an exchange of its own.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
+import { createQdEvent, type QdEvent, type QdEventGroup, type QdEventTransportHost } from '@qodalis/server-abstractions';
 import Database from 'better-sqlite3';
-import { DatabaseScheduledEventStore, createScheduledEventsTable, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliEventBus } from '../services/cli-event-bus';
+import { DatabaseScheduledEventStore, createScheduledEventsTable, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdEventBus } from '../services/qd-event-bus';
 import { RabbitEventTransport, type RabbitEventTransportOptions } from '../../plugins/events-rabbitmq/rabbit-event-transport';
 
-const URL = process.env.QCLI_TEST_RABBITMQ;
+const URL = process.env.QD_TEST_RABBITMQ;
 const SECRET = 'a-secret-that-is-at-least-32-characters-long';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(condition: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
@@ -26,12 +26,12 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         for (const t of transports.splice(0)) await t.stop().catch(() => undefined);
     });
 
-    const exchangeOf = () => `qcli.test.queues.${Math.random().toString(36).slice(2, 10)}`;
+    const exchangeOf = () => `qd.test.queues.${Math.random().toString(36).slice(2, 10)}`;
     async function copy(id: string, exchange: string, extra: Partial<RabbitEventTransportOptions> = {}) {
         const transport = new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, retryDelaysMs: [200, 400, 600, 800], requeueDelayMs: 50, stopWaitMs: 500, ...extra });
         const logs: string[] = [];
-        const received: CliEvent[] = [];
-        const host: CliEventTransportHost = {
+        const received: QdEvent[] = [];
+        const host: QdEventTransportHost = {
             instanceId: id,
             deliverBroadcast: async (e) => void received.push(e),
             log: { warn: (m) => void logs.push(m), error: (m) => void logs.push(m) },
@@ -41,8 +41,8 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         transports.push(transport);
         return { transport, logs, received };
     }
-    const event = (type: string, n = 0) => createCliEvent(type, { n }, {}, { source: 'test' });
-    const group = (name: string, pattern: string, handler: CliEventGroup['handler'], extra: Partial<CliEventGroup> = {}): CliEventGroup => ({ name, pattern, maxAttempts: 5, source: 'test', handler, ...extra });
+    const event = (type: string, n = 0) => createQdEvent(type, { n }, {}, { source: 'test' });
+    const group = (name: string, pattern: string, handler: QdEventGroup['handler'], extra: Partial<QdEventGroup> = {}): QdEventGroup => ({ name, pattern, maxAttempts: 5, source: 'test', handler, ...extra });
 
     it('a rate of 5 per second starts five deliveries at once and the rest at that pace, none lost', async () => {
         const { transport } = await copy('a', exchangeOf());
@@ -151,7 +151,7 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
     });
 
     describe('delayed events (the table of a database; there is no broker-side delay)', () => {
-        const buses: CliEventBus[] = [];
+        const buses: QdEventBus[] = [];
         const dbs: Database.Database[] = [];
         afterEach(async () => {
             for (const b of buses.splice(0)) await b.stop().catch(() => undefined);
@@ -166,10 +166,10 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         }
         async function busCopy(id: string, exchange: string, scheduledEvents: DatabaseScheduledEventStore | undefined, sweepMs: number) {
             const transport = new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, stopWaitMs: 300, scheduledEvents });
-            const bus = new CliEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
-            const seen: CliEvent[] = [];
+            const bus = new QdEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
+            const seen: QdEvent[] = [];
             bus.subscribe('t:*', (e) => void seen.push(e));
-            const grouped: CliEvent[] = [];
+            const grouped: QdEvent[] = [];
             bus.subscribe('t:*', (e) => void grouped.push(e), { group: 'test.work' });
             await bus.start();
             buses.push(bus);
@@ -186,7 +186,7 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
             expect([a.seen.length, b.seen.length]).toEqual([0, 0]);
             await until(() => a.seen.length === 1 && b.seen.length === 1 && a.grouped.length + b.grouped.length === 1);
             expect(a.seen[0].id).toBe(b.seen[0].id);
-            // a row asked for ten minutes ago and released now: the broadcast carries the release time and the request (qclirequestedat)
+            // a row asked for ten minutes ago and released now: the broadcast carries the release time and the request (qdrequestedat)
             const old = new Date(Date.now() - 10 * 60_000).toISOString();
             await shared.add({ id: 'c0ffee00-0000-4000-8000-000000000001', type: 't:old', data: {}, audience: {}, source: 'core', hops: 0, notBefore: old, requestedAt: old }, { maxRows: 100, maxOwnerRows: 100 });
             await until(() => a.seen.some((e) => e.type === 't:old') && b.seen.some((e) => e.type === 't:old'));

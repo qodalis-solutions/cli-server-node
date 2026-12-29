@@ -1,8 +1,8 @@
-import { CliMigrationError, type CliMigrationRunOptions } from './runner';
-import type { CliDatabases } from './databases';
+import { QdMigrationError, type QdMigrationRunOptions } from './runner';
+import type { QdDatabases } from './databases';
 import { DatabasesPermissions } from './controller';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 // (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
 type PropertySchema = { type: 'string' | 'integer' | 'boolean'; description?: string; default?: unknown };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
@@ -37,7 +37,7 @@ const toDown = { type: 'string' as const, description: 'Roll back to this migrat
 export class DatabasesMcpToolProvider {
     readonly name = 'databases';
 
-    constructor(private readonly migrations: CliDatabases) {}
+    constructor(private readonly migrations: QdDatabases) {}
 
     getTools(): DatabasesMcpTool[] {
         const m = this.migrations;
@@ -52,13 +52,13 @@ export class DatabasesMcpToolProvider {
             };
         const runner = (args: Record<string, unknown>) => {
             const db = m.database(String(args.database ?? '') || undefined);
-            if (!db) throw new CliMigrationError(`unknown database: ${String(args.database ?? '')}`, 404);
+            if (!db) throw new QdMigrationError(`unknown database: ${String(args.database ?? '')}`, 404);
             return db;
         };
         const optional = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
         const run = (direction: 'up' | 'down') =>
             guarded(async (args, actor) => {
-                const options: CliMigrationRunOptions = { to: optional(args.to), force: args.force === true, actor, trigger: 'mcp' };
+                const options: QdMigrationRunOptions = { to: optional(args.to), force: args.force === true, actor, trigger: 'mcp' };
                 if (direction === 'down' && !options.to) return error('to is required to roll back (an id, or base for everything)');
                 const result = await m.run(runner(args).name, direction, options);
                 const verb = direction === 'up' ? 'Applied' : 'Rolled back';

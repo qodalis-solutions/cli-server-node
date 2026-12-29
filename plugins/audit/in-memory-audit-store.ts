@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { AuditEntry, AuditQueryOptions, ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import { AuditEntry, AuditQueryOptions, IQdAuditStore } from '@qodalis/server-abstractions';
 
 /** The event of a failed sign-in (users plugin), kept apart so a flood of them keeps the rest. */
 export const FAILED_LOGIN_EVENT = 'login_failed';
@@ -20,7 +20,7 @@ interface Stored {
  * separately (latest 200) so a flood of failed sign-ins cannot evict the rest of
  * the history.
  */
-export class InMemoryAuditStore implements ICliAuditStore {
+export class InMemoryAuditStore implements IQdAuditStore {
     private entries: Stored[] = [];
     private failedLogins: Stored[] = [];
     private seq = 0;

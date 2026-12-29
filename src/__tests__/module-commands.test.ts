@@ -4,10 +4,10 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { AwsModule } from '@qodalis/cli-server-plugin-aws';
-import { ICliModule } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliBuilder } from '../extensions/cli-builder';
+import { AwsModule } from '@qodalis/server-plugin-aws';
+import { ICliModule } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdBuilder } from '../extensions/qd-builder';
 import { ICliCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import { CliCommandRegistry } from '../services/cli-command-registry';
@@ -30,8 +30,8 @@ function cmd(command: string, module?: string): ICliCommandProcessor {
     };
 }
 
-function start(configure: (b: CliBuilder) => void): CliServerResult {
-    const cli = createCliServer({ configure });
+function start(configure: (b: QdBuilder) => void): QdServerResult {
+    const cli = createQdServer({ configure });
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
@@ -39,8 +39,8 @@ function start(configure: (b: CliBuilder) => void): CliServerResult {
     return cli;
 }
 
-async function modules(cli: CliServerResult): Promise<Record<string, string | undefined>> {
-    const res = await request(cli.app).get('/api/v1/qcli/commands');
+async function modules(cli: QdServerResult): Promise<Record<string, string | undefined>> {
+    const res = await request(cli.app).get('/api/v1/qd/commands');
     expect(res.status).toBe(200);
     return Object.fromEntries((res.body as Array<{ command: string; module?: string }>).map((c) => [c.command, c.module]));
 }

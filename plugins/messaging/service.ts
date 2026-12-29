@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
-import { registerPluginHealth, type AuditEntry, type CliPluginHealthHandle, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, type AuditEntry, type QdPluginHealthHandle, type IQdEventBus } from '@qodalis/server-abstractions';
 import { BUILTIN_PROVIDER_TYPES } from './builtin-providers';
 import {
     pageParams,
@@ -27,7 +27,7 @@ import {
     type CaptureRecord,
     type Channel,
     type MessageAttachment,
-    type ICliMessageProvider,
+    type IQdMessageProvider,
     type MessageEvent,
     type MessageQuery,
     type MessageRecord,
@@ -86,7 +86,7 @@ export interface SendResult {
 }
 
 /** The public face of the plugin for other plugins and the host (`context.services.get('messaging')`). */
-export interface ICliMessaging {
+export interface IQdMessaging {
     send(message: SendInput, caller?: MessagingCaller): Promise<SendResult>;
     /** True when a provider that would send on this channel (the named one, when given) supports attachments. */
     supportsAttachments(channel: Channel, provider?: string): boolean;
@@ -151,6 +151,8 @@ const PROVIDER_RELOAD_MS = 60_000;
 const LEASE_MS = 5 * 60_000;
 const SEND_DEADLINE_MS = 2 * 60_000;
 const PROVIDER_TIMEOUT_MS = 30_000;
+/** FROZEN (never rename): the scrypt salt of the key that signs stored messaging links; a changed byte invalidates every issued link. Allowed by scripts/check-names.allow. */
+const MESSAGING_KEY_SALT = 'qcli-messaging';
 
 /** The per-call timeout combined with the signal of the send in progress (the deadline's). */
 const sendSignal = (timeoutMs: number): AbortSignal => AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(currentSendSignal() ? [currentSendSignal()!] : [])]);
@@ -161,14 +163,14 @@ const canonical = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typ
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The delivery log, templates, providers and suppressions: the logic behind the API, the commands and MCP. */
-export class MessagingService implements ICliMessaging {
+export class MessagingService implements IQdMessaging {
     readonly store: MessagingStore;
-    eventBus?: ICliEventBus;
+    eventBus?: IQdEventBus;
     private readonly providerTypes = new Map<string, ProviderType>();
     /** The health list (contract 37): one entry per provider that reaches something outside the process, `messaging:<provider id>`. */
     private healthServices?: { get<T = unknown>(name: string): T | undefined };
-    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
-    private readonly providers = new Map<string, { provider: ICliMessageProvider; priority: number; readOnly: boolean; record?: ProviderRecord }>();
+    private readonly healthHandles = new Map<string, QdPluginHealthHandle>();
+    private readonly providers = new Map<string, { provider: IQdMessageProvider; priority: number; readOnly: boolean; record?: ProviderRecord }>();
     private readonly defaults = new Map<string, TemplateDefault & { language: string; version: number }>();
     private timer?: NodeJS.Timeout;
     private ticking = false;
@@ -184,7 +186,7 @@ export class MessagingService implements ICliMessaging {
     constructor(readonly options: MessagingServiceOptions) {
         this.store = options.store;
         this.signSecret = options.secret || randomBytes(32).toString('hex');
-        this.key = scryptSync(this.signSecret, 'qcli-messaging', 32);
+        this.key = scryptSync(this.signSecret, MESSAGING_KEY_SALT, 32);
         for (const type of BUILTIN_PROVIDER_TYPES) this.providerTypes.set(type.type, type);
         const baseFetch = options.fetch ?? ((input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init));
         const timeoutMs = options.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS;
@@ -327,7 +329,7 @@ export class MessagingService implements ICliMessaging {
     }
 
     /** Registers a provider instance made in code (read-only in the Console); `priority` orders the failover (lower first). */
-    addProvider(provider: ICliMessageProvider, priority = 100): void {
+    addProvider(provider: IQdMessageProvider, priority = 100): void {
         this.providers.set(provider.id, { provider, priority, readOnly: true });
         this.syncHealth();
     }
@@ -982,11 +984,11 @@ export class MessagingService implements ICliMessaging {
     }
 
     /** The enabled providers of a channel (the named one only, when given). */
-    private providersFor(channel: Channel, forced?: string | null): ICliMessageProvider[] {
+    private providersFor(channel: Channel, forced?: string | null): IQdMessageProvider[] {
         return [...this.providers.values()].filter((p) => (p.record ? p.record.enabled : true) && p.provider.channels.includes(channel) && (!forced || p.provider.id === forced)).map((p) => p.provider);
     }
 
-    private chainFor(message: MessageRecord): Array<{ provider: ICliMessageProvider; priority: number }> {
+    private chainFor(message: MessageRecord): Array<{ provider: IQdMessageProvider; priority: number }> {
         // A message with attachments goes only to providers that send them
         const enabled = [...this.providers.values()].filter((p) => (p.record ? p.record.enabled : true) && p.provider.channels.includes(message.channel) && (!message.attachments?.length || p.provider.attachments === true));
         if (message.providerForced) return enabled.filter((p) => p.provider.id === message.providerForced);
@@ -1094,7 +1096,7 @@ export class MessagingService implements ICliMessaging {
     }
 
     /** The provider's send with an overall deadline (every protocol step included); past it the send is a temporary error. */
-    private async sendWithDeadline(provider: ICliMessageProvider, outbound: OutboundMessage): Promise<ProviderSendResult> {
+    private async sendWithDeadline(provider: IQdMessageProvider, outbound: OutboundMessage): Promise<ProviderSendResult> {
         const ms = this.options.sendDeadlineMs ?? SEND_DEADLINE_MS;
         const controller = new AbortController();
         let timer: NodeJS.Timeout | undefined;
@@ -1114,7 +1116,7 @@ export class MessagingService implements ICliMessaging {
         }
     }
 
-    private async onFailure(message: MessageRecord, chain: Array<{ provider: ICliMessageProvider }>, index: number, err: unknown): Promise<void> {
+    private async onFailure(message: MessageRecord, chain: Array<{ provider: IQdMessageProvider }>, index: number, err: unknown): Promise<void> {
         const providerId = chain[index].provider.id;
         const pe = err instanceof ProviderError ? err : new ProviderError(err instanceof Error ? err.message : String(err), false, 'unexpected');
         message.error = pe.message.slice(0, 500);
@@ -1316,11 +1318,11 @@ export class MessagingService implements ICliMessaging {
         return createHmac('sha256', this.signSecret).update(payload).digest('hex');
     }
 
-    /** A signed link that unsubscribes the address from marketing messages (`GET/POST /api/qcli/messaging/unsubscribe?t=`). */
+    /** A signed link that unsubscribes the address from marketing messages (`GET/POST /api/qd/messaging/unsubscribe?t=`). */
     unsubscribeUrl(channel: Channel, address: string): string {
         const payload = Buffer.from(`${channel}\n${address}`).toString('base64url');
         const base = (this.options.publicUrl ?? '').replace(/\/+$/, '');
-        return `${base}/api/qcli/messaging/unsubscribe?t=${payload}.${this.sign(payload)}`;
+        return `${base}/api/qd/messaging/unsubscribe?t=${payload}.${this.sign(payload)}`;
     }
 
     /** The channel and address of a valid unsubscribe link; throws 400 for any other text (never anything else). */
@@ -1453,7 +1455,7 @@ export class MessagingService implements ICliMessaging {
             // It must start with these settings
             try {
                 const provider = type.create(id, merged, this.storedDeps);
-                const withChannels = Object.create(provider, { channels: { value: channels } }) as ICliMessageProvider;
+                const withChannels = Object.create(provider, { channels: { value: channels } }) as IQdMessageProvider;
                 this.providers.set(id, { provider: withChannels, priority: record.priority, readOnly: false, record });
             } catch (err) {
                 // Never the provider's own words: a file it tried to read, a library's message

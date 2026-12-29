@@ -1,22 +1,22 @@
-import { cliEtag, cliSendCached, CliCacheControl } from '@qodalis/cli-server-abstractions';
-import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { qdEtag, qdSendCached, QdCacheControl } from '@qodalis/server-abstractions';
+import { PagingError, hasQdPermission } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { JobDefinitionError } from './errors';
 import { SYSTEM_JOBS_CALLER, type JobDefinitionsService, type JobsCaller } from './service';
 
-export const DEFINITIONS_PREFIX = '/api/v1/qcli/jobs/definitions';
+export const DEFINITIONS_PREFIX = '/api/v1/qd/jobs/definitions';
 const MAX_YAML_BODY_BYTES = 256 * 1024;
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[]; groups?: string[]; tokenId?: string };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system. */
 export function jobsCallerOf(req: Request): JobsCaller {
-    return jobsCallerFromAuth((req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth);
+    return jobsCallerFromAuth((req as Request & { qdServerAuth?: AuthLike }).qdServerAuth);
 }
 
 export function jobsCallerFromAuth(auth: AuthLike | undefined): JobsCaller {
     if (!auth) return SYSTEM_JOBS_CALLER;
-    return { userId: auth.userId, userName: auth.userName, ...(auth.groups ? { groups: auth.groups } : {}), ...(auth.tokenId ? { tokenId: auth.tokenId } : {}), can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
+    return { userId: auth.userId, userName: auth.userName, ...(auth.groups ? { groups: auth.groups } : {}), ...(auth.tokenId ? { tokenId: auth.tokenId } : {}), can: (permission) => hasQdPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 
 /** Answers a {@link JobDefinitionError} as `{ error, message, field?, ...details }`. */
@@ -64,7 +64,7 @@ export function createJobDefinitionsController(service: JobDefinitionsService): 
         '/schema',
         wrap(async (req, res) => {
             const text = JSON.stringify(service.schema(jobsCallerOf(req)));
-            await cliSendCached(req, res, { etag: cliEtag(text), cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(text));
+            await qdSendCached(req, res, { etag: qdEtag(text), cacheControl: QdCacheControl.revalidate }, () => res.type('application/json').send(text));
         }),
     );
     router.post('/yaml/check', wrap(async (req, res) => void res.json(await service.yamlCheck(jobsCallerOf(req), body(req)))));

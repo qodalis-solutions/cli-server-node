@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/server-node';
 import os from 'os';
 
 export class CliStatusCommandProcessor extends CliCommandProcessor {

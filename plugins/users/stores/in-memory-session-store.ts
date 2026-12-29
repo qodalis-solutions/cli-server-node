@@ -1,8 +1,8 @@
 import { randomUUID } from 'crypto';
 import { Session, SessionMetadata } from '../models';
-import { ICliSessionStore } from './interfaces';
+import { IQdSessionStore } from './interfaces';
 
-export class InMemorySessionStore implements ICliSessionStore {
+export class InMemorySessionStore implements IQdSessionStore {
     /** Keyed by token hash (SHA-256 hex); raw tokens are never stored. */
     private sessions: Map<string, Session> = new Map();
 

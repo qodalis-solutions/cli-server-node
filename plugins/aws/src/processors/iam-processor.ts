@@ -5,7 +5,7 @@ import {
     col,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { IAMClient, ListUsersCommand, ListRolesCommand, ListPoliciesCommand } from '@aws-sdk/client-iam';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
 import { errorText, isoDate, regionOf, withProgress, writeError, writeList, writeSubCommands } from '../utils/output-helpers';

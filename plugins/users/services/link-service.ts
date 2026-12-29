@@ -15,7 +15,7 @@ export const LINK_POLL_INTERVAL_SECONDS = 2;
 /** Pending requests kept at most; the oldest is dropped when full. */
 export const MAX_PENDING_LINKS = 100;
 /** The approval page of the Qodalis Console. */
-export const DEFAULT_LINK_APPROVAL_URL = '/qcli/admin/link';
+export const DEFAULT_LINK_APPROVAL_URL = '/qd/admin/link';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 8;

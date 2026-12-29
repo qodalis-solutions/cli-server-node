@@ -3,11 +3,11 @@ import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
-import { DataExplorerExecutor, DataExplorerRegistry } from '@qodalis/cli-server-plugin-data-explorer';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
+import { DataExplorerExecutor, DataExplorerRegistry } from '@qodalis/server-plugin-data-explorer';
 import { createDataExplorerController } from '../../plugins/data-explorer/data-explorer-controller';
-import { CliDatabasesBuilder, sqliteConnection, type CliMigration } from '@qodalis/cli-server-plugin-databases';
-import { createCliServer } from '../create-cli-server';
+import { QdDatabasesBuilder, sqliteConnection, type QdMigration } from '@qodalis/server-plugin-databases';
+import { createQdServer } from '../create-qd-server';
 import { expectPaged } from './paging-checks';
 
 const disposables: Array<() => unknown> = [];
@@ -40,23 +40,23 @@ describe('data explorer schema pages', () => {
 
 describe('database migrations page', () => {
     it('status and q filters, by id; without page the migrations as before', async () => {
-        const list: CliMigration[] = Array.from({ length: 5 }, (_, i) => ({ id: String(i + 1).padStart(3, '0'), name: `step ${i + 1}`, up: `CREATE TABLE "T${i}" ("Id" INTEGER PRIMARY KEY)`, down: `DROP TABLE "T${i}"` }));
+        const list: QdMigration[] = Array.from({ length: 5 }, (_, i) => ({ id: String(i + 1).padStart(3, '0'), name: `step ${i + 1}`, up: `CREATE TABLE "T${i}" ("Id" INTEGER PRIMARY KEY)`, down: `DROP TABLE "T${i}"` }));
         const db = new Database(':memory:');
-        const cli = createCliServer();
+        const cli = createQdServer();
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
             db.close();
         });
-        const plugin = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).addMigrations('main', 'app', list).build();
+        const plugin = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).addMigrations('main', 'app', list).build();
         cli.mountPlugin(plugin);
-        const url = '/api/v1/qcli/databases/main/migrations';
+        const url = '/api/v1/qd/databases/main/migrations';
         await expectPaged({ app: cli.app, url, total: 5, idOf: (m) => m.id, compat: (body) => expect([body.name, body.migrations.length]).toEqual(['main', 5]) });
         expect((await request(cli.app).get(`${url}?page=1&size=100`)).body.items.map((m: any) => m.id)).toEqual(['001', '002', '003', '004', '005']);
         await expectPaged({ app: cli.app, url: `${url}?status=pending`, total: 5, idOf: (m) => m.id });
         await expectPaged({ app: cli.app, url: `${url}?q=step%204`, total: 1, idOf: (m) => m.id });
         expect((await request(cli.app).get(`${url}?page=1&status=applied`)).body).toMatchObject({ items: [], total: 0 });
         expect((await request(cli.app).get(`${url}?page=1&status=nope`)).status).toBe(400);
-        expect((await request(cli.app).get('/api/v1/qcli/databases/none/migrations?page=1')).status).toBe(404);
+        expect((await request(cli.app).get('/api/v1/qd/databases/none/migrations?page=1')).status).toBe(404);
     });
 });

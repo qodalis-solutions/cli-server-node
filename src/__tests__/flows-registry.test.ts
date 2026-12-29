@@ -1,6 +1,6 @@
 /** The step registry: the built-in metadata against the contract's table (section 7), ports, and the schema check. */
 import { describe, it, expect } from 'vitest';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { FlowStepType } from '@qodalis/server-abstractions';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
 
 const registry = new FlowStepRegistry();

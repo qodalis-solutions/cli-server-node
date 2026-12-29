@@ -1,5 +1,5 @@
-export { CliMessagingBuilder, CliMessagingPluginResult, MessagingJobScheduler, CLEANUP_JOB_ID, MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, MESSAGING_PERMISSION_ENTRIES } from './builder';
-export { MessagingService, MessagingServiceOptions, MessagingCaller, SYSTEM_CALLER, SendInput, SendResult, ICliMessaging, TemplateDefault, RecipientResolver } from './service';
+export { QdMessagingBuilder, QdMessagingPluginResult, MessagingJobScheduler, CLEANUP_JOB_ID, MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, MESSAGING_PERMISSION_ENTRIES } from './builder';
+export { MessagingService, MessagingServiceOptions, MessagingCaller, SYSTEM_CALLER, SendInput, SendResult, IQdMessaging, TemplateDefault, RecipientResolver } from './service';
 export type { MessagingStore, MessageStats } from './store';
 export { MemoryMessagingStore } from './memory-store';
 export { SqlMessagingStore, SqlMessagingStoreOptions, MessagingTableOptions, messagingMigrations, MESSAGING_MIGRATION_SOURCE, MESSAGING_TABLES } from './sql-store';
@@ -40,7 +40,7 @@ export {
     SuppressionReason,
     ProviderRecord,
     CaptureRecord,
-    ICliMessageProvider,
+    IQdMessageProvider,
     OutboundMessage,
     ProviderSendResult,
     ProviderType,

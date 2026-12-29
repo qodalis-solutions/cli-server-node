@@ -1,4 +1,4 @@
-import { FlowStepError, hasCliPermission, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type FlowStepType } from '@qodalis/server-abstractions';
 import { DockerError } from './engine';
 import type { DockerCaller, DockerService } from './service';
 
@@ -35,8 +35,8 @@ export function createDockerFlowSteps(service: () => DockerFlowService): FlowSte
                 const action = String(ctx.config.action ?? '');
                 if (!(ACTIONS as readonly string[]).includes(action)) throw new FlowStepError('config_error', `action must be ${ACTIONS.join(', ')}`);
                 const permissions = ctx.caller.permissions;
-                if (!hasCliPermission(permissions, 'docker:manage')) throw new FlowStepError('permission_denied', 'needs docker:manage');
-                const caller: DockerCaller = { name: ctx.caller.userName, signedIn: true, admin: hasCliPermission(permissions, 'docker:admin') };
+                if (!hasQdPermission(permissions, 'docker:manage')) throw new FlowStepError('permission_denied', 'needs docker:manage');
+                const caller: DockerCaller = { name: ctx.caller.userName, signedIn: true, admin: hasQdPermission(permissions, 'docker:admin') };
                 const host = typeof ctx.config.host === 'string' && ctx.config.host ? ctx.config.host : undefined;
                 try {
                     const result = await service().containerAction(host, String(ctx.config.container ?? ''), action as (typeof ACTIONS)[number], caller);

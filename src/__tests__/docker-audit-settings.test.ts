@@ -8,9 +8,9 @@ import request from 'supertest';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { dockerPluginEntry, parseEndpoint, readDockerSettings, DockerService, dockerSettings } from '@qodalis/cli-server-plugin-docker';
-import type { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { dockerPluginEntry, parseEndpoint, readDockerSettings, DockerService, dockerSettings } from '@qodalis/server-plugin-docker';
+import type { QdStoredConfigProvider } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { FakeEngine } from './docker/fake-engine';
 
@@ -173,10 +173,10 @@ describe('docker settings', () => {
 });
 
 describe('docker plugin entry', () => {
-    const servers: CliServerResult[] = [];
+    const servers: QdServerResult[] = [];
     const dirs: string[] = [];
     const dataDir = () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-docker-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-docker-'));
         dirs.push(dir);
         return dir;
     };
@@ -189,7 +189,7 @@ describe('docker plugin entry', () => {
     });
 
     it('without an endpoint it needs configuration: nothing is registered, its settings are there', async () => {
-        const cli = createCliServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, {}) });
+        const cli = createQdServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, {}) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'docker', status: 'needs-configuration', missing: ['settings.endpoint'], settings: 'docker' });
@@ -202,14 +202,14 @@ describe('docker plugin entry', () => {
     it('with an endpoint (a code option) it serves routes, commands, the permissions and the page; settings changes apply live', async () => {
         const engine = await new FakeEngine().listen();
         disposables.push(() => engine.close());
-        const cli = createCliServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint, allowUnprotected: true }) });
+        const cli = createQdServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint, allowUnprotected: true }) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'docker', status: 'loaded', source: 'code', order: 50, settings: 'docker' });
         expect((await request(cli.app).get(`${DOCKER}/containers`).expect(200)).body.containers).toHaveLength(8);
         expect(cli.registry.findProcessor('docker')).toBeDefined();
         expect(cli.builder.permissions.find('docker:exec')).toBeDefined();
-        const provider = cli.builder.configProviders.find((p) => p.id === 'docker') as CliStoredConfigProvider;
+        const provider = cli.builder.configProviders.find((p) => p.id === 'docker') as QdStoredConfigProvider;
         const result = await provider.update('settings', { readOnly: true, hide: ['internal-*'] }, undefined);
         expect(result).toBeDefined();
         expect((await request(cli.app).post(`${DOCKER}/containers/web/stop`)).body).toEqual({ error: 'the Docker plugin is read-only' });
@@ -220,7 +220,7 @@ describe('docker plugin entry', () => {
         const engine = await new FakeEngine().listen();
         disposables.push(() => engine.close());
         const entries: any[] = [];
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dataDir(),
             configure: (b) => {
                 b.setConfigAuditStore({ log: async (e) => void entries.push(e), getEntries: async () => entries, clear: async () => undefined });

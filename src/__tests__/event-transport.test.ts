@@ -1,10 +1,10 @@
 /** The bus over a transport (contract 4): groups, retries, dead letters, local events, held events, history. */
 import { describe, it, expect, vi } from 'vitest';
-import { eventRetryDelay, type CliEvent, type CliEventGroup, type CliEventTransportHost, type ICliEventTransport } from '@qodalis/cli-server-abstractions';
+import { eventRetryDelay, type QdEvent, type QdEventGroup, type QdEventTransportHost, type IQdEventTransport } from '@qodalis/server-abstractions';
 import express from 'express';
-import { createCliServer } from '../create-cli-server';
-import { CliEventBus, EVENT_HISTORY_SIZE, MAX_HELD_EVENTS } from '../services/cli-event-bus';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { createQdServer } from '../create-qd-server';
+import { QdEventBus, EVENT_HISTORY_SIZE, MAX_HELD_EVENTS } from '../services/qd-event-bus';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -16,14 +16,14 @@ const waitFor = async (cond: () => boolean, ms = 2000) => {
     }
 };
 
-function busWith(transport?: ICliEventTransport, extra: Record<string, unknown> = {}) {
-    const catalog = new CliEventCatalog();
+function busWith(transport?: IQdEventTransport, extra: Record<string, unknown> = {}) {
+    const catalog = new QdEventCatalog();
     catalog.add('core', [
         { type: 'a:one', description: 'x', group: 'T', audience: 'authenticated' },
         { type: 'a:two', description: 'x', group: 'T', audience: 'authenticated' },
         { type: 'a:local', description: 'x', group: 'T', audience: 'authenticated', local: true },
     ]);
-    return new CliEventBus({ catalog: () => catalog, transport, ...extra });
+    return new QdEventBus({ catalog: () => catalog, transport, ...extra });
 }
 
 describe('retry delays', () => {
@@ -190,26 +190,26 @@ describe('local events and history', () => {
 });
 
 /** A transport that records what it is given and can be told to refuse. */
-class FakeTransport implements ICliEventTransport {
+class FakeTransport implements IQdEventTransport {
     readonly name = 'fake';
     readonly durable = true;
-    published: CliEvent[][] = [];
-    groups: CliEventGroup[] = [];
-    host?: CliEventTransportHost;
+    published: QdEvent[][] = [];
+    groups: QdEventGroup[] = [];
+    host?: QdEventTransportHost;
     refuse = false;
     started = false;
-    async start(host: CliEventTransportHost) {
+    async start(host: QdEventTransportHost) {
         this.host = host;
         this.started = true;
     }
     async stop() {
         this.started = false;
     }
-    async publish(events: CliEvent[]) {
+    async publish(events: QdEvent[]) {
         if (this.refuse) throw new Error('broker down');
         this.published.push(events);
     }
-    async addGroup(group: CliEventGroup) {
+    async addGroup(group: QdEventGroup) {
         this.groups.push(group);
     }
     async removeGroup(name: string) {
@@ -307,34 +307,34 @@ describe('instance id', () => {
 describe('the server: instance id and transport selection', () => {
     const fake = (name: string) => ({ prefix: `/${name}`, router: express.Router(), eventTransport: new FakeTransport() });
 
-    it('instanceId: the option wins, then QCLI_INSTANCE_ID, else a UUID; it is the socket hello and the bus id', async () => {
-        const a = createCliServer({ instanceId: 'opt-1' });
+    it('instanceId: the option wins, then QD_INSTANCE_ID, else a UUID; it is the socket hello and the bus id', async () => {
+        const a = createQdServer({ instanceId: 'opt-1' });
         expect(a.instanceId).toBe('opt-1');
         expect(a.eventSocketManager.instanceId).toBe('opt-1');
-        process.env.QCLI_INSTANCE_ID = 'env-2';
+        process.env.QD_INSTANCE_ID = 'env-2';
         try {
-            expect(createCliServer({}).instanceId).toBe('env-2');
+            expect(createQdServer({}).instanceId).toBe('env-2');
         } finally {
-            delete process.env.QCLI_INSTANCE_ID;
+            delete process.env.QD_INSTANCE_ID;
         }
-        expect(createCliServer({}).instanceId).toMatch(/^[0-9a-f-]{36}$/);
+        expect(createQdServer({}).instanceId).toMatch(/^[0-9a-f-]{36}$/);
     });
 
     it('two plugins setting the transport fail the mount, naming both; memory ignores transport plugins', () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         cli.mountPlugin(fake('first') as never);
         expect(() => cli.mountPlugin(fake('second') as never)).toThrow(/second.*first/);
-        const memory = createCliServer({ events: { transport: 'memory' } });
+        const memory = createQdServer({ events: { transport: 'memory' } });
         memory.mountPlugin(fake('first') as never);
         expect(memory.eventBus.transportName).toBe('memory');
     });
 
     it('the mounted transport plugin is used; database or rabbitmq without the plugin fails the start', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         cli.mountPlugin(fake('first') as never);
         expect(cli.eventBus.transportName).toBe('fake');
         await cli.startEvents();
-        const missing = createCliServer({ events: { transport: 'rabbitmq' } });
+        const missing = createQdServer({ events: { transport: 'rabbitmq' } });
         await expect(missing.startEvents()).rejects.toThrow(/rabbitmq/);
     });
 });
@@ -344,7 +344,7 @@ describe('publishDurable (the outbox relay)', () => {
         const transport = new FakeTransport();
         const bus = busWith(transport);
         await bus.start();
-        const seen: CliEvent[] = [];
+        const seen: QdEvent[] = [];
         bus.subscribe('o:*', (e) => void seen.push(e));
         await bus.publishDurable('o:one', { n: 1 }, undefined, { id: 'fixed-id', source: 'orders' });
         expect(transport.published[0][0]).toMatchObject({ id: 'fixed-id', source: 'orders' });
@@ -406,8 +406,8 @@ describe('batch groups on the memory transport', () => {
 });
 
 describe('the memory transport keeps the contract of a group (21.4)', () => {
-    const memoryGroup = (over: Partial<CliEventGroup> & { name: string; handler: CliEventGroup['handler'] }): CliEventGroup => ({ pattern: 'a:*', maxAttempts: 1, source: 'test', ...over });
-    const event = (n: number): CliEvent => ({ id: `e${n}`, type: 'a:one', timestamp: new Date().toISOString(), source: 'test', data: { n }, audience: {}, hops: 0 });
+    const memoryGroup = (over: Partial<QdEventGroup> & { name: string; handler: QdEventGroup['handler'] }): QdEventGroup => ({ pattern: 'a:*', maxAttempts: 1, source: 'test', ...over });
+    const event = (n: number): QdEvent => ({ id: `e${n}`, type: 'a:one', timestamp: new Date().toISOString(), source: 'test', data: { n }, audience: {}, hops: 0 });
 
     it('honours `parallel`: never more deliveries of a group at once than that, and all of them finish', async () => {
         const transport = new MemoryEventTransport();

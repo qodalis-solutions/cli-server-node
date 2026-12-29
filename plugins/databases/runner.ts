@@ -1,18 +1,19 @@
 import { randomUUID } from 'crypto';
-import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
-import type { CliSqlConnection, CliSqlSession } from './connection';
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
+import type { QdSqlConnection, QdSqlSession } from './connection';
 import { TRANSACTION, acquireLock, ensureHistoryTables, quoteIdent, quoteTable, releaseLock, tableExists, type HistoryTables } from './dialects';
-import { checksumOf, compareIds, stepSql, type CliMigration, type CliMigrationSource } from './sources';
+import { upgradeTablesFrom300 } from './upgrade-tables';
+import { checksumOf, compareIds, stepSql, type QdMigration, type QdMigrationSource } from './sources';
 
 /** Where a migration stands in a database. */
-export type CliMigrationStatus = 'applied' | 'pending' | 'changed' | 'missing' | 'failed';
+export type QdMigrationStatus = 'applied' | 'pending' | 'changed' | 'missing' | 'failed';
 
-/** A migration with its status (`GET /api/v1/qcli/migrations/{db}`). */
-export interface CliMigrationState {
+/** A migration with its status (`GET /api/v1/qd/migrations/{db}`). */
+export interface QdMigrationState {
     source: string;
     id: string;
     name: string;
-    status: CliMigrationStatus;
+    status: QdMigrationStatus;
     appliedAt?: string;
     durationMs?: number;
     appliedBy?: string;
@@ -20,14 +21,14 @@ export interface CliMigrationState {
 }
 
 /** What started a run. */
-export type CliMigrationTrigger = 'startup' | 'api' | 'terminal' | 'mcp';
+export type QdMigrationTrigger = 'startup' | 'api' | 'terminal' | 'mcp';
 
-/** One invocation of up or down, kept in `QcliMigrationRuns`. */
-export interface CliMigrationRun {
+/** One invocation of up or down, kept in `QdMigrationRuns`. */
+export interface QdMigrationRun {
     id: string;
     direction: 'up' | 'down';
     target?: string;
-    trigger: CliMigrationTrigger;
+    trigger: QdMigrationTrigger;
     actor?: string;
     startedAt: string;
     finishedAt?: string;
@@ -39,7 +40,7 @@ export interface CliMigrationRun {
     failed?: { source: string; id: string };
 }
 
-export interface CliMigrationRunOptions {
+export interface QdMigrationRunOptions {
     /** Up: stop after this migration (`id` or `source:id`). Down: roll back to it, keeping it (`base` = everything). */
     to?: string;
     /** Run although a migration is `changed` or `missing` (recorded on the run). */
@@ -47,32 +48,34 @@ export interface CliMigrationRunOptions {
     /** Return the SQL instead of running it. */
     dryRun?: boolean;
     actor?: string;
-    trigger?: CliMigrationTrigger;
+    trigger?: QdMigrationTrigger;
     /** Wait for another process's run instead of answering busy (startup does). */
     wait?: boolean;
 }
 
 /** A refused request: `status` is the HTTP status the API answers. */
-export class CliMigrationError extends Error {
+export class QdMigrationError extends Error {
     constructor(
         message: string,
         readonly status: 400 | 404 | 409 | 500,
     ) {
         super(message);
-        this.name = 'CliMigrationError';
+        this.name = 'QdMigrationError';
     }
 }
 
 /** A database to migrate. */
-export interface CliMigrationDatabaseOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {
-    connection: CliSqlConnection;
+export interface QdMigrationDatabaseOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {
+    connection: QdSqlConnection;
     /** Apply pending migrations when the server starts (it waits for them; a failure stops startup). */
     applyOnStartup?: boolean;
+    /** The host manages the schema itself: the 3.0.0 tables are not renamed to the new prefix (see {@link upgradeTablesFrom300}). */
+    ownsSchema?: boolean;
 }
 
 interface Loaded {
     source: string;
-    migration: CliMigration;
+    migration: QdMigration;
     checksum: string | null;
 }
 
@@ -93,18 +96,18 @@ const iso = (value: unknown): string | undefined => {
 };
 
 /** Runs one database's migrations: status, up, down, and the run history. */
-export class CliMigrationRunner {
+export class QdMigrationRunner {
     readonly tables: HistoryTables;
-    private readonly sources: CliMigrationSource[] = [];
+    private readonly sources: QdMigrationSource[] = [];
     private running: Promise<unknown> | null = null;
 
     constructor(
         readonly name: string,
-        readonly options: CliMigrationDatabaseOptions,
+        readonly options: QdMigrationDatabaseOptions,
     ) {
         this.tables = {
-            migrations: qcliTableName('Migrations', options),
-            runs: qcliTableName('MigrationRuns', options),
+            migrations: qdTableName('Migrations', options),
+            runs: qdTableName('MigrationRuns', options),
         };
     }
 
@@ -113,17 +116,17 @@ export class CliMigrationRunner {
     }
 
     /** Replaces the connection by one that wraps it (the health list watches the sessions). */
-    wrapConnection(wrap: (connection: CliSqlConnection) => CliSqlConnection): void {
+    wrapConnection(wrap: (connection: QdSqlConnection) => QdSqlConnection): void {
         this.options.connection = wrap(this.options.connection);
     }
 
     /** The database's connection (stats run on it too). */
-    get connection(): CliSqlConnection {
+    get connection(): QdSqlConnection {
         return this.options.connection;
     }
 
     /** Adds a source; sources apply in the order they were added. */
-    addSource(source: CliMigrationSource): this {
+    addSource(source: QdMigrationSource): this {
         if (this.sources.some((s) => s.name === source.name)) throw new Error(`migration source already added to ${this.name}: ${source.name}`);
         this.sources.push(source);
         return this;
@@ -154,7 +157,7 @@ export class CliMigrationRunner {
         return quoteIdent(this.dialect, name);
     }
 
-    private async history(db: CliSqlSession): Promise<HistoryRow[]> {
+    private async history(db: QdSqlSession): Promise<HistoryRow[]> {
         if (!(await tableExists(db, this.tables.migrations, this.options.schema))) return [];
         const c = (n: string) => this.col(n);
         return db.query<HistoryRow>(
@@ -162,16 +165,16 @@ export class CliMigrationRunner {
         );
     }
 
-    private async lastFailure(db: CliSqlSession): Promise<{ source: string; id: string } | undefined> {
+    private async lastFailure(db: QdSqlSession): Promise<{ source: string; id: string } | undefined> {
         const run = (await this.runsOn(db, 1, 0)).items[0];
         return run?.status === 'failed' ? run.failed : undefined;
     }
 
-    private statesOf(loaded: Loaded[], rows: HistoryRow[], failed?: { source: string; id: string }): CliMigrationState[] {
+    private statesOf(loaded: Loaded[], rows: HistoryRow[], failed?: { source: string; id: string }): QdMigrationState[] {
         const key = (source: string, id: string) => `${source}\u0000${id}`;
         const applied = new Map(rows.map((r) => [key(r.Source, String(r.Id)), r]));
         const known = new Set(loaded.map((l) => key(l.source, l.migration.id)));
-        const states: CliMigrationState[] = loaded.map(({ source, migration, checksum }) => {
+        const states: QdMigrationState[] = loaded.map(({ source, migration, checksum }) => {
             const row = applied.get(key(source, migration.id));
             const base = { source, id: migration.id, name: migration.name, hasDown: migration.down !== undefined };
             if (!row) {
@@ -206,7 +209,7 @@ export class CliMigrationRunner {
     }
 
     /** Every migration with its status. */
-    async status(): Promise<CliMigrationState[]> {
+    async status(): Promise<QdMigrationState[]> {
         const loaded = await this.load();
         return this.options.connection.session(async (db) => this.statesOf(loaded, await this.history(db), await this.lastFailure(db)));
     }
@@ -215,7 +218,7 @@ export class CliMigrationRunner {
      * The statuses and the last run in one session, with `more` run in the same session (the databases list adds the
      * size): one connection per database instead of one per query.
      */
-    async overview<T>(more: (db: CliSqlSession) => Promise<T>): Promise<{ states: CliMigrationState[]; lastRun?: CliMigrationRun; more: T }> {
+    async overview<T>(more: (db: QdSqlSession) => Promise<T>): Promise<{ states: QdMigrationState[]; lastRun?: QdMigrationRun; more: T }> {
         const loaded = await this.load();
         return this.options.connection.session(async (db) => {
             const states = this.statesOf(loaded, await this.history(db), await this.lastFailure(db));
@@ -225,11 +228,11 @@ export class CliMigrationRunner {
     }
 
     /** The latest runs, newest first. */
-    async runs(limit = 20, offset = 0): Promise<{ items: CliMigrationRun[]; total: number }> {
+    async runs(limit = 20, offset = 0): Promise<{ items: QdMigrationRun[]; total: number }> {
         return this.options.connection.session((db) => this.runsOn(db, limit, offset));
     }
 
-    private async runsOn(db: CliSqlSession, limit: number, offset: number): Promise<{ items: CliMigrationRun[]; total: number }> {
+    private async runsOn(db: QdSqlSession, limit: number, offset: number): Promise<{ items: QdMigrationRun[]; total: number }> {
         if (!(await tableExists(db, this.tables.runs, this.options.schema))) return { items: [], total: 0 };
         const c = (n: string) => this.col(n);
         const table = this.table(this.tables.runs);
@@ -242,17 +245,17 @@ export class CliMigrationRunner {
         return { items: rows.map((r) => this.runOf(r)), total };
     }
 
-    private runOf(r: Record<string, unknown>): CliMigrationRun {
-        const detail = r.Applied ? (JSON.parse(String(r.Applied)) as Pick<CliMigrationRun, 'applied' | 'failed'>) : { applied: [] };
+    private runOf(r: Record<string, unknown>): QdMigrationRun {
+        const detail = r.Applied ? (JSON.parse(String(r.Applied)) as Pick<QdMigrationRun, 'applied' | 'failed'>) : { applied: [] };
         return {
             id: String(r.Id),
             direction: r.Direction as 'up' | 'down',
             ...(r.Target ? { target: String(r.Target) } : {}),
-            trigger: r.Trigger as CliMigrationTrigger,
+            trigger: r.Trigger as QdMigrationTrigger,
             ...(r.Actor ? { actor: String(r.Actor) } : {}),
             startedAt: iso(r.StartedAt)!,
             ...(r.FinishedAt ? { finishedAt: iso(r.FinishedAt) } : {}),
-            status: r.Status as CliMigrationRun['status'],
+            status: r.Status as QdMigrationRun['status'],
             ...(r.Error ? { error: String(r.Error) } : {}),
             applied: detail.applied ?? [],
             ...(detail.failed ? { failed: detail.failed } : {}),
@@ -265,40 +268,43 @@ export class CliMigrationRunner {
         const matches = loaded
             .map((l, i) => ({ l, i }))
             .filter(({ l }) => (colon > 0 ? `${l.source}:${l.migration.id}` === target : l.migration.id === target));
-        if (matches.length === 0) throw new CliMigrationError(`unknown migration: ${target}`, 404);
-        if (matches.length > 1) throw new CliMigrationError(`migration ${target} is in several sources: name it as source:id`, 400);
+        if (matches.length === 0) throw new QdMigrationError(`unknown migration: ${target}`, 404);
+        if (matches.length > 1) throw new QdMigrationError(`migration ${target} is in several sources: name it as source:id`, 400);
         return matches[0].i;
     }
 
     /** Applies pending migrations (up to `to`). Dry run: the SQL it would run. */
-    up(options: CliMigrationRunOptions = {}): Promise<CliMigrationRun | { sql: string }> {
+    up(options: QdMigrationRunOptions = {}): Promise<QdMigrationRun | { sql: string }> {
         return this.exclusive(options, (db, loaded) => this.runUp(db, loaded, options));
     }
 
     /** Rolls back applied migrations, newest first, down to `to` (kept; `base` = everything). */
-    down(options: CliMigrationRunOptions & { to: string }): Promise<CliMigrationRun | { sql: string }> {
+    down(options: QdMigrationRunOptions & { to: string }): Promise<QdMigrationRun | { sql: string }> {
         return this.exclusive(options, (db, loaded) => this.runDown(db, loaded, options));
     }
 
     /** Runs `fn` alone: one run per process at a time, and the database lock across processes. */
-    private async exclusive<T>(options: CliMigrationRunOptions, fn: (db: CliSqlSession, loaded: Loaded[]) => Promise<T>): Promise<T> {
+    private async exclusive<T>(options: QdMigrationRunOptions, fn: (db: QdSqlSession, loaded: Loaded[]) => Promise<T>): Promise<T> {
         if (options.dryRun) {
             const loaded = await this.load();
             return this.options.connection.session((db) => fn(db, loaded));
         }
         while (this.running) {
-            if (!options.wait) throw new CliMigrationError(`a migration run is in progress on ${this.name}`, 409);
+            if (!options.wait) throw new QdMigrationError(`a migration run is in progress on ${this.name}`, 409);
             await this.running.catch(() => undefined);
         }
         const run = (async () => {
             const loaded = await this.load();
             return this.options.connection.session(async (db) => {
-                const key = `qcli-migrations:${this.options.schema ?? ''}.${this.tables.migrations}`;
+                const key = `qd-migrations:${this.options.schema ?? ''}.${this.tables.migrations}`;
                 if (!(await acquireLock(db, key, options.wait ?? false))) {
-                    throw new CliMigrationError(`a migration run is in progress on ${this.name}`, 409);
+                    throw new QdMigrationError(`a migration run is in progress on ${this.name}`, 409);
                 }
                 try {
+                    // A 3.0.0 database: its tables get the new prefix before anything reads or creates one
+                    const upgraded = await upgradeTablesFrom300(db, this.options);
                     await ensureHistoryTables(db, this.tables, this.options.schema);
+                    if (upgraded.renamed.length > 0 || upgraded.historyRewritten > 0) await this.refreshChecksums(db, loaded);
                     return await fn(db, loaded);
                 } finally {
                     await releaseLock(db, key).catch(() => undefined);
@@ -313,17 +319,26 @@ export class CliMigrationRunner {
         }
     }
 
-    private blocked(states: CliMigrationState[], force: boolean | undefined): void {
+    /** The checksum hashes the SQL text, which names the tables: after the rename the applied rows get the checksum of the same migration as loaded now. */
+    private async refreshChecksums(db: QdSqlSession, loaded: Loaded[]): Promise<void> {
+        const table = this.table(this.tables.migrations);
+        for (const l of loaded) {
+            if (l.checksum === null) continue;
+            await db.query(`UPDATE ${table} SET ${this.col('Checksum')} = ? WHERE ${this.col('Source')} = ? AND ${this.col('Id')} = ? AND ${this.col('Checksum')} IS NOT NULL`, [l.checksum, l.source, l.migration.id]);
+        }
+    }
+
+    private blocked(states: QdMigrationState[], force: boolean | undefined): void {
         const problems = states.filter((s) => s.status === 'changed' || s.status === 'missing');
         if (problems.length > 0 && !force) {
-            throw new CliMigrationError(
+            throw new QdMigrationError(
                 `migrations changed or missing since they were applied: ${problems.map((p) => `${p.source}:${p.id} (${p.status})`).join(', ')}; fix them or run with force`,
                 409,
             );
         }
     }
 
-    private async runUp(db: CliSqlSession, loaded: Loaded[], options: CliMigrationRunOptions): Promise<CliMigrationRun | { sql: string }> {
+    private async runUp(db: QdSqlSession, loaded: Loaded[], options: QdMigrationRunOptions): Promise<QdMigrationRun | { sql: string }> {
         const rows = await this.history(db);
         const states = this.statesOf(loaded, rows);
         this.blocked(states, options.force);
@@ -345,14 +360,14 @@ export class CliMigrationRunner {
         });
     }
 
-    private async runDown(db: CliSqlSession, loaded: Loaded[], options: CliMigrationRunOptions & { to: string }): Promise<CliMigrationRun | { sql: string }> {
+    private async runDown(db: QdSqlSession, loaded: Loaded[], options: QdMigrationRunOptions & { to: string }): Promise<QdMigrationRun | { sql: string }> {
         const rows = await this.history(db);
         const states = this.statesOf(loaded, rows);
         const keep = options.to === 'base' ? -1 : this.find(loaded, options.to);
         const undo = loaded.filter((_, i) => i > keep && (states[i].status === 'applied' || states[i].status === 'changed')).reverse();
         const noDown = undo.filter((l) => l.migration.down === undefined);
         if (noDown.length > 0) {
-            throw new CliMigrationError(`cannot roll back: no down step for ${noDown.map((l) => `${l.source}:${l.migration.id}`).join(', ')}`, 409);
+            throw new QdMigrationError(`cannot roll back: no down step for ${noDown.map((l) => `${l.source}:${l.migration.id}`).join(', ')}`, 409);
         }
         if (options.dryRun) return { sql: this.script(undo, 'down') };
         return this.record(db, 'down', options, undo, async (l) => {
@@ -379,7 +394,7 @@ export class CliMigrationRunner {
     private currentRun: string | null = null;
 
     /** Runs the step and its history change, in one transaction unless the migration opts out. */
-    private async apply(db: CliSqlSession, l: Loaded, direction: 'up' | 'down', bookkeeping: (durationMs: number) => Promise<void>): Promise<void> {
+    private async apply(db: QdSqlSession, l: Loaded, direction: 'up' | 'down', bookkeeping: (durationMs: number) => Promise<void>): Promise<void> {
         const step = direction === 'up' ? l.migration.up : l.migration.down!;
         const tx = TRANSACTION[this.dialect];
         const inTransaction = l.migration.transaction !== false;
@@ -387,7 +402,7 @@ export class CliMigrationRunner {
         if (inTransaction) await db.exec(tx.begin);
         try {
             const sql = stepSql(step, this.dialect, l.migration.id);
-            if (sql === null) await (step as (db: CliSqlSession) => Promise<void>)(db);
+            if (sql === null) await (step as (db: QdSqlSession) => Promise<void>)(db);
             else if (sql.trim()) await db.exec(sql);
             await bookkeeping(Date.now() - started);
             if (inTransaction) await db.exec(tx.commit);
@@ -399,13 +414,13 @@ export class CliMigrationRunner {
 
     /** Runs the steps, recording the run before, after each step and at the end. */
     private async record(
-        db: CliSqlSession,
+        db: QdSqlSession,
         direction: 'up' | 'down',
-        options: CliMigrationRunOptions,
+        options: QdMigrationRunOptions,
         list: Loaded[],
         step: (l: Loaded) => Promise<number>,
-    ): Promise<CliMigrationRun> {
-        const run: CliMigrationRun = {
+    ): Promise<QdMigrationRun> {
+        const run: QdMigrationRun = {
             id: randomUUID(),
             direction,
             ...(options.to !== undefined ? { target: options.to } : {}),

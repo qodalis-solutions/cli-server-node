@@ -1,11 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import {
-    CLI_SECRET_ACTIONS,
-    CLI_SECRET_ON_EXPIRY,
-    CLI_SECRET_STATUSES,
-    CLI_SECRET_TYPES,
-    CliSecretError,
-    CliSecretMountError,
+    QD_SECRET_ACTIONS,
+    QD_SECRET_ON_EXPIRY,
+    QD_SECRET_STATUSES,
+    QD_SECRET_TYPES,
+    QdSecretError,
+    QdSecretMountError,
     SecretFieldsError,
     SecretNotFoundError,
     SecretUnreadableError,
@@ -16,36 +16,36 @@ import {
     sendPagingError,
     splitSecretKey,
     type AuditEntry,
-    type CliSecretAction,
-    type CliSecretFilter,
-    type CliSecretInfo,
-    type CliSecretMountInfo,
-    type CliSecretPut,
-    type CliSecretStatus,
-    type CliSecretType,
-} from '@qodalis/cli-server-abstractions';
+    type QdSecretAction,
+    type QdSecretFilter,
+    type QdSecretInfo,
+    type QdSecretMountInfo,
+    type QdSecretPut,
+    type QdSecretStatus,
+    type QdSecretType,
+} from '@qodalis/server-abstractions';
 import { ActorRateLimit } from '../connections/rate-limit';
 import { fieldData, refuseUnknownKeys } from '../connections/connections-controller';
 import type { SecretMounts } from './secret-mounts';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
-import { SECRET_ROOT_FOLDER, type CliPlainTextSetting, type CliSecretUse, type CliSecrets } from './cli-secrets';
+import { SECRET_ROOT_FOLDER, type QdPlainTextSetting, type QdSecretUse, type QdSecrets } from './qd-secrets';
 import type { SecretPerson } from './secret-access';
 import { SECRET_EXPORT_CONTENT_TYPE, SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
 import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type ImportBody, type TransferPlan } from './secrets-transfer';
 
-export type { CliPlainTextSetting, CliSecretUse };
+export type { QdPlainTextSetting, QdSecretUse };
 
 /** What the API and the `secrets` command share. */
-export interface CliSecretsApiOptions {
-    secrets: CliSecrets;
+export interface QdSecretsApiOptions {
+    secrets: QdSecrets;
     /** Where the vault keeps its records, as `status` says it: `file`, `settings-store` or `custom`. */
     backend?: string;
-    /** The settings and connections that refer to a secret (`CliSecrets.usages`). */
-    usedBy: (name: string) => CliSecretUse[];
+    /** The settings and connections that refer to a secret (`QdSecrets.usages`). */
+    usedBy: (name: string) => QdSecretUse[];
     /** Writes an audit entry (set, metadata change, delete, reveal, migrate, rekey); never carries a value. */
     audit?: (entry: AuditEntry & { timestamp?: number }) => Promise<void>;
     /** The secret settings that hold plain text. */
-    plainTextSettings: () => Promise<CliPlainTextSetting[]>;
+    plainTextSettings: () => Promise<QdPlainTextSetting[]>;
     /** Moves them into the vault (idempotent). */
     migrate: () => Promise<{ moved: number; failed: number }>;
     /** Whether the caller of a request holds the permission (every one on a server without sign-in, except the admin ones for an anonymous caller). */
@@ -126,7 +126,7 @@ export function foldersOfAudit(entry: { event?: string; details?: unknown; prope
  * The audit part of the activity of a secret: the entries about it, and the rule changes of the folders above it, marked `inherited`
  * with the folder, for a caller who may read that folder.
  */
-export async function secretAuditActivity(options: CliSecretsApiOptions, name: string, person: SecretPerson): Promise<Array<Record<string, unknown>>> {
+export async function secretAuditActivity(options: QdSecretsApiOptions, name: string, person: SecretPerson): Promise<Array<Record<string, unknown>>> {
     if (!options.auditEntries) return [];
     const item = (e: AuditEntry, extra: object = {}) => ({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details: String(e.details ?? ''), ...extra });
     const items: Array<Record<string, unknown>> = [];
@@ -155,7 +155,7 @@ export function secretOfAudit(entry: { event?: string; details?: unknown; proper
 const bad = (res: Response, message: string, code = 'invalid_request', status = 400, extra: object = {}): void => void res.status(status).json({ error: message, code, ...extra });
 
 /** A secret as the list shows it: metadata, `readable`, its state and how many settings and connections use it. */
-function listItem(info: CliSecretInfo, uses: CliSecretUse[]) {
+function listItem(info: QdSecretInfo, uses: QdSecretUse[]) {
     return {
         ...info,
         usedBy: { settings: uses.filter((u) => u.kind === 'setting').length, connections: uses.filter((u) => u.kind === 'connection').length },
@@ -170,10 +170,10 @@ const revealDetails = (name: string, field: string | undefined, version: number 
     `${name}${version !== undefined ? ` v${version}` : ''}${field ? `#${field}` : ''}${reason ? `: ${reason}` : ''}`;
 
 /**
- * `/api/v1/qcli/secrets` (the gate requires `secrets:read`; each route checks its own permission). A secret's name is a path, so its
+ * `/api/v1/qd/secrets` (the gate requires `secrets:read`; each route checks its own permission). A secret's name is a path, so its
  * own actions sit behind `/-/` (`GET /prod/db/-/versions`). Values are in no answer except the reveal routes.
  */
-export function createSecretsRouter(options: CliSecretsApiOptions): Router {
+export function createSecretsRouter(options: QdSecretsApiOptions): Router {
     const router = Router();
     const { secrets } = options;
     const reveals = new ActorRateLimit(options.revealRateLimit?.max ?? 30, options.revealRateLimit?.windowMs ?? 60_000);
@@ -185,10 +185,10 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     options.revealLimit = reveals;
     const mountTests = new ActorRateLimit(options.mountTestRateLimit?.max ?? 10, options.mountTestRateLimit?.windowMs ?? 60_000);
     options.mountTests = mountTests;
-    const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
+    const actorOf = (req: Request): string => req.qdServerAuth?.userName ?? 'anonymous';
     /** Who the rules judge: the signed-in person (or the token's owner) and whether they hold `secrets:admin`. */
     const personOf = (req: Request): SecretPerson => {
-        const a = req.qcliServerAuth;
+        const a = req.qdServerAuth;
         return {
             kind: 'person',
             ...(a?.userId ? { userId: a.userId } : {}),
@@ -200,7 +200,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
     /** The vault as the caller of this request sees it (the rules of the vault, spec 1b.4). */
     const viewOf = (req: Request) => secrets.forCaller(personOf(req));
-    const mountAs = (req: Request, info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> => viewOf(req).mountSeen(info);
+    const mountAs = (req: Request, info: QdSecretMountInfo): Promise<QdSecretMountInfo | undefined> => viewOf(req).mountSeen(info);
     /** `?env=`: the environment named, none, or an answer of 400. */
     const envOf = (req: Request, res: Response): { env?: string } | undefined => {
         const raw = req.query.env;
@@ -227,11 +227,11 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const fail = (res: Response, err: unknown): void => {
         if (err instanceof SecretUnreadableError) return bad(res, err.message, 'unreadable', 409);
         if (err instanceof SecretFieldsError) return bad(res, err.message, 'invalid', 400, { fields: err.fields });
-        if (err instanceof CliSecretMountError) {
+        if (err instanceof QdSecretMountError) {
             const status = err.code === 'invalid' ? 400 : err.code === 'not_found' ? 404 : err.code === 'unavailable' ? 503 : 409;
             return bad(res, err.message, err.code, status, err.fields ? { fields: err.fields } : {});
         }
-        if (err instanceof CliSecretError) {
+        if (err instanceof QdSecretError) {
             const status = err.code === 'invalid' ? 400 : err.code === 'scope' || err.code === 'forbidden' ? 403 : err.code === 'too_large' ? 413 : err.code === 'not_found' ? 404 : err.code === 'backend' ? 502 : 409;
             return bad(res, err.message, err.code, status);
         }
@@ -273,7 +273,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             throw err;
         }
         const q = req.query;
-        const filter: CliSecretFilter = { page: paging.page, size: paging.size };
+        const filter: QdSecretFilter = { page: paging.page, size: paging.size };
         if (typeof q.q === 'string' && q.q) filter.q = q.q;
         // `owner=` (empty) or `owner=none`: the shared secrets
         if (typeof q.owner === 'string') filter.owner = q.owner === '' || q.owner === 'none' ? null : q.owner;
@@ -281,12 +281,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         if (typeof q.folder === 'string') filter.folder = q.folder.replace(/^\/+|\/+$/g, '');
         if (q.direct === 'true') filter.direct = true;
         if (q.type !== undefined) {
-            if (typeof q.type !== 'string' || !CLI_SECRET_TYPES.includes(q.type as CliSecretType)) return bad(res, `type is one of ${CLI_SECRET_TYPES.join(', ')}`);
-            filter.type = q.type as CliSecretType;
+            if (typeof q.type !== 'string' || !QD_SECRET_TYPES.includes(q.type as QdSecretType)) return bad(res, `type is one of ${QD_SECRET_TYPES.join(', ')}`);
+            filter.type = q.type as QdSecretType;
         }
         if (q.status !== undefined) {
-            if (typeof q.status !== 'string' || !CLI_SECRET_STATUSES.includes(q.status as CliSecretStatus)) return bad(res, `status is one of ${CLI_SECRET_STATUSES.join(', ')}`);
-            filter.status = q.status as CliSecretStatus;
+            if (typeof q.status !== 'string' || !QD_SECRET_STATUSES.includes(q.status as QdSecretStatus)) return bad(res, `status is one of ${QD_SECRET_STATUSES.join(', ')}`);
+            filter.status = q.status as QdSecretStatus;
         }
         if (q.readable === 'true' || q.readable === 'false') filter.readable = q.readable === 'true';
         if (q.neverUsed === 'true') filter.neverUsed = true;
@@ -451,8 +451,8 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 return bad(res, 'the export could not be audited, so the file is not returned', 'audit_failed', 500);
             }
             res.setHeader('Content-Type', `${SECRET_EXPORT_CONTENT_TYPE}; charset=utf-8`);
-            res.setHeader('Content-Disposition', `attachment; filename="secrets-${new Date().toISOString().slice(0, 10)}.qcli"`);
-            res.setHeader('X-Qcli-Secrets-Count', String(items.length));
+            res.setHeader('Content-Disposition', `attachment; filename="secrets-${new Date().toISOString().slice(0, 10)}.qd"`);
+            res.setHeader('X-Qd-Secrets-Count', String(items.length));
             res.send(file);
         } catch (err) {
             fail(res, err);
@@ -509,10 +509,10 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     });
 
     /** The write body, checked: `value` or `fields` for the content, the metadata, `expectedVersion` and `comment`. */
-    const putOf = (req: Request, res: Response, by: string): CliSecretPut | undefined => {
+    const putOf = (req: Request, res: Response, by: string): QdSecretPut | undefined => {
         if (refuseUnknownKeys(res, req.body, ['value', 'fields', 'type', 'description', 'owner', 'expiresAt', 'rotateEveryDays', 'onExpiry', 'comment', 'expectedVersion'])) return undefined;
         const body = (req.body ?? {}) as Record<string, unknown>;
-        const input: CliSecretPut = { by };
+        const input: QdSecretPut = { by };
         if (body.value !== undefined) {
             if (typeof body.value !== 'string') return void bad(res, 'value is text', 'invalid', 400, { fields: { value: 'must be text' } });
             input.value = body.value;
@@ -523,7 +523,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         }
         if (body.type !== undefined) {
             if (typeof body.type !== 'string') return void bad(res, 'type is text');
-            input.type = body.type as CliSecretType;
+            input.type = body.type as QdSecretType;
         }
         if (body.description !== undefined) {
             if (typeof body.description !== 'string') return void bad(res, 'description is text');
@@ -542,7 +542,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             input.rotateEveryDays = body.rotateEveryDays as number | null;
         }
         if (body.onExpiry !== undefined) {
-            if (typeof body.onExpiry !== 'string' || !CLI_SECRET_ON_EXPIRY.includes(body.onExpiry as never)) return void bad(res, 'onExpiry is warn or block', 'invalid', 400, { fields: { onExpiry: `must be one of ${CLI_SECRET_ON_EXPIRY.join(', ')}` } });
+            if (typeof body.onExpiry !== 'string' || !QD_SECRET_ON_EXPIRY.includes(body.onExpiry as never)) return void bad(res, 'onExpiry is warn or block', 'invalid', 400, { fields: { onExpiry: `must be one of ${QD_SECRET_ON_EXPIRY.join(', ')}` } });
             input.onExpiry = body.onExpiry as 'warn' | 'block';
         }
         if (body.comment !== undefined) {
@@ -584,7 +584,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         }
         res.json({ value });
     };
-    const revealCurrent = async (view: ReturnType<typeof viewOf>, name: string, field: string | undefined, info: CliSecretInfo): Promise<string> => {
+    const revealCurrent = async (view: ReturnType<typeof viewOf>, name: string, field: string | undefined, info: QdSecretInfo): Promise<string> => {
         const value = await view.get(name, field, true);
         if (value !== undefined) return value;
         if (!info.readable) throw new SecretUnreadableError('unknown_key', info.kid);
@@ -634,11 +634,11 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const name = text(req.query.name) ?? '';
             if (!isValidSecretName(name)) return bad(res, 'name is the name of a secret', 'invalid', 400, { fields: { name: 'must be a secret name' } });
             const action = text(req.query.action) ?? 'read';
-            if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return bad(res, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`, 'invalid', 400, { fields: { action: `must be one of ${CLI_SECRET_ACTIONS.join(', ')}` } });
+            if (!(QD_SECRET_ACTIONS as readonly string[]).includes(action)) return bad(res, `action is one of ${QD_SECRET_ACTIONS.join(', ')}`, 'invalid', 400, { fields: { action: `must be one of ${QD_SECRET_ACTIONS.join(', ')}` } });
             const subject = text(req.query.subject) ?? '';
             try {
                 // A secret that is hidden and one that is not there answer alike (an administrator may check a name that is not there yet)
-                const checked = viewOf(req).checkAccess(name, subject, action as CliSecretAction);
+                const checked = viewOf(req).checkAccess(name, subject, action as QdSecretAction);
                 if (!checked) return bad(res, `no secret ${name}`, 'not_found', 404);
                 const [withLabel] = await labelled([{ subject: checked.subject }]);
                 return void res.json({ name, action, ...checked, subject: withLabel.subject });
@@ -722,7 +722,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     throw err;
                 }
                 const all = mounts.list({ ...(text(req.query.q) ? { q: text(req.query.q) } : {}) }).items;
-                const mine: CliSecretMountInfo[] = [];
+                const mine: QdSecretMountInfo[] = [];
                 for (const info of all) {
                     const shown = await mountAs(req, info);
                     if (shown) mine.push(shown);
@@ -762,7 +762,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     return void res.json(result);
                 } catch (err) {
                     // Settings that fail validation ran nothing: the slot is given back
-                    if (err instanceof CliSecretMountError && err.code === 'invalid') mountTests.release(actor, slotId);
+                    if (err instanceof QdSecretMountError && err.code === 'invalid') mountTests.release(actor, slotId);
                     throw err;
                 }
             }

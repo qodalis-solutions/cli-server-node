@@ -1,5 +1,5 @@
-import { CliStoredConfigProvider, type CliConfigValue } from '@qodalis/cli-server-abstractions';
-import type { CliJobScheduler } from './cli-job-scheduler';
+import { QdStoredConfigProvider, type QdConfigValue } from '@qodalis/server-abstractions';
+import type { QdJobScheduler } from './qd-job-scheduler';
 import { formatDuration, parseDuration } from './interval-parser';
 
 type LimitKey = 'maxAge' | 'maxRunsPerJob' | 'failedMaxAge' | 'failedMaxRunsPerJob';
@@ -8,22 +8,22 @@ type LimitKey = 'maxAge' | 'maxRunsPerJob' | 'failedMaxAge' | 'failedMaxRunsPerJ
  * `jobs`: the history retention every job gets (unless it sets its own), changeable at runtime;
  * the next `jobs:prune-history` run applies it. The prune interval is set in code.
  */
-export function createJobsConfigProvider(scheduler: CliJobScheduler): CliStoredConfigProvider {
+export function createJobsConfigProvider(scheduler: QdJobScheduler): QdStoredConfigProvider {
     const initial = scheduler.historyDefaults;
     const asDuration = (value: unknown): string | null => {
         if (value === undefined || value === null) return null;
         const ms = parseDuration(value as string | number);
         return ms === null ? null : formatDuration(ms);
     };
-    const apply = (key: LimitKey) => (value: CliConfigValue) => {
+    const apply = (key: LimitKey) => (value: QdConfigValue) => {
         const limits = { ...scheduler.historyDefaults };
         if (value === null || value === undefined) delete limits[key];
         else (limits as Record<string, unknown>)[key] = value;
         scheduler.setHistoryDefaults(limits);
     };
-    const durationRule = (value: CliConfigValue) => (parseDuration(value as string) === null ? "must be a duration in s, m, h or d (e.g. '30d')" : undefined);
-    const countRule = (value: CliConfigValue) => (Number.isInteger(value) ? undefined : 'must be a whole number');
-    return new CliStoredConfigProvider({
+    const durationRule = (value: QdConfigValue) => (parseDuration(value as string) === null ? "must be a duration in s, m, h or d (e.g. '30d')" : undefined);
+    const countRule = (value: QdConfigValue) => (Number.isInteger(value) ? undefined : 'must be a whole number');
+    return new QdStoredConfigProvider({
         id: 'jobs',
         title: 'Jobs',
         description: 'Defaults of the background jobs',

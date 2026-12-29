@@ -1,14 +1,14 @@
-# @qodalis/cli-server-plugin-messaging-fcm
+# @qodalis/server-plugin-messaging-fcm
 
-Firebase Cloud Messaging push (HTTP v1) provider for the [messaging plugin](../messaging/README.md) of the Qodalis CLI server.
+Firebase Cloud Messaging push (HTTP v1) provider for the [messaging plugin](../messaging/README.md) of the Qodalis server.
 
 ```bash
-npm install @qodalis/cli-server-plugin-messaging @qodalis/cli-server-plugin-messaging-fcm
+npm install @qodalis/server-plugin-messaging @qodalis/server-plugin-messaging-fcm
 ```
 
 ```ts
-import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
-new CliMessagingBuilder().registerProviderType(fcmProviderType); // then create a provider of type `fcm` in the Console
+import { fcmProviderType } from '@qodalis/server-plugin-messaging-fcm';
+new QdMessagingBuilder().registerProviderType(fcmProviderType); // then create a provider of type `fcm` in the Console
 ```
 
 | Setting | Meaning |

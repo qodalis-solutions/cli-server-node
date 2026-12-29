@@ -9,7 +9,7 @@ import type { AddressInfo } from 'net';
 import { Router } from 'express';
 import request from 'supertest';
 import { ArticleConflictError, contentMigrations, isPublicAddress, safeFetch } from '../../plugins/content/index';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { ADMIN, PUBLIC, STORES, fixture, startContent, type Harness } from './content/content-test-helpers';
 import { protect } from './command-test-helpers';
 
@@ -204,12 +204,12 @@ describe('schema', () => {
     it.each(['postgres', 'mysql', 'mssql'] as const)('%s: columns hold what is validated', async (dialect) => {
         const sql = await ddl(dialect);
         const size = (table: string, name: string) => /\((\d+|max)\)/.exec(column(sql, table, name))?.[1];
-        expect(size('QcliContentArticles', 'MetaDescription')).toBe('1000');
-        expect(size('QcliContentSources', 'FeedUrl')).toBe('2000');
-        expect(size('QcliContentComments', 'AuthorEmail')).toBe('320');
-        expect(size('QcliContentArticles', 'CreatedBy')).toBe('200');
-        expect(size('QcliContentArticles', 'Title')).toBe('500');
-        expect(size('QcliContentArticles', 'CoverUrl')).toBe('700');
+        expect(size('QdContentArticles', 'MetaDescription')).toBe('1000');
+        expect(size('QdContentSources', 'FeedUrl')).toBe('2000');
+        expect(size('QdContentComments', 'AuthorEmail')).toBe('320');
+        expect(size('QdContentArticles', 'CreatedBy')).toBe('200');
+        expect(size('QdContentArticles', 'Title')).toBe('500');
+        expect(size('QdContentArticles', 'CoverUrl')).toBe('700');
     });
 
     it('MySQL and SQL Server compare slugs, links, tags and terms case-sensitively; the others need nothing', async () => {
@@ -223,7 +223,7 @@ describe('schema', () => {
         expect(column(mysql, 'ContentArticles', 'Title')).not.toContain('COLLATE');
         for (const d of ['postgres', 'sqlite'] as const) expect(await ddl(d)).not.toContain('COLLATE');
         // reports: one per reporter and comment
-        expect(mysql).toContain('UNIQUE INDEX `UX_QcliContentReports_CommentId_ReporterKey`');
+        expect(mysql).toContain('UNIQUE INDEX `UX_QdContentReports_CommentId_ReporterKey`');
     });
 });
 
@@ -327,34 +327,34 @@ describe('mountPlugin: public prefixes', () => {
     const plugin = (prefix: string, publicPrefix: string, extra: object = {}) => ({ prefix, router: Router(), assetRoutes: [{ prefix: publicPrefix, handler: Router() }], publicRoutes: [`GET ${publicPrefix}/*`], ...extra });
 
     it.each([
-        '/api/v1/qcli/content',
-        '/api/v1/qcli',
-        '/api/qcli/fs',
-        '/api/qcli/fs/files',
-        '/api/qcli/data-explorer',
-        '/api/qcli/mcp',
-        '/api/qcli/execute',
-        '/api/qcli/commands',
-        '/api/qcli',
+        '/api/v1/qd/content',
+        '/api/v1/qd',
+        '/api/qd/fs',
+        '/api/qd/fs/files',
+        '/api/qd/data-explorer',
+        '/api/qd/mcp',
+        '/api/qd/execute',
+        '/api/qd/commands',
+        '/api/qd',
         '/api',
-        '/ws/v1/qcli/events',
+        '/ws/v1/qd/events',
     ])('refuses %s', (publicPrefix) => {
-        const cli = createCliServer({ mcp: true });
-        const bad = plugin('/api/v1/qcli/thing', publicPrefix);
+        const cli = createQdServer({ mcp: true });
+        const bad = plugin('/api/v1/qd/thing', publicPrefix);
         expect(() => cli.mountPlugin(bad as any)).toThrow(`invalid public route: GET ${publicPrefix}/*`);
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });
 
     it('is independent of the mount order: a mount that lies under, or over, a public prefix opened earlier is refused too', () => {
-        for (const mounted of ['/api/qcli/one/public/deeper', '/api/qcli/one/public', '/api/qcli/one']) {
-            const cli = createCliServer();
-            cli.mountPlugin(plugin('/api/v1/qcli/one', '/api/qcli/one/public') as any);
-            expect(() => cli.mountPlugin({ prefix: '/api/v1/qcli/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any), mounted).toThrow(/overlaps the public route prefix/);
+        for (const mounted of ['/api/qd/one/public/deeper', '/api/qd/one/public', '/api/qd/one']) {
+            const cli = createQdServer();
+            cli.mountPlugin(plugin('/api/v1/qd/one', '/api/qd/one/public') as any);
+            expect(() => cli.mountPlugin({ prefix: '/api/v1/qd/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any), mounted).toThrow(/overlaps the public route prefix/);
             // the same two plugins in the other order fail the same way
-            const other = createCliServer();
-            other.mountPlugin({ prefix: '/api/v1/qcli/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any);
-            expect(() => other.mountPlugin(plugin('/api/v1/qcli/one', '/api/qcli/one/public') as any), mounted).toThrow(/invalid public route/);
+            const other = createQdServer();
+            other.mountPlugin({ prefix: '/api/v1/qd/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any);
+            expect(() => other.mountPlugin(plugin('/api/v1/qd/one', '/api/qd/one/public') as any), mounted).toThrow(/invalid public route/);
             for (const c of [cli, other]) {
                 c.eventSocketManager.dispose();
                 c.logSocketManager.dispose();
@@ -363,12 +363,12 @@ describe('mountPlugin: public prefixes', () => {
     });
 
     it("refuses another plugin's mount, or one that covers it; accepts its own and a free one", () => {
-        const cli = createCliServer();
-        cli.mountPlugin({ prefix: '/api/v1/qcli/one', router: Router(), assetRoutes: [{ prefix: '/api/qcli/one/public', handler: Router() }] } as any);
-        expect(() => cli.mountPlugin(plugin('/api/v1/qcli/two', '/api/qcli/one/public/more') as any)).toThrow(/invalid public route/);
-        expect(() => cli.mountPlugin(plugin('/api/v1/qcli/two', '/api/qcli/one') as any)).toThrow(/invalid public route/);
-        expect(() => cli.mountPlugin(plugin('/api/v1/qcli/three', '/api/qcli') as any)).toThrow(/invalid public route/);
-        cli.mountPlugin(plugin('/api/v1/qcli/four', '/api/qcli/four/public') as any);
+        const cli = createQdServer();
+        cli.mountPlugin({ prefix: '/api/v1/qd/one', router: Router(), assetRoutes: [{ prefix: '/api/qd/one/public', handler: Router() }] } as any);
+        expect(() => cli.mountPlugin(plugin('/api/v1/qd/two', '/api/qd/one/public/more') as any)).toThrow(/invalid public route/);
+        expect(() => cli.mountPlugin(plugin('/api/v1/qd/two', '/api/qd/one') as any)).toThrow(/invalid public route/);
+        expect(() => cli.mountPlugin(plugin('/api/v1/qd/three', '/api/qd') as any)).toThrow(/invalid public route/);
+        cli.mountPlugin(plugin('/api/v1/qd/four', '/api/qd/four/public') as any);
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });

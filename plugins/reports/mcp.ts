@@ -1,9 +1,9 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { ReportError, type ReportRun } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
 import { SYSTEM_CALLER, type ReportsService } from './service';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'object'; description?: string; default?: unknown };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
 type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
@@ -24,7 +24,7 @@ const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ t
 function callerOf(context: ToolContext): ReportsCaller {
     const auth = context.auth;
     if (!auth) return SYSTEM_CALLER;
-    const can = (p: string) => hasCliPermission(auth.permissions, p);
+    const can = (p: string) => hasQdPermission(auth.permissions, p);
     return { name: auth.userName, userId: auth.userId, signedIn: true, can, explorer: { userId: auth.userId, userName: auth.userName, hasPermission: can } };
 }
 

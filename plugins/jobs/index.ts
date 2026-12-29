@@ -1,9 +1,9 @@
-export { CliJobsBuilder, CliJobsPluginResult } from './cli-jobs-builder';
-export { CliJobScheduler, CliJobsOptions, JobHistoryRetentionInfo, ICliJobScheduler, deleteFinishedJobExecutions, CliJobOptionsUpdate, JobRegistration, JobDto, JobError, normalizeJobTags, jobHasTags, MAX_JOB_TAGS, MAX_JOB_TAG_LENGTH } from './cli-job-scheduler';
-export { CliJobExecutionContext } from './cli-job-execution-context';
-export { CliJobLogger } from './cli-job-logger';
+export { QdJobsBuilder, QdJobsPluginResult } from './qd-jobs-builder';
+export { QdJobScheduler, QdJobsOptions, JobHistoryRetentionInfo, IQdJobScheduler, deleteFinishedJobExecutions, QdJobOptionsUpdate, JobRegistration, JobDto, JobError, normalizeJobTags, jobHasTags, MAX_JOB_TAGS, MAX_JOB_TAG_LENGTH } from './qd-job-scheduler';
+export { QdJobExecutionContext } from './qd-job-execution-context';
+export { QdJobLogger } from './qd-job-logger';
 export { InMemoryJobStorageProvider } from './in-memory-job-storage-provider';
-export { createCliJobsController } from './cli-jobs-controller';
+export { createQdJobsController } from './qd-jobs-controller';
 export { parseInterval, parseDuration, formatDuration } from './interval-parser';
 export { HISTORY_PRUNE_JOB_ID, JobHistoryPruneJob } from './job-history-prune-job';
 export {
@@ -13,12 +13,10 @@ export {
     JobStatsBucket,
     JobStatsJob,
     JobStatsResponse,
-} from './cli-jobs-stats';
+} from './qd-jobs-stats';
 export {
     JOBS_CONSOLE_MODULE,
     jobsConsolePage,
-    JOBS_DASHBOARD_MODULE,
-    jobsDashboardPage,
 } from './console-page';
 export { createJobsConfigProvider } from './jobs-config-provider';
 /** The plugin's entry point (`builder.addPlugin(jobsPluginEntry, options)`; what the marketplace loads). */
@@ -28,7 +26,7 @@ export { createJobsAttentionProvider, jobConsolePath } from './jobs-attention';
 export { JobDefinitionsService, SYSTEM_JOBS_CALLER, JobsPermissions, type JobDefinitionView, type JobsCaller } from './definitions/service';
 export { JobDefinitionError } from './definitions/errors';
 export { RuntimeJob, jobCaller, failedKey, type JobsFlowsService } from './definitions/runtime-job';
-export { MemoryJobDefinitionStore, type ICliJobDefinitionStore, type JobDefinitionRecord, type JobDefinitionVersionRecord } from './definitions/store';
+export { MemoryJobDefinitionStore, type IQdJobDefinitionStore, type JobDefinitionRecord, type JobDefinitionVersionRecord } from './definitions/store';
 export { JsonJobDefinitionStore } from './definitions/json-store';
 export { SqlJobDefinitionStore, jobsMigrations, JOBS_MIGRATION_SOURCE, type JobsTableOptions } from './definitions/sql-store';
 export { validateJob, canonicalizeJob, cronProblem, type JobDefinition, type JobIssue, type JobRunDefinition } from './definitions/model';

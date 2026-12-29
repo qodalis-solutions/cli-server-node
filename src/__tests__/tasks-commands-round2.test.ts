@@ -25,7 +25,7 @@ async function start(store: 'memory' | 'sql') {
     await w.api('put', '/projects/RB/members', 'ann', { members: [['ann', 'admin'], ['bob', 'member']].map(([subjectId, role]) => ({ kind: 'user', subjectId, role })) }).expect(200);
     let id = 1;
     const callWith = async (token: string, name: string, args: object) => {
-        const res = await request(w.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${token}`).send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } });
+        const res = await request(w.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${token}`).send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } });
         return res.body.result;
     };
     const call = (name: string, args: object, who: string) => callWith(w.tokens[who], name, args);
@@ -175,9 +175,9 @@ describe.each(['memory', 'sql'] as const)('the todo commands, round 2 (%s)', (st
         await makeTask(w, 'ann', 'RB', { title: 'One' });
         const own = await call('tasks_list', {}, 'ann');
         expect(own.isError).toBe(false);
-        const created = await request(w.cli.app).post('/api/v1/qcli/tokens').set('Authorization', `Bearer ${w.tokens.ann}`).send({ name: 'scoped', permissions: [EXEC] }).expect(201);
+        const created = await request(w.cli.app).post('/api/v1/qd/tokens').set('Authorization', `Bearer ${w.tokens.ann}`).send({ name: 'scoped', permissions: [EXEC] }).expect(201);
         const token = created.body.token as string;
-        expect(token).toMatch(/^qcli_pat_/);
+        expect(token).toMatch(/^qd_pat_/);
         const args: Record<string, object> = {
             tasks_my_work: {},
             tasks_list: {},
@@ -198,7 +198,7 @@ describe.each(['memory', 'sql'] as const)('the todo commands, round 2 (%s)', (st
         // nothing was written
         expect((await w.api('get', '/tasks', 'ann')).body.total).toBe(1);
         // a token that carries tasks:use works
-        const wide = await request(w.cli.app).post('/api/v1/qcli/tokens').set('Authorization', `Bearer ${w.tokens.ann}`).send({ name: 'wide', permissions: [EXEC, 'tasks:use'] }).expect(201);
+        const wide = await request(w.cli.app).post('/api/v1/qd/tokens').set('Authorization', `Bearer ${w.tokens.ann}`).send({ name: 'wide', permissions: [EXEC, 'tasks:use'] }).expect(201);
         expect((await callWith(wide.body.token, 'tasks_list', {})).isError).toBe(false);
     });
 
@@ -222,7 +222,7 @@ describe.each(['memory', 'sql'] as const)('the todo commands, round 2 (%s)', (st
 
     it('the todo tree is not offered as MCP tools next to tasks_*; the tasks tools are', async () => {
         const { w } = await start(store);
-        const res = await request(w.cli.app).post('/api/qcli/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${w.tokens.ann}`).send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+        const res = await request(w.cli.app).post('/api/qd/mcp').set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').set('Authorization', `Bearer ${w.tokens.ann}`).send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
         const names = (res.body.result.tools as Array<{ name: string }>).map((t) => t.name);
         expect(names.filter((n) => n.startsWith('todo'))).toEqual([]);
         for (const tool of TOOLS) expect(names).toContain(tool);

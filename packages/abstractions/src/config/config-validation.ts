@@ -1,6 +1,6 @@
-import { CLI_SECRET_REFERENCE_REFUSAL, isValidSecretName } from '../secrets';
-import { CLI_CONNECTION_NAME_PATTERN } from './config-choices';
-import type { CliConfigEntry, CliConfigEntryType, CliConfigSecretRefValue, CliConfigValue } from './config-types';
+import { QD_SECRET_REFERENCE_REFUSAL, isValidSecretName } from '../secrets';
+import { QD_CONNECTION_NAME_PATTERN } from './config-choices';
+import type { QdConfigEntry, QdConfigEntryType, QdConfigSecretRefValue, QdConfigValue } from './config-types';
 
 const DURATION = /^(\d+)(ms|s|m|h|d)$/;
 const DURATION_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -9,14 +9,14 @@ const DURATION_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_6
  * A `duration` setting's value in milliseconds: a whole number and one unit, `ms`, `s`, `m`,
  * `h` or `d` (`500ms`, `30s`, `15m`, `12h`, `7d`); `0s` is zero. Undefined when it is not one.
  */
-export function parseCliConfigDuration(value: unknown): number | undefined {
+export function parseQdConfigDuration(value: unknown): number | undefined {
     if (typeof value !== 'string') return undefined;
     const match = DURATION.exec(value.trim());
     return match ? Number(match[1]) * DURATION_MS[match[2]] : undefined;
 }
 
 /** Milliseconds as a duration in the largest unit that divides them (`90000` -> `90s`, `3600000` -> `1h`). */
-export function formatCliConfigDuration(ms: number): string {
+export function formatQdConfigDuration(ms: number): string {
     if (!Number.isFinite(ms) || ms < 0) throw new Error(`invalid duration: ${ms}`);
     const whole = Math.round(ms);
     if (whole === 0) return '0s';
@@ -27,7 +27,7 @@ export function formatCliConfigDuration(ms: number): string {
 }
 
 /** True for `{ secretRef: '<name>' }`, the value that points a secret setting at a shared secret. */
-export function isCliConfigSecretRef(value: unknown): value is CliConfigSecretRefValue {
+export function isQdConfigSecretRef(value: unknown): value is QdConfigSecretRefValue {
     return isPlainObject(value) && typeof value.secretRef === 'string' && Object.keys(value).length === 1;
 }
 
@@ -70,12 +70,12 @@ function matches(pattern: string, value: string): boolean {
  * - `enum`: one of `options`.
  * - `string[]`: an array of strings; `min`/`max` the item count, `pattern` and `options` each item.
  * - `duration`: `<integer><ms|s|m|h|d>`; `min`/`max` in milliseconds.
- * - `json`: any JSON value; with `items`, rows (see {@link validateCliConfigItems}).
+ * - `json`: any JSON value; with `items`, rows (see {@link validateQdConfigItems}).
  * - `connection`: `''` (the default connection), a connection name, or `none` (no connection); whether the
  *   connection exists is the connections service's check.
  * - `required`: not `''`, not `[]`.
  */
-export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'validation' | 'default' | 'connection' | 'items'>, value: unknown): string | undefined {
+export function validateQdConfigValue(entry: Pick<QdConfigEntry, 'type' | 'validation' | 'default' | 'connection' | 'items'>, value: unknown): string | undefined {
     const rules = entry.validation ?? {};
     if (value === null || value === undefined) {
         return rules.required && isEmpty(entry.default) ? 'is required' : undefined;
@@ -91,10 +91,10 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
         case 'string':
         case 'secret': {
             if (entry.type === 'secret' && isPlainObject(value)) {
-                if (!isCliConfigSecretRef(value)) return 'must be a string or { "secretRef": "<name>" }';
+                if (!isQdConfigSecretRef(value)) return 'must be a string or { "secretRef": "<name>" }';
                 const named = value.secretRef.split('#')[0];
                 // `db@prod` names an environment record: refused like a secret that is not there
-                if (named.includes('@')) return CLI_SECRET_REFERENCE_REFUSAL;
+                if (named.includes('@')) return QD_SECRET_REFERENCE_REFUSAL;
                 return isValidSecretName(named) ? undefined : 'secretRef must be the name of a secret';
             }
             if (typeof value !== 'string') return 'must be a string';
@@ -143,22 +143,22 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
             return undefined;
         }
         case 'duration': {
-            const ms = parseCliConfigDuration(value);
+            const ms = parseQdConfigDuration(value);
             if (ms === undefined) return 'must be a duration such as 500ms, 30s, 15m, 12h or 7d';
-            if (rules.min !== undefined && ms < rules.min) return `must be at least ${formatCliConfigDuration(rules.min)}`;
-            if (rules.max !== undefined && ms > rules.max) return `must be at most ${formatCliConfigDuration(rules.max)}`;
+            if (rules.min !== undefined && ms < rules.min) return `must be at least ${formatQdConfigDuration(rules.min)}`;
+            if (rules.max !== undefined && ms > rules.max) return `must be at most ${formatQdConfigDuration(rules.max)}`;
             return undefined;
         }
         case 'json':
             if (!isJson(value)) return 'must be a JSON value';
-            return entry.items ? validateCliConfigItems(entry.items, value) : undefined;
+            return entry.items ? validateQdConfigItems(entry.items, value) : undefined;
         case 'connection': {
             if (typeof value !== 'string') return 'must be a connection name';
             if (value === '') return undefined;
             // `none` is a value of every connection setting: no connection (what the plugin did before there were connections)
             if (value === 'none') return undefined;
             if (value === 'default') return 'must be a connection name, or empty for the default one';
-            return CLI_CONNECTION_NAME_PATTERN.test(value) ? undefined : 'must be a connection name: letters, digits, _, . and - (at most 64 characters)';
+            return QD_CONNECTION_NAME_PATTERN.test(value) ? undefined : 'must be a connection name: letters, digits, _, . and - (at most 64 characters)';
         }
         default:
             return `unknown type ${String(entry.type)}`;
@@ -171,7 +171,7 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
  * `required` field and a field the declaration does not know are errors. The message names the row and the field: `[2].name: is required`
  * (the index counts from 0; with `keyField` the row's key stands in its place: `[main].endpoint: ...`).
  */
-export function validateCliConfigItems(items: NonNullable<CliConfigEntry['items']>, value: unknown): string | undefined {
+export function validateQdConfigItems(items: NonNullable<QdConfigEntry['items']>, value: unknown): string | undefined {
     const rows: Array<[string, unknown]> = [];
     if (items.keyField) {
         if (!isPlainObject(value)) return `must be an object keyed by ${items.keyField}`;
@@ -189,7 +189,7 @@ export function validateCliConfigItems(items: NonNullable<CliConfigEntry['items'
             if (own !== undefined && own !== id) return `${at}.${items.keyField}: must equal the key '${id}'`;
             const keyDefinition = items.fields.find((f) => f.key === items.keyField);
             if (keyDefinition) {
-                const error = validateCliConfigValue(keyDefinition, id);
+                const error = validateQdConfigValue(keyDefinition, id);
                 if (error) return `${at}.${items.keyField}: ${error}`;
             }
         }
@@ -199,7 +199,7 @@ export function validateCliConfigItems(items: NonNullable<CliConfigEntry['items'
             const present = row[field.key];
             if ((present === undefined || present === null || present === '') && (field.required || field.validation?.required) && isEmpty(field.default)) return `${at}.${field.key}: is required`;
             if (present === undefined) continue;
-            const error = validateCliConfigValue(field, present);
+            const error = validateQdConfigValue(field, present);
             if (error) return `${at}.${field.key}: ${error}`;
         }
     }
@@ -215,7 +215,7 @@ const FALSE = new Set(['false', 'no', 'off', '0']);
  * comma-separated list, `json` parsed, anything else as typed. `null` (the word) for `json`
  * only; reset a setting with `config reset`. Throws with the reason when the text does not parse.
  */
-export function parseCliConfigInput(type: CliConfigEntryType, text: string): CliConfigValue {
+export function parseQdConfigInput(type: QdConfigEntryType, text: string): QdConfigValue {
     const trimmed = text.trim();
     switch (type) {
         case 'number': {
@@ -244,7 +244,7 @@ export function parseCliConfigInput(type: CliConfigEntryType, text: string): Cli
         }
         case 'json':
             try {
-                return JSON.parse(trimmed) as CliConfigValue;
+                return JSON.parse(trimmed) as QdConfigValue;
             } catch {
                 throw new Error('must be JSON');
             }
@@ -254,7 +254,7 @@ export function parseCliConfigInput(type: CliConfigEntryType, text: string): Cli
 }
 
 /** The entry type of a value of a free key (a `custom` section): number, boolean, string[], json or string. */
-export function inferCliConfigEntryType(value: unknown): CliConfigEntryType {
+export function inferQdConfigEntryType(value: unknown): QdConfigEntryType {
     if (typeof value === 'boolean') return 'boolean';
     if (typeof value === 'number') return 'number';
     if (Array.isArray(value)) return value.every((v) => typeof v === 'string') ? 'string[]' : 'json';
@@ -263,13 +263,13 @@ export function inferCliConfigEntryType(value: unknown): CliConfigEntryType {
 }
 
 /** A copy of a JSON value (so callers never share arrays or objects with a store). */
-export function cloneCliConfigValue<T extends CliConfigValue | undefined>(value: T): T {
+export function cloneQdConfigValue<T extends QdConfigValue | undefined>(value: T): T {
     if (value === null || value === undefined || typeof value !== 'object') return value;
     return JSON.parse(JSON.stringify(value)) as T;
 }
 
 /** True when two JSON values are equal. */
-export function cliConfigValuesEqual(a: unknown, b: unknown): boolean {
+export function qdConfigValuesEqual(a: unknown, b: unknown): boolean {
     if (a === b) return true;
     if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
     return JSON.stringify(a) === JSON.stringify(b);

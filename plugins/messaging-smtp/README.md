@@ -1,14 +1,14 @@
-# @qodalis/cli-server-plugin-messaging-smtp
+# @qodalis/server-plugin-messaging-smtp
 
-SMTP email (nodemailer) provider for the [messaging plugin](../messaging/README.md) of the Qodalis CLI server.
+SMTP email (nodemailer) provider for the [messaging plugin](../messaging/README.md) of the Qodalis server.
 
 ```bash
-npm install @qodalis/cli-server-plugin-messaging @qodalis/cli-server-plugin-messaging-smtp
+npm install @qodalis/server-plugin-messaging @qodalis/server-plugin-messaging-smtp
 ```
 
 ```ts
-import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
-new CliMessagingBuilder().registerProviderType(smtpProviderType); // then create a provider of type `smtp` in the Console
+import { smtpProviderType } from '@qodalis/server-plugin-messaging-smtp';
+new QdMessagingBuilder().registerProviderType(smtpProviderType); // then create a provider of type `smtp` in the Console
 // or from the plugin loader: builder.addPlugin(smtpEntry) registers the type on the messaging plugin
 ```
 

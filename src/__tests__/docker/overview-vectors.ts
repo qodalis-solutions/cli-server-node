@@ -4,7 +4,7 @@
  * `plugins/docker/stats-history.ts` gives. `scripts/generate-docker-expected.ts` writes the files; `docker-overview.test.ts`
  * fails when a committed file differs and runs the module against the committed files as the Python and .NET ports do.
  */
-import { EventCounter, parseSummaryHours, StatsHistory, StatsInputError, type CountedEvent, type StatsSampleInput } from '@qodalis/cli-server-plugin-docker';
+import { EventCounter, parseSummaryHours, StatsHistory, StatsInputError, type CountedEvent, type StatsSampleInput } from '@qodalis/server-plugin-docker';
 
 export interface HistoryVector {
     name: string;

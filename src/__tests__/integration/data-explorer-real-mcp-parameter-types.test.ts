@@ -6,16 +6,16 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { Client } from 'pg';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
-import { createCliServer, CliServerResult } from '../../create-cli-server';
+import { createQdServer, QdServerResult } from '../../create-qd-server';
 
 const URL_ = process.env.DX_IT_POSTGRES;
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 40_000 });
 
 describe.skipIf(!URL_)('MCP data tools: parameterTypes against a real PostgreSQL', () => {
     let admin: Client;
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let id = 1;
 
     beforeAll(async () => {
@@ -24,7 +24,7 @@ describe.skipIf(!URL_)('MCP data tools: parameterTypes against a real PostgreSQL
         await admin.query('DROP TABLE IF EXISTS public.it_nfu_numbers');
         await admin.query('CREATE TABLE public.it_nfu_numbers (big bigint, dec numeric(30,2))');
         await admin.query("INSERT INTO public.it_nfu_numbers VALUES (9007199254740992, 12345678901234567890.12), (9007199254740993, 12345678901234567890.13), (9007199254740994, 12345678901234567890.12)");
-        cli = createCliServer({
+        cli = createQdServer({
             mcp: true,
             configure: (b) => {
                 b.addDataExplorerProvider(new PostgresDataExplorerProvider({ connectionString: URL_! }), {
@@ -45,7 +45,7 @@ describe.skipIf(!URL_)('MCP data tools: parameterTypes against a real PostgreSQL
 
     const call = async (name: string, args: object): Promise<any> => {
         const res = await request(cli.app)
-            .post('/api/qcli/mcp')
+            .post('/api/qd/mcp')
             .set('Content-Type', 'application/json')
             .set('Accept', 'application/json, text/event-stream')
             .send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } }))

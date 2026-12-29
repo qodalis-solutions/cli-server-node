@@ -10,7 +10,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { InMemoryConfigStore, JsonFileConfigStore, type CliEvent, type CliConfigValue } from '@qodalis/cli-server-abstractions';
+import { InMemoryConfigStore, JsonFileConfigStore, type QdEvent, type QdConfigValue } from '@qodalis/server-abstractions';
 import {
     ConsolePluginsConfigProvider,
     CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES,
@@ -43,8 +43,8 @@ const SETTINGS_V2 = {
     ],
 };
 
-const configEvents = (h: Host): CliEvent[] => {
-    const events: CliEvent[] = [];
+const configEvents = (h: Host): QdEvent[] => {
+    const events: QdEvent[] = [];
     h.cli.eventBus.subscribe('config:*', (e) => void events.push(e));
     return events;
 };
@@ -209,7 +209,7 @@ describe('Console plugin settings: install', () => {
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body).toEqual({ values: {}, version: null });
         expect(JSON.parse(readFileSync(join(h.dir, 'installed.json'), 'utf8')).plugins[0].config).toBeUndefined();
         // the settings were looked up in the version record: the details had none
-        expect(net.calls).toContain(`${MARKET}/api/v1/qcli/marketplace/plugins/${encodeURIComponent(TICKETS)}/versions/1.0.0?kind=dashboard`);
+        expect(net.calls).toContain(`${MARKET}/api/v1/qd/marketplace/plugins/${encodeURIComponent(TICKETS)}/versions/1.0.0?kind=dashboard`);
     });
 
     it('GET /installed/{name}/config: 404 for a plugin not installed, 400 for an invalid name', async () => {
@@ -261,7 +261,7 @@ describe('Console plugin settings: install', () => {
     it('refuses invalid values with 400 per key before anything is downloaded or stored', async () => {
         const net = new FakeNet();
         publishTickets(net);
-        net.publish('@acme/cli-dashboard-plain', { versions: [{ version: '1.0.0' }] });
+        net.publish('@acme/console-plugin-plain', { versions: [{ version: '1.0.0' }] });
         const h = await start({ net });
         const events = configEvents(h);
         const res = await request(h.cli.app)
@@ -279,7 +279,7 @@ describe('Console plugin settings: install', () => {
             expect(bad.body).toEqual({ error: 'config must be an object' });
         }
         // values for a plugin without settings
-        const plain = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/cli-dashboard-plain', config: { a: 1 } });
+        const plain = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-plain', config: { a: 1 } });
         expect(plain.status).toBe(400);
         expect(plain.body.errors).toEqual({ a: 'unknown setting' });
 
@@ -292,34 +292,34 @@ describe('Console plugin settings: install', () => {
 
     it('a secret entry or a malformed config from the marketplace installs without settings, with a warning', async () => {
         const net = new FakeNet();
-        net.publish('@acme/cli-dashboard-secret', {
+        net.publish('@acme/console-plugin-secret', {
             versions: [{ version: '1.0.0', config: { entries: [{ key: 'token', type: 'secret' }, { key: 'ok', type: 'string', default: 'x' }] } }],
         });
-        net.publish('@acme/cli-dashboard-broken', { versions: [{ version: '2.0.0', config: { entries: [{ key: 'n', type: 'number', default: 1, validation: { min: 5 } }] } }] });
-        net.publish('@acme/cli-dashboard-junk', { versions: [{ version: '3.0.0', config: 'junk' }] });
+        net.publish('@acme/console-plugin-broken', { versions: [{ version: '2.0.0', config: { entries: [{ key: 'n', type: 'number', default: 1, validation: { min: 5 } }] } }] });
+        net.publish('@acme/console-plugin-junk', { versions: [{ version: '3.0.0', config: 'junk' }] });
         const h = await start({ net });
         const install = (name: string, config?: unknown) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name, ...(config ? { config } : {}) });
 
-        const secret = await install('@acme/cli-dashboard-secret');
+        const secret = await install('@acme/console-plugin-secret');
         expect(secret.status).toBe(201);
         expect(secret.body.hasConfig).toBe(false);
         expect(secret.body.warnings).toEqual([
-            'the settings of @acme/cli-dashboard-secret@1.0.0 are invalid and were ignored: token: secret settings are not allowed (a Console plugin runs in the browser)',
+            'the settings of @acme/console-plugin-secret@1.0.0 are invalid and were ignored: token: secret settings are not allowed (a Console plugin runs in the browser)',
         ]);
-        expect((await install('@acme/cli-dashboard-broken')).body.warnings).toEqual([
-            'the settings of @acme/cli-dashboard-broken@2.0.0 are invalid and were ignored: n: the default must be at least 5',
+        expect((await install('@acme/console-plugin-broken')).body.warnings).toEqual([
+            'the settings of @acme/console-plugin-broken@2.0.0 are invalid and were ignored: n: the default must be at least 5',
         ]);
-        expect((await install('@acme/cli-dashboard-junk')).body.warnings).toEqual(['the settings of @acme/cli-dashboard-junk@3.0.0 are invalid and were ignored: config must be an object']);
+        expect((await install('@acme/console-plugin-junk')).body.warnings).toEqual(['the settings of @acme/console-plugin-junk@3.0.0 are invalid and were ignored: config must be an object']);
         expect((await request(h.cli.app).get(`${CONFIG}/console-plugins`).set(auth(h.token))).body.sections).toEqual([]);
         expect(JSON.parse(readFileSync(join(h.dir, 'installed.json'), 'utf8')).plugins.every((p: { config?: unknown }) => p.config === undefined)).toBe(true);
-        expect((await request(h.cli.app).get(`${BASE}/installed/@acme/cli-dashboard-secret/config`).set(auth(h.token))).body).toEqual({ values: {}, version: null });
+        expect((await request(h.cli.app).get(`${BASE}/installed/@acme/console-plugin-secret/config`).set(auth(h.token))).body).toEqual({ values: {}, version: null });
     });
 
     it('values given for a refused config are unknown settings (400, nothing installed)', async () => {
         const net = new FakeNet();
-        net.publish('@acme/cli-dashboard-secret', { versions: [{ version: '1.0.0', config: { entries: [{ key: 'token', type: 'secret' }] } }] });
+        net.publish('@acme/console-plugin-secret', { versions: [{ version: '1.0.0', config: { entries: [{ key: 'token', type: 'secret' }] } }] });
         const h = await start({ net });
-        const res = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/cli-dashboard-secret', config: { token: 'abc' } });
+        const res = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-secret', config: { token: 'abc' } });
         expect(res.status).toBe(400);
         expect(res.body).toEqual({ error: 'validation failed', errors: { token: 'unknown setting' } });
         expect(cdnCalls(net)).toEqual([]);
@@ -475,7 +475,7 @@ describe('Console plugin settings: restart and stores', () => {
         const net = new FakeNet();
         publishTickets(net);
         const first = await start({ net });
-        const file = join(first.dir, 'qcli-config.json');
+        const file = join(first.dir, 'qd-config.json');
         const stores = { 'console-plugins': new JsonFileConfigStore(file) };
         const h1 = await start({ net, dir: first.dir, config: { stores } });
         await request(h1.cli.app).post(`${BASE}/installed`).set(auth(h1.token)).send({ name: TICKETS, config: { refreshSeconds: 120 } }).expect(201);
@@ -650,7 +650,7 @@ describe('Console plugin settings: the admin console command', () => {
     it("install --config '<json>': applied, per-key errors listed, a bad --config refused", async () => {
         const net = new FakeNet();
         publishTickets(net);
-        net.publish('@acme/cli-dashboard-secret', { versions: [{ version: '1.0.0', config: { entries: [{ key: 'token', type: 'secret' }] } }] });
+        net.publish('@acme/console-plugin-secret', { versions: [{ version: '1.0.0', config: { entries: [{ key: 'token', type: 'secret' }] } }] });
         const h = await start({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
 
@@ -667,11 +667,11 @@ describe('Console plugin settings: the admin console command', () => {
         );
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body.values).toEqual({ refreshSeconds: 60, columns: ['id'], mode: 'compact' });
 
-        expect(await plain('admin console install @acme/cli-dashboard-secret')).toBe(
+        expect(await plain('admin console install @acme/console-plugin-secret')).toBe(
             [
-                'Installed @acme/cli-dashboard-secret@1.0.0: the Console page "cli-dashboard-secret" (/x/secret).',
-                'Warning: the settings of @acme/cli-dashboard-secret@1.0.0 are invalid and were ignored: token: secret settings are not allowed (a Console plugin runs in the browser)',
-                'Info: admin console info @acme/cli-dashboard-secret',
+                'Installed @acme/console-plugin-secret@1.0.0: the Console page "console-plugin-secret" (/x/secret).',
+                'Warning: the settings of @acme/console-plugin-secret@1.0.0 are invalid and were ignored: token: secret settings are not allowed (a Console plugin runs in the browser)',
+                'Info: admin console info @acme/console-plugin-secret',
             ].join('\n'),
         );
     });
@@ -679,11 +679,11 @@ describe('Console plugin settings: the admin console command', () => {
     it('info <name>: the page, files and settings with their values, defaults and rules', async () => {
         const net = new FakeNet();
         publishTickets(net);
-        net.publish('@acme/cli-dashboard-plain', { versions: [{ version: '1.0.0', css: null }] });
+        net.publish('@acme/console-plugin-plain', { versions: [{ version: '1.0.0', css: null }] });
         const h = await start({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
         await run(`admin console install ${TICKETS} --config '{"refreshSeconds":60}'`);
-        await run('admin console install @acme/cli-dashboard-plain');
+        await run('admin console install @acme/console-plugin-plain');
 
         const info = (await runCommand(h.cli, `admin console info ${TICKETS}`)).plain.split('\n');
         expect(info[0]).toBe(`${TICKETS}@1.0.0`);
@@ -706,7 +706,7 @@ describe('Console plugin settings: the admin console command', () => {
         expect(v2.map((b: { type: string }) => b.type)).toEqual(['heading', 'key-value', 'heading', 'table', 'text', 'actions']);
         expect(v2[1].entries[1]).toMatchObject({ key: 'Installed', type: 'datetime' });
         expect(v2[3].columns.map((c: { title: string; type: string }) => `${c.title}:${c.type}`)).toEqual(['Key:code', 'Value:text', 'Type:text', 'Default:text', 'Rule:text', 'Changed:bool']);
-        const plainInfo = (await runCommand(h.cli, 'admin console info @acme/cli-dashboard-plain')).plain.split('\n');
+        const plainInfo = (await runCommand(h.cli, 'admin console info @acme/console-plugin-plain')).plain.split('\n');
         expect(plainInfo[4]).toMatch(/^Files: extension\.js \(\d+ bytes\)$/);
         expect(plainInfo[5]).toBe('Settings: none');
 
@@ -742,7 +742,7 @@ describe('Console plugin settings: the admin console command', () => {
 
 describe('ConsolePluginsConfigProvider: a reload never puts an older value over a newer one (contract 36)', () => {
     function rig() {
-        const data = { values: {} as Record<string, CliConfigValue>, version: 1 };
+        const data = { values: {} as Record<string, QdConfigValue>, version: 1 };
         const gates: Array<() => void> = [];
         let hold = false;
         const store = {
@@ -752,7 +752,7 @@ describe('ConsolePluginsConfigProvider: a reload never puts an older value over 
                 if (hold) await new Promise<void>((r) => gates.push(r));
                 return snapshot;
             },
-            async write(_p: string, _s: string, changes: Record<string, CliConfigValue | null>) {
+            async write(_p: string, _s: string, changes: Record<string, QdConfigValue | null>) {
                 for (const [k, v] of Object.entries(changes)) {
                     if (v === null) delete data.values[k];
                     else data.values[k] = v;

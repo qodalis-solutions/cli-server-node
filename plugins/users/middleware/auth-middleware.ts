@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
-import { equivalentCliPermissions } from '@qodalis/cli-server-abstractions';
-import { AuthAdapter, QcliCaller } from '../models';
+import { AuthAdapter, QdUserCaller } from '../models';
 import { AuthService, AuthContext, hostTokenRefused, isApiToken, isHostToken } from '../services/auth-service';
 import { asyncHandler, forbidden, HttpError, unauthorized } from '../errors';
 import { ADMIN_GROUP, hasPermission, inGroup, mergePermissions } from '../permissions';
@@ -10,11 +9,11 @@ declare global {
     namespace Express {
         interface Request {
             /** Set by the users plugin auth middleware. */
-            qcliAuth?: AuthContext;
+            qdAuth?: AuthContext;
             /** The caller of a guarded host route (`requireAuth`, `requirePermission`, `requireHostToken`). */
-            qcliCaller?: QcliCaller;
+            qdCaller?: QdUserCaller;
             /** Set when the caller lacks the server access permission and reached a self-service route: it may act on its own account only. */
-            qcliNoServerAccess?: boolean;
+            qdNoServerAccess?: boolean;
         }
     }
 }
@@ -45,7 +44,7 @@ export class RequestAuthenticator {
         private readonly authService: AuthService,
         private readonly authAdapter: AuthAdapter | undefined,
         private readonly getAllowedOrigins: () => readonly string[] | undefined,
-        /** With an adapter, `qcli_pat_` bearer tokens are the plugin's API tokens, checked before the adapter. */
+        /** With an adapter, `qd_pat_` bearer tokens are the plugin's API tokens, checked before the adapter. */
         private readonly apiTokensWithExternalAuth = false,
     ) {}
 
@@ -59,13 +58,13 @@ export class RequestAuthenticator {
 
     /**
      * True when the caller may use the server: no `serverAccessPermission` applies, or the caller is a member of the group
-     * `admin` (always, whatever that group's permissions), or holds the permission (`*` holds everything; aliases count).
+     * `admin` (always, whatever that group's permissions), or holds the permission (`*` holds everything).
      */
     hasServerAccess(ctx: AuthContext): boolean {
         const permission = this.serverAccessPermission;
         if (!permission) return true;
         if (inGroup(ctx.user.groups, ADMIN_GROUP)) return true;
-        return equivalentCliPermissions(permission).some((p) => hasPermission(ctx.permissions, p));
+        return hasPermission(ctx.permissions, permission);
     }
 
     /** `serverAccess` for a server context: undefined when no permission applies (the field stays absent). */
@@ -173,7 +172,7 @@ function isOwnSelfService(req: Request): boolean {
 }
 
 /**
- * Users-plugin route middleware: authenticates and attaches `req.qcliAuth`;
+ * Users-plugin route middleware: authenticates and attaches `req.qdAuth`;
  * refuses `host` tokens (403, whatever the route requires); blocks everything but
  * the password change while `mustChangePassword` is set.
  */
@@ -190,29 +189,29 @@ export function createAuthMiddleware(authenticator: RequestAuthenticator): Reque
         if (!authenticator.hasServerAccess(ctx)) {
             if (!isOwnSelfService(req)) throw serverAccessRefused();
             // The self-service routes act on the caller's own account only: the controllers check it
-            req.qcliNoServerAccess = true;
+            req.qdNoServerAccess = true;
         }
-        req.qcliAuth = ctx;
+        req.qdAuth = ctx;
         next();
     });
 }
 
 /** The authenticated context; fails closed (401) if the middleware did not run. */
 export function getAuth(req: Request): AuthContext {
-    if (!req.qcliAuth) {
+    if (!req.qdAuth) {
         throw unauthorized();
     }
-    return req.qcliAuth;
+    return req.qdAuth;
 }
 
 export function can(req: Request, permission: string): boolean {
-    return hasPermission(req.qcliAuth?.permissions, permission);
+    return hasPermission(req.qdAuth?.permissions, permission);
 }
 
 /** Middleware requiring all the given permissions (403 otherwise). */
 export function requirePermission(...permissions: string[]): RequestHandler {
     return (req: Request, _res: Response, next: NextFunction) => {
-        const auth = req.qcliAuth;
+        const auth = req.qdAuth;
         if (!auth) {
             next(unauthorized());
             return;

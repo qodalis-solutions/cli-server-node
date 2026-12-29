@@ -1,5 +1,5 @@
 /**
- * The Docker plugin's REST API (`/api/v1/qcli/docker`) against the fake engine of the fixtures: every route, the
+ * The Docker plugin's REST API (`/api/v1/qd/docker`) against the fake engine of the fixtures: every route, the
  * shapes, every error status, hide / protect / read-only, container references, unknown and unreachable hosts.
  */
 import { describe, it, expect, afterEach } from 'vitest';
@@ -9,7 +9,7 @@ import { tmpdir } from 'os';
 import { createServer, request as httpRequest } from 'http';
 import type { AddressInfo } from 'net';
 import { basename, join } from 'path';
-import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
+import type { DockerSettings } from '@qodalis/server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 
 const harnesses: DockerHarness[] = [];

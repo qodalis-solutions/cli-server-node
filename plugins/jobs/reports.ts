@@ -1,10 +1,10 @@
 /**
  * The reports the jobs plugin ships ("Runs by outcome per day", "Failed runs by job"), added to the reports plugin when it
- * is installed. Structural types only: this package does not depend on `@qodalis/cli-server-plugin-reports`.
+ * is installed. Structural types only: this package does not depend on `@qodalis/server-plugin-reports`.
  */
-import type { ICliJobScheduler } from './cli-job-scheduler';
+import type { IQdJobScheduler } from './qd-job-scheduler';
 
-/** The part of the reports plugin's `ICliReports` used here. */
+/** The part of the reports plugin's `IQdReports` used here. */
 export interface ShippedReports {
     add(definition: Record<string, unknown>): void;
     addDataSource(id: string, handler: (params: Record<string, any>) => Promise<{ columns: string[]; rows: unknown[][] }>): void;
@@ -13,7 +13,7 @@ export interface ShippedReports {
 const MAX_RUNS = 100_000;
 const PAGE = 1000;
 
-async function executionsIn(scheduler: Pick<ICliJobScheduler, 'queryExecutions'>, range: { from: string; to: string } | null, statuses?: string[]) {
+async function executionsIn(scheduler: Pick<IQdJobScheduler, 'queryExecutions'>, range: { from: string; to: string } | null, statuses?: string[]) {
     const out: Array<{ jobId: string; jobName: string; status: string; startedAt: string }> = [];
     for (let offset = 0; offset < MAX_RUNS; offset += PAGE) {
         const page = await scheduler.queryExecutions({ ...(range ? { since: new Date(range.from), until: new Date(range.to) } : {}), ...(statuses ? { statuses } : {}), limit: PAGE, offset });
@@ -24,7 +24,7 @@ async function executionsIn(scheduler: Pick<ICliJobScheduler, 'queryExecutions'>
 }
 
 /** Adds the jobs reports and their data sources. */
-export function registerJobsReports(reports: ShippedReports, scheduler: Pick<ICliJobScheduler, 'queryExecutions'>): void {
+export function registerJobsReports(reports: ShippedReports, scheduler: Pick<IQdJobScheduler, 'queryExecutions'>): void {
     reports.addDataSource('jobs.runs-by-outcome', async (params) => {
         const counts = new Map<string, number>();
         for (const e of await executionsIn(scheduler, params.range ?? null)) {

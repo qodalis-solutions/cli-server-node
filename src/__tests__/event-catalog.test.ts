@@ -4,22 +4,22 @@ import express from 'express';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { createCliServer } from '../create-cli-server';
-import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/cli-event-catalog';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliAuditBuilder } from '@qodalis/cli-server-plugin-audit';
-import { CliAdminBuilder } from '../../plugins/admin/index';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { createQdServer } from '../create-qd-server';
+import { QdEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/qd-event-catalog';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdAuditBuilder } from '@qodalis/server-plugin-audit';
+import { QdAdminBuilder } from '../../plugins/admin/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { V1, protect, runCommand } from './command-test-helpers';
-import type { CliEvent, CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { QdEvent, QdEventDeclaration } from '@qodalis/server-abstractions';
 
-const decl = (type: string, extra: Partial<CliEventDeclaration> = {}): CliEventDeclaration => ({ type, description: `${type} happened`, group: 'Test', ...extra });
+const decl = (type: string, extra: Partial<QdEventDeclaration> = {}): QdEventDeclaration => ({ type, description: `${type} happened`, group: 'Test', ...extra });
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
-const fakePlugin = (id: string, events: CliEventDeclaration[]) => ({ prefix: `/api/v1/qcli/${id}`, router: express.Router(), cliRoutes: false, installedPlugin: { id, name: id }, events });
+const fakePlugin = (id: string, events: QdEventDeclaration[]) => ({ prefix: `/api/v1/qd/${id}`, router: express.Router(), qdRoutes: false, installedPlugin: { id, name: id }, events });
 
-describe('CliEventCatalog', () => {
+describe('QdEventCatalog', () => {
     it('sorts by type and q matches type and description, ignoring case', () => {
-        const catalog = new CliEventCatalog();
+        const catalog = new QdEventCatalog();
         catalog.add('core', [decl('zeta:one'), decl('alpha:two', { description: 'Disk is FULL' }), decl('mid:three')]);
         expect(catalog.all().map((e) => e.type)).toEqual(['alpha:two', 'mid:three', 'zeta:one']);
         expect(catalog.search('ZETA').map((e) => e.type)).toEqual(['zeta:one']);
@@ -28,7 +28,7 @@ describe('CliEventCatalog', () => {
     });
 
     it('a duplicate declaration of one type from two sources throws, naming both', () => {
-        const catalog = new CliEventCatalog();
+        const catalog = new QdEventCatalog();
         catalog.add('plugin-a', [decl('x:done')]);
         expect(() => catalog.add('plugin-b', [decl('y:other'), decl('x:done')])).toThrow(/x:done.*plugin-a.*plugin-b/);
         expect(catalog.find('y:other')).toBeUndefined();
@@ -36,15 +36,15 @@ describe('CliEventCatalog', () => {
     });
 
     it('a duplicate declaration of one type from two sources throws at mount', () => {
-        const cli = createCliServer({ cliRoutes: false });
+        const cli = createQdServer({ qdRoutes: false });
         cli.mountPlugin(fakePlugin('first', [decl('dup:type')]) as never);
         expect(() => cli.mountPlugin(fakePlugin('second', [decl('dup:type')]) as never)).toThrow(/dup:type.*first.*second/);
     });
 
     it('a plugin mounted with events is in the catalog service under its id', () => {
-        const cli = createCliServer({ cliRoutes: false });
+        const cli = createQdServer({ qdRoutes: false });
         cli.mountPlugin(fakePlugin('mine', [decl('mine:done')]) as never);
-        const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as CliEventCatalog;
+        const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as QdEventCatalog;
         expect(catalog.find('mine:done')?.source).toBe('mine');
         expect(catalog.find('command:executed')?.source).toBe('core');
         // every event the server publishes by itself is declared
@@ -54,7 +54,7 @@ describe('CliEventCatalog', () => {
 
 describe('GET /events/catalog', () => {
     it('pages and filters by q', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         cli.mountPlugin(fakePlugin('mine', [decl('mine:a'), decl('mine:b', { description: 'Needle here', audience: { permission: 'mine:read' }, sample: { n: 1 } }), decl('mine:c')]) as never);
         const all = await request(cli.app).get(`${V1}/events/catalog?size=100`).expect(200);
         const types = all.body.items.map((i: { type: string }) => i.type);
@@ -69,7 +69,7 @@ describe('GET /events/catalog', () => {
     });
 
     it('catalog needs events:read on a protected server', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const { tokens } = await protect(cli, { reader: ['events:read'], other: ['jobs:read'] });
         await request(cli.app).get(`${V1}/events/catalog`).expect(401);
         await request(cli.app).get(`${V1}/events/catalog`).set(bearer(tokens.other)).expect(403);
@@ -78,7 +78,7 @@ describe('GET /events/catalog', () => {
     });
 
     it('the two permissions are in the permission catalog (group Events)', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const names = cli.builder.permissions.all().filter((p) => p.group === 'Events').map((p) => p.name);
         expect(names).toEqual(['events:read', 'events:publish', 'events:admin', 'events:operate']);
     });
@@ -86,7 +86,7 @@ describe('GET /events/catalog', () => {
 
 describe('events command', () => {
     it('lists the catalog, filters with --q and prints --json', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const table = await runCommand(cli, 'events catalog --q command:exec');
         expect(table.status).toBe(200);
         expect(table.plain).toContain('command:executed');
@@ -98,9 +98,9 @@ describe('events command', () => {
     });
 
     it('events publish publishes with source manual; the bus gives it the catalog entry\'s audience (an undeclared type is internal)', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { audience: { permission: 'mine:read' }, publishable: true }), decl('mine:reserved')]) as never);
-        const events: CliEvent[] = [];
+        const events: QdEvent[] = [];
         cli.eventBus.subscribe('*', (e) => e.type !== 'command:executed' && void events.push(e));
         // a declared type that is not publishable belongs to its plugin: the command refuses it, nothing is published
         const reserved = await runCommand(cli, 'events publish mine:reserved');
@@ -117,9 +117,9 @@ describe('events command', () => {
     });
 
     it('events publish needs events:publish', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         const { tokens } = await protect(cli, { reader: ['commands:execute', 'events:read'], publisher: ['commands:execute', 'events:publish'] });
-        const events: CliEvent[] = [];
+        const events: QdEvent[] = [];
         cli.eventBus.subscribe('x:*', (e) => void events.push(e));
         expect((await runCommand(cli, 'events publish x:y', tokens.reader)).status).toBe(403);
         expect(events).toHaveLength(0);
@@ -157,17 +157,17 @@ describe('declared events', () => {
         const expected = [...types].filter((t) => namespaces.includes(t.split(':')[0]) && !/:(read|write|manage|clear|execute)$/.test(t));
         expect(expected.length).toBeGreaterThan(20);
 
-        const cli = createCliServer({});
-        cli.mountPlugin(new CliJobsBuilder().build());
-        cli.mountPlugin(new CliAuditBuilder().build());
-        cli.mountPlugin(new CliUsersBuilder().setDefaultAdminPassword('rootpass1').build());
+        const cli = createQdServer({});
+        cli.mountPlugin(new QdJobsBuilder().build());
+        cli.mountPlugin(new QdAuditBuilder().build());
+        cli.mountPlugin(new QdUsersBuilder().setDefaultAdminPassword('rootpass1').build());
         cli.mountPlugin(
-            new CliAdminBuilder()
+            new QdAdminBuilder()
                 .setCredentials('admin', 'adminpass')
                 .setJwtSecret('secret')
                 .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor }),
         );
-        const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as CliEventCatalog;
+        const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as QdEventCatalog;
         const missing = expected.filter((t) => !catalog.find(t));
         expect(missing).toEqual([]);
         for (const e of catalog.all()) {

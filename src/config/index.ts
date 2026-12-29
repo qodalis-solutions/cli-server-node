@@ -1,21 +1,21 @@
-export { CliConfigRegistry, DEFAULT_CONFIG_PROVIDER_ORDER } from './cli-config-registry';
+export { QdConfigRegistry, DEFAULT_CONFIG_PROVIDER_ORDER } from './qd-config-registry';
 export {
-    CliConfigService,
-    CliConfigServiceOptions,
-    CliConfigAuditSink,
-    CliConfigAuditChange,
-    toCliConfigEntryView,
-    toCliConfigSectionView,
-    cliConfigProviderStorageOf,
-} from './cli-config-service';
+    QdConfigService,
+    QdConfigServiceOptions,
+    QdConfigAuditSink,
+    QdConfigAuditChange,
+    toQdConfigEntryView,
+    toQdConfigSectionView,
+    qdConfigProviderStorageOf,
+} from './qd-config-service';
 export { CliConfigCommandProcessor, formatConfigValue } from './config-command';
-export { CliServerConfigProvider } from './providers/server-config-provider';
-export { CliHostConfigProvider, CliHostEnvironmentOptions, DEFAULT_ENVIRONMENT_ALLOW, CliHostOption, isSecretEnvironmentVariable } from './providers/host-config-provider';
+export { QdServerConfigProvider } from './providers/server-config-provider';
+export { QdHostConfigProvider, QdHostEnvironmentOptions, DEFAULT_ENVIRONMENT_ALLOW, QdHostOption, isSecretEnvironmentVariable } from './providers/host-config-provider';
 export {
     createCorsConfigProvider,
     createMcpConfigProvider,
     createFilesystemConfigProvider,
     invalidOrigin,
-    CliCorsMode,
+    QdCorsMode,
 } from './providers/runtime-config-providers';
-export * from './cli-config-choices';
+export * from './qd-config-choices';

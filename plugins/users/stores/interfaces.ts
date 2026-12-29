@@ -12,7 +12,7 @@ import {
     UserCounts,
 } from '../models';
 
-export interface ICliUserStore {
+export interface IQdUserStore {
     getUsers(): Promise<User[]>;
     /** Lookup by id, then by name (case-insensitive). */
     getUser(idOrName: string): Promise<User | undefined>;
@@ -29,7 +29,7 @@ export interface ICliUserStore {
  * Session storage. Every `tokenHash` is `SHA-256(token)` as hex — stores
  * never see raw tokens.
  */
-export interface ICliSessionStore {
+export interface IQdSessionStore {
     createSession(userId: string, tokenHash: string, metadata: SessionMetadata): Promise<Session>;
     getSession(tokenHash: string): Promise<Session | undefined>;
     getSessionById(id: string): Promise<Session | undefined>;
@@ -42,16 +42,16 @@ export interface ICliSessionStore {
     cleanup(maxAgeMs: number): Promise<void>;
 }
 
-export interface ICliCredentialStore {
+export interface IQdCredentialStore {
     setPassword(userId: string, hash: string, salt: string): Promise<void>;
     getCredentials(userId: string): Promise<Credentials | undefined>;
     deleteCredentials(userId: string): Promise<void>;
 }
 
-/** The audit store contract is in `@qodalis/cli-server-abstractions`; re-exported here for existing imports. */
-export { ICliAuditStore, pruneAudit } from '@qodalis/cli-server-plugin-audit';
+/** The audit store contract is in `@qodalis/server-abstractions`; re-exported here for existing imports. */
+export { IQdAuditStore, pruneAudit } from '@qodalis/server-plugin-audit';
 
-export interface ICliGroupStore {
+export interface IQdGroupStore {
     getGroups(): Promise<Group[]>;
     /** Case-insensitive lookup by name. */
     getGroup(name: string): Promise<Group | undefined>;
@@ -65,7 +65,7 @@ export interface ICliGroupStore {
  * see raw tokens. Stores must persist `audience`: dropping it turns host tokens
  * into CLI tokens.
  */
-export interface ICliApiTokenStore {
+export interface IQdApiTokenStore {
     createToken(token: ApiToken): Promise<ApiToken>;
     getTokenByHash(tokenHash: string): Promise<ApiToken | undefined>;
     getToken(id: string): Promise<ApiToken | undefined>;

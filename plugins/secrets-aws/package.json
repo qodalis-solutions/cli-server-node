@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-secrets-aws",
-    "version": "3.0.0",
-    "description": "AWS Secrets Manager as an external backend of the Qodalis CLI server's secrets vault: mount a region and its secrets appear in the vault, signed with SigV4 (no SDK)",
+    "name": "@qodalis/server-plugin-secrets-aws",
+    "version": "3.1.0",
+    "description": "AWS Secrets Manager as an external backend of the Qodalis server's secrets vault: mount a region and its secrets appear in the vault, signed with SigV4 (no SDK)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,18 +18,18 @@
         "secrets",
         "aws",
         "secrets-manager",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/secrets-aws"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

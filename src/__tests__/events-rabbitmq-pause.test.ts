@@ -1,12 +1,12 @@
 /**
  * A pause on RabbitMQ lives in the broker (contract 32): a durable marker queue `<exchange>.paused.<group>` that exists while the group is paused.
- * Runs when QCLI_TEST_RABBITMQ is set, e.g. `docker run --rm -d -p 45672:5672 rabbitmq:4` and QCLI_TEST_RABBITMQ=amqp://guest:guest@localhost:45672.
+ * Runs when QD_TEST_RABBITMQ is set, e.g. `docker run --rm -d -p 45672:5672 rabbitmq:4` and QD_TEST_RABBITMQ=amqp://guest:guest@localhost:45672.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliEvent, type CliEvent, type CliEventGroup } from '@qodalis/cli-server-abstractions';
+import { createQdEvent, type QdEvent, type QdEventGroup } from '@qodalis/server-abstractions';
 import { RabbitEventTransport } from '../../plugins/events-rabbitmq/rabbit-event-transport';
 
-const URL = process.env.QCLI_TEST_RABBITMQ;
+const URL = process.env.QD_TEST_RABBITMQ;
 const SECRET = 'a-secret-that-is-at-least-32-characters-long';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(condition: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
@@ -22,7 +22,7 @@ describe.skipIf(!URL)('a pause lives in the broker (RabbitMQ)', () => {
     afterEach(async () => {
         for (const t of transports.splice(0)) await t.stop().catch(() => undefined);
     });
-    const exchangeOf = () => `qcli.test.pause.${Math.random().toString(36).slice(2, 10)}`;
+    const exchangeOf = () => `qd.test.pause.${Math.random().toString(36).slice(2, 10)}`;
     async function copy(id: string, exchange: string, extra: { stateRefreshMs?: number } = {}) {
         const logs: string[] = [];
         const transport = new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, retryDelaysMs: [200, 400, 600, 800], stopWaitMs: 300, ...extra });
@@ -30,8 +30,8 @@ describe.skipIf(!URL)('a pause lives in the broker (RabbitMQ)', () => {
         transports.push(transport);
         return { transport, logs };
     }
-    const event = (type: string, n = 0) => createCliEvent(type, { n }, {}, { source: 'test' });
-    const group = (name: string, handler: CliEventGroup['handler']): CliEventGroup => ({ name, pattern: 't:*', maxAttempts: 3, source: 'test', handler });
+    const event = (type: string, n = 0) => createQdEvent(type, { n }, {}, { source: 'test' });
+    const group = (name: string, handler: QdEventGroup['handler']): QdEventGroup => ({ name, pattern: 't:*', maxAttempts: 3, source: 'test', handler });
     const stateOf = async (t: RabbitEventTransport, name: string) => (await t.stats()).groups.find((g) => g.group === name)?.state ?? 'running';
 
     it('two copies read the same state; a copy that restarts is paused from its first moment and never consumes before it has read it', async () => {

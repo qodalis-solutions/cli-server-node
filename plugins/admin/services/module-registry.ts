@@ -1,6 +1,6 @@
-import type { CliInstalledPlugin } from './package-info';
-import type { ICliConfigProvider, ICliConfigService } from '@qodalis/cli-server-abstractions';
-import { ICliModule, ICliCommandProcessor, ICliProcessorFilter } from '@qodalis/cli-server-abstractions';
+import type { QdInstalledPlugin } from './package-info';
+import type { IQdConfigProvider, IQdConfigService } from '@qodalis/server-abstractions';
+import { ICliModule, ICliCommandProcessor, ICliProcessorFilter } from '@qodalis/server-abstractions';
 
 /**
  * Provides information about a tracked module for the Qodalis Console.
@@ -30,7 +30,7 @@ interface ModuleEntry {
 }
 
 /**
- * Registry interface for the CliBuilder — the admin plugin only needs
+ * Registry interface for the QdBuilder — the admin plugin only needs
  * register/unregister capabilities.
  */
 export interface IRegistryLike {
@@ -39,60 +39,54 @@ export interface IRegistryLike {
 }
 
 /**
- * Registry interface for the CliBuilder — the admin plugin reads modules from it.
+ * Registry interface for the QdBuilder — the admin plugin reads modules from it.
  */
 export interface IBuilderLike {
     readonly modules: ReadonlyArray<ICliModule>;
     readonly fileStorageProvider?: unknown;
     readonly fileSystemOptions?: unknown;
     /**
-     * The server's runtime options (`CliServerRuntimeOptions` of `@qodalis/cli-server-node`):
+     * The server's runtime options (`QdServerRuntimeOptions` of `@qodalis/server-node`):
      * `externalAuthentication` selects the Console's sign-in mode, `jobsEnabled` reports "jobs".
      */
-    /** The app's info (`CliBuilder.appInfo`), the outside services (`serviceHealth`) and the contributors of "needs attention" (`attention`). */
-    readonly appInfo?: import('@qodalis/cli-server-abstractions').CliAppInfo;
-    /** This copy's id (`CliBuilder.instanceId`). */
+    /** The app's info (`QdBuilder.appInfo`), the outside services (`serviceHealth`) and the contributors of "needs attention" (`attention`). */
+    readonly appInfo?: import('@qodalis/server-abstractions').QdAppInfo;
+    /** This copy's id (`QdBuilder.instanceId`). */
     readonly instanceId?: string;
-    readonly serviceHealth?: import('@qodalis/cli-server-abstractions').ICliServiceHealth;
-    /** Reads settings sections again on `config:changed` from another copy (`CliBuilder.configReloader`, contract 35.2). */
-    readonly configReloader?: { handler(source?: string): (event: import('@qodalis/cli-server-abstractions').CliEvent) => Promise<void> };
-    readonly attention?: import('@qodalis/cli-server-abstractions').ICliAttentionService;
+    readonly serviceHealth?: import('@qodalis/server-abstractions').IQdServiceHealth;
+    /** Reads settings sections again on `config:changed` from another copy (`QdBuilder.configReloader`, contract 35.2). */
+    readonly configReloader?: { handler(source?: string): (event: import('@qodalis/server-abstractions').QdEvent) => Promise<void> };
+    readonly attention?: import('@qodalis/server-abstractions').IQdAttentionService;
     readonly serverOptions?: { readonly externalAuthentication?: boolean; readonly jobsEnabled?: boolean };
     /**
-     * The server plugin packages installed so far (`CliBuilder.installedPlugins` of
-     * `@qodalis/cli-server-node`), listed by `GET /plugins/installed`.
+     * The server plugin packages installed so far (`QdBuilder.installedPlugins` of
+     * `@qodalis/server-node`), listed by `GET /plugins/installed`.
      */
-    readonly installedPlugins?: ReadonlyArray<CliInstalledPlugin>;
+    readonly installedPlugins?: ReadonlyArray<QdInstalledPlugin>;
     /**
-     * The Console's extension pages (`CliBuilder.consoleExtensions` of
-     * `@qodalis/cli-server-node`), listed by `GET /console/extensions`.
+     * The Console's extension pages (`QdBuilder.consoleExtensions` of
+     * `@qodalis/server-node`), listed by `GET /console/extensions`.
      */
     readonly consoleExtensions?: ReadonlyArray<object>;
-    /** @deprecated The same list on a server built before the Console rename. */
-    readonly dashboardExtensions?: ReadonlyArray<object>;
-    /** Adds a Console extension at runtime (`CliBuilder.addConsoleExtension`): the marketplace's plugins. */
-    addConsoleExtension?(extension: import('@qodalis/cli-server-abstractions').CliConsoleExtension): unknown;
-    /** Removes a Console extension at runtime (`CliBuilder.removeConsoleExtension`). */
+    /** Adds a Console extension at runtime (`QdBuilder.addConsoleExtension`): the marketplace's plugins. */
+    addConsoleExtension?(extension: import('@qodalis/server-abstractions').QdConsoleExtension): unknown;
+    /** Removes a Console extension at runtime (`QdBuilder.removeConsoleExtension`). */
     removeConsoleExtension?(id: string): boolean;
-    /** @deprecated `addConsoleExtension` on a server built before the Console rename. */
-    addDashboardExtension?(extension: import('@qodalis/cli-server-abstractions').CliConsoleExtension): unknown;
-    /** @deprecated `removeConsoleExtension` on a server built before the Console rename. */
-    removeDashboardExtension?(id: string): boolean;
-    /** The server's audit sink (`CliBuilder.auditSink`): the marketplace's `console.plugin.*` entries. */
-    readonly auditSink?: ((entry: import('@qodalis/cli-server-abstractions').AuditEntry) => Promise<void>) | undefined;
-    /** The server's configuration service (`CliBuilder.config`), served at `/config`. */
-    readonly config?: ICliConfigService;
-    /** The registered config providers (`CliBuilder.configProviders`). */
+    /** The server's audit sink (`QdBuilder.auditSink`): the marketplace's `console.plugin.*` entries. */
+    readonly auditSink?: ((entry: import('@qodalis/server-abstractions').AuditEntry) => Promise<void>) | undefined;
+    /** The server's configuration service (`QdBuilder.config`), served at `/config`. */
+    readonly config?: IQdConfigService;
+    /** The registered config providers (`QdBuilder.configProviders`). */
     readonly configProviders?: ReadonlyArray<{ readonly id: string }>;
-    /** Registers a config provider (`CliBuilder.addConfigProvider`): the admin plugin adds `auth` and `logs`. */
-    addConfigProvider?(provider: ICliConfigProvider): unknown;
-    /** The server's plugins installed at runtime (`CliBuilder.serverPlugins`): the server marketplace. */
-    readonly serverPlugins?: import('@qodalis/cli-server-abstractions').ICliServerPlugins;
-    /** The server's restart service (`CliBuilder.restart`): `admin restart`. */
-    readonly restart?: import('@qodalis/cli-server-abstractions').ICliServerRestart;
-    /** The server's notifications (`CliBuilder.notifications`): the update checker publishes the updates. */
-    readonly notifications?: import('@qodalis/cli-server-abstractions').ICliNotifications;
-    /** What plugins share (`CliBuilder.pluginServices`): the jobs plugin's scheduler (`jobs.scheduler`). */
+    /** Registers a config provider (`QdBuilder.addConfigProvider`): the admin plugin adds `auth` and `logs`. */
+    addConfigProvider?(provider: IQdConfigProvider): unknown;
+    /** The server's plugins installed at runtime (`QdBuilder.serverPlugins`): the server marketplace. */
+    readonly serverPlugins?: import('@qodalis/server-abstractions').IQdServerPlugins;
+    /** The server's restart service (`QdBuilder.restart`): `admin restart`. */
+    readonly restart?: import('@qodalis/server-abstractions').IQdServerRestart;
+    /** The server's notifications (`QdBuilder.notifications`): the update checker publishes the updates. */
+    readonly notifications?: import('@qodalis/server-abstractions').IQdNotifications;
+    /** What plugins share (`QdBuilder.pluginServices`): the jobs plugin's scheduler (`jobs.scheduler`). */
     readonly pluginServices?: { get<T = unknown>(name: string): T | undefined };
 }
 

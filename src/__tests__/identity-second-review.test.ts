@@ -121,8 +121,8 @@ describe('identity: the redirect Location is ASCII (A14)', () => {
 
     it('the sign-in redirect with the session token is ASCII too', async () => {
         h = await startHarness({ signUp: true });
-        const { res } = await h.signIn(octocat, { query: `?returnTo=${encodeURIComponent('/qcli/admin/café?q=é')}` });
-        expect(res.headers.location).toMatch(/^\/qcli\/admin\/caf%C3%A9\?q=%C3%A9#token=/);
+        const { res } = await h.signIn(octocat, { query: `?returnTo=${encodeURIComponent('/qd/admin/café?q=é')}` });
+        expect(res.headers.location).toMatch(/^\/qd\/admin\/caf%C3%A9\?q=%C3%A9#token=/);
     });
 });
 
@@ -134,20 +134,20 @@ describe('identity: the request origin takes the forwarded entry by hops (A15)',
 
     it('one trusted hop: the rightmost entry, not the client’s leftmost', async () => {
         h = await startHarness({ trustProxy: true });
-        expect(await redirectUri({ 'X-Forwarded-Proto': 'http, https', 'X-Forwarded-Host': 'evil.example, cli.example.com' })).toBe('https://cli.example.com/api/v1/qcli/identity/github/callback');
+        expect(await redirectUri({ 'X-Forwarded-Proto': 'http, https', 'X-Forwarded-Host': 'evil.example, cli.example.com' })).toBe('https://cli.example.com/api/v1/qd/identity/github/callback');
     });
 
     it('two trusted hops: the second from the right', async () => {
         h = await startHarness({ trustProxy: 2 });
-        expect(await redirectUri({ 'X-Forwarded-Proto': 'http, https, http', 'X-Forwarded-Host': 'evil.example, cli.example.com, inner.local' })).toBe('https://cli.example.com/api/v1/qcli/identity/github/callback');
+        expect(await redirectUri({ 'X-Forwarded-Proto': 'http, https, http', 'X-Forwarded-Host': 'evil.example, cli.example.com, inner.local' })).toBe('https://cli.example.com/api/v1/qd/identity/github/callback');
     });
 
     it('untrusted: the forwarded headers are ignored; a publicUrl wins over all of it', async () => {
         h = await startHarness();
-        expect(await redirectUri({ 'X-Forwarded-Host': 'evil.example', 'X-Forwarded-Proto': 'https' })).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/api\/v1\/qcli\/identity\/github\/callback$/);
+        expect(await redirectUri({ 'X-Forwarded-Host': 'evil.example', 'X-Forwarded-Proto': 'https' })).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/api\/v1\/qd\/identity\/github\/callback$/);
         await h.close();
         h = await startHarness({ trustProxy: true, publicUrl: 'https://plugins.example.com' });
-        expect(await redirectUri({ 'X-Forwarded-Host': 'evil.example' })).toBe('https://plugins.example.com/api/v1/qcli/identity/github/callback');
+        expect(await redirectUri({ 'X-Forwarded-Host': 'evil.example' })).toBe('https://plugins.example.com/api/v1/qd/identity/github/callback');
     });
 });
 

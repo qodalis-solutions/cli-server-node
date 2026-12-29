@@ -3,7 +3,7 @@
  * the client as a string, and a `date` shifted by the time zone of the server process). No database is used.
  */
 import { describe, it, expect } from 'vitest';
-import { normalizeValue } from '@qodalis/cli-server-abstractions';
+import { normalizeValue } from '@qodalis/server-abstractions';
 import { postgresTypes } from '../../plugins/data-explorer-postgres/postgres-types';
 
 const parse = (oid: number, text: string): unknown => postgresTypes().getTypeParser(oid)(text);

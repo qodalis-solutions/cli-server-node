@@ -1,15 +1,15 @@
 /**
  * Environments of secrets (spec 1b.6): the fixture (names, keys, envelopes with the AAD of an environment, resolution, the known list), the service,
- * the `?env=` routes and the server's own environment (`QCLI_ENVIRONMENT`, the option `environment`).
+ * the `?env=` routes and the server's own environment (`QD_ENVIRONMENT`, the option `environment`).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { InMemoryConfigStore, isValidSecretEnvironment, secretKey, splitSecretKey, type CliSecretRecord, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { InMemoryConfigStore, isValidSecretEnvironment, secretKey, splitSecretKey, type QdSecretRecord, type IQdSecretStore } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
 import { openSecret, sealSecret, secretKid } from '../secrets/secret-crypto';
@@ -61,12 +61,12 @@ describe('the fixture', () => {
 });
 
 /** A store that holds what it is given (records sealed by the test, some under a key the server does not know). */
-class MemoryStore implements ICliSecretStore {
+class MemoryStore implements IQdSecretStore {
     readonly shared = false;
-    readonly items = new Map<string, CliSecretRecord>();
+    readonly items = new Map<string, QdSecretRecord>();
     async list() { return [...this.items.values()]; }
     async get(key: string) { return this.items.get(key); }
-    async put(record: CliSecretRecord) { this.items.set(secretKey(record.name, record.environment), record); }
+    async put(record: QdSecretRecord) { this.items.set(secretKey(record.name, record.environment), record); }
     async delete(key: string) { return this.items.delete(key); }
 }
 
@@ -79,9 +79,9 @@ describe('resolution', () => {
             for (const row of c.stored as Array<{ key: string; plain: string; readable: boolean }>) {
                 const { name, environment } = splitSecretKey(row.key);
                 const sealed = sealSecret(row.key, 1, row.plain, row.readable ? master : stranger);
-                store.items.set(row.key, { name, ...(environment ? { environment } : {}), owner: null, managed: false, version: 1, createdAt: '2026-12-28T00:00:00.000Z', updatedAt: '2026-12-28T00:00:00.000Z', rotatedAt: '2026-12-28T00:00:00.000Z', ...sealed } as CliSecretRecord);
+                store.items.set(row.key, { name, ...(environment ? { environment } : {}), owner: null, managed: false, version: 1, createdAt: '2026-12-28T00:00:00.000Z', updatedAt: '2026-12-28T00:00:00.000Z', rotatedAt: '2026-12-28T00:00:00.000Z', ...sealed } as QdSecretRecord);
             }
-            const s = new CliSecrets({ store, keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: master.toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false }), logger, ...(c.environment ? { environment: c.environment } : {}) } as never);
+            const s = new QdSecrets({ store, keys: loadSecretKeys({ env: { QD_SECRETS_KEY: master.toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false }), logger, ...(c.environment ? { environment: c.environment } : {}) } as never);
             await s.start();
             expect(s.getSync(c.secret) ?? null).toBe(c.expect);
             expect(s.resolveSync(`secret://${c.secret}`) ?? null).toBe(c.expect);
@@ -92,10 +92,10 @@ describe('resolution', () => {
 
 describe('the service', () => {
     let dir: string;
-    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-env-'))));
+    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-env-'))));
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const make = (environment?: string, store: ICliSecretStore = new JsonFileSecretStore(path.join(dir, 'secrets.json')), environments?: () => string[]) =>
-        new CliSecrets({ store, keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, ...(environment ? { environment } : {}), ...(environments ? { environments } : {}) } as never);
+    const make = (environment?: string, store: IQdSecretStore = new JsonFileSecretStore(path.join(dir, 'secrets.json')), environments?: () => string[]) =>
+        new QdSecrets({ store, keys: loadSecretKeys({ env: { QD_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, ...(environment ? { environment } : {}), ...(environments ? { environments } : {}) } as never);
 
     it('an environment value needs its base, shares its type, has its own versions and expiry, and is listed with the base once', async () => {
         const s = make('prod');
@@ -183,14 +183,14 @@ describe('the service', () => {
     });
 
     it('usage is counted on the secret and rekey re-wraps the environment records too', async () => {
-        const first = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 5).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
+        const first = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 5).toString('hex') }, dataDir: dir, allowGenerated: false }), logger } as never);
         await first.start();
         await first.set('db', 'base-value-1111');
         await first.put('db@prod', { value: 'prod-value-1111' });
         first.stop();
-        const next = new CliSecrets({
+        const next = new QdSecrets({
             store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-            keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY, QCLI_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, 5).toString('hex') }, dataDir: dir, allowGenerated: false }),
+            keys: loadSecretKeys({ env: { QD_SECRETS_KEY: KEY, QD_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, 5).toString('hex') }, dataDir: dir, allowGenerated: false }),
             logger,
             environment: 'prod',
         } as never);
@@ -206,43 +206,43 @@ describe('the service', () => {
 describe('the server', () => {
     const closers: Array<() => void> = [];
     afterEach(() => {
-        delete process.env.QCLI_ENVIRONMENT;
+        delete process.env.QD_ENVIRONMENT;
         for (const c of closers.splice(0).reverse()) c();
     });
     const tmp = () => {
-        const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-env-srv-'));
+        const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-env-srv-'));
         closers.push(() => fs.rmSync(d, { recursive: true, force: true }));
         return d;
     };
 
-    it('its environment comes from the option or QCLI_ENVIRONMENT (the option wins); a wrong name stops the start', async () => {
+    it('its environment comes from the option or QD_ENVIRONMENT (the option wins); a wrong name stops the start', async () => {
         const dataDir = tmp();
-        const a = createCliServer({ dataDir, environment: 'prod' } as never);
+        const a = createQdServer({ dataDir, environment: 'prod' } as never);
         await a.serverPlugins.ready();
         closers.push(() => a.builder.secrets?.stop());
         await a.builder.secrets!.set('db', 'base-value-1111');
         await a.builder.secrets!.put('db@prod', { value: 'prod-value-1111' });
         expect(a.builder.secrets!.getSync('db')).toBe('prod-value-1111');
         expect(a.builder.pluginServices.get<{ get(n: string): string | null }>('flows.secrets')!.get('db')).toBe('prod-value-1111');
-        process.env.QCLI_ENVIRONMENT = 'dev';
-        const b = createCliServer({ dataDir: tmp() } as never);
+        process.env.QD_ENVIRONMENT = 'dev';
+        const b = createQdServer({ dataDir: tmp() } as never);
         await b.serverPlugins.ready();
         closers.push(() => b.builder.secrets?.stop());
         await b.builder.secrets!.set('db', 'base-value-1111');
         await b.builder.secrets!.put('db@dev', { value: 'dev-value-11111' });
         expect(b.builder.secrets!.getSync('db')).toBe('dev-value-11111');
-        const c = createCliServer({ dataDir: tmp(), environment: 'prod' } as never);
+        const c = createQdServer({ dataDir: tmp(), environment: 'prod' } as never);
         await c.serverPlugins.ready();
         closers.push(() => c.builder.secrets?.stop());
-        expect((c.builder.secrets as CliSecrets).environment).toBe('prod');
-        process.env.QCLI_ENVIRONMENT = 'Not Valid';
-        expect(() => createCliServer({ dataDir: tmp() } as never)).toThrow(/QCLI_ENVIRONMENT/);
-        expect(() => createCliServer({ dataDir: tmp(), environment: 'Bad Name' } as never)).toThrow(/environment/);
+        expect((c.builder.secrets as QdSecrets).environment).toBe('prod');
+        process.env.QD_ENVIRONMENT = 'Not Valid';
+        expect(() => createQdServer({ dataDir: tmp() } as never)).toThrow(/QD_ENVIRONMENT/);
+        expect(() => createQdServer({ dataDir: tmp(), environment: 'Bad Name' } as never)).toThrow(/environment/);
     });
 
     it('?env= on the routes: put, get, versions, reveal, restore, rotate, activity, list, delete; unknown or malformed environments are 400, a missing base is 409', async () => {
         const dataDir = tmp();
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const audit: Array<Record<string, any>> = [];
         cli.builder.setConfigAuditStore({ log: async (e: unknown) => void audit.push(e as never), getEntries: async () => [...audit].reverse() } as never);
         const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'commands:execute'] });

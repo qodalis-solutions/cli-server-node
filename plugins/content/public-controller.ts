@@ -1,4 +1,4 @@
-import { cliEtag, cliResponseCache, cliSendCached, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { qdEtag, qdResponseCache, qdSendCached, type IQdCache } from '@qodalis/server-abstractions';
 import { Router, json, type Request, type Response } from 'express';
 import { callerOf, contentErrorHandler, wrap } from './controller';
 import { ContentError, type ArticleRecord, type ContentCommenter } from './model';
@@ -20,11 +20,11 @@ export interface PublicApiOptions {
     commenter?: (req: Request) => ContentCommenter | null | Promise<ContentCommenter | null>;
     logger?: { warn(message: string, ...args: unknown[]): void };
     /** The cache the public GET answers are kept in (tags `content:articles` and `content:article:<slug>`); resolved on each request, so it may arrive after the router is built. */
-    cache?: () => ICliCache | undefined;
+    cache?: () => IQdCache | undefined;
 }
 
 /**
- * The public read API (`/api/qcli/content/public`): published articles, their approved comments, comment posting
+ * The public read API (`/api/qd/content/public`): published articles, their approved comments, comment posting
  * (signed in, or guests when the setting allows), the RSS and Atom feeds and the sitemap. Responses carry an `ETag`
  * and `Cache-Control: public, max-age=<cacheSeconds>`; `If-None-Match` answers 304.
  */
@@ -35,13 +35,13 @@ export function createPublicContentController(service: ContentService, options: 
 
     // Public GET answers are cached (never for a request with credentials: the middleware's rule); the comments of a site that
     // identifies its readers through a hook differ per reader, so they are left out then
-    const cached = options.cache && maxAge > 0 ? new Map<ICliCache, ReturnType<typeof cliResponseCache>>() : undefined;
+    const cached = options.cache && maxAge > 0 ? new Map<IQdCache, ReturnType<typeof qdResponseCache>>() : undefined;
     router.use((req, res, next) => {
         const cache = options.cache?.();
         if (!cached || !cache || (options.commenter && /\/comments\/?$/.test(req.path))) return next();
         let middleware = cached.get(cache);
         if (!middleware) {
-            middleware = cliResponseCache({
+            middleware = qdResponseCache({
                 cache,
                 ttl: maxAge,
                 tags: (r) => {
@@ -57,7 +57,7 @@ export function createPublicContentController(service: ContentService, options: 
     const send = (req: Request, res: Response, contentType: string, body: string): void => {
         // An answer that holds the request's own scheme and host is shared only when the server has a public URL to build it from (contract 22)
         const cacheControl = res.locals.requestDerived ? 'no-store' : `public, max-age=${maxAge}`;
-        void cliSendCached(req, res, { etag: cliEtag(body), cacheControl }, () => res.status(200).type(contentType).send(body));
+        void qdSendCached(req, res, { etag: qdEtag(body), cacheControl }, () => res.status(200).type(contentType).send(body));
     };
     const sendJson = (req: Request, res: Response, value: unknown) => send(req, res, 'application/json; charset=utf-8', JSON.stringify(value));
     // Anything else than a cached read is never cached

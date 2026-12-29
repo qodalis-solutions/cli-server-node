@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's Filesystem page: `@qodalis/console-module-filesystem`, served at `/qcli/modules/filesystem`. */
-export const FILESYSTEM_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Filesystem page: `@qodalis/console-module-filesystem`, served at `/qd/modules/filesystem`. */
+export const FILESYSTEM_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'filesystem',
     title: 'Filesystem',
     titles: {
@@ -24,15 +24,8 @@ export const FILESYSTEM_CONSOLE_MODULE: CliConsoleModuleInfo = {
 
 /**
  * The page from its build: `dir`, else the copy next to the package (`npm run copy-console`), else the installed
- * `@qodalis/console-module-filesystem` (or its old name `@qodalis/cli-dashboard-module-filesystem`). `false` or no build leaves it out.
+ * `@qodalis/console-module-filesystem`. `false` or no build leaves it out.
  */
-export function filesystemConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function filesystemConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-filesystem', require), FILESYSTEM_CONSOLE_MODULE);
 }
-
-// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
-
-/** @deprecated Use {@link FILESYSTEM_CONSOLE_MODULE}. */
-export const FILESYSTEM_DASHBOARD_MODULE = FILESYSTEM_CONSOLE_MODULE;
-/** @deprecated Use {@link filesystemConsolePage}. */
-export const filesystemDashboardPage = filesystemConsolePage;

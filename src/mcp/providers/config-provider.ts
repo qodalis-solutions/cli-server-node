@@ -1,25 +1,25 @@
 import {
-    CliConfigPermissions,
-    cliConfigContext,
-    isCliConfigError,
-    type CliConfigContext,
-    type CliConfigValue,
-    type ICliConfigService,
-} from '@qodalis/cli-server-abstractions';
-import { authHasPermission, type CliServerAuthContext, type ICliServerAuth } from '../../auth/cli-server-auth';
+    QdConfigPermissions,
+    qdConfigContext,
+    isQdConfigError,
+    type QdConfigContext,
+    type QdConfigValue,
+    type IQdConfigService,
+} from '@qodalis/server-abstractions';
+import { authHasPermission, type QdServerAuthContext, type IQdServerAuth } from '../../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 /**
  * `config_list`, `config_get` (read-only, `config:read`) and `config_set` (`config:write`, not
- * read-only: hidden by the endpoint's `readOnly` option and the MCP client's `QCLI_READ_ONLY`).
+ * read-only: hidden by the endpoint's `readOnly` option and the MCP client's `QD_READ_ONLY`).
  * Secrets are never returned.
  */
 export class ConfigMcpToolProvider implements McpToolProvider {
     readonly name = 'config';
 
     constructor(
-        private readonly service: ICliConfigService,
-        private readonly getAuth: () => ICliServerAuth | undefined,
+        private readonly service: IQdConfigService,
+        private readonly getAuth: () => IQdServerAuth | undefined,
         /**
          * Why the current caller may not use these permissions (an anonymous caller on a server without
          * sign-in is refused `config:write` unless `allowAnonymousAdmin`), or undefined.
@@ -27,11 +27,11 @@ export class ConfigMcpToolProvider implements McpToolProvider {
         private readonly refuse?: (permissions: string[]) => string | undefined,
     ) {}
 
-    private context(auth: CliServerAuthContext | undefined): CliConfigContext {
+    private context(auth: QdServerAuthContext | undefined): QdConfigContext {
         const server = this.getAuth();
         if (!server?.protectServer || !auth) {
             // No caller: everything but what anonymous callers are refused (writes show as not writable)
-            const anonymous = cliConfigContext(undefined, 'mcp');
+            const anonymous = qdConfigContext(undefined, 'mcp');
             return { ...anonymous, hasPermission: (p) => !this.refuse?.([p]) };
         }
         return {
@@ -45,7 +45,7 @@ export class ConfigMcpToolProvider implements McpToolProvider {
         try {
             return await fn();
         } catch (err) {
-            if (isCliConfigError(err)) {
+            if (isQdConfigError(err)) {
                 const body = err.toJSON();
                 return { text: JSON.stringify(body, null, 2), structured: body as Record<string, unknown>, isError: true };
             }
@@ -59,7 +59,7 @@ export class ConfigMcpToolProvider implements McpToolProvider {
                 name: 'config_list',
                 description: "The server's config providers (where each reads its settings from, and the store a stored one saves changes to), the default store, and their sections (ids, titles, whether writable, versions); read a section with config_get",
                 inputSchema: mcpObjectSchema(),
-                requiredPermissions: [CliConfigPermissions.Read],
+                requiredPermissions: [QdConfigPermissions.Read],
                 annotations: { readOnlyHint: true },
                 call: (_args, ctx) =>
                     this.run(async () => {
@@ -89,7 +89,7 @@ export class ConfigMcpToolProvider implements McpToolProvider {
                     },
                     ['provider'],
                 ),
-                requiredPermissions: [CliConfigPermissions.Read],
+                requiredPermissions: [QdConfigPermissions.Read],
                 annotations: { readOnlyHint: true },
                 call: (args, ctx) =>
                     this.run(async () => {
@@ -116,17 +116,17 @@ export class ConfigMcpToolProvider implements McpToolProvider {
                     },
                     ['provider', 'section', 'changes'],
                 ),
-                requiredPermissions: [CliConfigPermissions.Write],
+                requiredPermissions: [QdConfigPermissions.Write],
                 annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
                 call: (args, ctx) =>
                     this.run(async () => {
-                        const refusal = this.getAuth()?.protectServer && ctx.auth ? undefined : this.refuse?.([CliConfigPermissions.Write]);
+                        const refusal = this.getAuth()?.protectServer && ctx.auth ? undefined : this.refuse?.([QdConfigPermissions.Write]);
                         if (refusal) return mcpError(refusal);
                         const result = await this.service.update(
                             String(args.provider),
                             String(args.section),
                             {
-                                changes: args.changes as Record<string, CliConfigValue>,
+                                changes: args.changes as Record<string, QdConfigValue>,
                                 ...(typeof args.version === 'string' ? { version: args.version } : {}),
                             },
                             this.context(ctx.auth),

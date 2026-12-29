@@ -1,7 +1,7 @@
-import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type QdEventDeclaration } from '@qodalis/server-abstractions';
 
 /** The events the server itself publishes (the catalog's `core` source). */
-export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
+export const CORE_EVENT_DECLARATIONS: readonly QdEventDeclaration[] = [
     {
         type: 'command:executed',
         description: 'A command ran through /execute, /execute/stream or an MCP command tool',

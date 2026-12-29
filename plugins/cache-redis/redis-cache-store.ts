@@ -1,14 +1,14 @@
 import Redis from 'ioredis';
 import { randomBytes } from 'crypto';
 import { RedisFailFast } from './fail-fast';
-import { cacheNamespaceOf, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreStats, type ICliCacheStore } from '@qodalis/cli-server-abstractions';
+import { cacheNamespaceOf, type QdCacheKeyInfo, type QdCacheStored, type QdCacheStoreStats, type IQdCacheStore } from '@qodalis/server-abstractions';
 
-export const DEFAULT_REDIS_CACHE_KEY_PREFIX = 'qcli:cache:';
+export const DEFAULT_REDIS_CACHE_KEY_PREFIX = 'qd:cache:';
 /** Members a delete by tag removes per script run. */
 const TAG_BATCH = 500;
 
 /** The Redis commands the store uses: an ioredis client fits (`new Redis(...)`). */
-export interface CliRedisCacheClient {
+export interface QdRedisCacheClient {
     get(key: string): Promise<string | null>;
     set(key: string, value: string, ...args: Array<string | number>): Promise<unknown>;
     del(...keys: string[]): Promise<number>;
@@ -22,10 +22,10 @@ export interface CliRedisCacheClient {
 
 export interface RedisCacheStoreOptions {
     /** A connected client (ioredis), shared with the app; the store never closes it. */
-    client?: CliRedisCacheClient;
+    client?: QdRedisCacheClient;
     /** A Redis URL (`redis://[:password@]host:6379/0`, `rediss://` for TLS): the store creates its client and `stop()` ends it. */
     url?: string;
-    /** Prepended to every key (default `qcli:cache:default:`; the plugin builds `qcli:cache:<deployment id>:`). */
+    /** Prepended to every key (default `qd:cache:default:`; the plugin builds `qd:cache:<deployment id>:`). */
     keyPrefix?: string;
     now?(): number;
 }
@@ -100,13 +100,13 @@ return 0
 const globEscape = (text: string) => text.replace(/[\\*?[\]]/g, '\\$&');
 
 /** The cache store of mode `redis` (contract 11.1): every copy sharing the Redis sees the same entries. */
-export class RedisCacheStore implements ICliCacheStore {
+export class RedisCacheStore implements IQdCacheStore {
     readonly name: string = 'redis';
     readonly shared = true;
     readonly lists = true;
     evictionListener?: (key: string) => void;
 
-    readonly client: CliRedisCacheClient;
+    readonly client: QdRedisCacheClient;
     readonly keyPrefix: string;
     private readonly ownsClient: boolean;
     private readonly now: () => number;
@@ -121,7 +121,7 @@ export class RedisCacheStore implements ICliCacheStore {
             // Connects on the first command; errors surface on the commands, not as unhandled events
             const client = new Redis(options.url, { lazyConnect: true, connectTimeout: 2000, commandTimeout: 2000 });
             client.on('error', () => undefined);
-            this.client = client as unknown as CliRedisCacheClient;
+            this.client = client as unknown as QdRedisCacheClient;
             this.ownsClient = true;
         } else {
             throw new Error('RedisCacheStore needs a client or a url');
@@ -153,20 +153,20 @@ export class RedisCacheStore implements ICliCacheStore {
         return key.startsWith('~');
     }
 
-    async get(key: string): Promise<CliCacheStored | undefined> {
+    async get(key: string): Promise<QdCacheStored | undefined> {
         if (RedisCacheStore.internal(key)) return undefined;
         const text = await this.gate.run(() => this.client.get(this.entryKey(key)));
         if (text === null) return undefined;
-        const stored = JSON.parse(text) as CliCacheStored;
+        const stored = JSON.parse(text) as QdCacheStored;
         return this.now() >= stored.staleUntil ? undefined : stored;
     }
 
-    async set(key: string, entry: CliCacheStored): Promise<void> {
+    async set(key: string, entry: QdCacheStored): Promise<void> {
         await this.write(key, entry);
     }
 
     /** Writes the entry; answers whether it replaced one (the two-level mode announces only those). */
-    async write(key: string, entry: CliCacheStored): Promise<boolean> {
+    async write(key: string, entry: QdCacheStored): Promise<boolean> {
         if (RedisCacheStore.internal(key)) throw new Error('a cache key cannot start with ~ in the Redis store');
         const now = this.now();
         const px = Math.max(1, Math.ceil(entry.staleUntil - now));
@@ -226,8 +226,8 @@ export class RedisCacheStore implements ICliCacheStore {
     }
 
     /** Every entry under `prefix` with its size, expiry and tags (one GET each, in batches). */
-    private async entries(prefix: string): Promise<Array<{ key: string; stored: CliCacheStored }>> {
-        const out: Array<{ key: string; stored: CliCacheStored }> = [];
+    private async entries(prefix: string): Promise<Array<{ key: string; stored: QdCacheStored }>> {
+        const out: Array<{ key: string; stored: QdCacheStored }> = [];
         const now = this.now();
         for await (const keys of this.scanKeys(prefix)) {
             const pipe = this.client.pipeline();
@@ -235,14 +235,14 @@ export class RedisCacheStore implements ICliCacheStore {
             const results = this.gate.results((await this.gate.run(() => pipe.exec())) ?? []);
             results.forEach(([err, text], i) => {
                 if (err || typeof text !== 'string') return;
-                const stored = JSON.parse(text) as CliCacheStored;
+                const stored = JSON.parse(text) as QdCacheStored;
                 if (now < stored.staleUntil) out.push({ key: keys[i], stored });
             });
         }
         return out;
     }
 
-    async keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }> {
+    async keys(prefix: string, q: string, page: number, size: number): Promise<{ items: QdCacheKeyInfo[]; total: number }> {
         if (RedisCacheStore.internal(prefix)) return { items: [], total: 0 };
         const needle = q.toLowerCase();
         const matching = (await this.entries(prefix))
@@ -255,7 +255,7 @@ export class RedisCacheStore implements ICliCacheStore {
         };
     }
 
-    async stats(): Promise<CliCacheStoreStats> {
+    async stats(): Promise<QdCacheStoreStats> {
         const byNamespace = new Map<string, { entries: number; bytes: number }>();
         let entries = 0;
         let bytes = 0;

@@ -22,7 +22,7 @@ export type { ReportsStore } from './store';
 export { MemoryReportsStore } from './memory-store';
 export { SqlReportsStore, SqlReportsStoreOptions, ReportsTableOptions, reportsMigrations, REPORTS_MIGRATION_SOURCE, REPORTS_TABLES } from './sql-store';
 export { ReportsService, ReportsServiceOptions, ReportsMessaging, ReportsJobScheduler, ReportsSettings, ReportListItem, SettingsSources, ExportedFile, DEFAULT_SETTINGS, DELIVERY_TEMPLATE, SCHEDULES_CHANGED_EVENT, scheduleJobId, contentTypeOfFile, EXPORT_READY_EVENT, LINK_SECRET_SETTING, EXPORT_FAILED_EVENT, WORKER_ALIVE_MS, QueuedWork, RunStatusView } from './service';
-export { CliReportsBuilder, CliReportsPluginResult, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX, REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES } from './builder';
+export { QdReportsBuilder, QdReportsPluginResult, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX, REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES } from './builder';
 export { CliReportsCommandProcessor, runArgsOf, writeRun, terminalCaller } from './commands';
 export { ReportsMcpToolProvider, MCP_ROWS } from './mcp';
 export { createReportsController, createReportsFilesRouter, callerOf, sendFile, reportsErrorHandler } from './controller';

@@ -1,4 +1,4 @@
-import type { MyWorkItem, MyWorkProvider, MyWorkUser } from '@qodalis/cli-server-abstractions';
+import type { MyWorkItem, MyWorkProvider, MyWorkUser } from '@qodalis/server-abstractions';
 import type { FlowTasksService } from './tasks/service';
 
 /** The event types that open or close a flow task (a person's Approvals): the tasks plugin drops its cached My work counts when one is published. */

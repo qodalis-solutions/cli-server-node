@@ -1,19 +1,19 @@
 /**
  * Shared pieces of the data explorer tests that run against real databases (`data-explorer-real-<kind>.test.ts`).
  * Each file runs only when its environment variable holds the database's connection string, so the normal suite and CI
- * skip them. A file builds the server in process (`createCliServer`, no fixed port) with the real provider and four
+ * skip them. A file builds the server in process (`createQdServer`, no fixed port) with the real provider and four
  * sources over the same database: `ro` (read-only), `rw` (writable), `restricted` (read-only, allowed objects and a masked
  * column) and `short` (writable, a 500 ms timeout).
  */
 import request from 'supertest';
 import type express from 'express';
-import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../../create-cli-server';
+import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../../create-qd-server';
 
-export const DE = '/api/qcli/data-explorer';
+export const DE = '/api/qd/data-explorer';
 
 export interface RealServer {
-    cli: CliServerResult;
+    cli: QdServerResult;
     app: express.Express;
     get(url: string): request.Test;
     post(url: string, body: object): request.Test;
@@ -51,7 +51,7 @@ export function startRealServer(sources: RealSources): RealServer {
         ...sources.common,
         ...extra,
     });
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => {
             b.addDataExplorerProvider(sources.make(), base('ro', {}));
             b.addDataExplorerProvider(sources.make(), base('rw', { readOnly: false }));
@@ -87,7 +87,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((resolve) => set
 
 /** A server with the given sources only (for a test that needs a source of its own, such as a restricted database account). */
 export function startServerWith(sources: { provider: IDataExplorerProvider; options: Partial<DataExplorerProviderOptions> & { name: string; language: DataExplorerLanguage } }[]): RealServer {
-    const cli = createCliServer({
+    const cli = createQdServer({
         configure: (b) => {
             for (const { provider, options } of sources) {
                 b.addDataExplorerProvider(provider, { description: `${options.name} source`, defaultOutputFormat: DataExplorerOutputFormat.Json, timeout: 20000, maxRows: 1000, ...options });

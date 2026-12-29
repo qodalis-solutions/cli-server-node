@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-public-api",
-    "version": "3.0.0",
-    "description": "Public API plugin for Qodalis CLI server — host-token guard with per-account quotas and usage, the host's public OpenAPI document and Swagger UI",
+    "name": "@qodalis/server-plugin-public-api",
+    "version": "3.1.0",
+    "description": "Public API plugin for Qodalis server — host-token guard with per-account quotas and usage, the host's public OpenAPI document and Swagger UI",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,18 +18,18 @@
         "public-api",
         "openapi",
         "rate-limit",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/public-api"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "swagger-ui-dist": "^5.17.0"
     },
     "peerDependencies": {
@@ -55,7 +55,7 @@
                     "label": "Path",
                     "description": "Where the OpenAPI document and Swagger UI are served",
                     "type": "string",
-                    "default": "/qcli/api",
+                    "default": "/qd/api",
                     "validation": {
                         "required": true,
                         "pattern": "^(/[A-Za-z0-9._~-]+)+$"

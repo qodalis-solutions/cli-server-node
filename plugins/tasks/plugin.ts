@@ -5,18 +5,18 @@
  * project); the jobs plugin runs the daily removal of deleted tasks. Other plugins add entries to My work through the shared service
  * `tasks` (`tasks.myWork.register`).
  */
-import { addConfigHints, type CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliNotifications } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { addConfigHints, type QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult, IQdNotifications } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './model';
-import { CliTasksBuilder, type TasksJobScheduler } from './builder';
+import { QdTasksBuilder, type TasksJobScheduler } from './builder';
 import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, type NotifyKind } from './notifications';
 import { DEFAULT_FLOW_TASKS_PER_HOUR, DEFAULT_FLOW_TASKS_PER_RUN } from './flow-rules';
 import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from './service';
 import { isTimeZone } from './when';
 
-export const plugin: CliPluginEntryInfo = {
+export const plugin: QdPluginEntryInfo = {
     id: 'tasks',
-    package: '@qodalis/cli-server-plugin-tasks',
+    package: '@qodalis/server-plugin-tasks',
     title: 'Tasks',
     icon: '✅',
     requires: { users: '*', databases: '*' },
@@ -38,7 +38,7 @@ const NOTIFY_LABELS: Record<NotifyKind, [string, string]> = {
     overdue: ['Notify: overdue', 'Put the tasks that became overdue (the last 7 days) in the daily digest of their assignees (needs the jobs plugin)'],
 };
 
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -59,10 +59,10 @@ export const settings: CliConfigSettingDefinition[] = [
     },
     { key: 'flowTasksPerRun', label: 'Tasks a flow creates per run', description: 'The most tasks the steps of one run of a flow create; the next one fails with limit_reached. 0: no limit', type: 'number', default: DEFAULT_FLOW_TASKS_PER_RUN, validation: { min: 0, max: 100000 } },
     { key: 'flowTasksPerHour', label: 'Tasks a flow creates per hour', description: 'The most tasks the steps of one flow create in an hour, over all its runs; the next one fails with limit_reached. 0: no limit', type: 'number', default: DEFAULT_FLOW_TASKS_PER_HOUR, validation: { min: 0, max: 1000000 } },
-    ...NOTIFY_KINDS.map((kind): CliConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
+    ...NOTIFY_KINDS.map((kind): QdConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
 ];
 
-const STATUS_ROW_FIELDS: CliConfigSettingDefinition[] = [
+const STATUS_ROW_FIELDS: QdConfigSettingDefinition[] = [
     { key: 'name', label: 'Name', type: 'string', required: true, validation: { max: 60 }, placeholder: 'In review' },
     { key: 'category', label: 'Category', type: 'enum', required: true, validation: { options: [...CATEGORIES] } },
     { key: 'color', label: 'Color', type: 'string', validation: { max: 20 }, placeholder: '#3b82f6' },
@@ -98,9 +98,9 @@ addConfigHints(settings, {
 });
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Tasks', description: 'Projects, tasks, a board and My work', settings: context.connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const count = (key: string, fallback: number): number => {
@@ -124,11 +124,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             notify: Object.fromEntries(NOTIFY_KINDS.map((kind) => [kind, provider.value('settings', NOTIFY_SETTING_KEYS[kind]) !== false])) as Record<NotifyKind, boolean>,
         };
     };
-    const builder = new CliTasksBuilder();
+    const builder = new QdTasksBuilder();
     // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
     const named = text('database');
     const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
-    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    const databases = chosen ? context.services.get<QdDatabases>('databases') : undefined;
     if (chosen && !databases) {
         if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before tasks, or empty the database setting');
         context.logger.warn('tasks: the databases plugin is not loaded: tasks stay in memory');
@@ -144,11 +144,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         if (isTimeZone(timeZone)) builder.setTimeZone(timeZone);
         else context.logger.warn(`tasks: the time zone ${timeZone} is not an IANA time zone: using the server's`);
     }
-    builder.setNotifications(() => context.notifications as ICliNotifications | undefined).setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
+    builder.setNotifications(() => context.notifications as IQdNotifications | undefined).setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
     const scheduler = context.services.get<TasksJobScheduler>('jobs.scheduler');
     if (scheduler) builder.setScheduler(scheduler);
     if (context.options.background === false) builder.background(false);
-    const configure = context.options.configure as ((builder: CliTasksBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdTasksBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;
@@ -156,5 +156,5 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (typeof context.provide === 'function') context.provide('tasks', result.service);
     else context.services.set('tasks', result.service);
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('tasks', () => result.dispose());
-    return result as unknown as CliPluginEntryResult;
+    return result as unknown as QdPluginEntryResult;
 }

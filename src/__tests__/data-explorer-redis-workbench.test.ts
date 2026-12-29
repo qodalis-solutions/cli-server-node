@@ -13,8 +13,8 @@ import {
     DataExplorerOperationContext,
     DataExplorerOutputFormat,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { RedisDataExplorerProvider, decodeReply } from '../../plugins/data-explorer-redis/redis-data-explorer-provider';
 import { commandRefusal } from '../../plugins/data-explorer-redis/redis-support';
 import { redisReadOnlyError } from '../../plugins/data-explorer/policy/redis-policy';
@@ -800,11 +800,11 @@ describe('getSchemaAsync', () => {
 // ── through the routes ──────────────────────────────────────────────
 
 describe('through the data explorer routes', () => {
-    let cli: CliServerResult;
-    const DE = '/api/qcli/data-explorer';
+    let cli: QdServerResult;
+    const DE = '/api/qd/data-explorer';
 
     beforeAll(() => {
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 const options = { description: 'Redis', language: DataExplorerLanguage.Redis, defaultOutputFormat: DataExplorerOutputFormat.Json };
                 b.addDataExplorerProvider(provider(), { ...options, name: 'redis', maxRows: 50 });

@@ -4,7 +4,7 @@ import {
     DataExplorerProviderOptions,
     MONGO_READ_OPERATIONS,
     parseMongoQuery,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     esMaskError,
     esObjects,

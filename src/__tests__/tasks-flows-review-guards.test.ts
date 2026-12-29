@@ -3,7 +3,7 @@
  * may put a new version of a flow that is a member of projects live (H2, `canPublish`).
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { ORDERS, addFlowMember, disposeBoth, finishedRun, newProject, newTask, publishFlow, runsOf, startBoth, until, type Both } from './tasks-flows-helpers';
 
@@ -69,7 +69,7 @@ describe.each(ORDERS)('H1: run data of a flow that reads a private project (%s)'
 
     it('the service paths (explain, MCP and command tools use them) and the events of the run leave the data out too', async () => {
         const { w, runId } = await secretWorld(order);
-        const bob = { userId: w.ids.bob, userName: 'bob', can: (p: string) => hasCliPermission(USERS.bob, p), permissions: USERS.bob };
+        const bob = { userId: w.ids.bob, userName: 'bob', can: (p: string) => hasQdPermission(USERS.bob, p), permissions: USERS.bob };
         const explained = await w.flows.service.explainRun(bob, runId);
         expect(explained.dataHidden).toBe(true);
         expect(leaks(explained)).toBe(false);
@@ -154,7 +154,7 @@ describe.each(ORDERS)('H2: publishing a flow that is a member of projects (%s)',
 
     it('importing YAML that publishes, and the system (code, sources), are judged by the same hook; a flow without memberships is not affected', async () => {
         const { w, flowId } = await helperWorld();
-        const eve = { userId: w.ids.eve, userName: 'eve', can: (p: string) => hasCliPermission(USERS.eve, p), permissions: USERS.eve };
+        const eve = { userId: w.ids.eve, userName: 'eve', can: (p: string) => hasQdPermission(USERS.eve, p), permissions: USERS.eve };
         const current = await w.flows.service.get(SYSTEM_CALLER, flowId);
         await w.flows.service.saveDraft(SYSTEM_CALLER, flowId, { definition: { schema: 1, permissions: ['tasks:use'], nodes: spy.nodes, edges: spy.edges }, expectedRevision: current.draftRevision });
         await expect(w.flows.service.publish(eve, flowId, {})).rejects.toMatchObject({ status: 403, code: 'forbidden' });

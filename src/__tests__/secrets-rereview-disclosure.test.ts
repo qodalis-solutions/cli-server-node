@@ -8,8 +8,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { ICliSecretBackend } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { IQdSecretBackend } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -19,9 +19,9 @@ afterEach(async () => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-rereview-disclosure-'));
-    const cli = createCliServer({ dataDir } as never);
-    const backend: ICliSecretBackend = {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-rereview-disclosure-'));
+    const cli = createQdServer({ dataDir } as never);
+    const backend: IQdSecretBackend = {
         id: 'fake',
         title: 'Fake vault',
         settings: [{ key: 'address', label: 'Address', type: 'string', default: '', endpoint: true, validation: { required: true } }],

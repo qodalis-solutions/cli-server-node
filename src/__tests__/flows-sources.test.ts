@@ -4,16 +4,16 @@ import request from 'supertest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import type { ICliNotifications } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, pluginSourcesFromServices, type CliFlowsPluginResult, type FlowsCaller, type IFlowDefinitionSource } from '../../plugins/flows/index';
+import type { IQdNotifications } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, pluginSourcesFromServices, type QdFlowsPluginResult, type FlowsCaller, type IFlowDefinitionSource } from '../../plugins/flows/index';
 import * as flowsEntry from '../../plugins/flows/plugin';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { runCommand } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const dirs: string[] = [];
-const running: Array<{ cli: CliServerResult; flows?: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows?: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     vi.useRealTimers();
     for (const { cli, flows } of running.splice(0)) {
@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 function tmp(): string {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-flowsrc-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-flowsrc-'));
     dirs.push(d);
     return d;
 }
@@ -59,7 +59,7 @@ steps:
       v: "${value}"
 `;
 
-class FakeNotifications implements ICliNotifications {
+class FakeNotifications implements IQdNotifications {
     readonly active = new Map<string, { title: string; message: string }>();
     readonly notified: string[] = [];
     notify(input: any): any {
@@ -82,7 +82,7 @@ class FakeNotifications implements ICliNotifications {
 }
 
 interface Options {
-    configure?: (b: CliFlowsBuilder, dir: string, cli: CliServerResult) => void;
+    configure?: (b: QdFlowsBuilder, dir: string, cli: QdServerResult) => void;
     expectStartFailure?: boolean;
     stateDir?: string;
     store?: MemoryFlowsStore;
@@ -90,11 +90,11 @@ interface Options {
 
 async function start(options: Options = {}) {
     const dir = tmp();
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const notifications = new FakeNotifications();
     const events: Array<{ source: string; message: string; startup: boolean }> = [];
     cli.eventBus.subscribe('flow:source-error', (e: any) => void events.push(e.data));
-    const b = new CliFlowsBuilder().useMemory().setConsoleDir(false).setNotifications(() => notifications).setSourceDebounce(40);
+    const b = new QdFlowsBuilder().useMemory().setConsoleDir(false).setNotifications(() => notifications).setSourceDebounce(40);
     if (options.store) b.useStore(options.store);
     if (options.stateDir) b.setStateDir(options.stateDir);
     options.configure?.(b, dir, cli);
@@ -106,10 +106,10 @@ async function start(options: Options = {}) {
     return { cli, flows, dir, notifications, events, service: flows.service, failure: undefined };
 }
 
-const get = (t: { service: CliFlowsPluginResult['service'] }, name: string) => t.service.get(SYSTEM_CALLER, name);
-const missingFlow = async (t: { service: CliFlowsPluginResult['service'] }, name: string) => get(t, name).then(() => false, () => true);
+const get = (t: { service: QdFlowsPluginResult['service'] }, name: string) => t.service.get(SYSTEM_CALLER, name);
+const missingFlow = async (t: { service: QdFlowsPluginResult['service'] }, name: string) => get(t, name).then(() => false, () => true);
 const wait = (fn: () => Promise<void> | void, timeout = 4000) => vi.waitFor(fn, { timeout, interval: 25 });
-const versions = async (t: { service: CliFlowsPluginResult['service'] }, name: string) => (await t.service.versions(SYSTEM_CALLER, name)).items.map((v: any) => v.version);
+const versions = async (t: { service: QdFlowsPluginResult['service'] }, name: string) => (await t.service.versions(SYSTEM_CALLER, name)).items.map((v: any) => v.version);
 
 describe('files and directories', () => {
     it('a *.flow.yaml in the directory becomes an enabled code flow with its origin', async () => {
@@ -400,8 +400,8 @@ describe('conflicts and errors', () => {
     });
 
     it('a source whose id is reserved, or taken, is refused at once', () => {
-        expect(() => new CliFlowsBuilder().addDefinitionSource({ id: 'code', load: async () => [] })).toThrow(/reserved/);
-        const b = new CliFlowsBuilder().useMemory().setConsoleDir(false).addDefinitionSource({ id: 'x', load: async () => [] }).addDefinitionSource({ id: 'x', load: async () => [] });
+        expect(() => new QdFlowsBuilder().addDefinitionSource({ id: 'code', load: async () => [] })).toThrow(/reserved/);
+        const b = new QdFlowsBuilder().useMemory().setConsoleDir(false).addDefinitionSource({ id: 'x', load: async () => [] }).addDefinitionSource({ id: 'x', load: async () => [] });
         expect(() => b.build()).toThrow(/already taken/);
     });
 });
@@ -530,12 +530,12 @@ describe('API, commands and MCP', () => {
 describe('settings (plugin entry)', () => {
     async function server(options: Record<string, unknown> = {}) {
         const dir = tmp();
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(flowsEntry, options) });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(flowsEntry, options) });
         running.push({ cli });
         await cli.serverPlugins.ready();
         return { cli, dir };
     }
-    const names = async (cli: CliServerResult) => ((await request(cli.app).get(`${V1}/flows?size=100`)).body.items as Array<{ name: string }>).map((i) => i.name).sort();
+    const names = async (cli: QdServerResult) => ((await request(cli.app).get(`${V1}/flows?size=100`)).body.items as Array<{ name: string }>).map((i) => i.name).sort();
 
     it('definitionFiles and definitionDirectory (relative to the data directory), mode, rebuilt live when a setting changes; failOnError false', async () => {
         const { cli, dir } = await server();
@@ -556,7 +556,7 @@ describe('settings (plugin entry)', () => {
     it('a bad file named by a setting does not stop the server from starting', async () => {
         const dir = tmp();
         put(dir, 'defs/bad.flow.yaml', 'name: Bad Name!\n');
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(flowsEntry, { definitionFiles: ['defs/bad.flow.yaml'] }) });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b: any) => b.addPlugin(flowsEntry, { definitionFiles: ['defs/bad.flow.yaml'] }) });
         running.push({ cli });
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'flows', status: 'loaded' });

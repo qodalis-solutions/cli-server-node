@@ -1,17 +1,17 @@
-# @qodalis/cli-server-plugin-secrets-azure
+# @qodalis/server-plugin-secrets-azure
 
-[Azure Key Vault](https://learn.microsoft.com/azure/key-vault/) as an external backend of the secrets vault of the [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). A **mount** attaches the secrets of a vault to a folder of the vault: they appear in lists, folders, the overview, choices and `secret://` references under the same access rules, expiry and usage counting as any other secret.
+[Azure Key Vault](https://learn.microsoft.com/azure/key-vault/) as an external backend of the secrets vault of the [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). A **mount** attaches the secrets of a vault to a folder of the vault: they appear in lists, folders, the overview, choices and `secret://` references under the same access rules, expiry and usage counting as any other secret.
 
 No SDK and no dependency: HTTPS calls with the built-in `fetch` and an OAuth2 client credentials token of an app registration (cached, renewed before it expires, and replaced after a 401). The values are read through an in-memory cache (never written to `secrets.json`, an export, a log, an audit entry or an event), refreshed on the mount's interval and on demand; when Azure cannot be reached the last values are served as `stale` until the mount's maximum age.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-secrets-azure
+npm install @qodalis/server-plugin-secrets-azure
 ```
 
 ```typescript
-import { azureSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-azure';
+import { azureSecretsPluginEntry } from '@qodalis/server-plugin-secrets-azure';
 
 builder.addPlugin(azureSecretsPluginEntry);   // registers the backend `azure-key-vault`; it mounts nothing by itself
 ```

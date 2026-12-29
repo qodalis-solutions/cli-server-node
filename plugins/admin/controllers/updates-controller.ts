@@ -1,15 +1,15 @@
 import { Router, Request, Response } from 'express';
-import { CLI_PLUGINS_INSTALL_PERMISSION, CLI_UPDATES_READ_PERMISSION, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { QD_PLUGINS_INSTALL_PERMISSION, QD_UPDATES_READ_PERMISSION, hasQdPermission } from '@qodalis/server-abstractions';
 import type { UpdateCheckerApi } from '../services/update-checker';
 
 /** True when the caller may see and check the updates: `updates:read` or `plugins:install` (anyone without sign-in). */
 export function canReadUpdates(permissions: readonly string[] | undefined | null): boolean {
     if (!permissions) return true;
-    return hasCliPermission(permissions, CLI_UPDATES_READ_PERMISSION) || hasCliPermission(permissions, CLI_PLUGINS_INSTALL_PERMISSION);
+    return hasQdPermission(permissions, QD_UPDATES_READ_PERMISSION) || hasQdPermission(permissions, QD_PLUGINS_INSTALL_PERMISSION);
 }
 
 /**
- * `/api/v1/qcli/updates` (`updates:read` or `plugins:install` on a protected server):
+ * `/api/v1/qd/updates` (`updates:read` or `plugins:install` on a protected server):
  * - `GET /` → the last check's result (`checkedAt`, `checking`, `server`, `consolePlugins` (also as `dashboardPlugins`), `serverPlugins`,
  *   `codePlugins`, `count`, `error?`);
  * - `POST /check` → checks now and answers the new result.
@@ -17,9 +17,9 @@ export function canReadUpdates(permissions: readonly string[] | undefined | null
 export function createUpdatesController(checker: UpdateCheckerApi): Router {
     const router = Router();
     router.use((req: Request, res: Response, next) => {
-        const auth = (req as Request & { qcliServerAuth?: { permissions?: string[] } }).qcliServerAuth;
+        const auth = (req as Request & { qdServerAuth?: { permissions?: string[] } }).qdServerAuth;
         if (auth && !canReadUpdates(auth.permissions ?? [])) {
-            res.status(403).json({ error: `forbidden: missing permission ${CLI_UPDATES_READ_PERMISSION}` });
+            res.status(403).json({ error: `forbidden: missing permission ${QD_UPDATES_READ_PERMISSION}` });
             return;
         }
         next();

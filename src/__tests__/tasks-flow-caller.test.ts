@@ -6,14 +6,14 @@
  */
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import type { TasksCaller } from '../../plugins/tasks/service';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
 
 afterEach(disposeWorlds);
 
 const FLOWS: Record<string, string> = { 'f-nightly': 'nightly', 'f-other': 'other' };
-const flowsPlugin = { prefix: '/api/v1/qcli/flows-fake', router: express.Router(), shared: [{ name: 'flows', value: { flowNames: async (ids: string[]) => Object.fromEntries(ids.filter((id) => FLOWS[id]).map((id) => [id, FLOWS[id]])) } }] };
+const flowsPlugin = { prefix: '/api/v1/qd/flows-fake', router: express.Router(), shared: [{ name: 'flows', value: { flowNames: async (ids: string[]) => Object.fromEntries(ids.filter((id) => FLOWS[id]).map((id) => [id, FLOWS[id]])) } }] };
 
 const USERS = { ann: ['tasks:use'], bob: ['tasks:use'], eve: ['tasks:use', 'flows:read'] };
 
@@ -21,7 +21,7 @@ const USERS = { ann: ['tasks:use'], bob: ['tasks:use'], eve: ['tasks:use', 'flow
 export const flowCaller = (id: string, permissions: string[], extra: Partial<NonNullable<TasksCaller['flow']>> = {}): TasksCaller => ({
     userName: `flow:${FLOWS[id] ?? id}`,
     permissions,
-    can: (p) => hasCliPermission(permissions, p),
+    can: (p) => hasQdPermission(permissions, p),
     flow: { id, name: FLOWS[id] ?? id, runId: `run-${id}`, hops: 0, correlationId: 'corr-1', ...extra },
 });
 

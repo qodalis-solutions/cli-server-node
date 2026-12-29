@@ -6,16 +6,16 @@
  */
 import {
     addConfigHints,
-    type CliConfigSettingDefinition,
-    type CliConfigValue,
-    type CliSecretBackendClient,
-    type CliSecretBackendContext,
-    type CliSecretBackendHealth,
-    type CliSecretBackendItem,
-    type CliSecretBackendVersion,
-    type CliSecretType,
-    type ICliSecretBackend,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigSettingDefinition,
+    type QdConfigValue,
+    type QdSecretBackendClient,
+    type QdSecretBackendContext,
+    type QdSecretBackendHealth,
+    type QdSecretBackendItem,
+    type QdSecretBackendVersion,
+    type QdSecretType,
+    type IQdSecretBackend,
+} from '@qodalis/server-abstractions';
 
 export const AZURE_BACKEND_ID = 'azure-key-vault';
 const API_VERSION = '7.4';
@@ -29,8 +29,8 @@ export interface AzureKeyVaultOptions {
     now?: () => number;
 }
 
-export function azureSettingDefinitions(): CliConfigSettingDefinition[] {
-    const settings: CliConfigSettingDefinition[] = [
+export function azureSettingDefinitions(): QdConfigSettingDefinition[] {
+    const settings: QdConfigSettingDefinition[] = [
         { key: 'vaultUrl', label: 'Vault URL', description: 'The address of the Key Vault (https://<name>.vault.azure.net)', type: 'string', default: '', validation: { required: true, max: 300 } },
         { key: 'tenantId', label: 'Tenant id', description: 'The Microsoft Entra tenant of the app registration', type: 'string', default: '', validation: { required: true, max: 100 } },
         { key: 'clientId', label: 'Client id', description: 'The application (client) id of the app registration. It needs get and list on the vault secrets (set and delete for a writable mount)', type: 'string', default: '', validation: { required: true, max: 100 } },
@@ -59,9 +59,9 @@ interface Config {
     scope: string;
 }
 
-const text = (settings: Record<string, CliConfigValue>, key: string): string => (typeof settings[key] === 'string' ? (settings[key] as string).trim() : '');
+const text = (settings: Record<string, QdConfigValue>, key: string): string => (typeof settings[key] === 'string' ? (settings[key] as string).trim() : '');
 
-function configOf(settings: Record<string, CliConfigValue>): Config {
+function configOf(settings: Record<string, QdConfigValue>): Config {
     const url = (key: string, fallback?: string): URL => {
         const raw = text(settings, key) || fallback || '';
         if (!raw) throw new Error(`${key} is required`);
@@ -90,9 +90,9 @@ function configOf(settings: Record<string, CliConfigValue>): Config {
     return { vault, tenant, clientId, clientSecret, separator, authority, scope: text(settings, 'scope') || 'https://vault.azure.net/.default' };
 }
 
-class AzureClient implements CliSecretBackendClient {
-    put?: CliSecretBackendClient['put'];
-    delete?: CliSecretBackendClient['delete'];
+class AzureClient implements QdSecretBackendClient {
+    put?: QdSecretBackendClient['put'];
+    delete?: QdSecretBackendClient['delete'];
     private token?: string;
     private tokenFrom = 0;
     private tokenFor = 0;
@@ -100,7 +100,7 @@ class AzureClient implements CliSecretBackendClient {
 
     constructor(
         private readonly config: Config,
-        private readonly context: CliSecretBackendContext,
+        private readonly context: QdSecretBackendContext,
         private readonly now: () => number,
     ) {
         if (!context.readOnly) {
@@ -197,7 +197,7 @@ class AzureClient implements CliSecretBackendClient {
         throw new Error(`Azure Key Vault answered HTTP ${out.status}${err?.code ? ` (${err.code})` : ''}${detail}`);
     }
 
-    async health(): Promise<CliSecretBackendHealth> {
+    async health(): Promise<QdSecretBackendHealth> {
         try {
             await this.call('GET', '/secrets', { query: { maxresults: '1' } });
             return { ok: true };
@@ -206,7 +206,7 @@ class AzureClient implements CliSecretBackendClient {
         }
     }
 
-    async list(prefix: string): Promise<CliSecretBackendItem[]> {
+    async list(prefix: string): Promise<QdSecretBackendItem[]> {
         const names: string[] = [];
         let next: URL | undefined;
         for (let page = 0; page < MAX_PAGES; page++) {
@@ -223,7 +223,7 @@ class AzureClient implements CliSecretBackendClient {
             next = new URL(r.json.nextLink);
             if (next.origin !== this.config.vault.origin) throw new Error('Azure answered a page link of another host: refused');
         }
-        const items: Array<CliSecretBackendItem | undefined> = new Array(names.length);
+        const items: Array<QdSecretBackendItem | undefined> = new Array(names.length);
         let at = 0;
         const worker = async (): Promise<void> => {
             while (at < names.length) {
@@ -232,23 +232,23 @@ class AzureClient implements CliSecretBackendClient {
             }
         };
         await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, names.length) }, worker));
-        return items.filter((i): i is CliSecretBackendItem => i !== undefined);
+        return items.filter((i): i is QdSecretBackendItem => i !== undefined);
     }
 
-    get(name: string): Promise<CliSecretBackendItem | undefined> {
+    get(name: string): Promise<QdSecretBackendItem | undefined> {
         return this.read(name);
     }
 
-    private async read(name: string, versionId?: string): Promise<CliSecretBackendItem | undefined> {
+    private async read(name: string, versionId?: string): Promise<QdSecretBackendItem | undefined> {
         const r = await this.call('GET', `/secrets/${encodeURIComponent(this.vaultName(name))}${versionId ? `/${encodeURIComponent(versionId)}` : ''}`);
         if (r.status === 404 || typeof r.json.value !== 'string') return undefined;
         return this.item(name, r.json);
     }
 
-    private item(name: string, j: Record<string, any>): CliSecretBackendItem {
+    private item(name: string, j: Record<string, any>): QdSecretBackendItem {
         const attr = (j.attributes ?? {}) as { created?: number; updated?: number; exp?: number; enabled?: boolean };
         if (attr.enabled === false) return { name, type: 'text', value: '' };
-        const base: CliSecretBackendItem = { name };
+        const base: QdSecretBackendItem = { name };
         if (typeof attr.created === 'number') base.createdAt = new Date(attr.created * 1000).toISOString();
         if (typeof attr.updated === 'number') base.updatedAt = new Date(attr.updated * 1000).toISOString();
         if (typeof attr.exp === 'number') base.expiresAt = new Date(attr.exp * 1000).toISOString();
@@ -266,7 +266,7 @@ class AzureClient implements CliSecretBackendClient {
         return { ...base, type: 'text', value };
     }
 
-    private async write(name: string, item: { type: CliSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
+    private async write(name: string, item: { type: QdSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
         const json = item.type !== 'text' && item.fields !== undefined;
         const r = await this.call('PUT', `/secrets/${encodeURIComponent(this.vaultName(name))}`, { body: { value: json ? JSON.stringify(item.fields) : (item.value ?? ''), ...(json ? { contentType: 'application/json' } : {}) } });
         if (r.status === 404) throw new Error('Azure Key Vault has no such vault');
@@ -278,11 +278,11 @@ class AzureClient implements CliSecretBackendClient {
         return r.status !== 404;
     }
 
-    async versions(name: string): Promise<CliSecretBackendVersion[]> {
+    async versions(name: string): Promise<QdSecretBackendVersion[]> {
         return (await this.versionList(name)).map((v, i, all) => ({ version: i + 1, ...(v.createdAt ? { createdAt: v.createdAt } : {}), ...(i === all.length - 1 ? { current: true } : {}) }));
     }
 
-    async getVersion(name: string, version: number): Promise<CliSecretBackendItem | undefined> {
+    async getVersion(name: string, version: number): Promise<QdSecretBackendItem | undefined> {
         const id = (await this.versionList(name))[version - 1]?.id;
         return id ? this.read(name, id) : undefined;
     }
@@ -326,7 +326,7 @@ async function readLimited(res: Response): Promise<string> {
 }
 
 /** The backend `azure-key-vault`. */
-export function azureKeyVaultBackend(options: AzureKeyVaultOptions = {}): ICliSecretBackend {
+export function azureKeyVaultBackend(options: AzureKeyVaultOptions = {}): IQdSecretBackend {
     const now = options.now ?? Date.now;
     return {
         id: AZURE_BACKEND_ID,

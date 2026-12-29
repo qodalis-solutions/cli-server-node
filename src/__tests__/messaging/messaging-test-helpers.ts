@@ -1,20 +1,20 @@
 import Database from 'better-sqlite3';
-import { CliDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { QdDatabasesBuilder, mysqlConnection, postgresConnection, sqliteConnection } from '@qodalis/server-plugin-databases';
 import {
-    CliMessagingBuilder,
+    QdMessagingBuilder,
     MESSAGING_TABLES,
     ProviderError,
-    type CliMessagingPluginResult,
-    type ICliMessageProvider,
+    type QdMessagingPluginResult,
+    type IQdMessageProvider,
     type OutboundMessage,
     type ProviderSendResult,
     type ProviderWebhookEvent,
     type ProviderWebhookRequest,
 } from '../../../plugins/messaging/index';
-import { createCliServer, type CliServerResult } from '../../create-cli-server';
+import { createQdServer, type QdServerResult } from '../../create-qd-server';
 
-export const ADMIN = '/api/v1/qcli/messaging';
-export const PUBLIC = '/api/qcli/messaging';
+export const ADMIN = '/api/v1/qd/messaging';
+export const PUBLIC = '/api/qd/messaging';
 
 /** Memory and SQLite always; PostgreSQL and MySQL when `MESSAGING_TEST_PG` / `MESSAGING_TEST_MYSQL` hold a connection string. */
 export const STORES = ['memory', 'sqlite', ...(process.env.MESSAGING_TEST_PG ? (['postgres'] as const) : []), ...(process.env.MESSAGING_TEST_MYSQL ? (['mysql'] as const) : [])] as ReadonlyArray<'memory' | 'sqlite' | 'postgres' | 'mysql'>;
@@ -23,7 +23,7 @@ export type StoreKind = 'memory' | 'sqlite' | 'postgres' | 'mysql';
 export type Outcome = ProviderSendResult | ProviderError | Error;
 
 /** A provider that answers from a script (one outcome per attempt; the last repeats) and records what it was given. */
-export class FakeProvider implements ICliMessageProvider {
+export class FakeProvider implements IQdMessageProvider {
     readonly type = 'fake';
     /** Set to true for a provider that sends attachments. */
     attachments?: boolean;
@@ -32,7 +32,7 @@ export class FakeProvider implements ICliMessageProvider {
     webhookRequests: ProviderWebhookRequest[] = [];
     constructor(
         readonly id: string,
-        readonly channels: ICliMessageProvider['channels'] = ['email'],
+        readonly channels: IQdMessageProvider['channels'] = ['email'],
         public script: Outcome[] = [{ providerMessageId: 'ok', status: 'sent' }],
     ) {}
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
@@ -48,8 +48,8 @@ export class FakeProvider implements ICliMessageProvider {
 }
 
 export interface Harness {
-    cli: CliServerResult;
-    plugin: CliMessagingPluginResult;
+    cli: QdServerResult;
+    plugin: QdMessagingPluginResult;
     db?: Database.Database;
     clock: { now: Date };
     audit: Array<Record<string, any>>;
@@ -59,17 +59,17 @@ export interface Harness {
 }
 
 export interface HarnessOptions {
-    configure?: (builder: CliMessagingBuilder, h: { db?: Database.Database; clock: { now: Date } }) => void;
-    server?: Parameters<typeof createCliServer>[0];
+    configure?: (builder: QdMessagingBuilder, h: { db?: Database.Database; clock: { now: Date } }) => void;
+    server?: Parameters<typeof createQdServer>[0];
 }
 
 /** A server with the messaging plugin on the store of `kind`, a controllable clock (the worker's timer is off: tests call `service.tick()`). */
 export async function startMessaging(kind: StoreKind, options: HarnessOptions = {}): Promise<Harness> {
-    const cli = createCliServer(options.server ?? {});
+    const cli = createQdServer(options.server ?? {});
     const clock = { now: new Date('2026-12-14T10:00:00.000Z') };
     const audit: Array<Record<string, any>> = [];
     const events: Harness['events'] = [];
-    const builder = new CliMessagingBuilder()
+    const builder = new QdMessagingBuilder()
         .tickMs(0)
         // One at a time unless a test says otherwise: scripted providers answer by call order
         .concurrency(1)
@@ -96,7 +96,7 @@ export async function startMessaging(kind: StoreKind, options: HarnessOptions = 
     }
     if (kind === 'sqlite') {
         db = new Database(':memory:');
-        const databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+        const databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
         builder.useDatabase(databases, 'main');
     }
     options.configure?.(builder, { db, clock });

@@ -1,30 +1,30 @@
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import { join } from 'path';
-import type { CliSqlDialect, CliSqlSession } from './connection';
+import type { QdSqlDialect, QdSqlSession } from './connection';
 
 /** A migration step: SQL, SQL per dialect, or code given the session. */
-export type CliMigrationStep = string | Partial<Record<CliSqlDialect, string>> | ((db: CliSqlSession) => Promise<void>);
+export type QdMigrationStep = string | Partial<Record<QdSqlDialect, string>> | ((db: QdSqlSession) => Promise<void>);
 
 /** One schema change. Released migrations are never edited or reordered: add a new one instead. */
-export interface CliMigration {
+export interface QdMigration {
     /** Unique within its source, sortable: `0001`, `2`, `20261120111649`. */
     id: string;
     /** Shown in the Console: `create users`. */
     name: string;
-    up: CliMigrationStep;
+    up: QdMigrationStep;
     /** Undoes `up`; without it the migration cannot be rolled back. */
-    down?: CliMigrationStep;
+    down?: QdMigrationStep;
     /** Run inside a transaction with its history row (default true; false for `CREATE INDEX CONCURRENTLY`). */
     transaction?: boolean;
 }
 
 /** Where a database's migrations come from (a folder of SQL files, code, ...). */
-export interface CliMigrationSource {
-    /** Unique per database: `app`, `qcli-users`. Stored with every applied migration. */
+export interface QdMigrationSource {
+    /** Unique per database: `app`, `qd-users`. Stored with every applied migration. */
     readonly name: string;
     /** The migrations, in any order (the runner sorts them by id). */
-    load(): Promise<CliMigration[]>;
+    load(): Promise<QdMigration[]>;
 }
 
 /** Ids compared as numbers where they are numbers (`2` before `10`), else as text. */
@@ -33,7 +33,7 @@ export function compareIds(a: string, b: string): number {
 }
 
 /** The SQL a step runs on `dialect`, or null for a code step; throws when the step has none for the dialect. */
-export function stepSql(step: CliMigrationStep, dialect: CliSqlDialect, migration: string): string | null {
+export function stepSql(step: QdMigrationStep, dialect: QdSqlDialect, migration: string): string | null {
     if (typeof step === 'function') return null;
     if (typeof step === 'string') return step;
     const sql = step[dialect];
@@ -42,19 +42,20 @@ export function stepSql(step: CliMigrationStep, dialect: CliSqlDialect, migratio
 }
 
 /** SHA-256 of the up step's SQL for the dialect; null for code (it cannot be compared reliably). */
-export function checksumOf(migration: CliMigration, dialect: CliSqlDialect): string | null {
+export function checksumOf(migration: QdMigration, dialect: QdSqlDialect): string | null {
     const sql = stepSql(migration.up, dialect, migration.id);
     return sql === null ? null : createHash('sha256').update(sql.replace(/\r\n/g, '\n')).digest('hex');
 }
 
-const NO_TRANSACTION = /^\s*--\s*qcli:no-transaction\b/i;
+/** `-- qd:no-transaction`; `-- qcli:no-transaction` (3.0.0) still counts, so applied files keep their checksum and behaviour. Allowed by scripts/check-names.allow. */
+const NO_TRANSACTION = /^\s*--\s*(?:qd|qcli):no-transaction\b/i;
 const FILE = /^([0-9A-Za-z]+)_(.+?)\.(up|down)\.sql$/;
 
 /**
  * Migrations from a folder: `NNNN_name.up.sql`, with an optional `NNNN_name.down.sql`. A file starting with
- * `-- qcli:no-transaction` runs outside a transaction. Read again on every load, so a new file shows as pending.
+ * `-- qd:no-transaction` runs outside a transaction. Read again on every load, so a new file shows as pending.
  */
-export function sqlFolderSource(directory: string, name = 'app'): CliMigrationSource {
+export function sqlFolderSource(directory: string, name = 'app'): QdMigrationSource {
     return {
         name,
         async load() {
@@ -82,6 +83,6 @@ export function sqlFolderSource(directory: string, name = 'app'): CliMigrationSo
 }
 
 /** Migrations given in code (how plugins ship their schema). */
-export function codeSource(name: string, migrations: readonly CliMigration[]): CliMigrationSource {
+export function codeSource(name: string, migrations: readonly QdMigration[]): QdMigrationSource {
     return { name, load: async () => migrations.map((m) => ({ ...m, id: String(m.id) })) };
 }

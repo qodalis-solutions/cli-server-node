@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { SecretExportFileError, openExportFile, sealExportFile } from '../secrets/secret-transfer';
 import { V1, protect, runCommand } from './command-test-helpers';
 
@@ -58,9 +58,9 @@ describe('export and restore through the API', () => {
         for (const c of closers.splice(0).reverse()) c();
     });
     async function server(options: { key?: string } = {}) {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-export-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-export-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir, ...(options.key ? { secrets: { key: options.key } } : {}) } as never);
+        const cli = createQdServer({ dataDir, ...(options.key ? { secrets: { key: options.key } } : {}) } as never);
         const audit: Array<Record<string, any>> = [];
         cli.builder.setConfigAuditStore({ log: async (e: unknown) => void audit.push(e as never), getEntries: async () => [...audit].reverse() } as never);
         const { plugin, tokens } = await protect(cli, {
@@ -103,8 +103,8 @@ describe('export and restore through the API', () => {
         expect((await call('post', '/export', tokens.admin, { passphrase: PASS, paths: 'prod' })).status).toBe(400);
         const res = await call('post', '/export', tokens.admin, { passphrase: PASS });
         expect(res.status).toBe(200);
-        expect(res.headers['content-type']).toMatch(/^application\/vnd\.qcli\.secrets/);
-        expect(res.headers['content-disposition']).toMatch(/^attachment; filename="secrets-\d{4}-\d{2}-\d{2}\.qcli"$/);
+        expect(res.headers['content-type']).toMatch(/^application\/vnd\.qd\.secrets/);
+        expect(res.headers['content-disposition']).toMatch(/^attachment; filename="secrets-\d{4}-\d{2}-\d{2}\.qd"$/);
         expect(res.headers['cache-control']).toBe('no-store');
         const text = res.body as string;
         for (const v of ['db-password-2', 'api-key-value-1', 'api-key-prod-1', 'notes-value-123', 'ann']) expect(text).not.toContain(v);
@@ -238,7 +238,7 @@ describe('export and restore through the API', () => {
         expect((await runCommand(a.cli, 'secrets export --passphrase-file pass.txt', a.tokens.other)).status).toBe(403);
         const exported = await runCommand(a.cli, 'secrets export --passphrase-file pass.txt --paths api-key --json', a.tokens.admin);
         const info = JSON.parse(exported.text);
-        expect(info).toMatchObject({ count: 2, file: expect.stringMatching(/^secrets-\d{4}-\d{2}-\d{2}\.qcli$/) });
+        expect(info).toMatchObject({ count: 2, file: expect.stringMatching(/^secrets-\d{4}-\d{2}-\d{2}\.qd$/) });
         expect(exported.plain).not.toContain(PASS);
         expect(exported.plain).not.toContain('api-key-value-1');
         const stored = path.join(a.dataDir, 'secrets-input', info.file);
@@ -247,15 +247,15 @@ describe('export and restore through the API', () => {
         expect((await runCommand(a.cli, 'secrets export --passphrase short --paths api-key', a.tokens.admin)).plain).toMatch(/unknown|passphrase/i);
         const b = await server();
         fs.mkdirSync(path.join(b.dataDir, 'secrets-input'), { recursive: true });
-        fs.copyFileSync(stored, path.join(b.dataDir, 'secrets-input', 'in.qcli'));
+        fs.copyFileSync(stored, path.join(b.dataDir, 'secrets-input', 'in.qd'));
         fs.writeFileSync(path.join(b.dataDir, 'secrets-input', 'pass.txt'), PASS);
-        const preview = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file pass.txt --json', b.tokens.admin)).text);
+        const preview = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qd --passphrase-file pass.txt --json', b.tokens.admin)).text);
         expect(preview.items).toHaveLength(2);
         expect(b.cli.builder.secrets!.describeSync('api-key')).toBeUndefined();
-        const done = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file pass.txt --apply --json', b.tokens.admin)).text);
+        const done = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qd --passphrase-file pass.txt --apply --json', b.tokens.admin)).text);
         expect(done).toMatchObject({ created: 2 });
         expect(b.cli.builder.secrets!.getSync('api-key@prod', undefined, true)).toBe('api-key-prod-1');
         fs.writeFileSync(path.join(b.dataDir, 'secrets-input', 'bad.txt'), 'wrong passphrase 123');
-        expect((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file bad.txt', b.tokens.admin)).plain).toMatch(/passphrase is wrong or the file is damaged/);
+        expect((await runCommand(b.cli, 'secrets restore-file --file in.qd --passphrase-file bad.txt', b.tokens.admin)).plain).toMatch(/passphrase is wrong or the file is damaged/);
     });
 });

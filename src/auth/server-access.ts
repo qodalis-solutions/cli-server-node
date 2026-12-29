@@ -1,4 +1,4 @@
-import { authHasPermission, CliServerAuthContext, ICliServerAuth } from './cli-server-auth';
+import { authHasPermission, QdServerAuthContext, IQdServerAuth } from './qd-server-auth';
 
 /** The 403 text of an account that does not hold the server's `serverAccessPermission`. */
 export const SERVER_ACCESS_REFUSED = 'forbidden: this account cannot use this server';
@@ -15,7 +15,7 @@ function norm(path: string): string {
  * True when the caller may use the server: no `serverAccessPermission` is set (the provider reports none), or the caller
  * holds it (through groups, `*` and permission aliases, as every permission check).
  */
-export function hasServerAccess(auth: Pick<ICliServerAuth, 'hasPermission' | 'serverAccessPermission'>, ctx: CliServerAuthContext): boolean {
+export function hasServerAccess(auth: Pick<IQdServerAuth, 'hasPermission' | 'serverAccessPermission'>, ctx: QdServerAuthContext): boolean {
     const permission = auth.serverAccessPermission?.();
     if (!permission) return true;
     return ctx.serverAccess ?? authHasPermission(auth, ctx, permission);
@@ -25,7 +25,7 @@ export function hasServerAccess(auth: Pick<ICliServerAuth, 'hasPermission' | 'se
  * Routes a signed-in account may call without the server access permission (still requiring sign-in and their own
  * permissions): entries `"METHOD /path"`, or `"METHOD /prefix/*"` for the prefix and everything below it.
  */
-export class CliSelfServiceRoutes {
+export class QdSelfServiceRoutes {
     private readonly exact = new Set<string>();
     private readonly prefixes: Array<{ method: string; prefix: string }> = [];
 
@@ -46,5 +46,5 @@ export class CliSelfServiceRoutes {
 
 /** The routes of the gate every signed-in account may call (`GET /auth/me`, the Console's account status). */
 export function isBuiltInSelfService(method: string, path: string): boolean {
-    return (method === 'GET' || method === 'HEAD') && path === '/api/v1/qcli/auth/me';
+    return (method === 'GET' || method === 'HEAD') && path === '/api/v1/qd/auth/me';
 }

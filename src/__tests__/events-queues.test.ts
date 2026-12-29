@@ -3,21 +3,21 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { EVENT_GROUP_DECLARATIONS, EventTokenBucket, releaseScheduledEvent, resolveEventDelay, type CliEvent, type CliEventGroupStats, type CliEventTransportStats } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliEventBus } from '../services/cli-event-bus';
+import { EVENT_GROUP_DECLARATIONS, EventTokenBucket, releaseScheduledEvent, resolveEventDelay, type QdEvent, type QdEventGroupStats, type QdEventTransportStats } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdEventBus } from '../services/qd-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
-import { CliJobsBuilder } from '../../plugins/jobs/index';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
+import { QdJobsBuilder } from '../../plugins/jobs/index';
 import { V1, protect, runCommand } from './command-test-helpers';
 import Database from 'better-sqlite3';
-import { CliDatabases, CliMigrationRunner, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { QdDatabases, QdMigrationRunner, sqliteConnection } from '@qodalis/server-plugin-databases';
 import { createPublishEventStep } from '../../plugins/flows/steps/publish-event';
 
 const E = `${V1}/events`;
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8'));
 
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(async () => {
     for (const cli of open.splice(0)) {
         cli.eventSocketManager.dispose();
@@ -25,7 +25,7 @@ afterEach(async () => {
     }
 });
 const server = () => {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     open.push(cli);
     return cli;
 };
@@ -72,20 +72,20 @@ describe('group declarations', () => {
     });
 
     it('rejects a rate outside 0.1 to 1000', () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         for (const rate of [0, 0.05, 1001, Number.NaN]) expect(() => bus.subscribe('a:*', () => undefined, { group: 'a.b', ratePerSecond: rate })).toThrow(/ratePerSecond/);
         expect(() => bus.subscribe('a:*', () => undefined, { group: 'a.c', ratePerSecond: 0.1 })).not.toThrow();
     });
 
     it('a copy\'s own broadcast group (instance.*) is never listed and is unknown to every action', async () => {
         class WithInstance extends MemoryEventTransport {
-            async stats(): Promise<CliEventTransportStats> {
+            async stats(): Promise<QdEventTransportStats> {
                 const s = await super.stats();
-                const instance: CliEventGroupStats = { group: 'instance.0b1c2d3e-aaaa', pattern: '*', source: 'core', pending: 0, inFlight: 0, dead: 0 };
+                const instance: QdEventGroupStats = { group: 'instance.0b1c2d3e-aaaa', pattern: '*', source: 'core', pending: 0, inFlight: 0, dead: 0 };
                 return { ...s, groups: [...s.groups, instance] };
             }
         }
-        const bus = new CliEventBus({ transport: new WithInstance() });
+        const bus = new QdEventBus({ transport: new WithInstance() });
         bus.subscribe('a:*', () => undefined, { group: 'a.b' });
         await bus.start();
         expect((await bus.listGroups()).map((g) => g.group)).toEqual(['a.b']);
@@ -97,7 +97,7 @@ describe('group declarations', () => {
     it('a transport registers a group without consuming it: it is listed, nobody takes its events', async () => {
         const transport = new MemoryEventTransport();
         let handled = 0;
-        const bus = new CliEventBus({ transport });
+        const bus = new QdEventBus({ transport });
         await bus.start();
         await transport.addGroup({ name: 'a.b', pattern: 'a:*', maxAttempts: 5, source: 'core', handler: () => void handled++, consume: false });
         await bus.publish('a:one');
@@ -113,11 +113,11 @@ describe('group declarations', () => {
 
 describe('the groups the server needs are flagged system', () => {
     it('flows.triggers, flows.waits and jobs.events are system groups with their pause sentence; identity.links is not purgeable', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
         cli.mountPlugin(flows);
-        cli.mountPlugin(new CliJobsBuilder().build(cli.eventBus));
+        cli.mountPlugin(new QdJobsBuilder().build(cli.eventBus));
         await flows.ready;
         await cli.startEvents();
         const groups = (await request(cli.app).get(`${E}/groups?size=100`).expect(200)).body.items as Array<{ group: string; system?: boolean; purge: boolean; pauseEffect?: string }>;
@@ -134,7 +134,7 @@ describe('rate limit on the memory transport', () => {
 
     it('2 per second starts two deliveries now and then one every half second, in order', async () => {
         vi.useFakeTimers();
-        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport() });
         const handled: number[] = [];
         bus.subscribe('w:*', (e) => void handled.push(e.data.n as number), { group: 'w.rate', ratePerSecond: 2, parallel: 100 });
         await bus.start();
@@ -152,7 +152,7 @@ describe('rate limit on the memory transport', () => {
 
     it('0.1 per second never loses a delivery: one now, the next after ten seconds, none dead', async () => {
         vi.useFakeTimers();
-        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport() });
         const handled: number[] = [];
         bus.subscribe('w:*', (e) => void handled.push(e.data.n as number), { group: 'w.slow', ratePerSecond: 0.1 });
         await bus.start();
@@ -170,7 +170,7 @@ describe('rate limit on the memory transport', () => {
 
     it('a batch group takes as many events as it has tokens', async () => {
         vi.useFakeTimers();
-        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport() });
         const sizes: number[] = [];
         bus.subscribeBatch('w:*', (events) => void sizes.push(events.length), { group: 'w.batch', ratePerSecond: 5, maxBatch: 50 });
         await bus.start();
@@ -189,7 +189,7 @@ describe('pause and resume', () => {
     afterEach(() => vi.useRealTimers());
 
     it('memory: a paused group starts nothing new, what runs finishes, resume delivers the rest in order; other groups still get the events', async () => {
-        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport() });
         const handled: number[] = [];
         const other: number[] = [];
         let release!: () => void;
@@ -220,7 +220,7 @@ describe('pause and resume', () => {
 
     it('memory: a paused batch group is not drained; a retry that comes due while paused waits for the resume', async () => {
         vi.useFakeTimers();
-        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const bus = new QdEventBus({ transport: new MemoryEventTransport() });
         const sizes: number[] = [];
         bus.subscribeBatch('b:*', (events) => void sizes.push(events.length), { group: 'b.batch' });
         let attempts = 0;
@@ -252,7 +252,7 @@ describe('pause and resume', () => {
         class NoPause extends MemoryEventTransport {
             setGroupState = undefined as never;
         }
-        const bus = new CliEventBus({ transport: new NoPause() });
+        const bus = new QdEventBus({ transport: new NoPause() });
         bus.subscribe('a:*', () => undefined, { group: 'a.b' });
         await bus.start();
         await expect(bus.setGroupState('instance.abc', 'paused')).rejects.toMatchObject({ status: 404, code: 'unknown_group' });
@@ -352,7 +352,7 @@ describe('purge, replay all, discard all and the routes that operate a group', (
     });
 
     it('operating needs events:operate: 403 with events:admin alone; every action is audited with who, group and the count or the states', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const audits: Array<{ event: string; username?: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
@@ -395,9 +395,9 @@ describe('delayed events on the memory transport', () => {
     it('nothing sees a delayed event before it is due; then it is an ordinary event: same id, timestamp = release time, requestedAt = the request', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(T0));
-        const bus = new CliEventBus();
-        const broadcast: CliEvent[] = [];
-        const grouped: CliEvent[] = [];
+        const bus = new QdEventBus();
+        const broadcast: QdEvent[] = [];
+        const grouped: QdEvent[] = [];
         bus.subscribe('m:*', (e) => void broadcast.push(e));
         bus.subscribe('m:*', (e) => void grouped.push(e), { group: 'm.work' });
         await bus.start();
@@ -425,8 +425,8 @@ describe('delayed events on the memory transport', () => {
     it('a release long after the request carries the release time, so a broadcast over 5 minutes old would not be dropped', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(T0));
-        const bus = new CliEventBus();
-        const seen: CliEvent[] = [];
+        const bus = new QdEventBus();
+        const seen: QdEvent[] = [];
         bus.subscribe('m:*', (e) => void seen.push(e));
         await bus.start();
         await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:10:00Z' });
@@ -442,13 +442,13 @@ describe('delayed events on the memory transport', () => {
         vi.setSystemTime(new Date(T0));
         let failures = 1;
         class Flaky extends MemoryEventTransport {
-            async publish(events: CliEvent[]): Promise<void> {
+            async publish(events: QdEvent[]): Promise<void> {
                 if (failures-- > 0) throw new Error('the broker is away');
                 return super.publish(events);
             }
         }
-        const bus = new CliEventBus({ transport: new Flaky(), scheduledSweepMs: 1000 });
-        const seen: CliEvent[] = [];
+        const bus = new QdEventBus({ transport: new Flaky(), scheduledSweepMs: 1000 });
+        const seen: QdEvent[] = [];
         bus.subscribe('m:*', (e) => void seen.push(e));
         await bus.start();
         await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:00:01Z' });
@@ -462,7 +462,7 @@ describe('delayed events on the memory transport', () => {
     });
 
     it('refuses what it cannot keep: more than 7 days, a local event, a transport without a store, too many scheduled', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         const future = (ms: number) => new Date(Date.now() + ms).toISOString();
         await expect(bus.publishChecked('m:x', {}, undefined, { notBefore: future(8 * 86_400_000) })).rejects.toMatchObject({ status: 400, code: 'invalid_event' });
@@ -481,7 +481,7 @@ describe('delayed events on the memory transport', () => {
         class Durable extends MemoryEventTransport {
             readonly durable = true as never;
         }
-        const durable = new CliEventBus({ transport: new Durable() });
+        const durable = new QdEventBus({ transport: new Durable() });
         await durable.start();
         await expect(durable.publishChecked('m:x', {}, undefined, { notBefore: future(60_000) })).rejects.toMatchObject({ status: 409, code: 'delay_needs_database' });
         // a time that is not ahead is an ordinary publish, on any transport
@@ -492,7 +492,7 @@ describe('delayed events on the memory transport', () => {
     it('is counted as published when released, not when asked for', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(T0));
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:00:03Z' });
         expect(bus.stats!.typeCounter('m:later')?.published ?? 0).toBe(0);
@@ -502,7 +502,7 @@ describe('delayed events on the memory transport', () => {
     });
 
     it('the HTTP route: delaySeconds or notBefore, never both; list, cancel (events:operate) and a 404 for one that went out', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const audits: Array<{ event: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
@@ -540,7 +540,7 @@ describe('delayed events on the memory transport', () => {
     });
 
     it('the publish_event step: delaySeconds becomes notBefore; a refusal fails the step with its code', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
         const step = createPublishEventStep({ eventBus: bus });
         const ctx = (config: Record<string, unknown>) => ({ config, context: { run: { correlationId: 'run-1', hops: 0 }, trigger: null } }) as never;
@@ -552,7 +552,7 @@ describe('delayed events on the memory transport', () => {
         class Durable extends MemoryEventTransport {
             readonly durable = true as never;
         }
-        const durable = new CliEventBus({ transport: new Durable() });
+        const durable = new QdEventBus({ transport: new Durable() });
         await durable.start();
         await expect(createPublishEventStep({ eventBus: durable })(ctx({ event: 'm:later', delaySeconds: 30 }))).rejects.toMatchObject({ code: 'delay_needs_database' });
         await bus.stop();
@@ -564,14 +564,14 @@ describe('the outbox keeps the absolute time of a delayed event', () => {
     afterEach(() => vi.useRealTimers());
 
     it('delaySeconds is stored as notBefore when the row is written; a row relayed after its time goes out at once, one relayed before it is scheduled', async () => {
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         await bus.start();
-        const seen: CliEvent[] = [];
+        const seen: QdEvent[] = [];
         bus.subscribe('o:*', (e) => void seen.push(e));
         const db = new Database(':memory:');
         const connection = sqliteConnection(db);
-        const databases = new CliDatabases();
-        databases.add(new CliMigrationRunner('main', { connection, tablePrefix: 'T' }));
+        const databases = new QdDatabases();
+        databases.add(new QdMigrationRunner('main', { connection, tablePrefix: 'T' }));
         databases.setEventRelay({ publish: (t, d, a, o) => bus.publishDurable(t, d, a, o) });
         const outbox = databases.outbox('main', { relayMs: 3_600_000 });
         await outbox.ready();
@@ -629,7 +629,7 @@ describe('commands', () => {
     });
 
     it('the operating commands need events:operate; reading groups needs events:admin', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
         const { tokens } = await protect(cli, {

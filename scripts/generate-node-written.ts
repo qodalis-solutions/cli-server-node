@@ -1,21 +1,21 @@
 /**
- * Writes the files in this folder with the Node server (cli-server-node): the Python and .NET servers must read them. The layout is in src/__tests__/fixtures/README-parity.md.
+ * Writes the files in this folder with the Node server (server-node): the Python and .NET servers must read them. The layout is in src/__tests__/fixtures/README-parity.md.
  *
  * Run from the root of this repository (the abstractions package built: `npm run build`):
  *   npx tsx scripts/generate-node-written.ts <output folder>
- * The output is what cli-server-python keeps in tests/fixtures/node-written/ (and cli-server-dotnet in its tests); the `node` field of the manifest names the commit it was written at.
+ * The output is what server-python keeps in tests/fixtures/node-written/ (and server-dotnet in its tests); the `node` field of the manifest names the commit it was written at.
  *
  * Demo values only: the master key is 32 bytes of 0x07, the passphrase and every secret value are made up for this fixture.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { CliSecretFolderRecord, CliSecretRecord, ICliSecretStore } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../src/secrets/cli-secrets';
+import type { QdSecretFolderRecord, QdSecretRecord, IQdSecretStore } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../src/secrets/qd-secrets';
 import { loadSecretKeys } from '../src/secrets/secret-key';
 import { JsonFileSecretStore } from '../src/secrets/secret-stores';
 import { SecretUsageStore } from '../src/secrets/secret-usage';
 import { sealExportFile } from '../src/secrets/secret-transfer';
-import { CliConnections } from '../src/connections/cli-connections';
+import { QdConnections } from '../src/connections/qd-connections';
 import { JsonFileConnectionStore } from '../src/connections/connection-stores';
 
 const out = path.resolve(process.argv[2] ?? 'node-written');
@@ -23,7 +23,7 @@ const KEY_HEX = Buffer.alloc(32, 7).toString('hex');
 const PASSPHRASE = 'demo-passphrase-123';
 const NOW = Date.parse('2026-12-29T10:00:00.000Z');
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
-const keys = () => loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY_HEX }, dataDir: out, allowGenerated: false });
+const keys = () => loadSecretKeys({ env: { QD_SECRETS_KEY: KEY_HEX }, dataDir: out, allowGenerated: false });
 const ADMIN = { kind: 'person' as const, admin: true };
 
 fs.rmSync(out, { recursive: true, force: true });
@@ -35,7 +35,7 @@ const sub = (name: string): string => {
 };
 
 /** A store that works like the file store until it has done `dieAfter` writes, then every write throws, as when the process is gone. */
-class Dying implements ICliSecretStore {
+class Dying implements IQdSecretStore {
     readonly shared = false;
     writes = 0;
     constructor(private readonly inner: JsonFileSecretStore, private readonly dieAfter: number) {}
@@ -44,20 +44,20 @@ class Dying implements ICliSecretStore {
     }
     list() { return this.inner.list(); }
     get(k: string) { return this.inner.get(k); }
-    async put(r: CliSecretRecord, v?: number) { this.write(); return this.inner.put(r, v as never); }
+    async put(r: QdSecretRecord, v?: number) { this.write(); return this.inner.put(r, v as never); }
     async delete(k: string) { this.write(); return this.inner.delete(k); }
     listFolders() { return this.inner.listFolders(); }
-    async putFolder(f: CliSecretFolderRecord) { this.write(); return this.inner.putFolder(f); }
+    async putFolder(f: QdSecretFolderRecord) { this.write(); return this.inner.putFolder(f); }
     async deleteFolder(p: string) { this.write(); return this.inner.deleteFolder(p); }
 }
 
 async function main(): Promise<void> {
-    const manifest: Record<string, unknown> = { node: process.env.QCLI_FIXTURE_COMMIT ?? 'HEAD', masterKeyHex: KEY_HEX, passphrase: PASSPHRASE };
+    const manifest: Record<string, unknown> = { node: process.env.QD_FIXTURE_COMMIT ?? 'HEAD', masterKeyHex: KEY_HEX, passphrase: PASSPHRASE };
 
     // 1. A secrets store: a text secret, a login secret with two versions, an environment record, a folder with rules
     {
         const dir = sub('store');
-        const secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keys(), logger, now: () => NOW });
+        const secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keys(), logger, now: () => NOW });
         await secrets.start();
         await secrets.set('demo/api-key', 'api-demo-1', { description: 'The demo API key' } as never);
         await secrets.put('demo/db', { type: 'login', fields: { username: 'app-demo', password: 'pw-demo-1' }, description: 'The demo database', by: 'demo' } as never);
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
         const exported = secrets.forCaller(ADMIN as never).exportItems({ history: true });
         const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: '2026-12-29T10:00:00.000Z', items: exported.items }), PASSPHRASE);
         fs.mkdirSync(sub('export'), { recursive: true });
-        fs.writeFileSync(path.join(out, 'export', 'secrets-export.qcli'), file);
+        fs.writeFileSync(path.join(out, 'export', 'secrets-export.qd'), file);
         manifest.export = { names: exported.items.map((i) => `${i.name}${i.environment ? `@${i.environment}` : ''}`).sort(), count: exported.items.length };
         secrets.stop();
     }
@@ -90,13 +90,13 @@ async function main(): Promise<void> {
     for (const [name, dieAfter] of [['journal-writing', 3], ['journal-deleting', 5]] as const) {
         const dir = sub(name);
         const file = path.join(dir, 'secrets.json');
-        const seed = new CliSecrets({ store: new JsonFileSecretStore(file), keys: keys(), logger, now: () => NOW, instanceId: 'node-a' });
+        const seed = new QdSecrets({ store: new JsonFileSecretStore(file), keys: keys(), logger, now: () => NOW, instanceId: 'node-a' });
         await seed.start();
         await seed.set('old/a', 'value-of-a-demo-1');
         await seed.set('old/b', 'value-of-b-demo-1');
         await seed.putFolder('old', { description: 'the old folder' });
         seed.stop();
-        const dying = new CliSecrets({ store: new Dying(new JsonFileSecretStore(file), dieAfter), keys: keys(), logger, now: () => NOW, instanceId: 'node-a' });
+        const dying = new QdSecrets({ store: new Dying(new JsonFileSecretStore(file), dieAfter), keys: keys(), logger, now: () => NOW, instanceId: 'node-a' });
         await dying.start();
         // a rename cut in the phase `writing` fails; one cut after the journal says `deleting` completes in memory (Node logs the removals it could not do)
         await dying.renameFolder('old', 'new').catch(() => undefined);
@@ -110,7 +110,7 @@ async function main(): Promise<void> {
         // what Node itself ends as when it starts on that file
         const copy = path.join(out, `${name}-recovered-by-node.json`);
         fs.copyFileSync(file, copy);
-        const recovered = new CliSecrets({ store: new JsonFileSecretStore(copy), keys: keys(), logger, now: () => NOW, instanceId: 'node-b' });
+        const recovered = new QdSecrets({ store: new JsonFileSecretStore(copy), keys: keys(), logger, now: () => NOW, instanceId: 'node-b' });
         await recovered.start();
         (manifest[name] as Record<string, unknown>).recovered = {
             names: (await recovered.list({})).items.map((i) => i.name).sort(),
@@ -124,9 +124,9 @@ async function main(): Promise<void> {
     // 4. A connections file with a stored connection and its managed secret (the password)
     {
         const dir = sub('connections');
-        const secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keys(), logger, now: () => NOW });
+        const secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keys(), logger, now: () => NOW });
         await secrets.start();
-        const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger, dataDir: dir } as never);
+        const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets, logger, dataDir: dir } as never);
         await connections.start();
         await connections.create({
             name: 'main-db', type: 'postgres', description: 'The demo database',

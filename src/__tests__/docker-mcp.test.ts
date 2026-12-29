@@ -4,7 +4,7 @@ import request from 'supertest';
 import { startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect } from './command-test-helpers';
 
-const MCP = '/api/qcli/mcp';
+const MCP = '/api/qd/mcp';
 const harnesses: DockerHarness[] = [];
 const disposables: Array<() => void> = [];
 afterEach(async () => {

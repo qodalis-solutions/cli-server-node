@@ -1,17 +1,17 @@
 /**
- * Guarded host routes expose the caller (`req.qcliCaller`), and `requireHostToken`
+ * Guarded host routes expose the caller (`req.qdCaller`), and `requireHostToken`
  * accepts only `host` tokens: the audience is checked before the permission.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const HOST_ONLY = 'forbidden: a host token is required';
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     plugin: UsersPluginResult;
     userId: string;
     groupName: string;
@@ -29,21 +29,21 @@ afterEach(() => {
 });
 
 async function start(): Promise<Harness> {
-    const cli = createCliServer();
+    const cli = createQdServer();
     cli.builder.addPermissions([
         { name: 'rates:read', description: 'Official exchange rates', group: 'Rates' },
         { name: 'banks:read', description: 'Banks and their buy and sell rates', group: 'Rates' },
     ]);
-    const plugin = new CliUsersBuilder()
+    const plugin = new QdUsersBuilder()
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000 })
         .build();
     await plugin.ready;
     cli.mountPlugin(plugin);
     cli.app.get('/host/caller', plugin.requirePermission('rates:read'), (req, res) => {
-        res.json(req.qcliCaller);
+        res.json(req.qdCaller);
     });
     cli.app.get('/host/only', plugin.requireHostToken('rates:read'), (req, res) => {
-        res.json(req.qcliCaller);
+        res.json(req.qdCaller);
     });
     const groupName = 'customers';
     await plugin.groupStore.createGroup({ name: groupName, permissions: ['commands:execute', 'rates:read', 'banks:read'] });
@@ -63,7 +63,7 @@ async function session(h: Harness): Promise<string> {
     return (await login(h.cli.app, 'alice', 'alicepass')).token;
 }
 
-async function cliToken(h: Harness, permissions?: string[]): Promise<string> {
+async function qdToken(h: Harness, permissions?: string[]): Promise<string> {
     const res = await request(h.cli.app)
         .post(`${BASE}/tokens`)
         .set(auth(await session(h)))
@@ -72,7 +72,7 @@ async function cliToken(h: Harness, permissions?: string[]): Promise<string> {
     return res.body.token;
 }
 
-describe('req.qcliCaller', () => {
+describe('req.qdCaller', () => {
     it('caller for a host token', async () => {
         const h = await start();
         const { token, id } = await hostToken(h);
@@ -95,7 +95,7 @@ describe('req.qcliCaller', () => {
 
     it('caller for a cli token has the cli audience', async () => {
         const h = await start();
-        const res = await request(h.cli.app).get('/host/caller').set(auth(await cliToken(h, ['rates:read'])));
+        const res = await request(h.cli.app).get('/host/caller').set(auth(await qdToken(h, ['rates:read'])));
         expect(res.status).toBe(200);
         expect(res.body.audience).toBe('cli');
         expect(res.body.tokenId).toEqual(expect.any(String));
@@ -106,7 +106,7 @@ describe('req.qcliCaller', () => {
 describe('requireHostToken', () => {
     it('host token only refuses session and cli token', async () => {
         const h = await start();
-        for (const bearer of [await session(h), await cliToken(h)]) {
+        for (const bearer of [await session(h), await qdToken(h)]) {
             const res = await request(h.cli.app).get('/host/only').set(auth(bearer));
             expect(res.status).toBe(403);
             expect(res.body).toEqual({ error: HOST_ONLY });
@@ -119,7 +119,7 @@ describe('requireHostToken', () => {
     it('host token only checks the audience first', async () => {
         const h = await start();
         // a cli token without the permission: the audience text, not the permission text
-        const cli = await request(h.cli.app).get('/host/only').set(auth(await cliToken(h, ['banks:read'])));
+        const cli = await request(h.cli.app).get('/host/only').set(auth(await qdToken(h, ['banks:read'])));
         expect(cli.status).toBe(403);
         expect(cli.body).toEqual({ error: HOST_ONLY });
 
@@ -136,7 +136,7 @@ describe('requireHostToken', () => {
         const none = await request(h.cli.app).get('/host/only');
         expect(none.status).toBe(401);
         expect(none.body).toEqual({ error: 'unauthorized' });
-        const unknown = await request(h.cli.app).get('/host/only').set(auth('qcli_pat_unknown'));
+        const unknown = await request(h.cli.app).get('/host/only').set(auth('qd_pat_unknown'));
         expect(unknown.status).toBe(401);
         expect(unknown.body).toEqual({ error: 'invalid or expired token' });
     });
@@ -144,12 +144,12 @@ describe('requireHostToken', () => {
     it('a refused request has no caller; an admitted one has it', async () => {
         const h = await start();
         const seen: Array<unknown> = [];
-        const capture = (req: { qcliCaller?: unknown }, res: { on(e: string, f: () => void): void }, next: () => void) => {
-            res.on('finish', () => seen.push(req.qcliCaller));
+        const capture = (req: { qdCaller?: unknown }, res: { on(e: string, f: () => void): void }, next: () => void) => {
+            res.on('finish', () => seen.push(req.qdCaller));
             next();
         };
         h.cli.app.get('/host/captured', capture, h.plugin.requireHostToken('rates:read'), (_req, res) => res.json({ ok: true }));
-        const refused = [await session(h), await cliToken(h), (await hostToken(h, ['banks:read'])).token, 'qcli_pat_unknown'];
+        const refused = [await session(h), await qdToken(h), (await hostToken(h, ['banks:read'])).token, 'qd_pat_unknown'];
         for (const bearer of refused) {
             expect((await request(h.cli.app).get('/host/captured').set(auth(bearer))).status).not.toBe(200);
         }
@@ -160,11 +160,11 @@ describe('requireHostToken', () => {
 
     it('requirePermission unchanged for cli tokens and sessions', async () => {
         const h = await start();
-        for (const bearer of [await session(h), await cliToken(h)]) {
+        for (const bearer of [await session(h), await qdToken(h)]) {
             const res = await request(h.cli.app).get('/host/caller').set(auth(bearer));
             expect(res.status).toBe(200);
         }
-        const denied = await request(h.cli.app).get('/host/caller').set(auth(await cliToken(h, ['banks:read'])));
+        const denied = await request(h.cli.app).get('/host/caller').set(auth(await qdToken(h, ['banks:read'])));
         expect(denied.status).toBe(403);
         expect(denied.body).toEqual({ error: 'forbidden: missing permission rates:read' });
     });

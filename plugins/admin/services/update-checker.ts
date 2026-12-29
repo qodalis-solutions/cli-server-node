@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'path';
 import { randomBytes } from 'crypto';
 import {
-    CLI_UPDATES_READ_PERMISSION,
-    CliNotificationKeys,
-    type CliUpdateItem,
-    type CliUpdatesResult,
-    type ICliCache,
-    type ICliJob,
-    type ICliNotifications,
-} from '@qodalis/cli-server-abstractions';
+    QD_UPDATES_READ_PERMISSION,
+    QdNotificationKeys,
+    type QdUpdateItem,
+    type QdUpdatesResult,
+    type IQdCache,
+    type IQdJob,
+    type IQdNotifications,
+} from '@qodalis/server-abstractions';
 import { compareConsolePluginVersions, type ConsoleMarketplace, type MarketplaceFetch, type MarketplaceFetchResponse } from './console-marketplace';
 import { SERVER_CORE_PACKAGE, SERVER_PLUGIN_PLATFORM, type ServerPluginMarketplace } from './server-plugin-marketplace';
 
@@ -45,26 +45,24 @@ export interface UpdateCheckOptions {
 
 /** The part of the jobs plugin's scheduler the checker uses. */
 export interface UpdateCheckScheduler {
-    register(job: ICliJob, options: { id: string; name: string; description: string; group: string; tags: string[]; interval: string }): string;
+    register(job: IQdJob, options: { id: string; name: string; description: string; group: string; tags: string[]; interval: string }): string;
     getRegistration?(id: string): unknown;
 }
 
 export interface UpdateCheckerDeps {
     console?: ConsoleMarketplace;
-    /** @deprecated Use `console`. */
-    dashboard?: ConsoleMarketplace;
     server?: ServerPluginMarketplace;
-    /** The running server's version (`@qodalis/cli-server-node`). */
+    /** The running server's version (`@qodalis/server-node`). */
     serverVersion: () => string | null;
     /** Where the server package's newest version is read (`<registry>/<package>/latest`). */
     npmRegistry: string;
     fetch: MarketplaceFetch;
     timeoutMs?: number;
-    notifications?: () => ICliNotifications | undefined;
+    notifications?: () => IQdNotifications | undefined;
     /** The jobs plugin's scheduler when one is mounted (read when the checks start). */
     scheduler?: () => UpdateCheckScheduler | undefined;
     /** The cache the last result is kept in, the namespace `admin` (key `updates`, twice the interval): one copy checks, the others read (contract 35.5). */
-    cache?: () => ICliCache | undefined;
+    cache?: () => IQdCache | undefined;
     /** The file the last result is kept in (none: memory only); the cold start when nothing is kept. */
     file?: string;
     now?: () => Date;
@@ -72,19 +70,19 @@ export interface UpdateCheckerDeps {
     health?: () => { reportOk(id: string): void; reportFailure(id: string, error: unknown): void } | undefined;
 }
 
-/** `consolePlugins` and its old name `dashboardPlugins` hold the same list (one array). */
-const withConsolePlugins = <T extends CliUpdatesResult>(r: T, list: CliUpdateItem[]): T => Object.assign(r, { consolePlugins: list, dashboardPlugins: list });
+/** `consolePlugins` and `dashboardPlugins` (the field's wire name in the store's updates API) hold the same list (one array). */
+const withConsolePlugins = <T extends QdUpdatesResult>(r: T, list: QdUpdateItem[]): T => Object.assign(r, { consolePlugins: list, dashboardPlugins: list });
 
-const emptyResult = (): CliUpdatesResult =>
+const emptyResult = (): QdUpdatesResult =>
     withConsolePlugins({ checkedAt: null, checking: false, server: null, consolePlugins: [], dashboardPlugins: [], serverPlugins: [], codePlugins: [], count: 0 }, []);
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
 /** `update:dashboard:<name>`, `update:server:<name>`, `update:code:<kind>:<package>`, `update:core:<package>`. */
-export function updateNotificationKey(item: Pick<CliUpdateItem, 'kind' | 'name' | 'package' | 'source'>): string {
-    if (item.kind === 'core') return `${CliNotificationKeys.UpdatePrefix}core:${item.package}`;
-    if (item.source === 'code') return `${CliNotificationKeys.UpdatePrefix}code:${item.kind}:${item.package}`;
-    return `${CliNotificationKeys.UpdatePrefix}${item.kind}:${item.name}`;
+export function updateNotificationKey(item: Pick<QdUpdateItem, 'kind' | 'name' | 'package' | 'source'>): string {
+    if (item.kind === 'core') return `${QdNotificationKeys.UpdatePrefix}core:${item.package}`;
+    if (item.source === 'code') return `${QdNotificationKeys.UpdatePrefix}code:${item.kind}:${item.package}`;
+    return `${QdNotificationKeys.UpdatePrefix}${item.kind}:${item.name}`;
 }
 
 /** The install commands per platform of a marketplace server plugin (this server's first, at the version given). */
@@ -119,8 +117,8 @@ function installCommands(platforms: unknown, own: { package: string; latest: str
  * result is kept in `<dataDir>/updates.json`.
  */
 export class UpdateChecker {
-    private last: CliUpdatesResult = emptyResult();
-    private running?: Promise<CliUpdatesResult>;
+    private last: QdUpdatesResult = emptyResult();
+    private running?: Promise<QdUpdatesResult>;
     private timers: NodeJS.Timeout[] = [];
     private started = false;
     private readonly now: () => Date;
@@ -134,8 +132,8 @@ export class UpdateChecker {
     }
 
     /** The last result (`GET /updates`). */
-    result(): CliUpdatesResult {
-        return { ...JSON.parse(JSON.stringify(this.last)), checking: !!this.running } as CliUpdatesResult;
+    result(): QdUpdatesResult {
+        return { ...JSON.parse(JSON.stringify(this.last)), checking: !!this.running } as QdUpdatesResult;
     }
 
     /** The longest a check can take: every page of both stores and the npm registry, each with the fetch's timeout (default 15 s). */
@@ -144,7 +142,7 @@ export class UpdateChecker {
     }
 
     /** Checks now; a check already running is joined. */
-    check(force = true): Promise<CliUpdatesResult> {
+    check(force = true): Promise<QdUpdatesResult> {
         this.running ??= this.checkShared(force).finally(() => {
             this.running = undefined;
         });
@@ -162,20 +160,20 @@ export class UpdateChecker {
      * somebody asked for, a scheduled one (`force` false) takes the kept result instead when it is younger than 0.9 intervals, also when it was stored
      * while this copy waited for the lock. A check that failed (the result has an `error`) is not stored: the next one runs again.
      */
-    private async checkShared(force = true): Promise<CliUpdatesResult> {
+    private async checkShared(force = true): Promise<QdUpdatesResult> {
         const cache = this.deps.cache?.();
         if (!cache) return this.run();
         let ran = false;
-        const kept = await cache.getOrCreate<CliUpdatesResult>(
+        const kept = await cache.getOrCreate<QdUpdatesResult>(
             UPDATES_CHECK_LOCK_KEY,
             async () => {
                 if (!force) {
-                    const recent = await cache.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+                    const recent = await cache.get<QdUpdatesResult>(UPDATES_CACHE_KEY);
                     if (recent?.checkedAt && this.now().getTime() - Date.parse(recent.checkedAt) < this.intervalMs * 0.9) return recent;
                 }
                 ran = true;
                 const { checking: _c, ...rest } = await this.run();
-                const result = rest as CliUpdatesResult;
+                const result = rest as QdUpdatesResult;
                 if (!result.error) await cache.set(UPDATES_CACHE_KEY, result, { ttl: Math.max(1, Math.ceil((2 * this.intervalMs) / 1000)) });
                 return result;
             },
@@ -188,9 +186,9 @@ export class UpdateChecker {
     }
 
     /** The result another copy kept, as this copy's last one: its server version is this copy's own and what this copy installed meanwhile is taken off. */
-    private adopt(kept: CliUpdatesResult): void {
+    private adopt(kept: QdUpdatesResult): void {
         const consolePlugins = Array.isArray(kept.consolePlugins) ? kept.consolePlugins : [];
-        const next: CliUpdatesResult = {
+        const next: QdUpdatesResult = {
             ...emptyResult(),
             checkedAt: kept.checkedAt ?? null,
             ...(typeof kept.error === 'string' ? { error: kept.error } : {}),
@@ -206,21 +204,21 @@ export class UpdateChecker {
         next.count = countOf(next);
         this.last = next;
         this.save();
-        const prefix = CliNotificationKeys.UpdatePrefix;
+        const prefix = QdNotificationKeys.UpdatePrefix;
         this.publish(next, [`${prefix}dashboard:`, `${prefix}code:dashboard:`, `${prefix}server:`, `${prefix}code:server:`, `${prefix}core:`]);
         this.refreshInstalled();
     }
 
     /** The last result, newer than this copy's own when another copy checked since (`GET /updates`, the `admin updates` command, the MCP tool). */
-    async current(): Promise<CliUpdatesResult> {
-        const kept = await this.deps.cache?.()?.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+    async current(): Promise<QdUpdatesResult> {
+        const kept = await this.deps.cache?.()?.get<QdUpdatesResult>(UPDATES_CACHE_KEY);
         if (kept?.checkedAt && (!this.last.checkedAt || kept.checkedAt > this.last.checkedAt)) this.adopt(kept);
         return this.result();
     }
 
     /** A scheduled check: runs unless a copy of the server checked less than 0.9 intervals ago, whose result is taken instead. */
-    async checkIfDue(): Promise<CliUpdatesResult> {
-        const kept = await this.deps.cache?.()?.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+    async checkIfDue(): Promise<QdUpdatesResult> {
+        const kept = await this.deps.cache?.()?.get<QdUpdatesResult>(UPDATES_CACHE_KEY);
         if (kept?.checkedAt && this.now().getTime() - Date.parse(kept.checkedAt) < this.intervalMs * 0.9) {
             if (kept.checkedAt > (this.last.checkedAt ?? '')) this.adopt(kept);
             return this.result();
@@ -285,12 +283,12 @@ export class UpdateChecker {
     refreshInstalled(): void {
         const consoleMarketplace = this.consoleMarketplace;
         const installedServer = new Map((this.deps.server ? this.deps.server.installedRecords() : []).map((r) => [r.name, r.version]));
-        const stale = (item: CliUpdateItem, versions: Map<string, string>) => {
+        const stale = (item: QdUpdateItem, versions: Map<string, string>) => {
             const current = versions.get(item.name);
             return !current || !item.latest || compareConsolePluginVersions(item.latest, current) <= 0;
         };
         // An official module installed under its old name stays an update until it is installed under the new one
-        const staleConsole = (item: CliUpdateItem) => {
+        const staleConsole = (item: QdUpdateItem) => {
             const record = consoleMarketplace?.recordOf(item.name);
             if (!record || !item.latest) return true;
             const order = compareConsolePluginVersions(item.latest, record.version);
@@ -309,14 +307,14 @@ export class UpdateChecker {
         this.save();
     }
 
-    private async run(): Promise<CliUpdatesResult> {
+    private async run(): Promise<QdUpdatesResult> {
         const errors: string[] = [];
         // The categories that answered: only their notifications are resolved
         const answered: string[] = [];
         let consoleStore: string | undefined;
         let serverStore: string | undefined;
-        const next: CliUpdatesResult = { ...emptyResult(), checkedAt: null };
-        const prefix = CliNotificationKeys.UpdatePrefix;
+        const next: QdUpdatesResult = { ...emptyResult(), checkedAt: null };
+        const prefix = QdNotificationKeys.UpdatePrefix;
 
         if (this.consoleMarketplace) {
             try {
@@ -401,7 +399,7 @@ export class UpdateChecker {
                 source: 'npm',
                 updateAvailable,
                 canUpdate: false,
-                reason: 'update the server packages in code (every @qodalis/cli-server-* package shares the version)',
+                reason: 'update the server packages in code (every @qodalis/server-* package shares the version)',
                 install: { [SERVER_PLUGIN_PLATFORM]: `npm install ${SERVER_CORE_PACKAGE}${latest ? `@${latest}` : ''}` },
             };
             answered.push(`${prefix}core:`);
@@ -431,7 +429,7 @@ export class UpdateChecker {
     }
 
     /** One notification per update; those of the categories that answered and no longer apply are resolved. */
-    private publish(result: CliUpdatesResult, answered: string[]): void {
+    private publish(result: QdUpdatesResult, answered: string[]): void {
         const notifications = this.deps.notifications?.();
         if (!notifications) return;
         const items = [...result.consolePlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])];
@@ -460,7 +458,7 @@ export class UpdateChecker {
                     title: title.slice(0, 200),
                     message,
                     link: UPDATES_LINK,
-                    requiredPermission: CLI_UPDATES_READ_PERMISSION,
+                    requiredPermission: QD_UPDATES_READ_PERMISSION,
                     data: { kind: item.kind, name: item.name, package: item.package, current: item.current, latest: item.latest, source: item.source, canUpdate: item.canUpdate },
                 });
             } catch {
@@ -470,9 +468,9 @@ export class UpdateChecker {
         for (const p of answered) notifications.resolveMissing(p, keys);
     }
 
-    /** The Console plugins' marketplace (`deps.console`, else its old name `deps.dashboard`). */
+    /** The Console plugins' marketplace. */
     private get consoleMarketplace(): ConsoleMarketplace | undefined {
-        return this.deps.console ?? this.deps.dashboard;
+        return this.deps.console;
     }
 
     private async consoleItems() {
@@ -510,16 +508,16 @@ export class UpdateChecker {
         return text(body?.version) ?? null;
     }
 
-    private readFile(): CliUpdatesResult | undefined {
+    private readFile(): QdUpdatesResult | undefined {
         const file = this.deps.file;
         if (!file || !existsSync(file)) return undefined;
         try {
-            const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<CliUpdatesResult>;
+            const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<QdUpdatesResult>;
             if (!parsed || typeof parsed !== 'object') return undefined;
-            const list = (v: unknown) => (Array.isArray(v) ? (v as CliUpdateItem[]) : []);
+            const list = (v: unknown) => (Array.isArray(v) ? (v as QdUpdateItem[]) : []);
             // A file written before the rename has only `dashboardPlugins`
             const consolePlugins = list(parsed.consolePlugins ?? parsed.dashboardPlugins);
-            const result: CliUpdatesResult = {
+            const result: QdUpdatesResult = {
                 checkedAt: typeof parsed.checkedAt === 'string' ? parsed.checkedAt : null,
                 checking: false,
                 ...(typeof parsed.error === 'string' ? { error: parsed.error } : {}),
@@ -561,7 +559,7 @@ export class UpdateChecker {
     }
 }
 
-function countOf(r: CliUpdatesResult): number {
+function countOf(r: QdUpdatesResult): number {
     return r.consolePlugins.length + r.serverPlugins.length + r.codePlugins.length + (r.server?.updateAvailable ? 1 : 0);
 }
 

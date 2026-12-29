@@ -3,12 +3,12 @@ import { readFileSync } from 'fs';
 import {
     ProviderError,
     ProviderSettingsError,
-    type ICliMessageProvider,
+    type IQdMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
     type ProviderSendResult,
     type ProviderType,
-} from '@qodalis/cli-server-plugin-messaging';
+} from '@qodalis/server-plugin-messaging';
 
 export interface ServiceAccount {
     project_id: string;
@@ -41,7 +41,7 @@ export function readServiceAccount(value: string, allowFiles = true): ServiceAcc
 }
 
 /** Sends push notifications through Firebase Cloud Messaging (HTTP v1) with a service account's OAuth token, cached until it expires. */
-export class FcmProvider implements ICliMessageProvider {
+export class FcmProvider implements IQdMessageProvider {
     readonly type = 'fcm';
     readonly channels = ['push'] as const;
     private token?: { value: string; expiresAt: number };

@@ -6,9 +6,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
-import { CliUsersBuilder, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
 import { BASE, ROOT_PASS, auth, login } from './users-test-helpers';
 
 const HOST_TEXT = 'forbidden: host tokens cannot use CLI routes';
@@ -21,29 +21,29 @@ afterEach(() => {
 });
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     plugin: UsersPluginResult;
     userId: string;
     groupName: string;
 }
 
 async function start(options: UsersModuleOptions = {}, userPermissions = ['*']): Promise<Harness> {
-    const cli = createCliServer({ mcp: true, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+    const cli = createQdServer({ mcp: true, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
     cli.builder.addPermissions([
         { name: 'rates:read', description: 'Official exchange rates', group: 'Rates' },
         { name: 'banks:read', description: 'Banks and their buy and sell rates', group: 'Rates' },
     ]);
-    const plugin = new CliUsersBuilder()
+    const plugin = new QdUsersBuilder()
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000, ...options })
         .build();
     plugins.push(plugin);
     cli.mountPlugin(plugin);
     await plugin.ready;
     cli.app.get('/host/rates', plugin.requirePermission('rates:read'), (req, res) => {
-        res.json({ user: req.qcliAuth?.user.name, rates: [] });
+        res.json({ user: req.qdAuth?.user.name, rates: [] });
     });
     cli.app.get('/host/me', plugin.requireAuth(), (req, res) => {
-        res.json({ user: req.qcliAuth?.user.name });
+        res.json({ user: req.qdAuth?.user.name });
     });
     const groupName = 'customers';
     await plugin.groupStore.createGroup({ name: groupName, permissions: userPermissions });
@@ -57,7 +57,7 @@ const execBody = { command: 'echo', value: 'hi', chainCommands: [], args: {}, ra
 async function expectRefusedEverywhere(app: express.Express, token: string): Promise<void> {
     const probes: [string, request.Test][] = [
         ['POST /execute', request(app).post(`${BASE}/execute`).send(execBody)],
-        ['POST /api/qcli/execute', request(app).post('/api/qcli/execute').send(execBody)],
+        ['POST /api/qd/execute', request(app).post('/api/qd/execute').send(execBody)],
         ['GET /commands', request(app).get(`${BASE}/commands`)],
         ['GET /tokens', request(app).get(`${BASE}/tokens`)],
         ['POST /tokens', request(app).post(`${BASE}/tokens`).send({ name: 'x' })],
@@ -68,9 +68,9 @@ async function expectRefusedEverywhere(app: express.Express, token: string): Pro
         ['GET /groups', request(app).get(`${BASE}/groups`)],
         ['GET /audit', request(app).get(`${BASE}/audit`)],
         [
-            'POST /api/qcli/mcp',
+            'POST /api/qd/mcp',
             request(app)
-                .post('/api/qcli/mcp')
+                .post('/api/qd/mcp')
                 .set('Content-Type', 'application/json')
                 .set('Accept', 'application/json, text/event-stream')
                 .send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
@@ -128,9 +128,9 @@ describe('host tokens', () => {
 
     it('cli tokens and sessions are not affected', async () => {
         const h = await start();
-        const cliToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
-        expect((await request(h.cli.app).get(`${BASE}/commands`).set(auth(cliToken.token))).status).toBe(200);
-        expect((await request(h.cli.app).get('/host/rates').set(auth(cliToken.token))).status).toBe(200);
+        const qdToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
+        expect((await request(h.cli.app).get(`${BASE}/commands`).set(auth(qdToken.token))).status).toBe(200);
+        expect((await request(h.cli.app).get('/host/rates').set(auth(qdToken.token))).status).toBe(200);
         const root = await login(h.cli.app, 'root', ROOT_PASS);
         expect((await request(h.cli.app).get(`${BASE}/commands`).set(auth(root.token))).status).toBe(200);
         expect((await request(h.cli.app).get('/host/me').set(auth(root.token))).status).toBe(200);
@@ -144,9 +144,9 @@ describe('host tokens', () => {
         await expect(h.plugin.serverAuth.authenticateRequest(req)).rejects.toMatchObject({ status: 403, message: HOST_TEXT });
         expect(await h.plugin.serverAuth.revalidate({ userId: h.userId, userName: 'alice', tokenId: apiToken.id, permissions: [] })).toBeUndefined();
 
-        const cliToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
-        expect(await h.plugin.serverAuth.revalidate({ userId: h.userId, userName: 'alice', tokenId: cliToken.apiToken.id, permissions: [] })).toBeDefined();
-        expect((await h.plugin.serverAuth.authenticateToken(cliToken.token)).userName).toBe('alice');
+        const qdToken = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
+        expect(await h.plugin.serverAuth.revalidate({ userId: h.userId, userName: 'alice', tokenId: qdToken.apiToken.id, permissions: [] })).toBeDefined();
+        expect((await h.plugin.serverAuth.authenticateToken(qdToken.token)).userName).toBe('alice');
     });
 
     it('HostToken_GuardDoesNotConsultTheCatalog: the guard checks live permissions only', async () => {

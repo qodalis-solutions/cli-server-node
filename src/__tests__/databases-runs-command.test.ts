@@ -4,12 +4,12 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { CliDatabasesBuilder, sqliteConnection, type CliMigration } from '@qodalis/cli-server-plugin-databases';
-import { createCliServer } from '../create-cli-server';
+import { QdDatabasesBuilder, sqliteConnection, type QdMigration } from '@qodalis/server-plugin-databases';
+import { createQdServer } from '../create-qd-server';
 import { formatRunLine } from '../../plugins/databases/commands';
 import { protect, runCommand, subPermissions } from './command-test-helpers';
 
-const migrations: CliMigration[] = [
+const migrations: QdMigration[] = [
     { id: '1', name: 'create notes', up: 'CREATE TABLE "Notes" ("Id" INTEGER PRIMARY KEY)', down: 'DROP TABLE "Notes"' },
     { id: '2', name: 'create tags', up: 'CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY)', down: 'DROP TABLE "Tags"' },
     { id: '3', name: 'broken', up: 'CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY)', down: 'SELECT 1' },
@@ -22,8 +22,8 @@ afterEach(() => {
 });
 
 function server(names = ['main']) {
-    const cli = createCliServer();
-    const builder = new CliDatabasesBuilder();
+    const cli = createQdServer();
+    const builder = new QdDatabasesBuilder();
     for (const name of names) {
         const db = new Database(':memory:');
         builder.addDatabase(name, { connection: sqliteConnection(db) }).addMigrations(name, 'app', migrations);

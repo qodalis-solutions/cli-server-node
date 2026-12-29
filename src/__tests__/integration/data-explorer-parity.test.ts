@@ -13,7 +13,7 @@ import { dirname, resolve } from 'path';
 import { EJSON } from 'bson';
 import { MongoClient } from 'mongodb';
 import Redis from 'ioredis';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
 import { MysqlDataExplorerProvider } from '../../../plugins/data-explorer-mysql/mysql-data-explorer-provider';
 import { MongoDataExplorerProvider } from '../../../plugins/data-explorer-mongo/mongo-data-explorer-provider';

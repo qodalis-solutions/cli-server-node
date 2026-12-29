@@ -1,11 +1,11 @@
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import type { Request, Response } from 'express';
-import type { CliServerResult } from '@qodalis/cli-server-node';
-import type { UsersPluginResult } from '@qodalis/cli-server-plugin-users';
-import { CliPublicApiBuilder, PublicApiPluginResult } from '@qodalis/cli-server-plugin-public-api';
-import { CliDocsBuilder, DocsPluginResult } from '@qodalis/cli-server-plugin-docs';
-import { CliPortalBuilder, PortalPluginResult } from '@qodalis/cli-server-plugin-portal';
+import type { QdServerResult } from '@qodalis/server-node';
+import type { UsersPluginResult } from '@qodalis/server-plugin-users';
+import { QdPublicApiBuilder, PublicApiPluginResult } from '@qodalis/server-plugin-public-api';
+import { QdDocsBuilder, DocsPluginResult } from '@qodalis/server-plugin-docs';
+import { QdPortalBuilder, PortalPluginResult } from '@qodalis/server-plugin-portal';
 
 /** The demo's public API, as an OpenAPI document (Express has no route metadata). */
 export const DEMO_OPENAPI = {
@@ -51,18 +51,18 @@ export interface DemoPublicApi {
 /**
  * A public API next to the CLI: `GET /v1/demo/time` for host tokens holding `demo:read`
  * (1000 requests a day, 60 a minute per account), its OpenAPI document and Swagger UI at
- * `/qcli/api`, guides at `/qcli/docs` and the portal showing both at `/qcli/portal`.
+ * `/qd/api`, guides at `/qd/docs` and the portal showing both at `/qd/portal`.
  */
-export function addPublicApi(server: Pick<CliServerResult, 'app' | 'builder' | 'mountPlugin'>, users: UsersPluginResult): DemoPublicApi {
+export function addPublicApi(server: Pick<QdServerResult, 'app' | 'builder' | 'mountPlugin'>, users: UsersPluginResult): DemoPublicApi {
     server.builder.addPermissions([{ name: 'demo:read', description: 'The demo public API (GET /v1/demo/time)', group: 'Demo' }]);
 
-    const publicApi = new CliPublicApiBuilder()
+    const publicApi = new QdPublicApiBuilder()
         .setUsers(users)
         .setOpenApi(DEMO_OPENAPI)
         .setQuota(() => ({ requestsPerDay: 1000, requestsPerMinute: 60 }))
         .build();
-    const docs = new CliDocsBuilder().setName('Qodalis CLI demo API').addFolder(docsFolder()).build();
-    const portal = new CliPortalBuilder()
+    const docs = new QdDocsBuilder().setName('Qodalis CLI demo API').addFolder(docsFolder()).build();
+    const portal = new QdPortalBuilder()
         .setName('Qodalis CLI demo')
         .addFooterLink({ label: 'Qodalis CLI', url: 'https://cli.qodalis.com' })
         .addSection(docs)

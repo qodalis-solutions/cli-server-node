@@ -39,7 +39,7 @@ import {
     RELATIONS_MAX_LIMIT,
     scrubSecrets,
     exactNumericParameters,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type { DataExplorerAuditSink, DataExplorerRunOptions } from './data-explorer-executor';
 import type { DataExplorerRegistry, DataExplorerRegistryEntry } from './data-explorer-registry';
 import type { DataExplorerRunningRequests } from './data-explorer-running';

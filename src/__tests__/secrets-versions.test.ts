@@ -12,18 +12,18 @@ import {
     SecretTooLargeError,
     SecretTypeChangeError,
     SecretVersionConflictError,
-    type CliPluginLogger,
-    type CliSecretRecord,
-} from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
-import { loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
+    type QdPluginLogger,
+    type QdSecretRecord,
+} from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
+import { loadSecretKeys, type QdSecretKeys } from '../secrets/secret-key';
 import { sealSecret } from '../secrets/secret-crypto';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
-const keysOf = (byte: number, previous?: number): CliSecretKeys =>
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
+const keysOf = (byte: number, previous?: number): QdSecretKeys =>
     loadSecretKeys({
-        env: { QCLI_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex'), ...(previous !== undefined ? { QCLI_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, previous).toString('hex') } : {}) },
+        env: { QD_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex'), ...(previous !== undefined ? { QD_SECRETS_KEY_PREVIOUS: Buffer.alloc(32, previous).toString('hex') } : {}) },
         dataDir: os.tmpdir(),
         allowGenerated: false,
     });
@@ -31,12 +31,12 @@ const keysOf = (byte: number, previous?: number): CliSecretKeys =>
 let dir: string;
 let file: string;
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-v-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-v-'));
     file = path.join(dir, 'secrets.json');
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const make = (opts: Partial<ConstructorParameters<typeof CliSecrets>[0]> = {}) => new CliSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(1), logger: logger(), ...opts });
+const make = (opts: Partial<ConstructorParameters<typeof QdSecrets>[0]> = {}) => new QdSecrets({ store: new JsonFileSecretStore(file), keys: keysOf(1), logger: logger(), ...opts });
 const stored = (): { format: number; items: Array<Record<string, any>> } => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 describe('typed secrets', () => {
@@ -260,7 +260,7 @@ describe('versions', () => {
 });
 
 describe('a store written by the first round', () => {
-    function firstRound(): CliSecretRecord {
+    function firstRound(): QdSecretRecord {
         const sealed = sealSecret('db:password', 3, 'old-first-round', Buffer.alloc(32, 1));
         return { name: 'db:password', description: 'the db', owner: null, managed: false, version: 3, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', rotatedAt: '2026-12-02T00:00:00.000Z', ...sealed };
     }
@@ -291,7 +291,7 @@ describe('a store written by the first round', () => {
 describe('no value leaves the service', () => {
     it('not in a list, an info, a version list, an error message or the logs', async () => {
         const messages: string[] = [];
-        const s = make({ logger: { debug: (m) => void messages.push(String(m)), info: (m) => void messages.push(String(m)), warn: (m) => void messages.push(String(m)), error: (m) => void messages.push(String(m)) } as CliPluginLogger });
+        const s = make({ logger: { debug: (m) => void messages.push(String(m)), info: (m) => void messages.push(String(m)), warn: (m) => void messages.push(String(m)), error: (m) => void messages.push(String(m)) } as QdPluginLogger });
         await s.start();
         const secretValue = 'zx9-top-secret-value-zx9';
         const out: unknown[] = [];

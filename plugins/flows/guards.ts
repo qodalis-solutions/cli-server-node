@@ -1,4 +1,4 @@
-import type { CliPluginLogger, FlowGuardCaller, FlowGuardFlow, FlowGuardIssue, FlowGuards } from '@qodalis/cli-server-abstractions';
+import type { QdPluginLogger, FlowGuardCaller, FlowGuardFlow, FlowGuardIssue, FlowGuards } from '@qodalis/server-abstractions';
 import type { FlowIssue } from './model';
 import type { FlowRunError, FlowRunListRow, FlowRunRecord, FlowRunStepRecord } from './store';
 import type { FlowWaitingFor } from './waiting';
@@ -13,7 +13,7 @@ export const HIDDEN = '[hidden]';
 export class FlowGuardSet {
     constructor(
         private readonly source: () => FlowGuards[],
-        private readonly logger?: CliPluginLogger,
+        private readonly logger?: QdPluginLogger,
     ) {}
 
     private static isSystem(caller: FlowGuardCaller): boolean {

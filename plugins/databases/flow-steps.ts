@@ -1,6 +1,6 @@
-import { FlowStepError, MissingParameterError, bindNamedParameters, hasCliPermission, hasParameters, type FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from './databases';
-import type { CliSqlDialect, CliSqlSession } from './connection';
+import { FlowStepError, MissingParameterError, bindNamedParameters, hasQdPermission, hasParameters, type FlowStepType } from '@qodalis/server-abstractions';
+import type { QdDatabases } from './databases';
+import type { QdSqlDialect, QdSqlSession } from './connection';
 
 export const DEFAULT_MAX_ROWS = 100;
 export const MAX_ROWS = 1000;
@@ -9,7 +9,7 @@ const READ_START = /^(select|with|show|describe|explain|values)\b/i;
 const WRITE_WORDS = /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|attach|detach|replace|vacuum|copy|lock|set|into)\b/i;
 
 /** The dialects the scanner knows; `generic` (unknown) reads with the strictest rules of all of them. */
-type ScanDialect = CliSqlDialect | 'generic';
+type ScanDialect = QdSqlDialect | 'generic';
 
 const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
 const TAG_START = /[A-Za-z_\u0080-￿]/;
@@ -157,7 +157,7 @@ export function notOneStatement(sql: string, dialect: ScanDialect = 'generic'): 
  * (`BEGIN READ ONLY`) and MySQL (`START TRANSACTION READ ONLY`), `PRAGMA query_only` on SQLite (restored afterwards). SQL Server has no such
  * mode: there the keyword check is the only guard (give the connection a login that can only read).
  */
-export async function runReadOnly<T = Record<string, unknown>>(session: CliSqlSession, sql: string, values: readonly unknown[]): Promise<T[]> {
+export async function runReadOnly<T = Record<string, unknown>>(session: QdSqlSession, sql: string, values: readonly unknown[]): Promise<T[]> {
     switch (session.dialect) {
         case 'postgres':
         case 'mysql': {
@@ -188,7 +188,7 @@ export async function runReadOnly<T = Record<string, unknown>>(session: CliSqlSe
  * the plugin (its connection) with named parameters (`@name`, bound, never spliced into the text). One statement per call. Reads need `databases:query`
  * and run in a read-only transaction where the database has one ({@link runReadOnly}); `write: true` needs `databases:migrate` besides.
  */
-export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowStepType[] {
+export function createDatabasesFlowSteps(databases: () => QdDatabases): FlowStepType[] {
     return [
         {
             type: 'databases.query',
@@ -218,7 +218,7 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
                 const db = databases().database(name || undefined);
                 if (!db) throw new FlowStepError('config_error', name ? `unknown database: ${name}` : 'unknown database: no default SQL connection');
                 const write = c.write === true;
-                const can = (p: string) => hasCliPermission(ctx.caller.permissions, p);
+                const can = (p: string) => hasQdPermission(ctx.caller.permissions, p);
                 if (write && !can('databases:migrate')) throw new FlowStepError('permission_denied', 'writing needs databases:migrate');
                 if (!can('databases:query')) throw new FlowStepError('permission_denied', 'querying needs databases:query');
                 const sql = String(c.sql ?? '');

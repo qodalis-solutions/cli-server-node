@@ -1,6 +1,6 @@
 /**
  * The entry point of the MongoDB data explorer source installed at runtime (`qodalis.entry`): one source of the
- * data explorer (`/api/qcli/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
+ * data explorer (`/api/qd/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
  * connection as settings (the connection string a `secret` setting: kept server-side, never returned). Read-only
  * by default. Nothing is added until it is configured (then a restart).
  *
@@ -8,21 +8,21 @@
  * connection by name; the settings it had (one source) are converted once into a connection and a stored source of the same name. A server
  * without connections still reads the old settings (`legacySettings`).
  */
-import { dataExplorerConnectionTester, probeDataExplorerObjects, probeDataExplorerProvider, registerCodeOptionsSource, type CliResolvedConnection, type DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import { dataExplorerConnectionTester, probeDataExplorerObjects, probeDataExplorerProvider, registerCodeOptionsSource, type QdResolvedConnection, type DataExplorerSourceType } from '@qodalis/server-abstractions';
+import type { QdConfigSettingDefinition, QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 import { MongoDataExplorerProvider } from './mongo-data-explorer-provider';
 
 /**
  * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). The data
  * explorer's own plugin is optional (a source works without it; with it, its rules apply): loaded first when present.
  */
-export const plugin: CliPluginEntryInfo = { id: 'data-explorer-mongo', package: '@qodalis/cli-server-plugin-data-explorer-mongo', title: 'Data explorer: MongoDB', icon: '🍃', optional: { 'data-explorer': '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'data-explorer-mongo', package: '@qodalis/server-plugin-data-explorer-mongo', title: 'Data explorer: MongoDB', icon: '🍃', optional: { 'data-explorer': '*' } };
 
-/** Loads after the data explorer's own entry (`CLI_PLUGIN_LOAD_ORDER.SOURCE`). */
+/** Loads after the data explorer's own entry (`QD_PLUGIN_LOAD_ORDER.SOURCE`). */
 export const order = 70;
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */
-export const legacySettings: CliConfigSettingDefinition[] = [
+export const legacySettings: QdConfigSettingDefinition[] = [
     { key: 'name', label: 'Source name', description: 'Shown in the data explorer', type: 'string', default: 'mongo', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' } },
     { key: 'description', label: 'Description', type: 'string', default: 'MongoDB database', requiresRestart: true },
     { key: 'connectionString', label: 'Connection string', description: 'e.g. mongodb://user:password@host:27017 (kept as a secret, never returned)', type: 'secret', required: true, requiresRestart: true },
@@ -32,7 +32,7 @@ export const legacySettings: CliConfigSettingDefinition[] = [
     { key: 'maxRows', label: 'Rows at most', type: 'number', default: 1000, requiresRestart: true, validation: { min: 1, max: 100000 } },
 ];
 
-async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+async function createLegacyPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({
         title: 'Data explorer: MongoDB',
         description: 'A MongoDB source of the data explorer',
@@ -55,10 +55,10 @@ async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginE
 }
 
 /** Its settings: none. A source is made in the Console or with `data sources add` and names a connection. */
-export const settings: CliConfigSettingDefinition[] = [];
+export const settings: QdConfigSettingDefinition[] = [];
 
 /** The connection string of a connection, or an error that says what is missing (a live object has none). */
-function connectionStringOf(connection: CliResolvedConnection): string {
+function connectionStringOf(connection: QdResolvedConnection): string {
     if (!connection.connectionString) throw new Error(`the connection ${connection.name} has no connection string to open`);
     return connection.connectionString;
 }
@@ -75,7 +75,7 @@ export const sourceType: DataExplorerSourceType = {
     check: async (provider) => await probeDataExplorerObjects(provider, sourceType),
 };
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     // A server without connections (or older than source types) serves the one source of the old settings, as before
     if (!context.connections || !context.builder.addDataExplorerSourceType) return createLegacyPlugin(context);
     context.builder.addDataExplorerSourceType(sourceType);

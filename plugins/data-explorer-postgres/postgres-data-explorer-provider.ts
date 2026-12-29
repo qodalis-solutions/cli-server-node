@@ -19,10 +19,10 @@ import {
     attemptAccess,
     bindNamedParameters,
     hasParameters,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { Client, Query as PgQuery, QueryConfig } from 'pg';
-import { sqlReadingFor, tokenizeSql } from '@qodalis/cli-server-abstractions';
-import { CLI_INSTALLED_PLUGIN, dataExplorerPostgresInstalledPlugin } from './package-info';
+import { sqlReadingFor, tokenizeSql } from '@qodalis/server-abstractions';
+import { QD_INSTALLED_PLUGIN, dataExplorerPostgresInstalledPlugin } from './package-info';
 import {
     ACCESS_GRANTS_SQL,
     ACCESS_IDENTITY_SQL,
@@ -64,7 +64,7 @@ export const EXPORT_CHUNK_ROWS = 500;
 const PORTAL_PAGE = 500;
 
 /** The name of the server-side cursor a capped read declares. */
-const CURSOR = 'qcli_cursor';
+const CURSOR = 'qd_cursor';
 
 /** A table with at least this many estimated rows is not counted for a browse page: the estimate is its total. */
 const ESTIMATE_FROM_ROWS = 10_000;
@@ -109,7 +109,7 @@ interface DriverResult {
 /** Data explorer provider for PostgreSQL databases using the `pg` client. */
 export class PostgresDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerPostgresInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerPostgresInstalledPlugin;
 
     /**
      * Browse by page and sort, named parameters. Cancel is `database`: a running statement is stopped with

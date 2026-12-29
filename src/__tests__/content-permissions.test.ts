@@ -132,7 +132,7 @@ describe('content permissions', () => {
         // not public: comment writes, and nothing else of the CLI
         expect((await request(h.cli.app).post(`${PUBLIC}/articles/${live.slug}/comments`).send({ body: 'x' })).status).toBe(401);
         expect((await request(h.cli.app).post(`${PUBLIC}/articles/${live.slug}/comments`).set('Authorization', `Bearer ${tokens.none}`).send({ body: 'x' })).status).toBe(201);
-        expect((await request(h.cli.app).get('/api/v1/qcli/commands')).status).toBe(401);
+        expect((await request(h.cli.app).get('/api/v1/qd/commands')).status).toBe(401);
         expect((await request(h.cli.app).get(`${ADMIN}/articles`)).status).toBe(401);
         // an unknown public path is the plugin's 404, never an admin route
         expect((await get('/stats')).status).toBe(404);

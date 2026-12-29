@@ -1,12 +1,12 @@
-import { CliStoredConfigProvider, type CliConfigValue } from '@qodalis/cli-server-abstractions';
-import type { CliMcpOptions } from '../../mcp/mcp-controller';
+import { QdStoredConfigProvider, type QdConfigValue } from '@qodalis/server-abstractions';
+import type { QdMcpOptions } from '../../mcp/mcp-controller';
 import type { FileSystemApiOptions } from '../../filesystem/filesystem-options';
 
 /** An origin: `http(s)://host[:port]` or `http(s)://host:*` (any port), no path. */
 const ORIGIN = /^https?:\/\/[^\s/:?#]+(:(\d{1,5}|\*))?$/i;
 
 /** The first invalid origin of a list, as an error message. */
-export function invalidOrigin(value: CliConfigValue): string | undefined {
+export function invalidOrigin(value: QdConfigValue): string | undefined {
     const valid = (origin: string) => {
         const match = ORIGIN.exec(origin.trim().replace(/\/+$/, ''));
         const port = match?.[2];
@@ -16,17 +16,17 @@ export function invalidOrigin(value: CliConfigValue): string | undefined {
     return bad !== undefined ? `'${bad}' is not an origin (http(s)://host[:port], or :* for any port)` : undefined;
 }
 
-/** How CORS headers are decided (`createCliServer`'s `cors` option). */
-export type CliCorsMode = 'origins' | 'permissive' | 'custom' | 'disabled';
+/** How CORS headers are decided (`createQdServer`'s `cors` option). */
+export type QdCorsMode = 'origins' | 'permissive' | 'custom' | 'disabled';
 
 /**
  * `cors`: the allowed origins, changeable at runtime. `origins` is the server's live list (CORS
  * in `origins` mode, WebSocket upgrades, the MCP endpoint, the users plugin's CSRF check):
  * changes replace its items in place.
  */
-export function createCorsConfigProvider(origins: string[], mode: CliCorsMode): CliStoredConfigProvider {
+export function createCorsConfigProvider(origins: string[], mode: QdCorsMode): QdStoredConfigProvider {
     const initial = [...origins];
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'cors',
         title: 'CORS',
         description: 'Origins allowed to call the server from a browser and to open its WebSockets',
@@ -70,15 +70,15 @@ export function createCorsConfigProvider(origins: string[], mode: CliCorsMode): 
  * `mcp`: the MCP endpoint's tool lists, instructions and read-only mode, changeable at runtime
  * (`options` is the endpoint's live options object). Read-only when MCP is off.
  */
-export function createMcpConfigProvider(options: CliMcpOptions | undefined, path: string): CliStoredConfigProvider {
+export function createMcpConfigProvider(options: QdMcpOptions | undefined, path: string): QdStoredConfigProvider {
     const enabled = !!options;
     const live = options ?? {};
     const initial = { tools: live.tools ? [...live.tools] : [], exclude: live.exclude ? [...live.exclude] : [], instructions: live.instructions ?? '', readOnly: live.readOnly === true };
-    const list = (value: CliConfigValue): string[] | undefined => {
+    const list = (value: QdConfigValue): string[] | undefined => {
         const items = (value as string[] | null) ?? [];
         return items.length > 0 ? [...items] : undefined;
     };
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'mcp',
         title: 'MCP',
         description: 'The MCP endpoint: which tools AI clients see',
@@ -88,7 +88,7 @@ export function createMcpConfigProvider(options: CliMcpOptions | undefined, path
                 id: 'mcp',
                 title: 'MCP endpoint',
                 settings: [
-                    { key: 'enabled', label: 'Enabled', description: 'The MCP endpoint is served (createCliServer({ mcp }))', type: 'boolean', mutable: false, requiresRestart: true, default: enabled },
+                    { key: 'enabled', label: 'Enabled', description: 'The MCP endpoint is served (createQdServer({ mcp }))', type: 'boolean', mutable: false, requiresRestart: true, default: enabled },
                     { key: 'path', label: 'Path', description: 'Where the endpoint is served', type: 'string', mutable: false, default: path },
                     {
                         key: 'tools',
@@ -153,12 +153,12 @@ export function createMcpConfigProvider(options: CliMcpOptions | undefined, path
  * live options object); the storage and the allowed roots are read-only on purpose: widening
  * what the server may read is a deployment decision, not a form field.
  */
-export function createFilesystemConfigProvider(storage: string, api: FileSystemApiOptions, roots: string[] | undefined): CliStoredConfigProvider {
+export function createFilesystemConfigProvider(storage: string, api: FileSystemApiOptions, roots: string[] | undefined): QdStoredConfigProvider {
     const initialLimit = api.maxUploadBytes ?? 100 * 1024 * 1024;
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'filesystem',
         title: 'Filesystem',
-        description: 'The filesystem API (/api/qcli/fs)',
+        description: 'The filesystem API (/api/qd/fs)',
         order: 50,
         sections: [
             {

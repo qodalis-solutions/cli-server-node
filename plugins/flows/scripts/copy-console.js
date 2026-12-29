@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// The flows page of the Qodalis Console (@qodalis/console-module-flows), served at /qcli/modules/flows
+// The flows page of the Qodalis Console (@qodalis/console-module-flows), served at /qd/modules/flows
 const dest = path.resolve(__dirname, '..', 'console');
 
 // Start from an empty directory so assets of an older build are not kept

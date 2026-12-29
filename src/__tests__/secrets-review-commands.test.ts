@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { protect, runCommand, subPermissions } from './command-test-helpers';
 
 const closers: Array<() => unknown> = [];
@@ -12,8 +12,8 @@ afterEach(async () => {
 });
 
 async function rig(failAudit = false) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-review-commands-'));
-    const cli = createCliServer({ dataDir, secrets: { revealRateLimit: { max: 2, windowMs: 60_000 } } } as never);
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-review-commands-'));
+    const cli = createQdServer({ dataDir, secrets: { revealRateLimit: { max: 2, windowMs: 60_000 } } } as never);
     const audit: unknown[] = [];
     const state = { fail: failAudit };
     cli.builder.setConfigAuditStore({ log: async (e: unknown) => { if (state.fail) throw new Error('audit store down'); audit.push(e); } } as never);
@@ -55,7 +55,7 @@ describe('the export command (finding 10f)', () => {
         const res = await runCommand(cli, 'secrets export --passphrase-file pass.txt', tokens.admin);
         expect(res.exitCode).toBe(1);
         expect(res.text).toContain('could not be audited');
-        expect(fs.readdirSync(path.join(dataDir, 'secrets-input')).filter((f) => f.endsWith('.qcli'))).toEqual([]);
+        expect(fs.readdirSync(path.join(dataDir, 'secrets-input')).filter((f) => f.endsWith('.qd'))).toEqual([]);
     });
 });
 

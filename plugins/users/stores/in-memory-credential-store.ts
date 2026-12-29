@@ -1,7 +1,7 @@
 import { Credentials } from '../models';
-import { ICliCredentialStore } from './interfaces';
+import { IQdCredentialStore } from './interfaces';
 
-export class InMemoryCredentialStore implements ICliCredentialStore {
+export class InMemoryCredentialStore implements IQdCredentialStore {
     private credentials: Map<string, Credentials> = new Map();
 
     async setPassword(userId: string, hash: string, salt: string): Promise<void> {

@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { DataExplorerSourceError } from '@qodalis/cli-server-abstractions';
+import { DataExplorerSourceError } from '@qodalis/server-abstractions';
 import { readPaging, sendPagingError, PagingError } from '../paging';
 import { scrubJsonErrors } from '../data-explorer-scrub';
 import type { DataExplorerSourceInput, DataExplorerSourceManager } from './manager';
@@ -23,7 +23,7 @@ const STATUS: Record<DataExplorerSourceError['code'], number> = { invalid: 400, 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * The routes under `/api/qcli/data-explorer/admin/sources` (every one needs `data:admin`; the prefix keeps needing `data:query`):
+ * The routes under `/api/qd/data-explorer/admin/sources` (every one needs `data:admin`; the prefix keeps needing `data:query`):
  * `GET /` paged `{ items, total }` (`page`, `size`, `q`), `POST /` (201), `POST /test`, `GET|PUT|DELETE /{name}` (`PUT` takes `expectedVersion`).
  * Errors are `{ error, code }` (and `fields` for `invalid`): 400 invalid, 404 not_found, 409 exists, read_only_origin and version_conflict.
  */

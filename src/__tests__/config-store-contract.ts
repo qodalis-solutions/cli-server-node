@@ -3,12 +3,12 @@
  * Redis): run by config-stores.test.ts and config-redis.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { CliConfigConflictError, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
+import { QdConfigConflictError, type IQdConfigStore } from '@qodalis/server-abstractions';
 
 /** The behaviour every store shares. */
-export function storeContract(name: string, create: () => Promise<ICliConfigStore>, cleanup?: () => Promise<void>) {
+export function storeContract(name: string, create: () => Promise<IQdConfigStore>, cleanup?: () => Promise<void>) {
     describe(`${name}: the store contract`, () => {
-        let store: ICliConfigStore;
+        let store: IQdConfigStore;
         beforeEach(async () => {
             store = await create();
         });
@@ -49,13 +49,13 @@ export function storeContract(name: string, create: () => Promise<ICliConfigStor
             await store.write('p', 's', { a: 1 }, 0);
             await store.write('p', 's', { a: 2 }, 1);
             const err = await store.write('p', 's', { a: 3 }, 1).catch((e) => e);
-            expect(err).toBeInstanceOf(CliConfigConflictError);
+            expect(err).toBeInstanceOf(QdConfigConflictError);
             expect(err.currentVersion).toBe('2');
             expect((await store.read('p', 's')).values).toEqual({ a: 2 });
         });
 
         it('a first write with an expected version other than 0 is a conflict', async () => {
-            await expect(store.write('p', 'new', { a: 1 }, 3)).rejects.toBeInstanceOf(CliConfigConflictError);
+            await expect(store.write('p', 'new', { a: 1 }, 3)).rejects.toBeInstanceOf(QdConfigConflictError);
             expect(await store.read('p', 'new')).toEqual({ values: {}, version: 0 });
         });
 
@@ -80,7 +80,7 @@ export function storeContract(name: string, create: () => Promise<ICliConfigStor
             await store.write('users', 'history', { maxAge: '1d' });
             expect(await store.read('jobs', 'history')).toEqual({ values: { maxAge: '30d', maxRunsPerJob: 10 }, version: 2 });
             expect(await store.read('users', 'history')).toEqual({ values: { maxAge: '1d' }, version: 1 });
-            await expect(store.write('users', 'history', { maxAge: '2d' }, 2)).rejects.toBeInstanceOf(CliConfigConflictError);
+            await expect(store.write('users', 'history', { maxAge: '2d' }, 2)).rejects.toBeInstanceOf(QdConfigConflictError);
             expect((await store.write('jobs', 'history', { maxAge: '7d' }, 2)).version).toBe(3);
         });
 

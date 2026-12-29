@@ -18,8 +18,8 @@ import {
     DataExplorerSchemaTable,
     DataExplorerProviderOptions,
     attemptAccess,
-} from '@qodalis/cli-server-abstractions';
-import { CLI_INSTALLED_PLUGIN, dataExplorerRedisInstalledPlugin } from './package-info';
+} from '@qodalis/server-abstractions';
+import { QD_INSTALLED_PLUGIN, dataExplorerRedisInstalledPlugin } from './package-info';
 import { boundedCall } from './redis-bounded';
 import { aclAccessOf, aclUserOf, commandRefusal, listPattern, nextStreamId, normalizeResult, parseCommandArgs, scoreOf, streamRows } from './redis-support';
 
@@ -104,7 +104,7 @@ const LENGTH_COMMAND: Record<string, string> = { string: 'STRLEN', hash: 'HLEN',
  */
 export class RedisDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerRedisInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerRedisInstalledPlugin;
 
     /**
      * Browse by cursor and no sort. A running command cannot be stopped on the server: an abort stops the next round

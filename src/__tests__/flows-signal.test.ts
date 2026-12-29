@@ -104,7 +104,7 @@ describe('waiting for a signal', () => {
         r.reset();
         await new Promise((resolve) => setTimeout(resolve, 600));
         // only the claim queries of the idle worker; the parked run is never taken
-        expect(r.statements.filter((s) => /UPDATE "QcliFlowRuns"/.test(s))).toHaveLength(0);
+        expect(r.statements.filter((s) => /UPDATE "QdFlowRuns"/.test(s))).toHaveLength(0);
         void runId;
     });
 });

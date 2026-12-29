@@ -6,27 +6,27 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createCliServer, CliServerOptions } from '../create-cli-server';
+import { createQdServer, QdServerOptions } from '../create-qd-server';
 import { CliCommandProcessor, CliProcessCommand, ICliCommandProcessor, CliStructuredResponse } from '../abstractions';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
 import { CliHashCommandProcessor } from '../../demo/src/processors/cli-hash-command-processor';
 import { CliBase64CommandProcessor } from '../../demo/src/processors/cli-base64-command-processor';
 import { CliHttpCommandProcessor } from '../processors/cli-http-command-processor';
-import { InMemoryFileStorageProvider, OsFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
+import { InMemoryFileStorageProvider, OsFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import * as nodeFs from 'fs';
 import * as nodeOs from 'os';
 import * as nodePath from 'path';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { MCP_PROTOCOL_VERSIONS, MCP_SERVER_VERSION, McpToolProvider, mcpObjectSchema } from '../mcp';
 
 // These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
-process.env.QCLI_ALLOWED_HOSTS = '*';
+process.env.QD_ALLOWED_HOSTS = '*';
 
 
-const MCP = '/api/qcli/mcp';
-const V1 = '/api/v1/qcli';
+const MCP = '/api/qd/mcp';
+const V1 = '/api/v1/qd';
 const ROOT_PASS = 'rootpass1';
 
 // ------------------------------------------------------------- processors
@@ -105,8 +105,8 @@ function processors(): ICliCommandProcessor[] {
     ];
 }
 
-function server(options: CliServerOptions = {}) {
-    return createCliServer({
+function server(options: QdServerOptions = {}) {
+    return createQdServer({
         mcp: true,
         ...options,
         configure: (b) => {
@@ -150,21 +150,21 @@ async function call(app: express.Express, name: string, args?: Record<string, un
 
 describe('MCP: enabling and transport', () => {
     it('is off by default', async () => {
-        const { app } = createCliServer({});
+        const { app } = createQdServer({});
         expect((await rpc(app, 'ping')).status).toBe(404);
-        expect((await rpc(createCliServer({ mcp: { enabled: false } }).app, 'ping')).status).toBe(404);
-        expect((await rpc(createCliServer({ mcp: {} }).app, 'ping')).status).toBe(200);
+        expect((await rpc(createQdServer({ mcp: { enabled: false } }).app, 'ping')).status).toBe(404);
+        expect((await rpc(createQdServer({ mcp: {} }).app, 'ping')).status).toBe(200);
     });
 
     it('result.mcp reports the state', () => {
-        expect(createCliServer({}).mcp.enabled).toBe(false);
-        const s = createCliServer({ mcp: true });
+        expect(createQdServer({}).mcp.enabled).toBe(false);
+        const s = createQdServer({ mcp: true });
         expect(s.mcp.enabled).toBe(true);
-        expect(s.mcp.path).toBe('/api/qcli/mcp');
+        expect(s.mcp.path).toBe('/api/qd/mcp');
     });
 
     it('is mounted under a custom basePath', async () => {
-        const { app } = createCliServer({ mcp: true, basePath: '/custom' });
+        const { app } = createQdServer({ mcp: true, basePath: '/custom' });
         const res = await request(app).post('/custom/mcp').set('Content-Type', 'application/json').send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
         expect(res.body.result).toEqual({});
     });
@@ -234,7 +234,7 @@ describe('MCP: initialize and ping', () => {
         expect(res.body.result).toEqual({
             protocolVersion: MCP_PROTOCOL_VERSIONS[0],
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: 'qodalis-cli-server', version: MCP_SERVER_VERSION },
+            serverInfo: { name: 'qodalis-server', version: MCP_SERVER_VERSION },
             instructions: 'Use the tools.',
         });
         expect(MCP_PROTOCOL_VERSIONS).toContain('2025-06-18');
@@ -409,7 +409,7 @@ describe('MCP: tools/call', () => {
     it('server_info returns version, capabilities, features and commands', async () => {
         const res = await call(server().app, 'server_info');
         const info = res.result.structuredContent;
-        expect(info).toMatchObject({ name: 'qodalis-cli-server', version: MCP_SERVER_VERSION });
+        expect(info).toMatchObject({ name: 'qodalis-server', version: MCP_SERVER_VERSION });
         expect(info.capabilities).toMatchObject({ streaming: true, shell: false });
         expect(info.features).toEqual(expect.arrayContaining(['commands', 'mcp']));
         expect(info.commands).toEqual(expect.arrayContaining(['echo', 'Weather']));
@@ -514,8 +514,8 @@ describe('MCP: tool providers', () => {
     });
 
     it('fs tools go through the OS provider path validator (outside the allow-list → isError)', async () => {
-        const root = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'qcli-mcp-')));
-        const outside = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'qcli-out-')));
+        const root = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'qd-mcp-')));
+        const outside = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'qd-out-')));
         nodeFs.writeFileSync(nodePath.join(outside, 'secret.txt'), 'top secret');
         try {
             const s = server({ configure: (b) => b.setFileStorageProvider(new OsFileStorageProvider({ allowedPaths: [root] })) });
@@ -543,7 +543,7 @@ describe('MCP: tool providers', () => {
 
     it('annotations of the feature tools', async () => {
         const s = server({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
-        s.mountPlugin(new CliJobsBuilder().build());
+        s.mountPlugin(new QdJobsBuilder().build());
         const tools = Object.fromEntries((await listTools(s.app)).map((t) => [t.name, t.annotations]));
         for (const n of ['server_info', 'fs_list', 'fs_stat', 'fs_read', 'jobs_list', 'jobs_get', 'jobs_history']) expect(tools[n], n).toEqual({ readOnlyHint: true });
         for (const n of ['fs_delete', 'jobs_stop', 'jobs_cancel', 'jobs_delete_runs']) expect(tools[n], n).toEqual({ destructiveHint: true });
@@ -587,7 +587,7 @@ describe('MCP: tool providers', () => {
     it('jobs tools when the jobs plugin is mounted', async () => {
         const s = server();
         let runs = 0;
-        const jobs = new CliJobsBuilder()
+        const jobs = new QdJobsBuilder()
             .addJob({ executeAsync: async () => { runs++; } } as any, { name: 'tick', description: 'Tick', interval: '1h', tags: ['Clock'] })
             .build();
         s.mountPlugin(jobs);
@@ -620,7 +620,7 @@ describe('MCP: tool providers', () => {
     it('jobs tools accept a job id or a unique job name', async () => {
         const s = server();
         const noop = { executeAsync: async () => undefined } as any;
-        const jobs = new CliJobsBuilder()
+        const jobs = new QdJobsBuilder()
             .addJob(noop, { name: 'tick', interval: '1h' })
             .addJob(noop, { name: 'dup', interval: '1h' })
             .addJob(noop, { name: 'dup', interval: '2h' })
@@ -667,9 +667,9 @@ describe('MCP: authentication', () => {
         expect(ok.body.result).toEqual({});
     });
 
-    async function protectedServer(options: CliServerOptions = {}) {
+    async function protectedServer(options: QdServerOptions = {}) {
         const s = server(options);
-        usersPlugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        usersPlugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await usersPlugin.ready;
         s.mountPlugin(usersPlugin);
         const login = async (username: string, password: string) => {
@@ -735,7 +735,7 @@ describe('MCP: authentication', () => {
                     { name: 'mem', description: 'Memory', language: DataExplorerLanguage.Sql, defaultOutputFormat: DataExplorerOutputFormat.Table },
                 ),
         });
-        s.mountPlugin(new CliJobsBuilder().build());
+        s.mountPlugin(new QdJobsBuilder().build());
         const names = async (token: string) => (await listTools(s.app, bearer(token))).map((t) => t.name);
 
         const plain = await createUser('plain', ['users']);

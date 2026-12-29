@@ -3,9 +3,9 @@
  * when it is opened, loads `entry` (an ES module) and mounts it (see the Console's
  * `docs/extensions.md`). Registered with `builder.addConsoleExtension(...)` or a mounted
  * plugin's `consoleExtensions`; served by the admin plugin at
- * `GET /api/v1/qcli/console/extensions` (also served at the old `/api/v1/qcli/dashboard/extensions`).
+ * `GET /api/v1/qd/console/extensions`.
  */
-export interface CliConsoleExtension {
+export interface QdConsoleExtension {
     /** `^[a-z0-9][a-z0-9-]{0,39}$`, unique; also the page's path segment (`/x/<id>`). */
     id: string;
     /** 1-40 characters. */
@@ -30,7 +30,7 @@ export interface CliConsoleExtension {
     /** Shown in the page's error panel, and as the version added in code on the Console's Marketplace tab. */
     version?: string;
     /**
-     * The npm package the page comes from (`@qodalis/console-module-jobs`, or the old `@qodalis/cli-dashboard-module-jobs`): the Console's Marketplace tab
+     * The npm package the page comes from (`@qodalis/console-module-jobs`): the Console's Marketplace tab
      * shows that package as added in code, and the server refuses to install it from the marketplace.
      */
     package?: string;
@@ -76,14 +76,14 @@ function isIcon(value: unknown): value is string {
  * Validates a Console extension and returns a copy holding only the known fields (an unknown
  * group becomes `system`). Throws `invalid Console extension: <reason>`.
  */
-export function validateConsoleExtension(input: CliConsoleExtension): CliConsoleExtension {
+export function validateConsoleExtension(input: QdConsoleExtension): QdConsoleExtension {
     if (!input || typeof input !== 'object') throw invalid('not an object');
     const { id, title, titles, icon, group, order, permission, entry, styles, version, widgets, search } = input;
     const pkg = input.package;
     if (typeof id !== 'string' || !ID.test(id)) throw invalid(`id must match ${ID.source}`);
     if (typeof title !== 'string' || title.trim().length === 0 || title.length > 40) throw invalid(`${id}: title must be 1-40 characters`);
     if (typeof entry !== 'string' || !isUrl(entry)) throw invalid(`${id}: entry must be a root-relative path or an http(s) URL`);
-    const out: CliConsoleExtension = { id, title, entry };
+    const out: QdConsoleExtension = { id, title, entry };
     if (titles !== undefined) {
         if (!titles || typeof titles !== 'object' || Array.isArray(titles)) throw invalid(`${id}: titles must map language codes to titles`);
         const copy: Record<string, string> = {};
@@ -140,11 +140,5 @@ export function validateConsoleExtension(input: CliConsoleExtension): CliConsole
     return out;
 }
 
-// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
-
-/** @deprecated Use {@link CliConsoleExtension}. */
-export type CliDashboardExtension = CliConsoleExtension;
-/** @deprecated Use {@link CONSOLE_EXTENSION_GROUPS}. */
-export const DASHBOARD_EXTENSION_GROUPS = CONSOLE_EXTENSION_GROUPS;
-/** @deprecated Use {@link validateConsoleExtension}. */
-export const validateDashboardExtension = validateConsoleExtension;
+/** The permission the Console's marketplace needs to install, update and remove Console plugins. */
+export const CONSOLE_INSTALL_PERMISSION = 'console:install';

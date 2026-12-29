@@ -1,43 +1,43 @@
 import { randomUUID } from 'crypto';
 import { Pool, PoolConfig } from 'pg';
-import { qcliTableName, type AuditEntry, type AuditStatistics, type AuditQueryOptions, type CliTableNameOptions, type ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import { qdTableName, type AuditEntry, type AuditStatistics, type AuditQueryOptions, type QdTableNameOptions, type IQdAuditStore } from '@qodalis/server-abstractions';
 import {
-    CliMigrationRunner,
+    QdMigrationRunner,
     adoptLegacyTable,
     codeSource,
     postgresConnection,
     quoteIdent,
     quoteTable,
     tableExists,
-    type CliMigrationSource,
-    type CliSqlConnection,
-} from '@qodalis/cli-server-plugin-databases';
+    type QdMigrationSource,
+    type QdSqlConnection,
+} from '@qodalis/server-plugin-databases';
 import type {
     ApiToken,
     CreateGroupDto,
     CreateUserDto,
     Credentials,
     Group,
-    ICliApiTokenStore,
-    ICliCredentialStore,
-    ICliGroupStore,
-    ICliSessionStore,
-    ICliUserStore,
+    IQdApiTokenStore,
+    IQdCredentialStore,
+    IQdGroupStore,
+    IQdSessionStore,
+    IQdUserStore,
     Session,
     SessionMetadata,
     UpdateGroupDto,
     UpdateUserDto,
     User,
     UserCounts,
-} from '@qodalis/cli-server-plugin-users';
+} from '@qodalis/server-plugin-users';
 
 /**
- * Table names: `QcliUsers`, `QcliGroups`, `QcliCredentials`, `QcliSessions`, `QcliApiTokens`, `QcliAuditEntries`,
- * `QcliIdentities` (the identity plugin's links)
- * (plugin tables are `Qcli` + PascalCase), changed with `tablePrefix`, per table with `tables` (`{ Users: 'MyUsers' }`),
+ * Table names: `QdUsers`, `QdGroups`, `QdCredentials`, `QdSessions`, `QdApiTokens`, `QdAuditEntries`,
+ * `QdIdentities` (the identity plugin's links)
+ * (plugin tables are `Qd` + PascalCase), changed with `tablePrefix`, per table with `tables` (`{ Users: 'MyUsers' }`),
  * and placed in `schema`.
  */
-export type PostgresUsersStoresOptions = Pick<CliTableNameOptions, 'tablePrefix' | 'tables' | 'schema'>;
+export type PostgresUsersStoresOptions = Pick<QdTableNameOptions, 'tablePrefix' | 'tables' | 'schema'>;
 
 /** The stores the users plugin takes, kept in PostgreSQL. Call `init()` before use. */
 export interface PostgresUsersStores {
@@ -47,17 +47,17 @@ export interface PostgresUsersStores {
     sessionStore: PostgresSessionStore;
     apiTokenStore: PostgresApiTokenStore;
     auditStore: PostgresAuditStore;
-    /** The identity plugin's links (`new CliIdentityBuilder().setStore(stores.identityStore)`). */
+    /** The identity plugin's links (`new QdIdentityBuilder().setStore(stores.identityStore)`). */
     identityStore: PostgresIdentityStore;
     /**
-     * Applies the schema migrations the database does not have yet (source `qcli-users`, history in
-     * `QcliMigrations`); safe to run on every start, also from several processes at once.
+     * Applies the schema migrations the database does not have yet (source `qd-users`, history in
+     * `QdMigrations`); safe to run on every start, also from several processes at once.
      */
     init(): Promise<void>;
     /** The database, for the databases plugin (`addDatabase('users', { connection })`). */
-    connection: CliSqlConnection;
-    /** The stores' migrations (`qcli-users`), to show and run them from the databases plugin. */
-    migrationSource: CliMigrationSource;
+    connection: QdSqlConnection;
+    /** The stores' migrations (`qd-users`), to show and run them from the databases plugin. */
+    migrationSource: QdMigrationSource;
     /** Closes the pool when the stores created it. */
     close(): Promise<void>;
 }
@@ -69,7 +69,7 @@ const optionalMs = (value: unknown): number | undefined => (value === null || va
 /** A unique-index violation (duplicate name, email, ...). */
 const isUniqueViolation = (err: unknown) => (err as { code?: string })?.code === '23505';
 
-/** The stores' tables, by their base names (`Users` → `QcliUsers`). */
+/** The stores' tables, by their base names (`Users` → `QdUsers`). */
 const TABLES = ['Users', 'Groups', 'Credentials', 'Sessions', 'ApiTokens', 'AuditEntries'] as const;
 
 /** The tables of the never-published first version (`qcli_users`, ...), adopted by migration 1. */
@@ -114,7 +114,7 @@ class Tables {
     readonly sessions: string;
     readonly tokens: string;
     readonly audit: string;
-    /** The identity plugin's links (`QcliIdentities`). */
+    /** The identity plugin's links (`QdIdentities`). */
     readonly identities: string;
     /** Unquoted names by base name. */
     readonly names: Record<(typeof TABLES)[number], string>;
@@ -122,7 +122,7 @@ class Tables {
     readonly identitiesName: string;
 
     constructor(readonly options: PostgresUsersStoresOptions) {
-        this.names = Object.fromEntries(TABLES.map((t) => [t, qcliTableName(t, options)])) as Tables['names'];
+        this.names = Object.fromEntries(TABLES.map((t) => [t, qdTableName(t, options)])) as Tables['names'];
         const q = (t: (typeof TABLES)[number]) => quoteTable('postgres', this.names[t], options.schema);
         this.users = q('Users');
         this.groups = q('Groups');
@@ -130,21 +130,21 @@ class Tables {
         this.sessions = q('Sessions');
         this.tokens = q('ApiTokens');
         this.audit = q('AuditEntries');
-        this.identitiesName = qcliTableName('Identities', options);
+        this.identitiesName = qdTableName('Identities', options);
         this.identities = quoteTable('postgres', this.identitiesName, options.schema);
     }
 
-    /** The schema's history (source `qcli-users`): append new migrations, never edit released ones. */
-    source(): CliMigrationSource {
+    /** The schema's history (source `qd-users`): append new migrations, never edit released ones. */
+    source(): QdMigrationSource {
         const n = this.names;
         const schema = this.options.schema;
         const ix = (table: string, ...columns: string[]) => quoteIdent('postgres', `IX_${table}_${columns.join('_')}`);
-        return codeSource('qcli-users', [
+        return codeSource('qd-users', [
             {
                 id: '1',
                 name: 'users, groups, credentials, sessions, api tokens, audit',
                 up: async (db) => {
-                    // The first version's qcli_* tables (plugins.qodalis.com): renamed with their data
+                    // The first version's qd_* tables (plugins.qodalis.com): renamed with their data
                     for (const base of TABLES) {
                         const legacy = LEGACY[base];
                         if (!(await adoptLegacyTable(db, legacy.table, n[base], legacy.columns, schema))) continue;
@@ -279,7 +279,7 @@ const toLink = (row: Record<string, unknown>): PostgresIdentityLink => ({
 const LINK_COLUMNS = `"Id" AS id, "UserId" AS user_id, "Provider" AS provider, "Subject" AS subject, "Login" AS login, "Email" AS email, "CreatedAt" AS created_at, "LastUsedAt" AS last_used_at`;
 
 /**
- * The identity plugin's links (`ICliIdentityStore`) in PostgreSQL: table `QcliIdentities`, deleted with their user
+ * The identity plugin's links (`IQdIdentityStore`) in PostgreSQL: table `QdIdentities`, deleted with their user
  * (foreign key with `ON DELETE CASCADE`). Pass it to the identity builder (`setStore`).
  */
 export class PostgresIdentityStore {
@@ -360,7 +360,7 @@ export class PostgresIdentityStore {
  * ```ts
  * const stores = createPostgresUsersStores(process.env.DATABASE_URL!);
  * await stores.init();
- * const users = new CliUsersBuilder()
+ * const users = new QdUsersBuilder()
  *     .setUserStore(stores.userStore)
  *     .setGroupStore(stores.groupStore)
  *     .setCredentialStore(stores.credentialStore)
@@ -387,7 +387,7 @@ export function createPostgresUsersStores(config: string | PoolConfig | Pool, op
         connection,
         migrationSource,
         init: async () => {
-            const runner = new CliMigrationRunner('users', { connection, tablePrefix: options.tablePrefix, schema: options.schema }).addSource(migrationSource);
+            const runner = new QdMigrationRunner('users', { connection, tablePrefix: options.tablePrefix, schema: options.schema }).addSource(migrationSource);
             const run = await runner.up({ trigger: 'startup', wait: true });
             if ('status' in run && run.status === 'failed') throw new Error(`users-postgres schema: ${run.error}`);
         },
@@ -398,7 +398,7 @@ export function createPostgresUsersStores(config: string | PoolConfig | Pool, op
 }
 
 /** Users; names and emails are unique ignoring case. */
-export class PostgresUserStore implements ICliUserStore {
+export class PostgresUserStore implements IQdUserStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,
@@ -526,7 +526,7 @@ function toUser(row: Record<string, unknown>): User {
 }
 
 /** Groups; names are unique ignoring case and kept as given. */
-export class PostgresGroupStore implements ICliGroupStore {
+export class PostgresGroupStore implements IQdGroupStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,
@@ -593,7 +593,7 @@ function toGroup(row: Record<string, unknown>): Group {
 }
 
 /** Password hashes and salts, one row per user. */
-export class PostgresCredentialStore implements ICliCredentialStore {
+export class PostgresCredentialStore implements IQdCredentialStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,
@@ -619,7 +619,7 @@ export class PostgresCredentialStore implements ICliCredentialStore {
 }
 
 /** Sessions, keyed by the token's SHA-256 (raw tokens are never stored). */
-export class PostgresSessionStore implements ICliSessionStore {
+export class PostgresSessionStore implements IQdSessionStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,
@@ -685,7 +685,7 @@ function toSession(row: Record<string, unknown>): Session {
 }
 
 /** API tokens, found by the token's SHA-256 (raw tokens are never stored). */
-export class PostgresApiTokenStore implements ICliApiTokenStore {
+export class PostgresApiTokenStore implements IQdApiTokenStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,
@@ -763,7 +763,7 @@ function toToken(row: Record<string, unknown>): ApiToken {
  * The audit log. Unlike the in-memory store it keeps every entry: bound it with
  * `pruneAudit(store, before)` on a schedule (e.g. a jobs-plugin job).
  */
-export class PostgresAuditStore implements ICliAuditStore {
+export class PostgresAuditStore implements IQdAuditStore {
     constructor(
         private readonly pool: Pool,
         private readonly t: Tables,

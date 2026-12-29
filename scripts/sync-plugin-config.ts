@@ -1,19 +1,19 @@
 /**
  * Writes the `qodalis` block of every plugin with an entry point from the entry itself: `entry`, `order` (when the
  * entry exports one), its dependencies on other plugins (`requires`, `optional`, `requiresCapability`, `provides` of
- * the entry's `plugin`: what the marketplace indexes) and `config` (its `settings` as `cliPluginConfigManifest` makes them: what the marketplace shows
+ * the entry's `plugin`: what the marketplace indexes) and `config` (its `settings` as `qdPluginConfigManifest` makes them: what the marketplace shows
  * before install, `needsConfiguration` for a required setting without a default). `npm run sync:plugin-config`;
  * `src/__tests__/plugin-config-manifest.test.ts` fails when a package.json is behind its entry.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import {
-    cliPluginConfigManifest,
+    qdPluginConfigManifest,
     normalizePluginDependencies,
     pluginDependencyFields,
-    type CliConfigSettingDefinition,
-    type CliPluginEntryInfo,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigSettingDefinition,
+    type QdPluginEntryInfo,
+} from '@qodalis/server-abstractions';
 
 const root = join(__dirname, '..', 'plugins');
 const DEPENDENCY_KEYS = ['requires', 'optional', 'requiresCapability', 'provides'] as const;
@@ -22,7 +22,7 @@ const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', ...DEPENDENCY_KEYS, 'auto
 /** The `qodalis` block a package should have, from its entry module. */
 export function expectedQodalisBlock(
     current: Record<string, unknown>,
-    entry: { settings?: CliConfigSettingDefinition[]; order?: number; plugin?: CliPluginEntryInfo },
+    entry: { settings?: QdConfigSettingDefinition[]; order?: number; plugin?: QdPluginEntryInfo },
 ): Record<string, unknown> {
     const next: Record<string, unknown> = { ...current };
     delete next.autoInstall;
@@ -34,7 +34,7 @@ export function expectedQodalisBlock(
         if (declared[key]) next[key] = declared[key];
         else delete next[key];
     }
-    const config = cliPluginConfigManifest(entry.settings ?? []);
+    const config = qdPluginConfigManifest(entry.settings ?? []);
     if (config.entries.length > 0) next.config = config;
     else delete next.config;
     const ordered: Record<string, unknown> = {};

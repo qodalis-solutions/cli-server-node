@@ -1,13 +1,13 @@
 /** Open-Meteo is in the health list from the start (`weather`): unknown until a call was made, failing when it cannot be reached or answers 5xx (contract 37). */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { CliWeatherBuilder, type WeatherFetch } from '@qodalis/cli-server-plugin-weather';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { QdWeatherBuilder, type WeatherFetch } from '@qodalis/server-plugin-weather';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
 const GEO = { results: [{ name: 'Paris', country: 'France', country_code: 'FR', admin1: 'IdF', latitude: 48.85, longitude: 2.35 }] };
 const WX = { utc_offset_seconds: 0, current: { time: '2026-12-03T11:15', temperature_2m: 12, apparent_temperature: 9, relative_humidity_2m: 70, weather_code: 2, wind_speed_10m: 10, wind_direction_10m: 250, pressure_msl: 1016, visibility: 10000 }, daily: { time: ['2026-12-03'], weather_code: [1], temperature_2m_max: [10], temperature_2m_min: [5], precipitation_probability_max: [0] } };
 
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
         cli.eventSocketManager.dispose();
@@ -16,12 +16,12 @@ afterEach(() => {
 });
 
 function mount(fetchFn: WeatherFetch) {
-    const cli = createCliServer();
+    const cli = createQdServer();
     open.push(cli);
-    cli.mountPlugin(new CliWeatherBuilder().setConsoleDir(false).setFetch(fetchFn).setCache({ ttlMs: 1 }).build());
+    cli.mountPlugin(new QdWeatherBuilder().setConsoleDir(false).setFetch(fetchFn).setCache({ ttlMs: 1 }).build());
     return cli;
 }
-const get = (cli: CliServerResult, place: string) => request(cli.app).get(`/api/v1/qcli/weather/current?location=${place}`);
+const get = (cli: QdServerResult, place: string) => request(cli.app).get(`/api/v1/qd/weather/current?location=${place}`);
 
 describe('weather health', () => {
     it('is listed at start as unknown, ok after an answer, failing when the API cannot be reached, ok again after', async () => {
@@ -51,9 +51,9 @@ describe('weather health', () => {
 describe('weather health when the plugin stops', () => {
     it('leaves the list on dispose, and a request still in flight does not bring it back', async () => {
         const fetchFn = vi.fn(async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({}) })) as unknown as WeatherFetch;
-        const cli = createCliServer();
+        const cli = createQdServer();
         open.push(cli);
-        const plugin = new CliWeatherBuilder().setConsoleDir(false).setFetch(fetchFn).setCache({ ttlMs: 1 }).build();
+        const plugin = new QdWeatherBuilder().setConsoleDir(false).setFetch(fetchFn).setCache({ ttlMs: 1 }).build();
         cli.mountPlugin(plugin);
         expect(cli.serviceHealth.get('weather')).toBeDefined();
         plugin.dispose();

@@ -1,6 +1,6 @@
 /** The shared parameter model: validation, schema, value check. */
 import { describe, expect, it } from 'vitest';
-import { canonicalizeParameters, checkParameterValues, parametersToSchema, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { canonicalizeParameters, checkParameterValues, parametersToSchema, validateParameters, type ParameterDefinition } from '@qodalis/server-abstractions';
 
 const list: ParameterDefinition[] = [
     { name: 'name', title: 'Name', type: 'string', required: true, default: 'world' },

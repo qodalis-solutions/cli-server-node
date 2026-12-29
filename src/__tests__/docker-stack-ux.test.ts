@@ -11,7 +11,7 @@ import { tmpdir } from 'os';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { ENGINE_FIXTURES } from './docker/fake-engine';
 import { pluginDataDir } from './docker/registry-scenarios';
-import { unmanagedWarning } from '@qodalis/cli-server-plugin-docker';
+import { unmanagedWarning } from '@qodalis/server-plugin-docker';
 
 const harnesses: DockerHarness[] = [];
 afterEach(async () => {
@@ -207,9 +207,9 @@ describe('14.3 stacks', () => {
             expect((await get('/stacks/shop').expect(200)).body.stack.configFiles).toEqual([`${h.composeRoot}/shop/docker-compose.yml`]);
         });
 
-        it('the system temporary folder\'s qcli-docker-* (the private folder without a data folder) counts too; a folder that only starts with the same letters does not', async () => {
+        it('the system temporary folder\'s qd-docker-* (the private folder without a data folder) counts too; a folder that only starts with the same letters does not', async () => {
             const { h, get } = await start();
-            h.engine.setConfigFilesLabel(join(tmpdir(), 'qcli-docker-xyz', 'compose.json'));
+            h.engine.setConfigFilesLabel(join(tmpdir(), 'qd-docker-xyz', 'compose.json'));
             expect((await get('/stacks/shop').expect(200)).body.stack.configFiles).toEqual([`${h.composeRoot}/shop/docker-compose.yml`]);
             h.engine.setConfigFilesLabel(join(pluginDataDir(h), 'tmpfoo', 'compose.json'));
             const other = (await get('/stacks/shop').expect(200)).body.stack;
@@ -420,7 +420,7 @@ describe('14.4 volumes and networks', () => {
                         else args[rest[i].slice(2)] = true;
                     } else positionals.push(rest[i]);
                 }
-                const res = await request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: [sub, rest[0]], rawCommand: line, positionals, args, outputVersion: 2 });
+                const res = await request(h.cli.app).post('/api/v1/qd/execute').send({ command: 'docker', chainCommands: [sub, rest[0]], rawCommand: line, positionals, args, outputVersion: 2 });
                 return res.body.outputs.map((o: any) => o.value).join('\n');
             };
             expect(await run('docker networks connect backnet toolbox --alias tb')).toBe('Connected toolbox to backnet');

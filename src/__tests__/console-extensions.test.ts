@@ -1,23 +1,23 @@
 /**
- * Console extensions (cli-server-dashboard docs/extensions.md): `builder.addConsoleExtension`,
- * a mounted plugin's `consoleExtensions`, and `GET /api/v1/qcli/console/extensions`
+ * Console extensions (qodalis-console docs/extensions.md): `builder.addConsoleExtension`,
+ * a mounted plugin's `consoleExtensions`, and `GET /api/v1/qd/console/extensions`
  * (admin plugin).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { Router } from 'express';
 import request from 'supertest';
-import { CliConsoleExtension, validateConsoleExtension } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliBuilder } from '../extensions/cli-builder';
+import { QdConsoleExtension, validateConsoleExtension } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdBuilder } from '../extensions/qd-builder';
 import { CliCommandRegistry } from '../services';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
+import { QdUsersBuilder } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'secret';
 
-const marketplace: CliConsoleExtension = {
+const marketplace: QdConsoleExtension = {
     id: 'marketplace',
     title: 'Marketplace',
     titles: { de: 'Marktplatz', 'pt-BR': 'Mercado' },
@@ -25,8 +25,8 @@ const marketplace: CliConsoleExtension = {
     group: 'data',
     order: 10,
     permission: 'marketplace:moderate',
-    entry: '/qcli/marketplace/admin/extension.js',
-    styles: ['/qcli/marketplace/admin/extension.css'],
+    entry: '/qd/marketplace/admin/extension.js',
+    styles: ['/qd/marketplace/admin/extension.css'],
     version: '0.1.0',
 };
 
@@ -35,10 +35,10 @@ afterEach(() => {
     for (const dispose of disposables.splice(0)) dispose();
 });
 
-function serverWithAdmin(configure?: (cli: CliServerResult) => void): { cli: CliServerResult; admin: CliAdminPluginResult } {
-    const cli = createCliServer();
+function serverWithAdmin(configure?: (cli: QdServerResult) => void): { cli: QdServerResult; admin: QdAdminPluginResult } {
+    const cli = createQdServer();
     configure?.(cli);
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setCredentials(ADMIN_USER, ADMIN_PASS)
         .setJwtSecret('console-extensions-test')
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
@@ -51,18 +51,18 @@ function serverWithAdmin(configure?: (cli: CliServerResult) => void): { cli: Cli
     return { cli, admin };
 }
 
-async function adminToken(cli: CliServerResult): Promise<string> {
+async function adminToken(cli: QdServerResult): Promise<string> {
     const res = await request(cli.app).post(`${V1}/auth/login`).send({ username: ADMIN_USER, password: ADMIN_PASS });
     return res.body.token;
 }
 
 describe('Console extensions: registration', () => {
-    const builder = () => new CliBuilder(new CliCommandRegistry());
+    const builder = () => new QdBuilder(new CliCommandRegistry());
 
     it('keeps the registration order and only the known fields', () => {
         const b = builder();
         b.addConsoleExtension(marketplace);
-        b.addConsoleExtension({ id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js', extra: 1 } as CliConsoleExtension);
+        b.addConsoleExtension({ id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js', extra: 1 } as QdConsoleExtension);
         expect(b.consoleExtensions).toEqual([marketplace, { id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js' }]);
     });
 
@@ -112,8 +112,8 @@ describe('Console extensions: registration', () => {
         [{ id: 'x', title: 'X', entry: '/x.js', styles: ['//evil/a.css'] }, 'styles must be'],
         [{ id: 'x', title: 'X', entry: '/x.js', version: '' }, 'version must be'],
     ])('refuses %j', (extension, reason) => {
-        expect(() => validateConsoleExtension(extension as CliConsoleExtension)).toThrow(`invalid Console extension: `);
-        expect(() => validateConsoleExtension(extension as CliConsoleExtension)).toThrow(reason);
+        expect(() => validateConsoleExtension(extension as QdConsoleExtension)).toThrow(`invalid Console extension: `);
+        expect(() => validateConsoleExtension(extension as QdConsoleExtension)).toThrow(reason);
     });
 
     it('accepts emoji made of several code points and image URLs as icons', () => {
@@ -123,14 +123,14 @@ describe('Console extensions: registration', () => {
     });
 });
 
-describe('GET /api/v1/qcli/console/extensions', () => {
+describe('GET /api/v1/qd/console/extensions', () => {
     it('lists the extensions of the builder and of mounted plugins, in registration order', async () => {
         const { cli } = serverWithAdmin((c) => {
             c.builder.addConsoleExtension(marketplace);
             c.mountPlugin({
                 prefix: '/billing',
                 router: Router(),
-                cliRoutes: false,
+                qdRoutes: false,
                 consoleExtensions: [{ id: 'billing', title: 'Billing', entry: '/billing/admin.js' }],
             });
         });
@@ -149,16 +149,16 @@ describe('GET /api/v1/qcli/console/extensions', () => {
     });
 
     it('fails startup for a plugin bringing an invalid or duplicate extension', () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         disposables.push(() => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
         cli.builder.addConsoleExtension(marketplace);
-        expect(() => cli.mountPlugin({ prefix: '/m', router: Router(), cliRoutes: false, consoleExtensions: [marketplace] })).toThrow(
+        expect(() => cli.mountPlugin({ prefix: '/m', router: Router(), qdRoutes: false, consoleExtensions: [marketplace] })).toThrow(
             'Console extension already registered: marketplace',
         );
-        expect(() => cli.mountPlugin({ prefix: '/n', router: Router(), cliRoutes: false, consoleExtensions: [{ id: 'n', title: 'N', entry: 'n.js' }] })).toThrow(
+        expect(() => cli.mountPlugin({ prefix: '/n', router: Router(), qdRoutes: false, consoleExtensions: [{ id: 'n', title: 'N', entry: 'n.js' }] })).toThrow(
             'invalid Console extension: n: entry must be',
         );
     });
@@ -167,12 +167,12 @@ describe('GET /api/v1/qcli/console/extensions', () => {
         const open = serverWithAdmin((c) => c.builder.addConsoleExtension(marketplace));
         expect((await request(open.cli.app).get(`${V1}/console/extensions`)).status).toBe(401);
 
-        const cli = createCliServer();
-        const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123' }).build(cli.eventBus);
+        const cli = createQdServer();
+        const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123' }).build(cli.eventBus);
         await users.ready;
         cli.mountPlugin(users);
         cli.builder.addConsoleExtension(marketplace);
-        const admin = new CliAdminBuilder().setAuthProvider(users.serverAuth).build({
+        const admin = new QdAdminBuilder().setAuthProvider(users.serverAuth).build({
             registry: cli.registry,
             eventSocketManager: cli.eventSocketManager,
             builder: cli.builder,
@@ -190,26 +190,26 @@ describe('GET /api/v1/qcli/console/extensions', () => {
         const res = await request(cli.app).get(`${V1}/console/extensions`).set('Authorization', `Bearer ${login.body.token}`);
         expect(res.status).toBe(200);
         // Besides the users plugin's own pages (tokens, audit) when their builds are present
-        expect(res.body.extensions.map((e: CliConsoleExtension) => e.id)).toContain('marketplace');
+        expect(res.body.extensions.map((e: QdConsoleExtension) => e.id)).toContain('marketplace');
     });
 });
 
 describe('a mounted plugin: assetRoutes', () => {
     it('serves each handler at its prefix outside the API, without sign-in; unhandled paths fall through', async () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         cli.mountPlugin({
-            prefix: '/api/v1/qcli/x',
+            prefix: '/api/v1/qd/x',
             router: Router(),
             assetRoutes: [
                 {
-                    prefix: '/qcli/assets-test',
+                    prefix: '/qd/assets-test',
                     handler: (req, res, next) => (req.url === '/hello.js' ? void res.type('text/javascript').send('ok') : next()),
                 },
             ],
         });
         try {
-            expect((await request(cli.app).get('/qcli/assets-test/hello.js')).text).toBe('ok');
-            expect((await request(cli.app).get('/qcli/assets-test/other.js')).status).toBe(404);
+            expect((await request(cli.app).get('/qd/assets-test/hello.js')).text).toBe('ok');
+            expect((await request(cli.app).get('/qd/assets-test/other.js')).status).toBe(404);
         } finally {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();

@@ -1,12 +1,12 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliConfigPermissions,
+    QdConfigPermissions,
     CliProcessCommand,
     col,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type { PortalLink, PortalThemeColors, PortalThemeMode } from './portal-options';
 import { PORTAL_SITE_SOURCES, type PortalSiteSource } from './site-dir';
 
@@ -45,7 +45,7 @@ export function formatPortalStatus(status: PortalStatus): string {
     if (status.site.found && status.site.source) {
         lines.push(`Site: found, ${PORTAL_SITE_SOURCES[status.site.source]} (${status.site.dir})`);
     } else {
-        lines.push('Site: not found, the portal is not served (install @qodalis/cli-server-portal or call setSiteDir)');
+        lines.push('Site: not found, the portal is not served (install @qodalis/server-portal or call setSiteDir)');
     }
     if (!status.docs && !status.api) {
         lines.push('Sections: none (the site shows "Nothing published yet")');
@@ -84,7 +84,7 @@ function writePortalStatus(out: ICliOutput, status: PortalStatus): void {
         { key: 'Site', value: found ? 'found' : 'not found', type: 'status', tones: { found: 'success', 'not found': 'error' } },
         ...(found ? [{ key: 'Source', value: PORTAL_SITE_SOURCES[status.site.source!] }, { key: 'Directory', value: status.site.dir }] : []),
     ]);
-    if (!found) out.callout('warning', 'The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.');
+    if (!found) out.callout('warning', 'The portal is not served: install @qodalis/server-portal or call setSiteDir.');
     out.heading('Sections', { level: 2 });
     if (!status.docs && !status.api) {
         out.info('No sections: the site shows "Nothing published yet".');
@@ -136,7 +136,7 @@ export class CliPortalCommandProcessor extends CliCommandProcessor {
     description = `Documentation portal: path, site, sections and branding. ${PORTAL_BRANDING_HINT}`;
     module = 'portal';
     icon = '🌐';
-    requiredPermissions = [CliConfigPermissions.Read];
+    requiredPermissions = [QdConfigPermissions.Read];
     parameters = [jsonParam];
     examples = [
         { command: 'portal', description: 'The portal at a glance' },

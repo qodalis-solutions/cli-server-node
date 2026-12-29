@@ -1,4 +1,4 @@
-import { CliStoredConfigProvider, type CliConfigSection, type ICliConfigProvider } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider, type QdConfigSection, type IQdConfigProvider } from '@qodalis/server-abstractions';
 import type { AdminConfig } from './admin-config';
 import { LOG_BUFFER_MAX_CAPACITY, LOG_BUFFER_MIN_CAPACITY, LOG_LEVELS, type LogRingBuffer } from './log-ring-buffer';
 
@@ -10,14 +10,14 @@ export type AdminSignInMode = 'password' | 'users' | 'external';
  * the mode, the static admin's username, whether the default credentials or an explicit JWT
  * secret are in use, and the host's sign-in URL. Never a password or the secret itself.
  */
-export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => AdminSignInMode, jwtSecretConfigured: () => boolean): ICliConfigProvider {
+export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => AdminSignInMode, jwtSecretConfigured: () => boolean): IQdConfigProvider {
     return {
         id: 'auth',
         title: 'Authentication',
         description: 'How the Qodalis Console signs users in (read-only)',
         order: 10,
         storage: { kind: 'options', description: "Read from the admin plugin's options", sources: [] },
-        getSections(): CliConfigSection[] {
+        getSections(): QdConfigSection[] {
             const current = mode();
             return [
                 {
@@ -38,7 +38,7 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
                             description: 'The static admin (password mode)',
                             type: 'string',
                             value: config.username,
-                            source: process.env.QCLI_ADMIN_USERNAME !== undefined ? 'environment' : 'default',
+                            source: process.env.QD_ADMIN_USERNAME !== undefined ? 'environment' : 'default',
                         },
                         {
                             key: 'defaultCredentials',
@@ -53,7 +53,7 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
                             description: 'Whether JWT secret is explicitly set (otherwise random per start)',
                             type: 'boolean',
                             value: jwtSecretConfigured(),
-                            source: process.env.QCLI_ADMIN_JWT_SECRET !== undefined ? 'environment' : 'default',
+                            source: process.env.QD_ADMIN_JWT_SECRET !== undefined ? 'environment' : 'default',
                         },
                         {
                             key: 'signInUrl',
@@ -70,9 +70,9 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
 }
 
 /** `logs`: the admin log buffer (what the Console's Logs page and the logs socket show), changeable at runtime. */
-export function createLogsConfigProvider(buffer: LogRingBuffer): CliStoredConfigProvider {
+export function createLogsConfigProvider(buffer: LogRingBuffer): QdStoredConfigProvider {
     const initial = { capacity: buffer.capacity, minLevel: buffer.minLevel };
-    return new CliStoredConfigProvider({
+    return new QdStoredConfigProvider({
         id: 'logs',
         title: 'Logs',
         description: 'The log buffer of the Qodalis Console',
@@ -117,8 +117,8 @@ export const CONSOLE_HIDDEN_PAGES_MAX = 100;
  * pages (plugin ids) left out of the left menu; they stay reachable from the Plugins page and by their address.
  * At most 100 ids, each 1 to 100 characters of `[A-Za-z0-9._-]`; duplicates are removed when the value is applied.
  */
-export function createConsoleConfigProvider(): CliStoredConfigProvider & { hiddenPages(): Set<string> } {
-    const provider = new CliStoredConfigProvider({
+export function createConsoleConfigProvider(): QdStoredConfigProvider & { hiddenPages(): Set<string> } {
+    const provider = new QdStoredConfigProvider({
         id: 'console',
         title: 'Qodalis Console',
         description: 'Settings of the Qodalis Console for every user',

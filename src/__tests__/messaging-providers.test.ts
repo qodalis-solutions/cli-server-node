@@ -4,7 +4,7 @@ import { createHmac, createVerify, generateKeyPairSync } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
-import { ProviderError, webhookProviderType, type ICliMessageProvider, type OutboundMessage, type ProviderDeps } from '../../plugins/messaging/index';
+import { ProviderError, webhookProviderType, type IQdMessageProvider, type OutboundMessage, type ProviderDeps } from '../../plugins/messaging/index';
 import { resendProviderType } from '../../plugins/messaging-resend/index';
 import { fcmProviderType } from '../../plugins/messaging-fcm/index';
 import { telegramProviderType } from '../../plugins/messaging-telegram/index';
@@ -56,7 +56,7 @@ describe('webhook provider', () => {
         expect(result).toEqual({ providerMessageId: 'remote-1', status: 'sent' });
         const body = String(calls[0].init.body);
         expect(JSON.parse(body)).toEqual({ id: 'M1', channel: 'chat', to: ['room-1'], subject: null, text: 'Hi', html: null, data: { a: 1 } });
-        expect(calls[0].init.headers['X-Qcli-Signature']).toBe(`sha256=${createHmac('sha256', 's3cret').update(body).digest('hex')}`);
+        expect(calls[0].init.headers['X-Qd-Signature']).toBe(`sha256=${createHmac('sha256', 's3cret').update(body).digest('hex')}`);
         expect(calls[0].init.headers['Content-Type']).toBe('application/json');
     });
 
@@ -70,7 +70,7 @@ describe('webhook provider', () => {
         ]);
         const make = (host: string) => webhookProviderType.create('h', { url: `https://${host}.example/` }, deps(f));
         await make('a').send(msg());
-        expect(calls[0].init.headers['X-Qcli-Signature']).toBeUndefined();
+        expect(calls[0].init.headers['X-Qd-Signature']).toBeUndefined();
         expect(await rejection(make('b').send(msg()))).toMatchObject({ permanent: false, code: 'http_503' });
         expect(await rejection(make('c').send(msg()))).toMatchObject({ permanent: false, retryAfterSeconds: 9 });
         expect(await rejection(make('d').send(msg()))).toMatchObject({ permanent: true });
@@ -81,7 +81,7 @@ describe('webhook provider', () => {
 
 describe('resend provider', () => {
     const settings = { apiKey: 're_key_123456', from: 'Qodalis <noreply@example.com>', webhookSecret: `whsec_${Buffer.from('signing-key-bytes').toString('base64')}` };
-    const make = (f: typeof fetch) => resendProviderType.create('resend', settings, deps(f)) as ICliMessageProvider;
+    const make = (f: typeof fetch) => resendProviderType.create('resend', settings, deps(f)) as IQdMessageProvider;
 
     it('sends with the API key and an idempotency key and returns the id', async () => {
         const { fetch: f, calls } = recorded([['/emails', { status: 200, body: fixture('resend-send-ok.json') }]]);
@@ -160,7 +160,7 @@ describe('resend provider', () => {
             expect(status(() => parse(body, { 'svix-signature': `v2,${sign('msg_1', ts, body).slice(3)}` }))).toBe(401);
             const old = String(Math.floor(clock.now.getTime() / 1000) - 600);
             expect(status(() => parse(body, { 'svix-timestamp': old, 'svix-signature': sign('msg_1', old, body) }))).toBe(401);
-            const noSecret = resendProviderType.create('r', { apiKey: 'k', from: 'f@example.com' }, deps(recorded([]).fetch)) as ICliMessageProvider;
+            const noSecret = resendProviderType.create('r', { apiKey: 'k', from: 'f@example.com' }, deps(recorded([]).fetch)) as IQdMessageProvider;
             expect(status(() => noSecret.parseWebhook!(req(body)))).toBe(401);
         });
     });
@@ -172,7 +172,7 @@ describe('fcm provider', () => {
     const token = (n = 1) => ({ status: 200, body: JSON.stringify({ access_token: `ya29.token-${n}`, expires_in: 3600 }) });
     const make = (routes: Array<[string, Answer | Answer[]]>) => {
         const r = recorded(routes);
-        return { ...r, provider: fcmProviderType.create('fcm', { serviceAccount: account }, deps(r.fetch)) as ICliMessageProvider };
+        return { ...r, provider: fcmProviderType.create('fcm', { serviceAccount: account }, deps(r.fetch)) as IQdMessageProvider };
     };
 
     it('signs the OAuth assertion with the service account key, caches the token until it expires, sends data as strings', async () => {
@@ -242,7 +242,7 @@ describe('fcm provider', () => {
 describe('telegram provider', () => {
     const make = (routes: Array<[string, Answer | Answer[]]>) => {
         const r = recorded(routes);
-        return { ...r, provider: telegramProviderType.create('tg', { botToken: '123:SECRET-TOKEN' }, deps(r.fetch)) as ICliMessageProvider };
+        return { ...r, provider: telegramProviderType.create('tg', { botToken: '123:SECRET-TOKEN' }, deps(r.fetch)) as IQdMessageProvider };
     };
 
     it('sends sendMessage with the chat id, the subject and text, and the parse mode from data', async () => {

@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { InMemoryAuditStore } from '../../plugins/audit/in-memory-audit-store';
-import { createAuditController } from '../../plugins/audit/cli-audit-controller';
+import { createAuditController } from '../../plugins/audit/qd-audit-controller';
 import { expectPaged } from './paging-checks';
 
 async function app(withCount = true) {

@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliConfigError, cliConfigContext, type CliPluginConnections, type CliPluginContext, type CliPluginEntry } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { QdConfigError, qdConfigContext, type QdPluginConnections, type QdPluginContext, type QdPluginEntry } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.builder.secrets?.stop();
@@ -19,15 +19,15 @@ afterEach(() => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-const admin = cliConfigContext(undefined, 'api');
+const admin = qdConfigContext(undefined, 'api');
 
 async function rig() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-conn-settings-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-conn-settings-'));
     dirs.push(dir);
-    const seen: { connections?: CliPluginConnections } = {};
+    const seen: { connections?: QdPluginConnections } = {};
     const entry = {
         plugin: { id: 'probe', package: '@acme/probe' },
-        createPlugin: async (context: CliPluginContext) => {
+        createPlugin: async (context: QdPluginContext) => {
             seen.connections = context.connections;
             await context.settings({
                 id: 'probe',
@@ -45,15 +45,15 @@ async function rig() {
             });
             return undefined;
         },
-    } as CliPluginEntry;
-    const cli = createCliServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry, {}) });
+    } as QdPluginEntry;
+    const cli = createQdServer({ dataDir: dir, configure: (b) => void b.addPlugin(entry, {}) });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return { cli, seen, dir, connections: cli.builder.connections! };
 }
 
-const entryOf = async (cli: CliServerResult, key: string) => (await cli.builder.config.get('probe', admin)).sections[0].entries.find((e) => e.key === key)!;
-const set = (cli: CliServerResult, changes: Record<string, unknown>) => cli.builder.config.update('probe', 'main', { changes: changes as never }, admin);
+const entryOf = async (cli: QdServerResult, key: string) => (await cli.builder.config.get('probe', admin)).sections[0].entries.find((e) => e.key === key)!;
+const set = (cli: QdServerResult, changes: Record<string, unknown>) => cli.builder.config.update('probe', 'main', { changes: changes as never }, admin);
 
 describe('the connection setting', () => {
     it("'' resolves to the default of the declared kind, and to nothing when the kind has none; 'none' to nothing", async () => {
@@ -85,13 +85,13 @@ describe('the connection setting', () => {
         const { cli, connections } = await rig();
         await connections.create({ name: 'cache', type: 'redis', settings: { host: 'r' } });
         await connections.create({ name: 'main', type: 'postgres', settings: { host: 'h', database: 'd' } });
-        const unknown = (await set(cli, { db: 'ghost' }).catch((e) => e)) as CliConfigError;
+        const unknown = (await set(cli, { db: 'ghost' }).catch((e) => e)) as QdConfigError;
         expect(unknown.status).toBe(400);
         expect(unknown.errors!.db).toContain('ghost');
-        const wrongKind = (await set(cli, { db: 'cache' }).catch((e) => e)) as CliConfigError;
+        const wrongKind = (await set(cli, { db: 'cache' }).catch((e) => e)) as QdConfigError;
         expect(wrongKind.status).toBe(400);
         expect(wrongKind.errors!.db).toMatch(/redis|sql/);
-        const wrongType = (await set(cli, { cache: 'main' }).catch((e) => e)) as CliConfigError;
+        const wrongType = (await set(cli, { cache: 'main' }).catch((e) => e)) as QdConfigError;
         expect(wrongType.errors!.cache).toMatch(/redis/);
         expect((await set(cli, { db: 'main' })).applied).toEqual(['db']);
         expect((await set(cli, { db: '' })).applied).toEqual(['db']);

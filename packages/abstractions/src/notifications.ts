@@ -1,7 +1,7 @@
 /**
  * System notifications: what the server tells its users and admins (an update is available, a restart is required,
  * a plugin failed to load or needs configuration, a security warning). The same contract on every platform; see
- * `docs/notifications-spec.md` of `@qodalis/cli-server-node`.
+ * `docs/notifications-spec.md` of `@qodalis/server-node`.
  *
  * A source publishes with `notify({ key, ... })`: the key names the condition, so publishing the same key again
  * updates the notification instead of adding one, and `resolve(key)` removes it once the condition ended (the update
@@ -10,13 +10,13 @@
  */
 
 /** How serious a notification is. */
-export type CliNotificationSeverity = 'info' | 'warning' | 'error';
+export type QdNotificationSeverity = 'info' | 'warning' | 'error';
 
 /** The severities, mildest first. */
-export const CLI_NOTIFICATION_SEVERITIES: readonly CliNotificationSeverity[] = ['info', 'warning', 'error'];
+export const QD_NOTIFICATION_SEVERITIES: readonly QdNotificationSeverity[] = ['info', 'warning', 'error'];
 
 /** What a source publishes. */
-export interface CliNotificationInput {
+export interface QdNotificationInput {
     /**
      * Stable id of the condition (`update:server:weather`, `server.restart-required`): the same key updates the
      * notification, `resolve(key)` removes it. `[A-Za-z0-9._:@/+-]`, 1-200 characters.
@@ -24,7 +24,7 @@ export interface CliNotificationInput {
     key: string;
     /** What it is about, for filters and icons: `update`, `restart`, `plugin`, `security`, a plugin's own kind. */
     kind: string;
-    severity: CliNotificationSeverity;
+    severity: QdNotificationSeverity;
     /** One line (at most 200 characters). */
     title: string;
     /** Details (at most 2000 characters). */
@@ -40,12 +40,12 @@ export interface CliNotificationInput {
 }
 
 /** A notification as a user sees it. */
-export interface CliNotification {
+export interface QdNotification {
     /** Server-generated id (`n_<random>`), kept while the key lives. */
     id: string;
     key: string;
     kind: string;
-    severity: CliNotificationSeverity;
+    severity: QdNotificationSeverity;
     title: string;
     message: string;
     link?: string;
@@ -60,20 +60,20 @@ export interface CliNotification {
     read: boolean;
 }
 
-/** `GET /api/v1/qcli/notifications`. */
-export interface CliNotificationList {
-    items: CliNotification[];
+/** `GET /api/v1/qd/notifications`. */
+export interface QdNotificationList {
+    items: QdNotification[];
     /** The user's unread notifications (all of them, whatever the filter). */
     unreadCount: number;
 }
 
 /** What `notification:changed` says happened. */
-export type CliNotificationChange = 'created' | 'updated' | 'resolved' | 'read' | 'read-all' | 'dismissed' | 'cleared';
+export type QdNotificationChange = 'created' | 'updated' | 'resolved' | 'read' | 'read-all' | 'dismissed' | 'cleared';
 
 /** The server's notifications (`builder.notifications`, `context.notifications`). */
-export interface ICliNotifications {
+export interface IQdNotifications {
     /** Adds the notification, or updates the one with the same key (unread again when its content changed). */
-    notify(input: CliNotificationInput): CliNotification;
+    notify(input: QdNotificationInput): QdNotification;
     /** Removes the notification of a key whose condition ended; true when there was one. */
     resolve(key: string): boolean;
     /**
@@ -82,18 +82,18 @@ export interface ICliNotifications {
      */
     resolveMissing(prefix: string, keep: Iterable<string>): number;
     /** The notification of a key (no per-user state), undefined when none. */
-    get(key: string): Omit<CliNotification, 'read'> | undefined;
+    get(key: string): Omit<QdNotification, 'read'> | undefined;
 }
 
 /** Published on the event bus (and the events socket) when a notification changes. */
-export const CLI_NOTIFICATION_CHANGED_EVENT = 'notification:changed';
-/** Clearing a notification for everyone (`DELETE /api/v1/qcli/notifications/{id}?scope=all`, `notifications clear --all`). */
-export const CLI_NOTIFICATIONS_MANAGE_PERMISSION = 'notifications:manage';
-/** Seeing the available updates and checking for them (`/api/v1/qcli/updates`). */
-export const CLI_UPDATES_READ_PERMISSION = 'updates:read';
+export const QD_NOTIFICATION_CHANGED_EVENT = 'notification:changed';
+/** Clearing a notification for everyone (`DELETE /api/v1/qd/notifications/{id}?scope=all`, `notifications clear --all`). */
+export const QD_NOTIFICATIONS_MANAGE_PERMISSION = 'notifications:manage';
+/** Seeing the available updates and checking for them (`/api/v1/qd/updates`). */
+export const QD_UPDATES_READ_PERMISSION = 'updates:read';
 
 /** The keys and kinds of the server's own sources (the same on every platform). */
-export const CliNotificationKeys = {
+export const QdNotificationKeys = {
     /** Changes wait for a restart. */
     RestartRequired: 'server.restart-required',
     /** `allowAnonymousAdmin` is on. */
@@ -111,19 +111,19 @@ export const CliNotificationKeys = {
 const KEY = /^[A-Za-z0-9._:@/+-]{1,200}$/;
 
 /** True for a valid notification key. */
-export function isCliNotificationKey(key: unknown): key is string {
+export function isQdNotificationKey(key: unknown): key is string {
     return typeof key === 'string' && KEY.test(key);
 }
 
 /**
  * Checks and normalizes an input (trimmed texts, defaults); throws an Error with the reason for an invalid one.
  */
-export function normalizeCliNotificationInput(input: CliNotificationInput): CliNotificationInput {
-    const i = (input ?? {}) as Partial<CliNotificationInput>;
-    if (!isCliNotificationKey(i.key)) throw new Error('notification key must be 1-200 characters of [A-Za-z0-9._:@/+-]');
+export function normalizeQdNotificationInput(input: QdNotificationInput): QdNotificationInput {
+    const i = (input ?? {}) as Partial<QdNotificationInput>;
+    if (!isQdNotificationKey(i.key)) throw new Error('notification key must be 1-200 characters of [A-Za-z0-9._:@/+-]');
     const kind = typeof i.kind === 'string' ? i.kind.trim() : '';
     if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(kind)) throw new Error('notification kind must be 1-40 characters of [a-z0-9._-]');
-    if (!CLI_NOTIFICATION_SEVERITIES.includes(i.severity as CliNotificationSeverity)) throw new Error('notification severity must be info, warning or error');
+    if (!QD_NOTIFICATION_SEVERITIES.includes(i.severity as QdNotificationSeverity)) throw new Error('notification severity must be info, warning or error');
     const title = typeof i.title === 'string' ? i.title.trim() : '';
     if (!title || title.length > 200) throw new Error('notification title must be 1-200 characters');
     const message = typeof i.message === 'string' ? i.message.trim() : '';
@@ -159,7 +159,7 @@ export function normalizeCliNotificationInput(input: CliNotificationInput): CliN
     return {
         key: i.key,
         kind,
-        severity: i.severity as CliNotificationSeverity,
+        severity: i.severity as QdNotificationSeverity,
         title,
         message,
         ...(link ? { link } : {}),
@@ -172,10 +172,10 @@ export function normalizeCliNotificationInput(input: CliNotificationInput): CliN
 // ------------------------------------------------------------------------ updates
 
 /** Where an update comes from and how it is applied. */
-export type CliUpdateSource = 'marketplace' | 'code' | 'npm';
+export type QdUpdateSource = 'marketplace' | 'code' | 'npm';
 
-/** One package with a newer version (`GET /api/v1/qcli/updates`). */
-export interface CliUpdateItem {
+/** One package with a newer version (`GET /api/v1/qd/updates`). */
+export interface QdUpdateItem {
     /** Console plugin (`dashboard` on the wire, unchanged; the Console also accepts `console`), `server` plugin, or the server's `core` package. */
     kind: 'dashboard' | 'server' | 'core';
     /** The marketplace name (`weather`, `@qodalis/console-module-tickets`) or the package. */
@@ -189,7 +189,7 @@ export interface CliUpdateItem {
     /** The newest version this server can use; null when none. */
     latest: string | null;
     /** `marketplace`: installed from it (update here), `code`: added in the host's code, `npm`: the server package. */
-    source: CliUpdateSource;
+    source: QdUpdateSource;
     /** A newer version exists. */
     updateAvailable: boolean;
     /** It can be updated from the Console or `admin ... update` (marketplace installs the policy allows). */
@@ -200,8 +200,8 @@ export interface CliUpdateItem {
     install?: Record<string, string>;
 }
 
-/** `GET /api/v1/qcli/updates`: the update checker's last result. */
-export interface CliUpdatesResult {
+/** `GET /api/v1/qd/updates`: the update checker's last result. */
+export interface QdUpdatesResult {
     /** When the last check finished (ISO 8601 UTC); null before the first. */
     checkedAt: string | null;
     /** A check is running. */
@@ -209,15 +209,15 @@ export interface CliUpdatesResult {
     /** Why the last check failed, partly or fully (`marketplace unreachable`). */
     error?: string;
     /** The server package: always listed once checked, `updateAvailable` false when current. */
-    server: CliUpdateItem | null;
+    server: QdUpdateItem | null;
     /** Console plugins installed from the marketplace with a newer version. */
-    consolePlugins: CliUpdateItem[];
+    consolePlugins: QdUpdateItem[];
     /** @deprecated Use `consolePlugins`; the same list, kept on the wire for Consoles that read the old name. */
-    dashboardPlugins: CliUpdateItem[];
+    dashboardPlugins: QdUpdateItem[];
     /** Server plugins installed from the marketplace with a newer version. */
-    serverPlugins: CliUpdateItem[];
+    serverPlugins: QdUpdateItem[];
     /** Plugins (Console and server) the host adds in code whose package has a newer version: update them in code. */
-    codePlugins: CliUpdateItem[];
+    codePlugins: QdUpdateItem[];
     /** The updates available, all lists and the server together (the badge). */
     count: number;
 }

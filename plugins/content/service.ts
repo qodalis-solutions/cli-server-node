@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import type { AuditEntry, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, IQdNotifications } from '@qodalis/server-abstractions';
 import { ContentImporter, isHttpUrl, type FeedFetcher, type ImportResult } from './importer';
 import {
     ArticleConflictError,
@@ -66,7 +66,7 @@ export interface ContentServiceOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     /** Called after every change to content (an audited action): the plugin publishes `content:changed` from it. */
     changed?: (event: string, properties?: Record<string, unknown>) => void | Promise<void>;
-    notifications?: () => ICliNotifications | undefined;
+    notifications?: () => IQdNotifications | undefined;
     fetcher?: FeedFetcher;
     importTimeoutMs?: number;
     /** Fetch feeds from loopback, private and other special addresses too (default false). */
@@ -96,6 +96,8 @@ const COMMENT_AUDIT: Record<string, string> = { approved: 'content.comment.appro
 /** The caller's name as the `CreatedBy` / `UpdatedBy` columns keep it. */
 const actorName = (caller: ContentCaller): string | null => (caller.name ? caller.name.slice(0, MAX_ACTOR_LENGTH) : null);
 const MAX_BULK = 500;
+/** FROZEN (never rename): the prefix of the hash that identifies a commenter's address in stored comments; a changed byte makes every stored hash unmatched. Allowed by scripts/check-names.allow. */
+const CONTENT_IP_HASH_PREFIX = 'qcli-content:';
 const LINK_PATTERN = /(?:https?:\/\/|www\.)/gi;
 
 const NOTIFY_KEY = (commentId: string) => `content.comment.pending:${commentId}`;
@@ -851,7 +853,7 @@ export class ContentService {
     // ------------------------------------------------------------- comments
 
     private hashIp(ip: string | undefined): string | null {
-        return ip ? createHash('sha256').update(`qcli-content:${ip}`).digest('hex').slice(0, 32) : null;
+        return ip ? createHash('sha256').update(`${CONTENT_IP_HASH_PREFIX}${ip}`).digest('hex').slice(0, 32) : null;
     }
 
     /** The pictures of these comments' authors in one hook call; empty without a hook, without author ids, or when the hook throws. */

@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-weather",
-    "version": "3.0.0",
-    "description": "Weather information plugin for Qodalis CLI server — current weather and forecast commands, a REST API and a Qodalis Console page",
+    "name": "@qodalis/server-plugin-weather",
+    "version": "3.1.0",
+    "description": "Weather information plugin for Qodalis server — current weather and forecast commands, a REST API and a Qodalis Console page",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -20,18 +20,18 @@
         "cli",
         "qodalis",
         "weather",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/weather"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "express": "^4.21.0"
     },
     "devDependencies": {
@@ -45,8 +45,8 @@
         "title": "Weather",
         "icon": "🌤️",
         "platforms": {
-            "python": "qodalis-cli-server-plugin-weather",
-            "dotnet": "Qodalis.Cli.Plugin.Weather"
+            "python": "qodalis-server-plugin-weather",
+            "dotnet": "Qodalis.Server.Plugin.Weather"
         },
         "config": {
             "entries": [

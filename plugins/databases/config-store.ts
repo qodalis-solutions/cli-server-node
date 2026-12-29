@@ -1,42 +1,42 @@
 import {
-    CliConfigConflictError,
-    applyCliConfigChanges,
-    qcliTableName,
-    type CliConfigSource,
-    type CliConfigStoreDescription,
-    type CliConfigStoredSection,
-    type CliConfigValue,
-    type CliTableNameOptions,
-    type ICliConfigStore,
-} from '@qodalis/cli-server-abstractions';
-import { cliDatabaseName, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from './connection';
+    QdConfigConflictError,
+    applyQdConfigChanges,
+    qdTableName,
+    type QdConfigSource,
+    type QdConfigStoreDescription,
+    type QdConfigStoredSection,
+    type QdConfigValue,
+    type QdTableNameOptions,
+    type IQdConfigStore,
+} from '@qodalis/server-abstractions';
+import { qdDatabaseName, type QdSqlConnection, type QdSqlDialect, type QdSqlSession } from './connection';
 import { quoteIdent, quoteTable, tableExists, TRANSACTION } from './dialects';
-import { CliMigrationRunner } from './runner';
-import { codeSource, type CliMigrationSource } from './sources';
+import { QdMigrationRunner } from './runner';
+import { codeSource, type QdMigrationSource } from './sources';
 
-/** Options of {@link CliDatabaseConfigStore}. */
-export interface CliDatabaseConfigStoreOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema'> {
+/** Options of {@link QdDatabaseConfigStore}. */
+export interface QdDatabaseConfigStoreOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema'> {
     /** The database (`postgresConnection(pool)`, `mysqlConnection`, `mssqlConnection`, `sqliteConnection`). */
-    connection: CliSqlConnection;
+    connection: QdSqlConnection;
     /** The database's name in the store's description, when the connection does not expose it (a name only: a connection string is not shown). */
     database?: string;
-    /** The table's name (default `QcliConfig`: the prefix and per-table override follow the plugin table names). */
+    /** The table's name (default `QdConfig`: the prefix and per-table override follow the plugin table names). */
     tables?: { Config?: string };
 }
 
 /** Dialects as people name them. */
-export const SQL_DIALECT_TITLES: Record<CliSqlDialect, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', mssql: 'SQL Server', sqlite: 'SQLite' };
+export const SQL_DIALECT_TITLES: Record<QdSqlDialect, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', mssql: 'SQL Server', sqlite: 'SQLite' };
 
-const COLUMN_TYPES: Record<CliSqlDialect, { key: string; long: string; time: string; int: string }> = {
+const COLUMN_TYPES: Record<QdSqlDialect, { key: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(150)', long: 'text', time: 'timestamptz', int: 'integer' },
     mysql: { key: 'varchar(150)', long: 'longtext', time: 'datetime(3)', int: 'int' },
     mssql: { key: 'nvarchar(150)', long: 'nvarchar(max)', time: 'datetime2', int: 'int' },
     sqlite: { key: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
-/** The config table's schema as migrations (source `qcli-config`): one row per provider section. */
-export function configStoreMigrations(table: string, schema?: string): CliMigrationSource {
-    return codeSource('qcli-config', [
+/** The config table's schema as migrations (source `qd-config`): one row per provider section. */
+export function configStoreMigrations(table: string, schema?: string): QdMigrationSource {
+    return codeSource('qd-config', [
         {
             id: '1',
             name: 'config table',
@@ -61,38 +61,38 @@ export function configStoreMigrations(table: string, schema?: string): CliMigrat
 }
 
 /**
- * Keeps writable settings in a database table (`QcliConfig`, source `database`): one row per
+ * Keeps writable settings in a database table (`QdConfig`, source `database`): one row per
  * provider section holding its values as JSON and its version. A change runs in a transaction
  * with the row locked, so two servers sharing the database never lose a change and a stale
- * version is refused. The table is created by the migration source `qcli-config`, applied
+ * version is refused. The table is created by the migration source `qd-config`, applied
  * when the store is created (`ready`); add `migrationSource` to the databases plugin to see it there.
  *
  * @example
  * ```ts
- * const store = new CliDatabaseConfigStore({ connection: postgresConnection(pool) });
+ * const store = new QdDatabaseConfigStore({ connection: postgresConnection(pool) });
  * await store.ready;
- * createCliServer({ config: { store } });
+ * createQdServer({ config: { store } });
  * ```
  */
-export class CliDatabaseConfigStore implements ICliConfigStore {
-    readonly source: CliConfigSource = 'database';
+export class QdDatabaseConfigStore implements IQdConfigStore {
+    readonly source: QdConfigSource = 'database';
     /** Resolves once the table exists; every read and write waits for it. */
     readonly ready: Promise<void>;
     /** The table's migrations, to show them in the databases plugin (`addSource`). */
-    readonly migrationSource: CliMigrationSource;
-    readonly connection: CliSqlConnection;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
     private readonly table: string;
     private readonly schema?: string;
     private readonly database?: string;
 
-    constructor(options: CliDatabaseConfigStoreOptions) {
+    constructor(options: QdDatabaseConfigStoreOptions) {
         this.connection = options.connection;
         this.schema = options.schema;
-        this.database = cliDatabaseName(options.database, options.connection.dialect === 'sqlite') ?? options.connection.database;
-        const name = qcliTableName('Config', { tablePrefix: options.tablePrefix, tables: options.tables, schema: options.schema });
+        this.database = qdDatabaseName(options.database, options.connection.dialect === 'sqlite') ?? options.connection.database;
+        const name = qdTableName('Config', { tablePrefix: options.tablePrefix, tables: options.tables, schema: options.schema });
         this.table = name;
         this.migrationSource = configStoreMigrations(name, options.schema);
-        const runner = new CliMigrationRunner('config', { connection: options.connection, tablePrefix: options.tablePrefix, schema: options.schema }).addSource(
+        const runner = new QdMigrationRunner('config', { connection: options.connection, tablePrefix: options.tablePrefix, schema: options.schema }).addSource(
             this.migrationSource,
         );
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
@@ -101,8 +101,8 @@ export class CliDatabaseConfigStore implements ICliConfigStore {
         this.ready.catch(() => undefined);
     }
 
-    /** `PostgreSQL database qcli, table QcliConfig`: the dialect, the database's name when known and the table; never credentials. */
-    describe(): CliConfigStoreDescription {
+    /** `PostgreSQL database qd, table QdConfig`: the dialect, the database's name when known and the table; never credentials. */
+    describe(): QdConfigStoreDescription {
         const dialect = SQL_DIALECT_TITLES[this.connection.dialect] ?? this.connection.dialect;
         const table = this.schema ? `${this.schema}.${this.table}` : this.table;
         return {
@@ -113,25 +113,25 @@ export class CliDatabaseConfigStore implements ICliConfigStore {
         };
     }
 
-    private sql(dialect: CliSqlDialect) {
+    private sql(dialect: QdSqlDialect) {
         const q = (name: string) => quoteIdent(dialect, name);
         const table = quoteTable(dialect, this.table, this.schema);
         return { q, table };
     }
 
-    private parse(row: { Version: unknown; Data: unknown } | undefined): CliConfigStoredSection {
+    private parse(row: { Version: unknown; Data: unknown } | undefined): QdConfigStoredSection {
         if (!row) return { values: {}, version: 0 };
-        let values: Record<string, CliConfigValue> = {};
+        let values: Record<string, QdConfigValue> = {};
         try {
             const parsed = JSON.parse(String(row.Data));
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) values = parsed as Record<string, CliConfigValue>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) values = parsed as Record<string, QdConfigValue>;
         } catch {
             values = {};
         }
         return { values, version: Number(row.Version) || 0 };
     }
 
-    async read(provider: string, section: string): Promise<CliConfigStoredSection> {
+    async read(provider: string, section: string): Promise<QdConfigStoredSection> {
         await this.ready;
         return this.connection.session(async (db) => {
             const { q, table } = this.sql(db.dialect);
@@ -159,27 +159,27 @@ export class CliDatabaseConfigStore implements ICliConfigStore {
     async write(
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion?: number,
-    ): Promise<CliConfigStoredSection> {
+    ): Promise<QdConfigStoredSection> {
         await this.ready;
         // A first write of a section may race another server's insert (primary key): read again and retry once
         for (let attempt = 0; ; attempt++) {
             try {
                 return await this.connection.session((db) => this.writeOn(db, provider, section, changes, expectedVersion));
             } catch (err) {
-                if (attempt > 0 || err instanceof CliConfigConflictError) throw err;
+                if (attempt > 0 || err instanceof QdConfigConflictError) throw err;
             }
         }
     }
 
     private async writeOn(
-        db: CliSqlSession,
+        db: QdSqlSession,
         provider: string,
         section: string,
-        changes: Record<string, CliConfigValue | null>,
+        changes: Record<string, QdConfigValue | null>,
         expectedVersion: number | undefined,
-    ): Promise<CliConfigStoredSection> {
+    ): Promise<QdConfigStoredSection> {
         const d = db.dialect;
         const { q, table } = this.sql(d);
         const tx = TRANSACTION[d];
@@ -193,9 +193,9 @@ export class CliDatabaseConfigStore implements ICliConfigStore {
             );
             const current = this.parse(rows[0]);
             if (expectedVersion !== undefined && expectedVersion !== current.version) {
-                throw new CliConfigConflictError(String(current.version));
+                throw new QdConfigConflictError(String(current.version));
             }
-            const next: CliConfigStoredSection = { values: applyCliConfigChanges(current.values, changes), version: current.version + 1 };
+            const next: QdConfigStoredSection = { values: applyQdConfigChanges(current.values, changes), version: current.version + 1 };
             const data = JSON.stringify(next.values);
             const now = new Date();
             if (rows[0]) {

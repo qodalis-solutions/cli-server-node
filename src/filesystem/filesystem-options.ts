@@ -1,7 +1,7 @@
 /** Default largest accepted upload: 100 MiB. */
 export const DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
-/** Options of the filesystem HTTP API (`/api/qcli/fs`). */
+/** Options of the filesystem HTTP API (`/api/qd/fs`). */
 export interface FileSystemApiOptions {
     /**
      * Largest file accepted by `POST /upload`, in bytes (default 100 MiB,

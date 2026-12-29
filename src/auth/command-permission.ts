@@ -1,5 +1,5 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
-import { getCliCaller } from './cli-caller';
+import { hasQdPermission } from '@qodalis/server-abstractions';
+import { getQdCaller } from './qd-caller';
 
 /**
  * Why the caller of a command may not use a permission, with the message of the routes (`forbidden: missing permission ...`),
@@ -8,7 +8,7 @@ import { getCliCaller } from './cli-caller';
  */
 export function commandPermissionRefusal(permission: string | undefined, allowAnonymous?: (permission: string) => boolean): string | undefined {
     if (!permission) return undefined;
-    const caller = getCliCaller();
-    const allowed = caller ? hasCliPermission(caller.permissions, permission) : !allowAnonymous || allowAnonymous(permission);
+    const caller = getQdCaller();
+    const allowed = caller ? hasQdPermission(caller.permissions, permission) : !allowAnonymous || allowAnonymous(permission);
     return allowed ? undefined : `forbidden: missing permission ${permission}`;
 }

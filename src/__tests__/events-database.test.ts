@@ -1,34 +1,34 @@
 /**
  * The database events transport (contract sections 5 and 17): two copies with different instance ids on one database, on SQLite
- * (two handles on one file) and, when QCLI_TEST_POSTGRES (or FLOWS_TEST_PG) is set, on PostgreSQL (two pools).
+ * (two handles on one file) and, when QD_TEST_POSTGRES (or FLOWS_TEST_PG) is set, on PostgreSQL (two pools).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
-import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { createQdEvent, type QdEvent, type QdEventGroup, type QdEventTransportHost } from '@qodalis/server-abstractions';
+import { postgresConnection, sqliteConnection, type QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 
-const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
+const PG = process.env.QD_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
 interface Backend {
     /** Two connections to one database (two handles, two pools). */
-    open(): Promise<{ connections: [CliSqlConnection, CliSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
+    open(): Promise<{ connections: [QdSqlConnection, QdSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
 }
 
 const sqliteBackend: Backend = {
     async open() {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-events-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-events-'));
         const file = join(dir, 'events.db');
         const first = new Database(file);
         first.pragma('journal_mode = WAL');
         const second = new Database(file);
         return {
             connections: [sqliteConnection(first), sqliteConnection(second)],
-            prefix: 'Qcli',
+            prefix: 'Qd',
             cleanup: async () => {
                 first.close();
                 second.close();
@@ -69,7 +69,7 @@ const FAST: Partial<DatabaseEventTransportOptions> = { pollMs: 25, batchWindowMs
 interface Copy {
     transport: DatabaseEventTransport;
     id: string;
-    received: CliEvent[];
+    received: QdEvent[];
     logs: string[];
     health: string[];
 }
@@ -86,10 +86,10 @@ function suite(name: string, backend: Backend): void {
         async function rig(extra: Partial<DatabaseEventTransportOptions> = {}) {
             const opened = await backend.open();
             cleanups.push(opened.cleanup);
-            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}, deliver?: CliEventTransportHost['deliverBroadcast']): Promise<Copy> => {
+            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}, deliver?: QdEventTransportHost['deliverBroadcast']): Promise<Copy> => {
                 const transport = new DatabaseEventTransport({ connection: opened.connections[index], tablePrefix: opened.prefix, ...FAST, ...extra, ...options });
                 const copy: Copy = { transport, id, received: [], logs: [], health: [] };
-                const host: CliEventTransportHost = {
+                const host: QdEventTransportHost = {
                     instanceId: id,
                     deliverBroadcast: deliver ?? (async (event) => void copy.received.push(event)),
                     log: { warn: (m) => void copy.logs.push(`warn: ${m}`), error: (m) => void copy.logs.push(`error: ${m}`) },
@@ -107,8 +107,8 @@ function suite(name: string, backend: Backend): void {
             return { make, count, opened };
         }
 
-        const event = (type: string, n = 0, options: { id?: string } = {}) => createCliEvent(type, { n }, {}, { source: 'test', ...options });
-        const group = (nameOfGroup: string, pattern: string, handler: CliEventGroup['handler'], maxAttempts = 5): CliEventGroup => ({ name: nameOfGroup, pattern, maxAttempts, source: 'test', handler });
+        const event = (type: string, n = 0, options: { id?: string } = {}) => createQdEvent(type, { n }, {}, { source: 'test', ...options });
+        const group = (nameOfGroup: string, pattern: string, handler: QdEventGroup['handler'], maxAttempts = 5): QdEventGroup => ({ name: nameOfGroup, pattern, maxAttempts, source: 'test', handler });
 
         it('a broadcast subscriber of each copy sees an event published by the other, and not its own copy twice', async () => {
             const { make } = await rig();
@@ -204,7 +204,7 @@ function suite(name: string, backend: Backend): void {
             let active = 0;
             let peak = 0;
             let finished = 0;
-            const slow: CliEventGroup['handler'] = async () => {
+            const slow: QdEventGroup['handler'] = async () => {
                 peak = Math.max(peak, ++active);
                 await sleep(60);
                 active--;
@@ -254,7 +254,7 @@ function suite(name: string, backend: Backend): void {
             let active = 0;
             let overlap = false;
             let failNext = true;
-            const batchGroup: CliEventGroup = {
+            const batchGroup: QdEventGroup = {
                 ...group('test.batch', 'q:*', () => undefined),
                 batch: {
                     maxBatch: 20,
@@ -388,8 +388,8 @@ function suite(name: string, backend: Backend): void {
             // two buses on two transports of one database
             const t1 = new DatabaseEventTransport({ connection: opened.connections[0], tablePrefix: opened.prefix, ...FAST });
             const t2 = new DatabaseEventTransport({ connection: opened.connections[1], tablePrefix: opened.prefix, ...FAST });
-            const bus1 = new CliEventBus({ transport: t1, instanceId: 'bus-1' });
-            const bus2 = new CliEventBus({ transport: t2, instanceId: 'bus-2' });
+            const bus1 = new QdEventBus({ transport: t1, instanceId: 'bus-1' });
+            const bus2 = new QdEventBus({ transport: t2, instanceId: 'bus-2' });
             const grouped: string[] = [];
             const broadcast: string[] = [];
             bus1.subscribe('z:*', (e) => void grouped.push(`1:${e.type}`), { group: 'test.bus' });
@@ -424,8 +424,8 @@ describe('one bad event never costs a batch its delivery (contract 21.3)', () =>
             await transport.addGroup({ name: 'test.work', pattern: 't:*', maxAttempts: 3, source: 'test', handler: (e) => void received.push(e.type) });
             const circular: Record<string, unknown> = {};
             circular.self = circular;
-            const good = (type: string) => createCliEvent(type, { n: 1 }, {}, { source: 'test' });
-            const bad = createCliEvent('t:bad', circular, {}, { source: 'test' });
+            const good = (type: string) => createQdEvent(type, { n: 1 }, {}, { source: 'test' });
+            const bad = createQdEvent('t:bad', circular, {}, { source: 'test' });
             const results = await Promise.allSettled([transport.publish([good('t:one')]), transport.publish([bad]), transport.publish([good('t:two')])]);
             expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
             await until(() => received.length === 2);
@@ -458,17 +458,17 @@ describe('a copy another copy declared dead (contract 21.4)', () => {
             };
             const a = await make(0, 'copy-a');
             const b = await make(1, 'copy-b');
-            await b.transport.publish([createCliEvent('t:before', {}, {}, { source: 'test' })]);
+            await b.transport.publish([createQdEvent('t:before', {}, {}, { source: 'test' })]);
             await until(() => a.received.length === 1);
             // The other copy removed A's instance group (and its deliveries) while A stalled
             await opened.connections[1].session((db) => db.query(`DELETE FROM "${opened.prefix}EventGroups" WHERE "Kind" = 'instance' AND "Name" LIKE '%copy-a%'`));
-            await b.transport.publish([createCliEvent('t:lost', {}, {}, { source: 'test' })]);
+            await b.transport.publish([createQdEvent('t:lost', {}, {}, { source: 'test' })]);
             await sleep(150);
             expect(a.received).toEqual(['t:before']);
             await a.transport.maintain();
             expect(a.health.some((h) => h.startsWith('failing') && h.includes('registering again'))).toBe(true);
             expect(a.health[a.health.length - 1]).toBe('ok');
-            await b.transport.publish([createCliEvent('t:after', {}, {}, { source: 'test' })]);
+            await b.transport.publish([createQdEvent('t:after', {}, {}, { source: 'test' })]);
             await until(() => a.received.includes('t:after'));
         } finally {
             for (const stop of stops) await stop().catch(() => undefined);

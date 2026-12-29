@@ -5,11 +5,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const closers: Array<() => void> = [];
 afterEach(() => {
     for (const c of closers.splice(0).reverse()) c();
@@ -29,10 +29,10 @@ const sqliteType = (): DataExplorerSourceType => ({
 });
 
 async function rig() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-partial-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-partial-'));
     const file = path.join(dir, 'app.db');
     new Database(file).exec('create table t(a integer)');
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => void b.addDataExplorerSourceType(sqliteType()) });
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => void b.addDataExplorerSourceType(sqliteType()) });
     await cli.serverPlugins.ready();
     closers.push(() => {
         cli.builder.connections?.stop();

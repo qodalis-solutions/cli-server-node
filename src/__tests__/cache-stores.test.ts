@@ -1,7 +1,7 @@
 /** Every cache the server holds is listed and managed through the same routes and command (contract 24.1). */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 async function rig() {
-    const cli = createCliServer({});
+    const cli = createQdServer({});
     const { plugin, tokens } = await protect(cli, { manager: ['cache:read', 'cache:manage', 'commands:execute'] } as never);
     closers.push(() => plugin.dispose());
     await cli.cache.set('demo:a', { n: 1 });

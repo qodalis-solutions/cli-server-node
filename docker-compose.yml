@@ -1,9 +1,9 @@
 services:
-  cli-server-node:
+  server-node:
     build:
       context: .
       dockerfile: demo/Dockerfile
-    container_name: cli-server-node
+    container_name: server-node
     ports:
       - "8047:8047"
     environment:

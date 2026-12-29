@@ -1,5 +1,5 @@
 import { NextFunction, Request, RequestHandler, Response, Router, json } from 'express';
-import { HttpError, UsersPermissions, hasPermission, type UsersPluginResult } from '@qodalis/cli-server-plugin-users';
+import { HttpError, UsersPermissions, hasPermission, type UsersPluginResult } from '@qodalis/server-plugin-users';
 import { PROVIDER_ID_PATTERN } from './model';
 import { toAscii } from './return-to';
 import { IDENTITY_PREFIX, IdentityService } from './service';
@@ -33,7 +33,7 @@ function errors(err: unknown, _req: Request, res: Response, _next: NextFunction)
 }
 
 /**
- * The routes of section 4 under `/api/v1/qcli/identity`: `GET /providers`, `GET /:provider/start`, `GET /:provider/callback`
+ * The routes of section 4 under `/api/v1/qd/identity`: `GET /providers`, `GET /:provider/start`, `GET /:provider/callback`
  * (public), and for signed-in callers `GET /links`, `POST /link-intents`, `POST /links/confirm`, `DELETE /links/:provider`
  * (the last three: a session only), and for administrators
  * `GET /users/:id/links` and `DELETE /users/:id/links/:provider`.
@@ -54,7 +54,7 @@ export function createIdentityRouter(service: IdentityService, users: UsersPlugi
         };
         guard(req, res, next);
     };
-    const caller = (req: Request) => req.qcliCaller!;
+    const caller = (req: Request) => req.qdCaller!;
     /** A session only: an API token (any kind, any scope) never changes the sign-in methods of an account. */
     const sessionOnly: RequestHandler = (req, _res, next) => {
         if (caller(req).tokenId !== null) return next(new HttpError(403, 'API tokens cannot change sign-in methods', 'forbidden'));

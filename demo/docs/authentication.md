@@ -4,7 +4,7 @@ order: 1
 ---
 # Authentication
 
-Public API routes accept only `host` tokens (`qcli_pat_…`). A host application creates them for its users,
+Public API routes accept only `host` tokens (`qd_pat_…`). A host application creates them for its users,
 for example on an account page:
 
 ```typescript

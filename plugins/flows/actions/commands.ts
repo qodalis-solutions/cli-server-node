@@ -1,11 +1,11 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliPaging, col, getCliCaller, getPositionals, type CliProcessCommand, type ICliCommandProcessor, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, QdPaging, col, getQdCaller, getPositionals, type CliProcessCommand, type ICliCommandProcessor, type ICliOutput } from '@qodalis/server-abstractions';
 import { callerFromAuth } from '../controller';
 import { FlowsError } from '../errors';
 import { FlowsPermissions } from '../service';
 import type { FlowActionsService } from './service';
 import { parseActionText } from './parse';
 
-const caller = () => callerFromAuth(getCliCaller());
+const caller = () => callerFromAuth(getQdCaller());
 const fail = (out: ICliOutput, err: unknown): number => {
     out.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     return 1;
@@ -35,7 +35,7 @@ class ListProcessor extends ActionProcessor {
     command = 'list';
     description = 'Lists the custom actions: name, title, group, origin and revision';
     requiredPermissions = [FlowsPermissions.read];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {

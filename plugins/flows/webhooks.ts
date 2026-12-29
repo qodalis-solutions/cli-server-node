@@ -1,13 +1,13 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import express, { Router } from 'express';
-import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
+import type { QdPluginLogger } from '@qodalis/server-abstractions';
 import { FlowsError } from './errors';
 import { TRIGGER_NODE_ID } from './model';
 import type { FlowRecord, FlowRunRecord, FlowsStore } from './store';
 
-/** Public, so outside the versioned API (the server does not let a plugin open a prefix under /api/v1/qcli, as messaging and reports files do). */
-export const HOOKS_PREFIX = '/api/qcli/flows/hooks';
+/** Public, so outside the versioned API (the server does not let a plugin open a prefix under /api/v1/qd, as messaging and reports files do). */
+export const HOOKS_PREFIX = '/api/qd/flows/hooks';
 export const MAX_HOOK_BODY_BYTES = 256 * 1024;
 export const HOOK_CALLS_PER_MINUTE = 60;
 const DROPPED_HEADERS = new Set(['authorization', 'cookie']);
@@ -21,11 +21,11 @@ export interface FlowWebhooksOptions {
     secrets?: () => Record<string, unknown> | undefined;
     wake?: () => void;
     onDrop?: (flowId: string) => void;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
 }
 
 /**
- * `trigger.webhook` (contract section 7d): `POST /api/qcli/flows/hooks/<token>` starts the flow that owns the token. The token
+ * `trigger.webhook` (contract section 7d): `POST /api/qd/flows/hooks/<token>` starts the flow that owns the token. The token
  * (32 random bytes as hex) is the only credential; a `secret` in the trigger asks for `X-Signature: sha256=<hmac of the body>` as well.
  */
 export class FlowWebhooks {
@@ -187,7 +187,7 @@ export class FlowWebhooks {
                     (err) => fail(res, err),
                 );
             },
-            // The raw bytes, whatever the content type: the server's JSON parser leaves this path alone (see create-cli-server)
+            // The raw bytes, whatever the content type: the server's JSON parser leaves this path alone (see create-qd-server)
             express.raw({ type: () => true, limit: MAX_HOOK_BODY_BYTES }),
             (err: unknown, _req: Request, res: Response, next: (e?: unknown) => void) => {
                 if ((err as { type?: string })?.type === 'entity.too.large') return void res.status(413).json({ error: 'too_large', message: `the body is at most ${MAX_HOOK_BODY_BYTES / 1024} KB` });

@@ -1,14 +1,14 @@
 /** A finished run has released its slot before anyone hears of it: a handler or a waiter that triggers the job again is never skipped by the overlap policy. */
 import { describe, it, expect } from 'vitest';
-import type { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
+import type { IQdJob, IQdJobExecutionContext } from '@qodalis/server-abstractions';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler } from '../../plugins/jobs/cli-job-scheduler';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdJobScheduler } from '../../plugins/jobs/qd-job-scheduler';
+import { QdEventBus } from '../services/qd-event-bus';
 
-class Quick implements ICliJob {
+class Quick implements IQdJob {
     runs = 0;
     constructor(private readonly fail = false) {}
-    async executeAsync(_c: ICliJobExecutionContext): Promise<void> {
+    async executeAsync(_c: IQdJobExecutionContext): Promise<void> {
         this.runs++;
         if (this.fail) throw new Error('boom');
     }
@@ -24,8 +24,8 @@ const until = async (check: () => boolean, ms = 3000) => {
 describe('slot released before the completion event', () => {
     for (const [type, fail] of [['job:completed', false], ['job:failed', true]] as const) {
         it(`a ${type} handler that triggers the job again is never skipped (10 times: a chain of events is cut at 16 hops)`, async () => {
-            const scheduler = new CliJobScheduler(new InMemoryJobStorageProvider());
-            const bus = new CliEventBus();
+            const scheduler = new QdJobScheduler(new InMemoryJobStorageProvider());
+            const bus = new QdEventBus();
             scheduler.setEventBus(bus);
             const job = new Quick(fail);
             scheduler.register(job, { id: 'j', maxRetries: 0 });
@@ -50,7 +50,7 @@ describe('slot released before the completion event', () => {
     }
 
     it('a waiter that sees the run finished (its execution completed) and triggers again is never skipped (10 times: a chain of events is cut at 16 hops)', async () => {
-        const scheduler = new CliJobScheduler(new InMemoryJobStorageProvider());
+        const scheduler = new QdJobScheduler(new InMemoryJobStorageProvider());
         const job = new Quick();
         scheduler.register(job, { id: 'j', maxRetries: 0 });
         let skipped = 0;

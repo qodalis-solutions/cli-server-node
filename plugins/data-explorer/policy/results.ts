@@ -5,7 +5,7 @@ import {
     DataExplorerResult,
     DataExplorerSchemaResult,
     DataExplorerSchemaTable,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     PatternSet,
     columnPatterns,

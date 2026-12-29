@@ -1,14 +1,14 @@
-import type { CliServerAuthContext } from '../auth/cli-server-auth';
+import type { QdServerAuthContext } from '../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpJson, mcpObjectSchema } from '../mcp/mcp-types';
-import type { CliNotificationService, CliNotificationViewer } from './cli-notification-service';
+import type { QdNotificationService, QdNotificationViewer } from './qd-notification-service';
 
 /** `notifications_list`: the caller's notifications (read-only; marking them read stays a user's action). */
 export class NotificationsMcpToolProvider implements McpToolProvider {
     readonly name = 'notifications';
 
     constructor(
-        private readonly service: CliNotificationService,
-        private readonly viewerOf: (auth: CliServerAuthContext | undefined) => CliNotificationViewer,
+        private readonly service: QdNotificationService,
+        private readonly viewerOf: (auth: QdServerAuthContext | undefined) => QdNotificationViewer,
     ) {}
 
     getTools(): McpTool[] {

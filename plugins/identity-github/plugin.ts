@@ -3,14 +3,14 @@
  * identity plugin. It registers the GitHub provider on the shared `identity` service. Settings: provider `identity-github`
  * (`clientId`, `clientSecret`, `enabled`, `allowedOrganizations`); `baseUrl`, `apiUrl`, `scopes` and `timeoutMs` are code options.
  */
-import type { CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import type { CliIdentityPluginResult } from '@qodalis/cli-server-plugin-identity';
+import type { QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
+import type { QdIdentityPluginResult } from '@qodalis/server-plugin-identity';
 import { GITHUB_SETTINGS_ID, gitHubIdentityProvider, gitHubSettingDefinitions } from './github';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = {
+export const plugin: QdPluginEntryInfo = {
     id: 'identity-github',
-    package: '@qodalis/cli-server-plugin-identity-github',
+    package: '@qodalis/server-plugin-identity-github',
     title: 'Identity: GitHub',
     icon: '🐙',
     requires: { identity: '*' },
@@ -22,8 +22,8 @@ export const order = 73;
 /** Its settings (code options of the same keys are their defaults). */
 export const settings = gitHubSettingDefinitions();
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const identity = context.services.get<CliIdentityPluginResult>('identity');
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
+    const identity = context.services.get<QdIdentityPluginResult>('identity');
     if (!identity) throw new Error('the identity plugin is not loaded: add it before identity-github');
     const provider = await context.settings({ id: GITHUB_SETTINGS_ID, title: 'Identity: GitHub', description: 'Sign in with GitHub', settings });
     const o = context.options;

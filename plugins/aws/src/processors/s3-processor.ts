@@ -7,7 +7,7 @@ import {
     getPositionalText,
     ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     S3Client,
     ListBucketsCommand,

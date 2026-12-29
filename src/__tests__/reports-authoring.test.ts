@@ -1,9 +1,9 @@
 /** The authoring commands of `reports` (create, edit, set, params, datasets, blocks, import, definition, duplicate, rm, preview, schedules add...) and their pure helpers. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import type { CliPromptAnswer } from '@qodalis/cli-server-abstractions';
+import type { CliPromptAnswer } from '@qodalis/server-abstractions';
 import { ADMIN, sampleReport, startReports, type Harness } from './reports/reports-test-helpers';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { protect, runCommand, runInteractive } from './command-test-helpers';
 import {
     flagGroups,

@@ -1,13 +1,13 @@
 /** The Plugin store and the npm registry are in the health list from the start; the update check is the check that makes them ok or failing (contract 37). */
 import { describe, expect, it, vi } from 'vitest';
-import { CliServiceHealth } from '../health/service-health';
+import { QdServiceHealth } from '../health/service-health';
 import { UpdateChecker, type UpdateCheckerDeps } from '../../plugins/admin/index';
 import { response } from './console-marketplace-test-helpers';
 
-const CORE = '@qodalis/cli-server-node';
+const CORE = '@qodalis/server-node';
 
 function rig(store: () => Promise<unknown>, npmDown = false) {
-    const health = new CliServiceHealth();
+    const health = new QdServiceHealth();
     health.register('plugin-store', 'Plugin store', 'https://plugins.test');
     health.register('npm-registry', 'npm registry', 'https://registry.test');
     const fetch = vi.fn(async () => {

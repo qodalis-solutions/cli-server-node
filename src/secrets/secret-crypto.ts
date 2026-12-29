@@ -1,5 +1,5 @@
 import * as crypto from 'node:crypto';
-import { SecretUnreadableError, type CliSecretRecord } from '@qodalis/cli-server-abstractions';
+import { SecretUnreadableError, type QdSecretRecord } from '@qodalis/server-abstractions';
 
 export { SecretUnreadableError };
 
@@ -14,8 +14,15 @@ export function secretKid(key: Buffer): string {
     return crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
-const wrapAad = (name: string): Buffer => Buffer.from(`qcli-secret-key:${name}`, 'utf8');
-const valueAad = (name: string, version: number): Buffer => Buffer.from(`qcli-secret:${name}:${version}`, 'utf8');
+/**
+ * FROZEN (never rename): these prefixes are the AES-GCM additional authenticated data of every secret stored by 3.0.0.
+ * Changing a byte makes every stored secret undecryptable. They keep the product's old name on purpose; the rename
+ * check (scripts/check-names.allow) allows them.
+ */
+const WRAP_AAD_PREFIX = 'qcli-secret-key:';
+const VALUE_AAD_PREFIX = 'qcli-secret:';
+const wrapAad = (name: string): Buffer => Buffer.from(`${WRAP_AAD_PREFIX}${name}`, 'utf8');
+const valueAad = (name: string, version: number): Buffer => Buffer.from(`${VALUE_AAD_PREFIX}${name}:${version}`, 'utf8');
 
 /** AES-256-GCM to `base64(iv12 | ciphertext | tag16)`. */
 function encrypt(plain: Buffer, key: Buffer, aad: Buffer, iv: Buffer): string {
@@ -52,7 +59,7 @@ export function sealSecret(
     return { kid: secretKid(masterKey), wrappedKey, value: encrypt(Buffer.from(value, 'utf8'), dataKey, valueAad(name, version), random(IV_BYTES)) };
 }
 
-type Sealed = Pick<CliSecretRecord, 'name' | 'version' | 'kid' | 'wrappedKey' | 'value'> & { environment?: string };
+type Sealed = Pick<QdSecretRecord, 'name' | 'version' | 'kid' | 'wrappedKey' | 'value'> & { environment?: string };
 
 /** The name in the AAD of a record: its key, so an environment record never opens as the base or as another environment (spec 1b.6). */
 const aadName = (record: Sealed): string => (record.environment ? `${record.name}@${record.environment}` : record.name);
@@ -76,11 +83,11 @@ export function openSecret(record: Sealed, keys: ReadonlyMap<string, Buffer>): s
 
 /** Wraps the record's data key under the current master key; the `value` field is not touched. Draws one IV (12 bytes). */
 export function rewrapSecret(
-    record: CliSecretRecord,
+    record: QdSecretRecord,
     keys: ReadonlyMap<string, Buffer>,
     masterKey: Buffer,
     random: SecretRandom = crypto.randomBytes,
-): CliSecretRecord {
+): QdSecretRecord {
     const dataKey = unwrap(record, keys);
     return { ...record, kid: secretKid(masterKey), wrappedKey: encrypt(dataKey, masterKey, wrapAad(aadName(record)), random(IV_BYTES)) };
 }

@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client } from 'pg';
-import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { PostgresDataExplorerProvider } from '../../../plugins/data-explorer-postgres/postgres-data-explorer-provider';
 import { DataExplorerExecutor } from '../../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../../plugins/data-explorer/data-explorer-registry';

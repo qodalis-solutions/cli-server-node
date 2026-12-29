@@ -2,16 +2,16 @@
 import { createHash } from 'crypto';
 
 /** `"` + base64url of the first 16 bytes of the SHA-256 of the body + `"`. */
-export function cliEtag(body: string | Buffer): string {
+export function qdEtag(body: string | Buffer): string {
     return `"${createHash('sha256').update(body).digest().subarray(0, 16).toString('base64url')}"`;
 }
 
 /** `W/"<version>"`. */
-export function cliWeakEtag(version: string | number): string {
+export function qdWeakEtag(version: string | number): string {
     return `W/"${version}"`;
 }
 
-export const CliCacheControl = {
+export const QdCacheControl = {
     /** For public content: a minute, then a revalidation in the background for five. */
     publicShort: 'public, max-age=60, stale-while-revalidate=300',
     /** Every use revalidates (a 304 is cheap). */
@@ -20,7 +20,7 @@ export const CliCacheControl = {
     immutable: 'public, max-age=31536000, immutable',
 } as const;
 
-export interface CliValidators {
+export interface QdValidators {
     etag?: string;
     /** A Date, epoch milliseconds or an HTTP date. */
     lastModified?: Date | number | string;
@@ -45,7 +45,7 @@ const toSeconds = (value: Date | number | string | undefined): number | undefine
  * True when the request's validators say the client has the current representation: `If-None-Match` matches (weak comparison, a list, or
  * `*`); `If-Modified-Since` is looked at only without `If-None-Match`, in whole seconds.
  */
-export function cliNotModified(requestHeaders: Headers, validators: CliValidators): boolean {
+export function qdNotModified(requestHeaders: Headers, validators: QdValidators): boolean {
     const none = header(requestHeaders, 'if-none-match');
     if (none !== undefined) {
         const given = none.trim();
@@ -64,17 +64,17 @@ export function cliNotModified(requestHeaders: Headers, validators: CliValidator
 }
 
 /** The part of an Express request and response the helpers use. */
-export interface CliHttpRequestLike {
+export interface QdHttpRequestLike {
     method: string;
     headers: Headers;
 }
-export interface CliHttpResponseLike {
+export interface QdHttpResponseLike {
     setHeader(name: string, value: string): unknown;
     status(code: number): unknown;
     end(): unknown;
 }
 
-export interface CliSendCachedOptions extends CliValidators {
+export interface QdSendCachedOptions extends QdValidators {
     cacheControl: string;
     vary?: string;
 }
@@ -83,7 +83,7 @@ export interface CliSendCachedOptions extends CliValidators {
  * Sets `ETag`, `Last-Modified`, `Cache-Control` and `Vary`; answers 304 without a body to a matching conditional GET or HEAD, else calls `send`.
  * Answers true when it sent the 304.
  */
-export async function cliSendCached(req: CliHttpRequestLike, res: CliHttpResponseLike, options: CliSendCachedOptions, send: () => unknown): Promise<boolean> {
+export async function qdSendCached(req: QdHttpRequestLike, res: QdHttpResponseLike, options: QdSendCachedOptions, send: () => unknown): Promise<boolean> {
     if (options.etag) res.setHeader('ETag', options.etag);
     if (options.lastModified !== undefined) {
         const seconds = toSeconds(options.lastModified);
@@ -91,7 +91,7 @@ export async function cliSendCached(req: CliHttpRequestLike, res: CliHttpRespons
     }
     res.setHeader('Cache-Control', options.cacheControl);
     if (options.vary) res.setHeader('Vary', options.vary);
-    if ((req.method === 'GET' || req.method === 'HEAD') && cliNotModified(req.headers, options)) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && qdNotModified(req.headers, options)) {
         res.status(304);
         res.end();
         return true;

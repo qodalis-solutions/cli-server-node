@@ -1,24 +1,24 @@
 /**
- * Terminal parity with the Console's plugin pages (cli-server-node#89): `admin plugins show`, enable/disable with a
+ * Terminal parity with the Console's plugin pages (server-node#89): `admin plugins show`, enable/disable with a
  * confirm, the plan before install/update/remove, `admin plugins info`, `admin updates [check]`, `admin console
  * config` and `info --store`, and the prompts of every destructive command: declined, `--yes`, not interactive.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { CliCollectingOutput, type CliServerPluginState, type CliUpdatesResult } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin/index';
+import { CliCollectingOutput, type QdServerPluginState, type QdUpdatesResult } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin/index';
 import { AdminPluginsShowProcessor } from '../../plugins/admin/commands/admin-plugin-show-command';
 import { AdminUpdatesProcessor } from '../../plugins/admin/commands/admin-updates-command';
 import { ModuleRegistry } from '../../plugins/admin/services/module-registry';
 import type { UpdateCheckerApi } from '../../plugins/admin/services/update-checker';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import type { ICliCommandProcessor, ICliModule } from '@qodalis/cli-server-abstractions';
+import type { ICliCommandProcessor, ICliModule } from '@qodalis/server-abstractions';
 import { runCommand, runInteractive } from './command-test-helpers';
 import { BASE, FakeNet, MARKET, TICKETS, auth, cleanupMarketplaceHosts, start, startProtected } from './console-marketplace-test-helpers';
 import { FakeServerNet, cleanupServerHosts, startServer } from './server-marketplace-test-helpers';
 
-const hosts: Array<{ cli: CliServerResult; admin: CliAdminPluginResult }> = [];
+const hosts: Array<{ cli: QdServerResult; admin: QdAdminPluginResult }> = [];
 afterEach(() => {
     for (const h of hosts.splice(0)) {
         h.admin.dispose();
@@ -39,9 +39,9 @@ const weather: ICliModule = {
 
 /** A server with the weather module and the admin plugin (no plugin store). */
 function modules() {
-    const cli = createCliServer();
+    const cli = createQdServer();
     cli.builder.addModule(weather);
-    const admin = new CliAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret').build({
+    const admin = new QdAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret').build({
         registry: cli.registry,
         eventSocketManager: cli.eventSocketManager,
         builder: cli.builder,
@@ -99,11 +99,11 @@ describe('admin plugins show', () => {
     });
 
     it('a plugin in needs-configuration: the callout, Configure -> config get <provider>, Restart', async () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         const registry = new ModuleRegistry(cli.registry, cli.builder);
-        const state: CliServerPluginState = {
+        const state: QdServerPluginState = {
             name: 'databases',
-            package: '@qodalis/cli-server-plugin-databases',
+            package: '@qodalis/server-plugin-databases',
             version: '1.0.0',
             status: 'needs-configuration',
             missing: ['settings.connectionString'],
@@ -184,7 +184,7 @@ describe('admin plugins install / update / remove: the confirms', () => {
         expect(accepted.exitCode).toBe(0);
         // A progress, done with the result line; the restart callout and action
         expect(accepted.blocks.map((b) => b.type)).toEqual(['progress', 'progress', 'callout', 'actions']);
-        expect(accepted.blocks[1]).toEqual({ type: 'progress', id: 'progress-1', label: 'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.', done: true });
+        expect(accepted.blocks[1]).toEqual({ type: 'progress', id: 'progress-1', label: 'Installed weather: @qodalis/server-plugin-weather@1.0.0.', done: true });
         expect(accepted.blocks[2]).toEqual({ type: 'callout', tone: 'warning', title: 'Restart required', value: 'Restart the server to apply it: admin restart (or the Console).' });
         // --yes: no prompt
         const update = await runInteractive(h.cli, 'admin plugins update weather --yes', () => {
@@ -217,7 +217,7 @@ describe('admin plugins install / update / remove: the confirms', () => {
         expect(notInteractive.text).toBe('This command needs an answer (Remove the server plugin weather 1.0.0?). Run it in an interactive terminal, or pass --yes');
 
         const accepted = await runInteractive(h.cli, 'admin plugins remove weather', yes);
-        expect(accepted.plain.split('\n')[0]).toBe('Removed weather (@qodalis/cli-server-plugin-weather@1.0.0).');
+        expect(accepted.plain.split('\n')[0]).toBe('Removed weather (@qodalis/server-plugin-weather@1.0.0).');
         await runCommand(h.cli, 'admin plugins install weather@1.0.0');
         expect((await runCommand(h.cli, 'admin plugins remove weather --force')).text).toContain('Removed weather');
         // Not installed: no confirm, the plugin store's refusal
@@ -252,10 +252,10 @@ describe('admin console config', () => {
     it('the settings with their values, where they live; --json as the config route', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0', config: SETTINGS }] });
-        net.publish('@acme/cli-dashboard-plain', { versions: [{ version: '1.0.0' }] });
+        net.publish('@acme/console-plugin-plain', { versions: [{ version: '1.0.0' }] });
         const h = await start({ net });
         await runCommand(h.cli, `admin console install ${TICKETS} --config '{"mode":"full"}'`);
-        await runCommand(h.cli, 'admin console install @acme/cli-dashboard-plain');
+        await runCommand(h.cli, 'admin console install @acme/console-plugin-plain');
         const res = await runCommand(h.cli, `admin console config ${TICKETS}`);
         expect(res.plain.split('\n')).toEqual([
             `${TICKETS} settings`,
@@ -268,7 +268,7 @@ describe('admin console config', () => {
         ]);
         const route = (await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body;
         expect(JSON.parse((await runCommand(h.cli, `admin console config ${TICKETS} --json`)).text)).toEqual(route);
-        expect((await runCommand(h.cli, 'admin console config @acme/cli-dashboard-plain')).text).toBe('@acme/cli-dashboard-plain has no settings.');
+        expect((await runCommand(h.cli, 'admin console config @acme/console-plugin-plain')).text).toBe('@acme/console-plugin-plain has no settings.');
         const missing = await runCommand(h.cli, 'admin console config @acme/none');
         expect(missing.text).toBe('Error: not installed: @acme/none');
         expect(missing.exitCode).toBe(1);
@@ -289,15 +289,15 @@ describe('admin console config', () => {
 });
 
 /** A checker answering `result` (and `check` the same, or throwing); typed as the checker's API, so a new method must be added here. */
-function fakeChecker(result: CliUpdatesResult, fail = false): UpdateCheckerApi {
-    const check = async (): Promise<CliUpdatesResult> => (fail ? Promise.reject(new Error('plugin store unreachable')) : result);
+function fakeChecker(result: QdUpdatesResult, fail = false): UpdateCheckerApi {
+    const check = async (): Promise<QdUpdatesResult> => (fail ? Promise.reject(new Error('plugin store unreachable')) : result);
     return { result: () => result, current: async () => result, check, checkIfDue: check };
 }
 
 const item = (kind: 'dashboard' | 'server' | 'core', name: string, source: 'marketplace' | 'code' | 'npm', canUpdate: boolean, extra: Record<string, unknown> = {}) => ({
     kind,
     name,
-    package: name.startsWith('@') ? name : `@qodalis/cli-server-plugin-${name}`,
+    package: name.startsWith('@') ? name : `@qodalis/server-plugin-${name}`,
     title: name,
     current: '1.0.0',
     latest: '1.1.0',
@@ -311,13 +311,13 @@ describe('admin updates', () => {
     const result = {
         checkedAt: '2026-12-03T10:00:00.000Z',
         checking: false,
-        server: item('core', '@qodalis/cli-server-node', 'npm', false, { reason: 'update in code' }),
+        server: item('core', '@qodalis/server-node', 'npm', false, { reason: 'update in code' }),
         consolePlugins: [item('dashboard', TICKETS, 'marketplace', true)],
         dashboardPlugins: [],
         serverPlugins: [item('server', 'weather', 'marketplace', true)],
-        codePlugins: [item('server', 'jobs', 'code', false, { install: { node: 'npm install @qodalis/cli-server-plugin-jobs@1.1.0' } })],
+        codePlugins: [item('server', 'jobs', 'code', false, { install: { node: 'npm install @qodalis/server-plugin-jobs@1.1.0' } })],
         count: 4,
-    } as unknown as CliUpdatesResult;
+    } as unknown as QdUpdatesResult;
 
     it('lists the updates: a key-value, a table with the command that updates each, action Check now', async () => {
         const out = new CliCollectingOutput({ version: 2 });
@@ -330,17 +330,17 @@ describe('admin updates', () => {
         ]);
         expect(blocks[1].headers).toEqual(['Kind', 'Name', 'Package', 'Current', 'Latest', 'Update with']);
         expect(blocks[1].rows).toEqual([
-            ['server plugin', 'weather', '@qodalis/cli-server-plugin-weather', '1.0.0', '1.1.0', 'admin plugins update weather'],
+            ['server plugin', 'weather', '@qodalis/server-plugin-weather', '1.0.0', '1.1.0', 'admin plugins update weather'],
             ['Console plugin', TICKETS, TICKETS, '1.0.0', '1.1.0', `admin console update ${TICKETS}`],
-            ['server plugin', 'jobs', '@qodalis/cli-server-plugin-jobs', '1.0.0', '1.1.0', 'npm install @qodalis/cli-server-plugin-jobs@1.1.0'],
-            ['server', '@qodalis/cli-server-node', '@qodalis/cli-server-node', '1.0.0', '1.1.0', 'update in code'],
+            ['server plugin', 'jobs', '@qodalis/server-plugin-jobs', '1.0.0', '1.1.0', 'npm install @qodalis/server-plugin-jobs@1.1.0'],
+            ['server', '@qodalis/server-node', '@qodalis/server-node', '1.0.0', '1.1.0', 'update in code'],
         ]);
         expect(blocks[1].rowCommands).toEqual(['admin plugins update weather', `admin console update ${TICKETS}`, null, null]);
         expect(blocks[2].items).toEqual([{ label: 'Check now', command: 'admin updates check' }]);
     });
 
     it('nothing to update, never checked, a failed check', async () => {
-        const none = { ...result, server: null, consolePlugins: [], serverPlugins: [], codePlugins: [], count: 0 } as unknown as CliUpdatesResult;
+        const none = { ...result, server: null, consolePlugins: [], serverPlugins: [], codePlugins: [], count: 0 } as unknown as QdUpdatesResult;
         let out = new CliCollectingOutput({ version: 1 });
         await new AdminUpdatesProcessor(fakeChecker(none)).handleOutputAsync({ command: 'updates', args: {} } as any, out);
         expect((out.blocks as any[]).map((b) => b.value ?? b.type)).toEqual(['key-value', 'Everything is up to date.', 'list']);
@@ -359,7 +359,7 @@ describe('admin updates', () => {
         const denied = await runCommand(h.cli, 'admin updates', h.tokens.viewer);
         expect(denied.text).toBe('Error: forbidden: missing permission updates:read');
         expect(denied.exitCode).toBe(1);
-        const route = (await request(h.cli.app).get(`${'/api/v1/qcli'}/updates`).set(auth(h.tokens.reader))).body;
+        const route = (await request(h.cli.app).get(`${'/api/v1/qd'}/updates`).set(auth(h.tokens.reader))).body;
         expect(JSON.parse((await runCommand(h.cli, 'admin updates --json', h.tokens.reader)).text)).toEqual(route);
         const checked = await runCommand(h.cli, 'admin updates check', h.tokens.reader);
         expect(checked.exitCode).toBe(0);

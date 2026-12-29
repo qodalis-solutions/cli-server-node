@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import type { CliPromptAnswer, CliPromptKind, CliPromptRequest } from '@qodalis/cli-server-abstractions';
+import type { CliPromptAnswer, CliPromptKind, CliPromptRequest } from '@qodalis/server-abstractions';
 
 /** The default `promptTimeoutSeconds` server option: how long a prompt waits for its answer. */
 export const DEFAULT_PROMPT_TIMEOUT_SECONDS = 300;

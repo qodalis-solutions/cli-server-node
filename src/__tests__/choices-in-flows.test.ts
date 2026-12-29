@@ -5,37 +5,37 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { cliConfigContext, parametersToSchema, validateParameters, type CliConfigChoiceRequest } from '@qodalis/cli-server-abstractions';
-import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliFlowsBuilder, SYSTEM_CALLER, pluginStepsFromServices } from '../../plugins/flows/index';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { qdConfigContext, parametersToSchema, validateParameters, type QdConfigChoiceRequest } from '@qodalis/server-abstractions';
+import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdFlowsBuilder, SYSTEM_CALLER, pluginStepsFromServices } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { protect } from './command-test-helpers';
 import { startJobs } from './jobs-test-helpers';
 import { startReports, sampleReport, ADMIN } from './reports/reports-test-helpers';
 import { startMessaging } from './messaging/messaging-test-helpers';
 import { makeProject, makeTask, startWorld, type TasksWorld } from './tasks-api-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const closers: Array<() => unknown> = [];
 afterEach(async () => {
     for (const c of closers.splice(0).reverse()) await c();
 });
-const as = (permissions: string[]) => cliConfigContext({ userName: 'tester', permissions }, 'api');
-const list = (cli: CliServerResult, id: string, permissions: string[], extra: Partial<CliConfigChoiceRequest> = {}) => cli.builder.choices.list(id, { params: {}, caller: as(permissions), ...extra });
-const get = (cli: CliServerResult, path: string, token?: string) => request(cli.app).get(`${V1}${path}`).set(token ? { Authorization: `Bearer ${token}` } : {});
+const as = (permissions: string[]) => qdConfigContext({ userName: 'tester', permissions }, 'api');
+const list = (cli: QdServerResult, id: string, permissions: string[], extra: Partial<QdConfigChoiceRequest> = {}) => cli.builder.choices.list(id, { params: {}, caller: as(permissions), ...extra });
+const get = (cli: QdServerResult, path: string, token?: string) => request(cli.app).get(`${V1}${path}`).set(token ? { Authorization: `Bearer ${token}` } : {});
 const EMPTY = { items: [], total: 0 };
 /** A server with its own data folder and its services started (connections, secrets). */
-async function server(): Promise<CliServerResult> {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-choices-'));
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, secrets: { key: Buffer.alloc(32, 7).toString('hex') } as never });
+async function server(): Promise<QdServerResult> {
+    const dir = mkdtempSync(join(tmpdir(), 'qd-choices-'));
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, secrets: { key: Buffer.alloc(32, 7).toString('hex') } as never });
     closers.push(() => rmSync(dir, { recursive: true, force: true }));
     await cli.serverPlugins.ready();
     return cli;
 }
 
-describe('GET /api/v1/qcli/choices/{provider}', () => {
+describe('GET /api/v1/qd/choices/{provider}', () => {
     async function protectedServer() {
-        const cli = createCliServer({ allowAnonymousAdmin: false });
+        const cli = createQdServer({ allowAnonymousAdmin: false });
         const { plugin, tokens } = await protect(cli, { ann: ['commands:execute'], bob: ['users:read'] });
         closers.push(() => plugin.dispose());
         return { cli, tokens };
@@ -67,9 +67,9 @@ describe('GET /api/v1/qcli/choices/{provider}', () => {
     });
 
     it('an unprotected server answers every caller; the config alias still needs config:read', async () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         expect((await get(cli, '/choices/permissions').expect(200)).body.items.length).toBeGreaterThan(5);
-        const { plugin, tokens } = await protect(createCliServer(), { ann: ['commands:execute'] });
+        const { plugin, tokens } = await protect(createQdServer(), { ann: ['commands:execute'] });
         plugin.dispose();
         expect(Object.keys(tokens)).toContain('ann');
     });
@@ -113,7 +113,7 @@ describe('core providers', () => {
     });
 
     it('time-zones always has UTC and Europe/Chisinau', async () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         expect((await list(cli, 'time-zones', [], { q: 'UTC' })).items.map((i) => i.value)).toContain('UTC');
         expect((await list(cli, 'time-zones', [], { q: 'Chisinau' })).items.map((i) => i.value)).toEqual(['Europe/Chisinau']);
     });
@@ -164,9 +164,9 @@ describe('databases.query on the default connection', () => {
         const db = new Database(':memory:');
         db.exec("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1), (2);");
         closers.push(() => db.close());
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setPluginSteps(pluginStepsFromServices(cli.builder.pluginServices)).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        cli.mountPlugin(new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setPluginSteps(pluginStepsFromServices(cli.builder.pluginServices)).build();
         cli.mountPlugin(flows);
         closers.push(() => flows.dispose());
         await flows.ready;
@@ -239,7 +239,7 @@ describe('tasks providers: limited to what the caller may see', () => {
         await makeTask(w, 'ann', 'RB', { title: 'Fix the bell' });
         return w;
     }
-    const asUser = (w: TasksWorld, name: string, perms = ['tasks:use']) => cliConfigContext({ userId: w.ids[name], userName: name, permissions: perms }, 'api');
+    const asUser = (w: TasksWorld, name: string, perms = ['tasks:use']) => qdConfigContext({ userId: w.ids[name], userName: name, permissions: perms }, 'api');
     const ask = async (w: TasksWorld, id: string, who: string, params: Record<string, string> = {}, q?: string) =>
         (await w.cli.builder.choices.list(id, { params, ...(q ? { q } : {}), caller: asUser(w, who) })).items;
 

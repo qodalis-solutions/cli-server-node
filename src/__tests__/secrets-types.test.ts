@@ -6,15 +6,15 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-    CLI_SECRET_RESERVED_NAMES,
+    QD_SECRET_RESERVED_NAMES,
     SecretFieldsError,
     SecretTooLargeError,
     isValidSecretName,
     parseSecretReference,
     secretFolderOf,
     secretLeafOf,
-    type CliSecretType,
-} from '@qodalis/cli-server-abstractions';
+    type QdSecretType,
+} from '@qodalis/server-abstractions';
 import { buildSecretContent, canonicalJson, readSecretField, secretSealedLimit } from '../secrets/secret-types';
 
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '2026-12-28-connections-and-secrets-vectors.json'), 'utf8'));
@@ -35,7 +35,7 @@ function build(x: any): any {
 }
 
 /** The sealed string of a case the way the vault makes it, for addressing cases (no validation). */
-const sealedOf = (type: CliSecretType, f: Record<string, unknown>): string => (type === 'text' ? String(f.value) : type === 'json' ? canonicalJson(f.$) : canonicalJson(f));
+const sealedOf = (type: QdSecretType, f: Record<string, unknown>): string => (type === 'text' ? String(f.value) : type === 'json' ? canonicalJson(f.$) : canonicalJson(f));
 
 describe('secret names are paths', () => {
     for (const c of paths.cases) {
@@ -55,7 +55,7 @@ describe('secret names are paths', () => {
         }
     });
     it('lists the names that are routes of the API', () => {
-        expect([...CLI_SECRET_RESERVED_NAMES]).toEqual(paths.reservedNames);
+        expect([...QD_SECRET_RESERVED_NAMES]).toEqual(paths.reservedNames);
     });
 });
 
@@ -73,7 +73,7 @@ describe('canonical JSON', () => {
 
 describe('the fields of each type', () => {
     it('knows the limits of the fixture', () => {
-        for (const [type, limit] of Object.entries(fields.limits)) expect(secretSealedLimit(type as CliSecretType)).toBe(limit);
+        for (const [type, limit] of Object.entries(fields.limits)) expect(secretSealedLimit(type as QdSecretType)).toBe(limit);
     });
 
     for (const [i, c] of fields.types.entries()) {

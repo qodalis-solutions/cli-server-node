@@ -1,5 +1,5 @@
 /**
- * The weather plugin's REST API (`/api/v1/qcli/weather/current`, `/forecast`), its mapping shared with the commands,
+ * The weather plugin's REST API (`/api/v1/qd/weather/current`, `/forecast`), its mapping shared with the commands,
  * the cache, protection on a protected server and the Console's Weather page. Open-Meteo is never called: every test
  * injects the fetch (or stubs the global one for the entry point).
  */
@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-    CliWeatherBuilder,
+    QdWeatherBuilder,
     WEATHER_CONSOLE_MODULE,
     PlaceNotFoundError,
     WeatherCache,
@@ -18,12 +18,12 @@ import {
     mapWeatherForecast,
     weatherPluginEntry,
     type WeatherFetch,
-} from '@qodalis/cli-server-plugin-weather';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder } from '../../plugins/users/index';
+} from '@qodalis/server-plugin-weather';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { runCommand } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 const GEO = { results: [{ name: 'Paris', country: 'France', country_code: 'FR', admin1: 'Île-de-France Region', latitude: 48.85341, longitude: 2.3488 }] };
 
@@ -71,22 +71,22 @@ const forecastUrl = (lat: string, lon: string) =>
     `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl,visibility&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=3&wind_speed_unit=kmh`;
 const geocodingUrl = (name: string) => `https://geocoding-api.open-meteo.com/v1/search?name=${name}&count=10&language=en&format=json`;
 
-function dispose(cli: CliServerResult) {
+function dispose(cli: QdServerResult) {
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });
 }
 
-function server(builder: CliWeatherBuilder): CliServerResult {
-    const cli = createCliServer();
+function server(builder: QdWeatherBuilder): QdServerResult {
+    const cli = createQdServer();
     dispose(cli);
     cli.mountPlugin(builder.setConsoleDir(false).build());
     return cli;
 }
 
 function build(js = 'export default { weather: true };'): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-weather-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-weather-'));
     if (js) fs.writeFileSync(path.join(dir, 'extension.js'), js);
     disposables.push(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
@@ -160,9 +160,9 @@ describe('weather mapping', () => {
 
     it('the commands print the same mapped values', async () => {
         const { fn } = fakeFetch();
-        const cli = createCliServer();
+        const cli = createQdServer();
         dispose(cli);
-        cli.mountPlugin(new CliWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
+        cli.mountPlugin(new QdWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
         const res = await runCommand(cli, 'weather forecast Paris', undefined, { outputVersion: 2 });
         expect(JSON.stringify(res.body)).toContain('3-day forecast for Paris, France');
         expect(JSON.stringify(res.body)).toContain('Light rain');
@@ -176,7 +176,7 @@ describe('weather mapping', () => {
 describe('weather API', () => {
     it('GET /current: 200 for the place asked for', async () => {
         const { fn, urls } = fakeFetch();
-        const cli = server(new CliWeatherBuilder().setFetch(fn));
+        const cli = server(new QdWeatherBuilder().setFetch(fn));
         const res = await request(cli.app).get(`${V1}/weather/current`).query({ location: '  paris ' });
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ query: 'paris', location: 'Paris, France', condition: 'Partly cloudy', temperatureC: 12, windDirection: 'WSW' });
@@ -187,7 +187,7 @@ describe('weather API', () => {
     it('a missing or blank location is the default place (read on every request)', async () => {
         const { fn, urls } = fakeFetch();
         let place = 'Berlin';
-        const cli = server(new CliWeatherBuilder().setFetch(fn).setDefaultLocation(() => place));
+        const cli = server(new QdWeatherBuilder().setFetch(fn).setDefaultLocation(() => place));
         expect((await request(cli.app).get(`${V1}/weather/current`)).body.query).toBe('Berlin');
         place = 'New York';
         expect((await request(cli.app).get(`${V1}/weather/forecast`).query({ location: '   ' })).body.query).toBe('New York');
@@ -196,7 +196,7 @@ describe('weather API', () => {
 
     it('GET /forecast: 3 days by default, days 1-3', async () => {
         const { fn } = fakeFetch();
-        const cli = server(new CliWeatherBuilder().setFetch(fn));
+        const cli = server(new QdWeatherBuilder().setFetch(fn));
         const all = await request(cli.app).get(`${V1}/weather/forecast`).query({ location: 'paris' });
         expect(all.status).toBe(200);
         expect(all.body.days).toHaveLength(3);
@@ -208,7 +208,7 @@ describe('weather API', () => {
 
     it('400 for days not 1-3 and a location over 100 characters', async () => {
         const { fn } = fakeFetch();
-        const cli = server(new CliWeatherBuilder().setFetch(fn));
+        const cli = server(new QdWeatherBuilder().setFetch(fn));
         for (const days of ['0', '4', '1.5', 'two', '-1', '', ' ']) {
             const res = await request(cli.app).get(`${V1}/weather/forecast`).query({ location: 'paris', days });
             expect(res.status).toBe(400);
@@ -228,7 +228,7 @@ describe('weather API', () => {
 
     it('502 when Open-Meteo fails or answers something unusable; failures are not cached', async () => {
         const down = fakeFetch(WX, 503);
-        const cli = server(new CliWeatherBuilder().setFetch(down.fn));
+        const cli = server(new QdWeatherBuilder().setFetch(down.fn));
         const res = await request(cli.app).get(`${V1}/weather/current`).query({ location: 'paris' });
         expect(res.status).toBe(502);
         expect(res.body).toEqual({ error: 'failed to fetch weather data: HTTP 503: Service Unavailable' });
@@ -236,8 +236,8 @@ describe('weather API', () => {
         expect(down.fn).toHaveBeenCalledTimes(2);
 
         for (const junk of [{ error: true, reason: 'Parameter latitude is invalid' }, { current: { time: 'x' } }, { daily: { time: [] } }]) {
-            const cli2 = server(new CliWeatherBuilder().setFetch(fakeFetch(junk).fn));
-            const bad = await request(cli2.app).get(`${V1}/weather/forecast`).query({ location: 'nowhere' });
+            const qd2 = server(new QdWeatherBuilder().setFetch(fakeFetch(junk).fn));
+            const bad = await request(qd2.app).get(`${V1}/weather/forecast`).query({ location: 'nowhere' });
             expect(bad.status).toBe(502);
             expect(bad.body).toEqual({ error: 'failed to fetch weather data: unexpected answer from Open-Meteo' });
         }
@@ -245,8 +245,8 @@ describe('weather API', () => {
         const thrown = vi.fn(async () => {
             throw new Error('getaddrinfo ENOTFOUND api.open-meteo.com');
         });
-        const cli3 = server(new CliWeatherBuilder().setFetch(thrown as unknown as WeatherFetch));
-        const offline = await request(cli3.app).get(`${V1}/weather/current`);
+        const qd3 = server(new QdWeatherBuilder().setFetch(thrown as unknown as WeatherFetch));
+        const offline = await request(qd3.app).get(`${V1}/weather/current`);
         expect(offline.status).toBe(502);
         expect(offline.body.error).toBe('failed to fetch weather data: getaddrinfo ENOTFOUND api.open-meteo.com');
     });
@@ -254,7 +254,7 @@ describe('weather API', () => {
     it('404 for a place the geocoder does not know (no results, or an empty list); the forecast is not requested; not cached', async () => {
         for (const geo of [{ generationtime_ms: 0.1 }, { results: [] }]) {
             const { fn, urls } = fakeFetch(WX, 200, geo);
-            const cli = server(new CliWeatherBuilder().setFetch(fn));
+            const cli = server(new QdWeatherBuilder().setFetch(fn));
             for (const route of ['current', 'forecast']) {
                 const res = await request(cli.app).get(`${V1}/weather/${route}`).query({ location: ' Qzxqzx ' });
                 expect(res.status).toBe(404);
@@ -266,7 +266,7 @@ describe('weather API', () => {
 
     it('one Open-Meteo lookup serves both routes for a place (case and spaces ignored)', async () => {
         const { fn } = fakeFetch();
-        const cli = server(new CliWeatherBuilder().setFetch(fn));
+        const cli = server(new QdWeatherBuilder().setFetch(fn));
         await request(cli.app).get(`${V1}/weather/current`).query({ location: 'Paris' }).expect(200);
         const fc = await request(cli.app).get(`${V1}/weather/forecast`).query({ location: ' paris ' }).expect(200);
         expect(fc.body.query).toBe('paris');
@@ -362,9 +362,9 @@ describe('weather cache', () => {
 describe('weather protection and the Console page', () => {
     it('a protected server answers 401 without a session and 200 to any signed-in user (no permission needed)', async () => {
         const { fn } = fakeFetch();
-        const cli = createCliServer();
+        const cli = createQdServer();
         dispose(cli);
-        const users = new CliUsersBuilder()
+        const users = new QdUsersBuilder()
             .setOptions({ defaultAdminPassword: 'root-pass-123', protectServer: true, minPasswordLength: 4 })
             .setUsersConsoleDir(false)
             .setConsoleDir(false)
@@ -372,7 +372,7 @@ describe('weather protection and the Console page', () => {
         await users.ready;
         disposables.push(() => users.dispose());
         cli.mountPlugin(users);
-        cli.mountPlugin(new CliWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
+        cli.mountPlugin(new QdWeatherBuilder().setFetch(fn).setConsoleDir(false).build());
 
         expect((await request(cli.app).get(`${V1}/weather/current`)).status).toBe(401);
         expect((await request(cli.app).get(`${V1}/weather/forecast`)).status).toBe(401);
@@ -387,19 +387,19 @@ describe('weather protection and the Console page', () => {
         expect((await request(cli.app).get(`${V1}/weather/forecast`).set(asAlice)).status).toBe(200);
     });
 
-    it('no build: no page; a build: the page at /qcli/modules/weather with its module info', async () => {
+    it('no build: no page; a build: the page at /qd/modules/weather with its module info', async () => {
         const empty = build('');
-        const without = createCliServer();
+        const without = createQdServer();
         dispose(without);
-        without.mountPlugin(new CliWeatherBuilder().setConsoleDir(empty).build());
+        without.mountPlugin(new QdWeatherBuilder().setConsoleDir(empty).build());
         expect(without.builder.consoleExtensions.map((e) => e.id)).not.toContain('weather');
-        expect((await request(without.app).get('/qcli/modules/weather/extension.js')).status).toBe(404);
-        expect(new CliWeatherBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
+        expect((await request(without.app).get('/qd/modules/weather/extension.js')).status).toBe(404);
+        expect(new QdWeatherBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
 
-        const cli = createCliServer();
+        const cli = createQdServer();
         dispose(cli);
-        cli.mountPlugin(new CliWeatherBuilder().setConsoleDir(build()).build());
-        const js = await request(cli.app).get('/qcli/modules/weather/extension.js');
+        cli.mountPlugin(new QdWeatherBuilder().setConsoleDir(build()).build());
+        const js = await request(cli.app).get('/qd/modules/weather/extension.js');
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default { weather: true };');
         const weather = cli.builder.consoleExtensions.find((e) => e.id === 'weather') as Record<string, unknown> | undefined;
@@ -410,7 +410,7 @@ describe('weather protection and the Console page', () => {
             icon: '🌤️',
             group: WEATHER_CONSOLE_MODULE.group,
             widgets: ['overview'],
-            entry: expect.stringMatching(/^\/qcli\/modules\/weather\/extension\.js\?v=/),
+            entry: expect.stringMatching(/^\/qd\/modules\/weather\/extension\.js\?v=/),
         });
         expect(weather.permission).toBeUndefined();
     });
@@ -418,7 +418,7 @@ describe('weather protection and the Console page', () => {
     it('the entry point (as the plugin store loads it) serves the API with the default place from its settings', async () => {
         const { fn, urls } = fakeFetch();
         vi.stubGlobal('fetch', fn);
-        const cli = createCliServer({ configure: (b) => void b.addPlugin(weatherPluginEntry, { defaultLocation: 'Oslo' }) });
+        const cli = createQdServer({ configure: (b) => void b.addPlugin(weatherPluginEntry, { defaultLocation: 'Oslo' }) });
         dispose(cli);
         await cli.serverPlugins.ready();
         const res = await request(cli.app).get(`${V1}/weather/current`);
@@ -433,8 +433,8 @@ describe('weather in the server cache', () => {
     it('with the server\'s cache the answers live in the namespace weather, one fetch per place', async () => {
         const { fn, urls } = fakeFetch();
         const lookups = () => urls.filter((u) => u.includes('geocoding')).length;
-        const cli = createCliServer();
-        cli.mountPlugin(new CliWeatherBuilder().setFetch(fn).build());
+        const cli = createQdServer();
+        cli.mountPlugin(new QdWeatherBuilder().setFetch(fn).build());
         const [a, b] = await Promise.all([request(cli.app).get(`${V1}/weather/current?location=Paris`), request(cli.app).get(`${V1}/weather/current?location=paris`)]);
         expect(a.status).toBe(200);
         expect(b.status).toBe(200);

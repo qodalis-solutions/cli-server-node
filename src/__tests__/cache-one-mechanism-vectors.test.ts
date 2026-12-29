@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { cacheInvalidationEvents, type CacheChange, type CliEvent, type ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import { cacheInvalidationEvents, type CacheChange, type QdEvent, type IQdEventBus } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-cache-one-mechanism-vectors.json'), 'utf8')) as {
@@ -18,8 +18,8 @@ const part = vectors.cacheInvalidated;
 /** A bus that records what is published and hands the subscribed handler to the test. */
 function fakeBus() {
     const published: Array<Record<string, unknown>> = [];
-    const handlers: Array<(event: CliEvent) => unknown> = [];
-    const bus: ICliEventBus = {
+    const handlers: Array<(event: QdEvent) => unknown> = [];
+    const bus: IQdEventBus = {
         publish: async (_type, data) => void published.push(JSON.parse(JSON.stringify(data))),
         subscribe: (_pattern, handler) => {
             handlers.push(handler as never);
@@ -36,7 +36,7 @@ describe('cache:invalidated vectors: what is published', () => {
             if (!c.operation) return;
             // The same through the cache service
             const { bus, published, handlers } = fakeBus();
-            const cache = new CliCache({ store: new MemoryCacheStore() });
+            const cache = new QdCache({ store: new MemoryCacheStore() });
             await cache.start({ instanceId: part.origin, bus, transportShared: () => true });
             const op = c.operation;
             if (op.op === 'delete') await cache.delete(op.key!);
@@ -46,7 +46,7 @@ describe('cache:invalidated vectors: what is published', () => {
                 // the follow-up of an event every copy received: the handler of invalidateOn deletes without announcing
                 cache.invalidateOn('thing:changed', () => [op.tag!]);
                 await cache.set('x:a', 1, { tags: [op.tag!] });
-                await handlers[handlers.length - 1]({ type: 'thing:changed', data: {} } as CliEvent);
+                await handlers[handlers.length - 1]({ type: 'thing:changed', data: {} } as QdEvent);
                 await new Promise((r) => setTimeout(r, 20));
                 expect(await cache.get('x:a')).toBeUndefined();
             }
@@ -60,11 +60,11 @@ describe('cache:invalidated vectors: what a receiving copy removes', () => {
     for (const c of part.received) {
         it(c.name, async () => {
             const { bus, handlers } = fakeBus();
-            const cache = new CliCache({ store: new MemoryCacheStore() });
+            const cache = new QdCache({ store: new MemoryCacheStore() });
             await cache.start({ instanceId: c.receiver ?? 'copy-z', bus, transportShared: () => true });
             for (const e of c.entries) await cache.set(e.key, 1, { tags: e.tags });
             expect(handlers).toHaveLength(1);
-            await handlers[0]({ type: 'cache:invalidated', data: c.event } as CliEvent);
+            await handlers[0]({ type: 'cache:invalidated', data: c.event } as QdEvent);
             const left = (await cache.keys(undefined, '', 1, 100)).items.map((k) => k.key).sort();
             expect(left).toEqual([...c.remaining].sort());
             await cache.stop();

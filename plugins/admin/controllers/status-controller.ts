@@ -2,7 +2,7 @@ import { availableParallelism } from 'os';
 import { Router, Request, Response } from 'express';
 import { processMemoryMb, StatusSampler } from '../services/status-sampler';
 import { readSystemMemory, SystemMemory } from '../services/system-memory';
-import type { CliAppInfo, ICliAttentionService, ICliServiceHealth } from '@qodalis/cli-server-abstractions';
+import type { QdAppInfo, IQdAttentionService, IQdServiceHealth } from '@qodalis/server-abstractions';
 
 /** Dependencies injected into the status controller for runtime metrics. */
 export interface StatusDeps {
@@ -11,8 +11,8 @@ export interface StatusDeps {
     getRegisteredCommands: () => number;
     getRegisteredJobs: () => number;
     getEnabledFeatures: () => string[];
-    /** The app's name, version and build time (`createCliServer({ app })`); absent on a server without it. */
-    getAppInfo?: () => CliAppInfo | undefined;
+    /** The app's name, version and build time (`createQdServer({ app })`); absent on a server without it. */
+    getAppInfo?: () => QdAppInfo | undefined;
     /** This copy's id. */
     getInstanceId?: () => string | undefined;
 }
@@ -42,7 +42,7 @@ export interface StatusSnapshot extends SystemMemory {
     os: string;
     enabledFeatures: string[];
     /** The host's app info; absent on a server that does not provide it. */
-    app?: CliAppInfo;
+    app?: QdAppInfo;
     /** This copy's id (never part of an event). */
     instanceId?: string;
 }
@@ -81,7 +81,7 @@ export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): Statu
  * - GET /history?minutes= — the samples of the last minutes (default 60, 1..1440), oldest first
  * - GET /services — the outside services' health (`{ items }`, failing first, then by name)
  */
-export function createStatusController(deps: StatusDeps, sampler?: StatusSampler, serviceHealth?: () => ICliServiceHealth | undefined): Router {
+export function createStatusController(deps: StatusDeps, sampler?: StatusSampler, serviceHealth?: () => IQdServiceHealth | undefined): Router {
     const router = Router();
 
     router.get('/services', (_req: Request, res: Response): void => {
@@ -107,7 +107,7 @@ export function createStatusController(deps: StatusDeps, sampler?: StatusSampler
 }
 
 /** `GET /attention`: the items of every contributor, `{ items, generatedAt }`. */
-export function createAttentionController(attention: () => ICliAttentionService | undefined): Router {
+export function createAttentionController(attention: () => IQdAttentionService | undefined): Router {
     const router = Router();
     router.get('/', async (_req: Request, res: Response): Promise<void> => {
         const service = attention();

@@ -4,12 +4,12 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { CliStoredConfigProvider, isCliConfigError, CliConfigStoreUnavailableError } from '@qodalis/cli-server-abstractions';
-import { CliRedisConfigStore } from '@qodalis/cli-server-plugin-config-redis';
-import { createCliServer } from '../create-cli-server';
-import { CliAdminBuilder } from '../../plugins/admin';
+import { QdStoredConfigProvider, isQdConfigError, QdConfigStoreUnavailableError } from '@qodalis/server-abstractions';
+import { QdRedisConfigStore } from '@qodalis/server-plugin-config-redis';
+import { createQdServer } from '../create-qd-server';
+import { QdAdminBuilder } from '../../plugins/admin';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 afterEach(() => vi.useRealTimers());
 
 /** An ioredis stand-in: answers while `down` is false, fails after a short delay with `Command timed out` while true. */
@@ -27,13 +27,13 @@ class Client {
 
 async function rig() {
     const client = new Client();
-    const store = new CliRedisConfigStore({ client: client as never });
-    const cli = createCliServer({
+    const store = new QdRedisConfigStore({ client: client as never });
+    const cli = createQdServer({
         config: { store },
         configure: (b) =>
-            b.addConfigProvider(new CliStoredConfigProvider({ id: 'billing', title: 'Billing', sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30 }] }] })),
+            b.addConfigProvider(new QdStoredConfigProvider({ id: 'billing', title: 'Billing', sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30 }] }] })),
     });
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setCredentials('admin', 'adminpass')
         .setJwtSecret('jwt-secret-for-tests')
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
@@ -93,8 +93,8 @@ describe('the settings routes while the store cannot be reached (contract 40)', 
 
 describe('the store unavailable error', () => {
     it('is a config error with status 503 and the code in its JSON', () => {
-        const err = new CliConfigStoreUnavailableError('down');
-        expect(isCliConfigError(err)).toBe(true);
+        const err = new QdConfigStoreUnavailableError('down');
+        expect(isQdConfigError(err)).toBe(true);
         expect(err.status).toBe(503);
         expect(err.toJSON()).toEqual({ error: 'down', code: 'store_unavailable' });
     });

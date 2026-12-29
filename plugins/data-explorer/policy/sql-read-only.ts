@@ -1,6 +1,6 @@
 import {
     DataExplorerDialect,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     LONE_CARRIAGE_RETURN,
     SqlToken,

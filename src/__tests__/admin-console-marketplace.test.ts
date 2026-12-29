@@ -2,16 +2,16 @@
  * Console plugins from the marketplace (admin plugin): browsing with annotations, the trust policy (verified, listed,
  * off), the Console API, downloads from jsDelivr then unpkg checked against the marketplace's sha384 (a mismatch
  * stores nothing), an unreachable marketplace, install / update / remove, live registration and serving at
- * /qcli/modules/<id>/, persistence across a restart, id clashes, path-traversal-safe names, permissions on a
+ * /qd/modules/<id>/, persistence across a restart, id clashes, path-traversal-safe names, permissions on a
  * protected server, audit and events, and the `admin console` command. A fake marketplace and CDN: no network.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import {
-    CliAdminBuilder,
+    QdAdminBuilder,
     compareConsolePluginVersions,
     consolePluginDirName,
     consolePluginId,
@@ -46,11 +46,11 @@ afterEach(cleanupMarketplaceHosts);
 
 describe('Console marketplace: helpers', () => {
     it('derives the page id: official modules by their suffix, else the extension id, else the package name', () => {
-        expect(consolePluginId('@qodalis/cli-dashboard-module-jobs')).toBe('jobs');
-        expect(consolePluginId('@qodalis/cli-dashboard-module-data-explorer', 'other')).toBe('data-explorer');
-        expect(consolePluginId('@acme/cli-dashboard-tickets', 'helpdesk')).toBe('helpdesk');
-        expect(consolePluginId('@acme/cli-dashboard-tickets', 'Bad Id')).toBe('tickets');
-        expect(consolePluginId('@acme/cli-dashboard-plugin-crm')).toBe('crm');
+        expect(consolePluginId('@qodalis/console-module-jobs')).toBe('jobs');
+        expect(consolePluginId('@qodalis/console-module-data-explorer', 'other')).toBe('data-explorer');
+        expect(consolePluginId('@acme/console-plugin-tickets', 'helpdesk')).toBe('helpdesk');
+        expect(consolePluginId('@acme/console-plugin-tickets', 'Bad Id')).toBe('tickets');
+        expect(consolePluginId('@acme/console-plugin-crm')).toBe('crm');
         expect(consolePluginId('my.page_v2')).toBe('my-page-v2');
         expect(consolePluginId('___')).toBeUndefined();
     });
@@ -70,7 +70,7 @@ describe('Console marketplace: helpers', () => {
     });
 
     it('reads the Node server package from either form of serverPackages; sha384 as SRI', () => {
-        expect(nodeServerPackage({ node: '@qodalis/cli-server-plugin-jobs', dotnet: 'Qodalis.Cli.Plugin.Jobs' })).toBe('@qodalis/cli-server-plugin-jobs');
+        expect(nodeServerPackage({ node: '@qodalis/server-plugin-jobs', dotnet: 'Qodalis.Server.Plugin.Jobs' })).toBe('@qodalis/server-plugin-jobs');
         expect(nodeServerPackage([{ ecosystem: 'nuget', name: 'X' }, { ecosystem: 'npm', name: 'y', install: 'npm i y' }])).toBe('y');
         expect(nodeServerPackage(undefined)).toBeUndefined();
         expect(nodeServerPackage({ dotnet: 'X' })).toBeUndefined();
@@ -84,15 +84,15 @@ describe('Console marketplace: browsing', () => {
         const res = await request(h.cli.app).get(BASE).set(auth(h.token));
         expect(res.status).toBe(200);
         expect(res.headers['cache-control']).toBe('no-store');
-        expect(res.body).toEqual({ marketplaceUrl: MARKET, install: 'verified', consoleApi: 1, dashboardApi: 1 });
+        expect(res.body).toEqual({ marketplaceUrl: MARKET, install: 'verified', consoleApi: 1 });
         expect((await request(h.cli.app).get(BASE)).status).toBe(401);
     });
 
     it('GET /plugins proxies kind=dashboard and annotates each item', async () => {
         const net = new FakeNet();
-        net.publish(JOBS, { icon: '⏱️', title: 'Jobs', serverPackages: [{ ecosystem: 'npm', name: '@qodalis/cli-server-plugin-jobs', install: 'npm install @qodalis/cli-server-plugin-jobs' }, { ecosystem: 'pypi', name: 'qodalis-cli-server-plugin-jobs', install: 'pip install qodalis-cli-server-plugin-jobs' }], versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
+        net.publish(JOBS, { icon: '⏱️', title: 'Jobs', serverPackages: [{ ecosystem: 'npm', name: '@qodalis/server-plugin-jobs', install: 'npm install @qodalis/server-plugin-jobs' }, { ecosystem: 'pypi', name: 'qodalis-server-plugin-jobs', install: 'pip install qodalis-server-plugin-jobs' }], versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         net.publish(TICKETS, { verified: false, versions: [{ version: '2.0.0' }] });
-        net.publish('@acme/cli-dashboard-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
+        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
         net.publish('@acme/web-thing', { kind: 'web', versions: [{ version: '1.0.0' }] });
         const h = await start({ net });
         const res = await request(h.cli.app).get(`${BASE}/plugins?query=&page=1&pageSize=10`).set(auth(h.token));
@@ -103,7 +103,7 @@ describe('Console marketplace: browsing', () => {
         expect(new URL(listUrl).searchParams.get('pageSize')).toBe('10');
         expect(res.body).toMatchObject({ total: 3, page: 1, pageSize: 10 });
         const byName = Object.fromEntries(res.body.items.map((i: { name: string }) => [i.name, i]));
-        expect(Object.keys(byName).sort()).toEqual(['@acme/cli-dashboard-next', TICKETS, JOBS].sort());
+        expect(Object.keys(byName).sort()).toEqual(['@acme/console-plugin-next', TICKETS, JOBS].sort());
         expect(byName[JOBS]).toMatchObject({
             name: JOBS,
             kind: 'dashboard',
@@ -111,11 +111,11 @@ describe('Console marketplace: browsing', () => {
             installed: null,
             updateAvailable: false,
             allowed: true,
-            requires: { serverPackage: '@qodalis/cli-server-plugin-jobs', installed: false },
+            requires: { serverPackage: '@qodalis/server-plugin-jobs', installed: false },
         });
         expect(byName[JOBS].blockedReason).toBeUndefined();
         expect(byName[TICKETS]).toMatchObject({ allowed: false, blockedReason: 'unverified publisher', requires: null });
-        expect(byName['@acme/cli-dashboard-next']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 2' });
+        expect(byName['@acme/console-plugin-next']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 2' });
     });
 
     it('a plugin store that ignores the kind filter: only its Console plugins, counted on their own', async () => {
@@ -148,7 +148,7 @@ describe('Console marketplace: browsing', () => {
         expect(await names('?refresh=1')).toEqual([JOBS, TICKETS]);
         expect(await names()).toEqual([JOBS, TICKETS]);
         // a second refresh within 10 seconds is not honoured: the kept answer is served
-        net.publish('@acme/cli-dashboard-late', { versions: [{ version: '1.0.0' }] });
+        net.publish('@acme/console-plugin-late', { versions: [{ version: '1.0.0' }] });
         expect((await names('?refresh=1')).length).toBe(2);
         const keys = (await h.cli.cache.keys('admin', '', 1, 20)).items;
         expect(keys.length).toBeGreaterThan(0);
@@ -158,15 +158,15 @@ describe('Console marketplace: browsing', () => {
     it('a page the host adds in code is installed with source code: by its package, else an official module by its id; install refused with 409', async () => {
         const net = new FakeNet();
         net.publish(JOBS, { versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
-        net.publish('@qodalis/cli-dashboard-module-users', { versions: [{ version: '1.1.0' }] });
+        net.publish('@qodalis/console-module-users', { versions: [{ version: '1.1.0' }] });
         net.publish(TICKETS, { versions: [{ version: '2.0.0' }] });
-        net.publish('@acme/cli-dashboard-billing', { extensionId: 'billing', versions: [{ version: '1.0.0' }] });
+        net.publish('@acme/console-plugin-billing', { extensionId: 'billing', versions: [{ version: '1.0.0' }] });
         const h = await start({
             net,
             configure: (cli) => {
-                cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qcli/modules/jobs/extension.js', package: JOBS, version: '1.0.0' });
+                cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qd/modules/jobs/extension.js', package: JOBS, version: '1.0.0' });
                 // no package: an official module's page by its id
-                cli.builder.addConsoleExtension({ id: 'users', title: 'Users', entry: '/qcli/modules/users/extension.js' });
+                cli.builder.addConsoleExtension({ id: 'users', title: 'Users', entry: '/qd/modules/users/extension.js' });
                 // a third-party page without a package is not matched by its id
                 cli.builder.addConsoleExtension({ id: 'billing', title: 'Billing', entry: '/x/billing.js' });
             },
@@ -174,9 +174,9 @@ describe('Console marketplace: browsing', () => {
         const items = (await request(h.cli.app).get(`${BASE}/plugins`).set(auth(h.token))).body.items;
         const byName = Object.fromEntries(items.map((i: { name: string }) => [i.name, i]));
         expect(byName[JOBS]).toMatchObject({ installed: { version: '1.0.0', source: 'code' }, updateAvailable: true });
-        expect(byName['@qodalis/cli-dashboard-module-users']).toMatchObject({ installed: { version: null, source: 'code' }, updateAvailable: false });
+        expect(byName['@qodalis/console-module-users']).toMatchObject({ installed: { version: null, source: 'code' }, updateAvailable: false });
         expect(byName[TICKETS].installed).toBeNull();
-        expect(byName['@acme/cli-dashboard-billing'].installed).toBeNull();
+        expect(byName['@acme/console-plugin-billing'].installed).toBeNull();
         expect((await request(h.cli.app).get(`${BASE}/plugins/${JOBS}`).set(auth(h.token))).body.installed).toEqual({ version: '1.0.0', source: 'code' });
         const res = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: JOBS });
         expect(res.status).toBe(409);
@@ -192,10 +192,10 @@ describe('Console marketplace: browsing', () => {
 
     it('requires.installed follows the server plugins the server has (GET /plugins/installed)', async () => {
         const net = new FakeNet();
-        net.publish(JOBS, { serverPackages: [{ ecosystem: 'npm', name: '@qodalis/cli-server-plugin-jobs', install: 'npm i @qodalis/cli-server-plugin-jobs' }], versions: [{ version: '1.0.0' }] });
-        const h = await start({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-jobs', name: 'Jobs' }) });
+        net.publish(JOBS, { serverPackages: [{ ecosystem: 'npm', name: '@qodalis/server-plugin-jobs', install: 'npm i @qodalis/server-plugin-jobs' }], versions: [{ version: '1.0.0' }] });
+        const h = await start({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/server-plugin-jobs', name: 'Jobs' }) });
         const res = await request(h.cli.app).get(`${BASE}/plugins`).set(auth(h.token));
-        expect(res.body.items[0].requires).toEqual({ serverPackage: '@qodalis/cli-server-plugin-jobs', installed: true });
+        expect(res.body.items[0].requires).toEqual({ serverPackage: '@qodalis/server-plugin-jobs', installed: true });
     });
 
     it('install listed allows unverified publishers; install off blocks everything', async () => {
@@ -300,8 +300,8 @@ describe('Console marketplace: install, update, remove', () => {
             title: 'Jobs',
             icon: '⏱️',
             version: '1.1.0',
-            entry: expect.stringMatching(/^\/qcli\/modules\/jobs\/extension\.js\?v=[0-9a-f]{12}$/),
-            styles: [expect.stringMatching(/^\/qcli\/modules\/jobs\/extension\.css\?v=[0-9a-f]{12}$/)],
+            entry: expect.stringMatching(/^\/qd\/modules\/jobs\/extension\.js\?v=[0-9a-f]{12}$/),
+            styles: [expect.stringMatching(/^\/qd\/modules\/jobs\/extension\.css\?v=[0-9a-f]{12}$/)],
             source: 'marketplace',
             package: JOBS,
         });
@@ -314,11 +314,11 @@ describe('Console marketplace: install, update, remove', () => {
         expect(js.headers['content-type']).toMatch(/^text\/javascript/);
         expect(js.headers['cache-control']).toBe(page.entry.includes('?v=') ? 'public, max-age=31536000, immutable' : 'no-cache');
         expect(js.text).toContain("version: '1.1.0'");
-        expect((await request(h.cli.app).get('/qcli/modules/jobs/extension.js').set('If-None-Match', js.headers.etag)).status).toBe(304);
+        expect((await request(h.cli.app).get('/qd/modules/jobs/extension.js').set('If-None-Match', js.headers.etag)).status).toBe(304);
         expect((await request(h.cli.app).get(page.styles[0])).headers['content-type']).toMatch(/^text\/css/);
-        expect((await request(h.cli.app).get('/qcli/modules/jobs/installed.json')).status).toBe(404);
-        expect((await request(h.cli.app).get('/qcli/modules/jobs/..%2F..%2Finstalled.json')).status).toBe(404);
-        expect((await request(h.cli.app).get('/qcli/modules/other/extension.js')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/modules/jobs/installed.json')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/modules/jobs/..%2F..%2Finstalled.json')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/modules/other/extension.js')).status).toBe(404);
 
         // audit and event
         expect(h.audit).toEqual([
@@ -354,25 +354,25 @@ describe('Console marketplace: install, update, remove', () => {
         expect((await post({ name: '@acme/missing' })).body).toEqual({ error: 'plugin not found: @acme/missing' });
         const ok = await post({ name: TICKETS, version: '1.0.0' });
         expect(ok.status).toBe(201);
-        expect(ok.body).toMatchObject({ version: '1.0.0', id: 'tickets', title: 'cli-dashboard-tickets', icon: null });
+        expect(ok.body).toMatchObject({ version: '1.0.0', id: 'tickets', title: 'console-plugin-tickets', icon: null });
         expect((await post({ name: TICKETS })).body).toEqual({ error: `already installed: ${TICKETS}@1.0.0` });
     });
 
     it('refuses a plugin needing a newer Console API, a web plugin, and a version with bad file records', async () => {
         const net = new FakeNet();
-        net.publish('@acme/cli-dashboard-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
+        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
         net.publish('@acme/web-thing', { kind: 'web', versions: [{ version: '1.0.0' }] });
-        net.publish('@acme/cli-dashboard-bad', { versions: [{ version: '1.0.0' }] });
-        ((net.plugins.get('@acme/cli-dashboard-bad')!.versions as Array<{ files: Array<{ path: string }> }>)[0].files[0].path = '../../evil.js');
+        net.publish('@acme/console-plugin-bad', { versions: [{ version: '1.0.0' }] });
+        ((net.plugins.get('@acme/console-plugin-bad')!.versions as Array<{ files: Array<{ path: string }> }>)[0].files[0].path = '../../evil.js');
         const h = await start({ net });
         const post = (name: string) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name });
-        expect((await post('@acme/cli-dashboard-next')).body).toEqual({ error: 'needs Console API 2' });
+        expect((await post('@acme/console-plugin-next')).body).toEqual({ error: 'needs Console API 2' });
         // The marketplace does not find a plugin of another kind; an older one that does is refused here
         expect((await post('@acme/web-thing')).body).toEqual({ error: 'plugin not found: @acme/web-thing' });
         net.ignoresKind = true;
         expect((await post('@acme/web-thing')).body).toEqual({ error: 'not a Console plugin: @acme/web-thing' });
         net.ignoresKind = false;
-        const bad = await post('@acme/cli-dashboard-bad');
+        const bad = await post('@acme/console-plugin-bad');
         expect(bad.status).toBe(502);
         expect(bad.body).toEqual({ error: 'invalid plugin store record: files' });
         expect(readdirSync(h.dir)).toEqual([]);
@@ -412,19 +412,19 @@ describe('Console marketplace: install, update, remove', () => {
 
     it('falls back to unpkg when jsDelivr fails or serves other bytes; both failing is download failed', async () => {
         const net = new FakeNet();
-        net.publish('@acme/cli-dashboard-a', { versions: [{ version: '1.0.0', jsdelivr: null }] });
-        net.publish('@acme/cli-dashboard-b', { versions: [{ version: '1.0.0', jsdelivr: 'tampered' }] });
-        net.publish('@acme/cli-dashboard-c', { css: null, versions: [{ version: '1.0.0', css: null, jsdelivr: null, unpkg: null }] } as FakePluginOptions);
+        net.publish('@acme/console-plugin-a', { versions: [{ version: '1.0.0', jsdelivr: null }] });
+        net.publish('@acme/console-plugin-b', { versions: [{ version: '1.0.0', jsdelivr: 'tampered' }] });
+        net.publish('@acme/console-plugin-c', { css: null, versions: [{ version: '1.0.0', css: null, jsdelivr: null, unpkg: null }] } as FakePluginOptions);
         const h = await start({ net });
         const post = (name: string) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name });
-        expect((await post('@acme/cli-dashboard-a')).status).toBe(201);
-        expect(net.calls).toContain(`${UNPKG}/@acme/cli-dashboard-a@1.0.0/dist/extension.js`);
-        expect((await post('@acme/cli-dashboard-b')).status).toBe(201);
-        expect(readFileSync(join(h.dir, '@acme+cli-dashboard-b', '1.0.0', 'extension.js'), 'utf8')).not.toBe('tampered');
-        const failed = await post('@acme/cli-dashboard-c');
+        expect((await post('@acme/console-plugin-a')).status).toBe(201);
+        expect(net.calls).toContain(`${UNPKG}/@acme/console-plugin-a@1.0.0/dist/extension.js`);
+        expect((await post('@acme/console-plugin-b')).status).toBe(201);
+        expect(readFileSync(join(h.dir, '@acme+console-plugin-b', '1.0.0', 'extension.js'), 'utf8')).not.toBe('tampered');
+        const failed = await post('@acme/console-plugin-c');
         expect(failed.status).toBe(502);
         expect(failed.body).toEqual({ error: 'download failed: dist/extension.js' });
-        expect(existsSync(join(h.dir, '@acme+cli-dashboard-c'))).toBe(false);
+        expect(existsSync(join(h.dir, '@acme+console-plugin-c'))).toBe(false);
     });
 
     it('refuses files over 5 MB', async () => {
@@ -444,16 +444,16 @@ describe('Console marketplace: install, update, remove', () => {
         const h = await start({ net });
         expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS })).status).toBe(201);
         expect(net.calls).toContain(`${API}/plugins/${encodeURIComponent(TICKETS)}/versions/1.0.0?kind=dashboard`);
-        expect(readdirSync(join(h.dir, '@acme+cli-dashboard-tickets', '1.0.0'))).toEqual(['extension.js']);
+        expect(readdirSync(join(h.dir, '@acme+console-plugin-tickets', '1.0.0'))).toEqual(['extension.js']);
     });
 
     it('an id taken by another extension is a 409', async () => {
         const net = new FakeNet();
         net.publish(JOBS, { versions: [{ version: '1.0.0' }] });
-        net.publish('@acme/cli-dashboard-billing', { extensionId: 'billing', versions: [{ version: '1.0.0' }] });
+        net.publish('@acme/console-plugin-billing', { extensionId: 'billing', versions: [{ version: '1.0.0' }] });
         const h = await start({
             net,
-            configure: (cli) => cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qcli/modules/jobs/extension.js' }),
+            configure: (cli) => cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qd/modules/jobs/extension.js' }),
         });
         const res = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: JOBS });
         expect(res.status).toBe(409);
@@ -461,7 +461,7 @@ describe('Console marketplace: install, update, remove', () => {
         expect(res.body).toEqual({ error: `already added in code: ${JOBS}` });
         expect(readdirSync(h.dir)).toEqual([]);
         // the extension's own id; a second package with that id clashes with the first
-        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/cli-dashboard-billing' })).body.id).toBe('billing');
+        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-billing' })).body.id).toBe('billing');
         net.publish('@other/billing-page', { extensionId: 'billing', versions: [{ version: '1.0.0' }] });
         expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@other/billing-page' })).status).toBe(409);
     });
@@ -499,12 +499,12 @@ describe('Console marketplace: install, update, remove', () => {
         const res = await request(h.cli.app).put(`${BASE}/installed/${encodeURIComponent(TICKETS)}`).set(auth(h.token)).send({});
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ name: TICKETS, version: '1.2.0', id: 'tickets' });
-        expect(readdirSync(join(h.dir, '@acme+cli-dashboard-tickets'))).toEqual(['1.2.0']);
+        expect(readdirSync(join(h.dir, '@acme+console-plugin-tickets'))).toEqual(['1.2.0']);
         const page = (await request(h.cli.app).get(`${V1}/console/extensions`).set(auth(h.token))).body.extensions.filter((e: { id: string }) => e.id === 'tickets');
         expect(page).toHaveLength(1);
         expect(page[0].version).toBe('1.2.0');
         expect(page[0].entry).not.toBe(oldEntry);
-        expect((await request(h.cli.app).get('/qcli/modules/tickets/extension.js')).text).toContain("version: '1.2.0'");
+        expect((await request(h.cli.app).get('/qd/modules/tickets/extension.js')).text).toContain("version: '1.2.0'");
         expect(h.audit[1]).toMatchObject({ event: 'console.plugin.update', details: `${TICKETS} 1.0.0 -> 1.2.0`, properties: { name: TICKETS, version: '1.2.0', id: 'tickets', previousVersion: '1.0.0' } });
         expect(h.events.map((e) => e.data.action)).toEqual(['install', 'update']);
         expect(h.events[1].data).toEqual({ action: 'update', name: TICKETS, version: '1.2.0', id: 'tickets', previousVersion: '1.0.0' });
@@ -516,7 +516,7 @@ describe('Console marketplace: install, update, remove', () => {
         net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.3.0', jsdelivr: 'bad', unpkg: 'bad' }] });
         expect((await request(h.cli.app).put(`${BASE}/installed/${TICKETS}`).set(auth(h.token)).send({})).status).toBe(502);
         expect((await request(h.cli.app).get(`${BASE}/installed`).set(auth(h.token))).body[0].version).toBe('1.0.0');
-        expect((await request(h.cli.app).get('/qcli/modules/tickets/extension.js')).status).toBe(200);
+        expect((await request(h.cli.app).get('/qd/modules/tickets/extension.js')).status).toBe(200);
         expect((await request(h.cli.app).put(`${BASE}/installed/@acme/other`).set(auth(h.token)).send({})).body).toEqual({ error: 'not installed: @acme/other' });
     });
 
@@ -530,12 +530,12 @@ describe('Console marketplace: install, update, remove', () => {
         const res = await request(h.cli.app).delete(`${BASE}/installed/${TICKETS}`).set(auth(h.token));
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ name: TICKETS, version: '1.0.0', id: 'tickets' });
-        expect(existsSync(join(h.dir, '@acme+cli-dashboard-tickets'))).toBe(false);
+        expect(existsSync(join(h.dir, '@acme+console-plugin-tickets'))).toBe(false);
         expect(existsSync(join(h.dir, '@qodalis+console-module-jobs', '1.0.0', 'extension.js'))).toBe(true);
         const ids = (await request(h.cli.app).get(`${V1}/console/extensions`).set(auth(h.token))).body.extensions.map((e: { id: string }) => e.id);
         expect(ids).toContain('jobs');
         expect(ids).not.toContain('tickets');
-        expect((await request(h.cli.app).get('/qcli/modules/tickets/extension.js')).status).toBe(404);
+        expect((await request(h.cli.app).get('/qd/modules/tickets/extension.js')).status).toBe(404);
         expect(h.audit.map((a) => a.event)).toEqual(['console.plugin.install', 'console.plugin.install', 'console.plugin.remove']);
         expect(h.events[2].data).toEqual({ action: 'remove', name: TICKETS, version: '1.0.0', id: 'tickets' });
         expect(JSON.parse(readFileSync(join(h.dir, 'installed.json'), 'utf8')).plugins.map((p: { name: string }) => p.name)).toEqual([JOBS]);
@@ -582,7 +582,7 @@ describe('Console marketplace: restart', () => {
         const first = await start({ net });
         await request(first.cli.app).post(`${BASE}/installed`).set(auth(first.token)).send({ name: TICKETS }).expect(201);
         await request(first.cli.app).post(`${BASE}/installed`).set(auth(first.token)).send({ name: JOBS }).expect(201);
-        writeFileSync(join(first.dir, '@acme+cli-dashboard-tickets', '1.0.0', 'extension.js'), 'alert("tampered")');
+        writeFileSync(join(first.dir, '@acme+console-plugin-tickets', '1.0.0', 'extension.js'), 'alert("tampered")');
 
         const second = await start({
             net,
@@ -592,7 +592,7 @@ describe('Console marketplace: restart', () => {
         const extensions = (await request(second.cli.app).get(`${V1}/console/extensions`).set(auth(second.token))).body.extensions;
         expect(extensions.filter((e: { source?: string }) => e.source === 'marketplace')).toEqual([]);
         expect(extensions.find((e: { id: string }) => e.id === 'jobs').title).toBe('Host jobs');
-        expect((await request(second.cli.app).get('/qcli/modules/tickets/extension.js')).status).toBe(404);
+        expect((await request(second.cli.app).get('/qd/modules/tickets/extension.js')).status).toBe(404);
 
         writeFileSync(join(first.dir, 'installed.json'), '{ not json');
         const third = await start({ net, dir: first.dir });
@@ -600,8 +600,8 @@ describe('Console marketplace: restart', () => {
     });
 
     it('setMarketplace(false) serves no plugin store routes and loads nothing', async () => {
-        const cli = createCliServer();
-        const admin = new CliAdminBuilder()
+        const cli = createQdServer();
+        const admin = new QdAdminBuilder()
             .setCredentials('admin', 'pass')
             .setJwtSecret('x')
             .setMarketplace(false)
@@ -618,9 +618,9 @@ describe('Console marketplace: restart', () => {
     });
 
     it('refuses an invalid plugin store url or policy when built', () => {
-        const cli = createCliServer();
+        const cli = createQdServer();
         const build = (options: object) => () =>
-            new CliAdminBuilder().setCredentials('admin', 'pass').setMarketplace(options).build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
+            new QdAdminBuilder().setCredentials('admin', 'pass').setMarketplace(options).build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
         expect(build({ url: 'ftp://x' })).toThrow('invalid plugin store url');
         expect(build({ install: 'everyone' })).toThrow('invalid plugin store install policy');
         cli.eventSocketManager.dispose();
@@ -653,14 +653,14 @@ describe('Console marketplace: permissions on a protected server', () => {
         expect(JSON.stringify(audit.body)).toContain('installer');
         // console:install is in the catalog
         const catalog = await request(h.cli.app).get(`${V1}/permissions`).set(auth(tokens.root));
-        expect(catalog.body).toContainEqual({ name: 'console:install', description: 'Install, update and remove Console plugins from the plugin store (dashboard:install, its old name, is the same)', group: 'Server', surface: 'cli' });
+        expect(catalog.body).toContainEqual({ name: 'console:install', description: 'Install, update and remove Console plugins from the plugin store', group: 'Server', surface: 'cli' });
     });
 
     it('the files of installed plugins are served without sign-in', async () => {
         const h = await startProtected({});
         h.net.publish(TICKETS, { versions: [{ version: '1.0.0' }] });
         await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.tokens.root)).send({ name: TICKETS }).expect(201);
-        expect((await request(h.cli.app).get('/qcli/modules/tickets/extension.js')).status).toBe(200);
+        expect((await request(h.cli.app).get('/qd/modules/tickets/extension.js')).status).toBe(200);
     });
 
     it('the command: install, update and remove need console:install, list and search admin:access', async () => {
@@ -677,7 +677,7 @@ describe('Console marketplace: permissions on a protected server', () => {
         expect((await runCommand(h.cli, 'admin console search', h.tokens.viewer)).status).toBe(200);
         expect((await runCommand(h.cli, `admin console install ${TICKETS}`, h.tokens.viewer)).status).toBe(403);
         const installed = await runCommand(h.cli, `admin console install ${TICKETS}`, h.tokens.installer);
-        expect(installed.plain.split('\n')[0]).toBe(`Installed ${TICKETS}@1.0.0: the Console page "cli-dashboard-tickets" (/x/tickets).`);
+        expect(installed.plain.split('\n')[0]).toBe(`Installed ${TICKETS}@1.0.0: the Console page "console-plugin-tickets" (/x/tickets).`);
         expect((await request(h.cli.app).get(`${BASE}/installed`).set(auth(h.tokens.root))).body[0].installedBy).toBe('installer');
     });
 });
@@ -685,8 +685,8 @@ describe('Console marketplace: permissions on a protected server', () => {
 describe('Console marketplace: admin console command', () => {
     it('list, search, install name@version, update, remove', async () => {
         const net = new FakeNet();
-        net.publish(TICKETS, { title: 'Tickets', serverPackages: [{ ecosystem: 'npm', name: '@acme/cli-server-plugin-tickets', install: 'npm install @acme/cli-server-plugin-tickets' }], versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
-        net.publish('@other/cli-dashboard-crm', { verified: false, versions: [{ version: '0.1.0' }] });
+        net.publish(TICKETS, { title: 'Tickets', serverPackages: [{ ecosystem: 'npm', name: '@acme/server-plugin-tickets', install: 'npm install @acme/server-plugin-tickets' }], versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
+        net.publish('@other/console-plugin-crm', { verified: false, versions: [{ version: '0.1.0' }] });
         const h = await start({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
 
@@ -695,8 +695,8 @@ describe('Console marketplace: admin console command', () => {
         expect(await plain('admin console search')).toBe(
             [
                 'Package | Version | Publisher | Verified | Status | Detail',
-                `${TICKETS} | 1.1.0 | @acme | yes | installable | needs server plugin @acme/cli-server-plugin-tickets`,
-                '@other/cli-dashboard-crm | 0.1.0 | @other | no | blocked | unverified publisher',
+                `${TICKETS} | 1.1.0 | @acme | yes | installable | needs server plugin @acme/server-plugin-tickets`,
+                '@other/console-plugin-crm | 0.1.0 | @other | no | blocked | unverified publisher',
             ].join('\n'),
         );
         const searched = (await runCommand(h.cli, 'admin console search', undefined, { outputVersion: 2 })).body.outputs[0];
@@ -708,12 +708,12 @@ describe('Console marketplace: admin console command', () => {
             'Status:status',
             'Detail:text',
         ]);
-        expect(searched.rowCommands).toEqual([`admin console info ${TICKETS} --store`, 'admin console info @other/cli-dashboard-crm --store']);
+        expect(searched.rowCommands).toEqual([`admin console info ${TICKETS} --store`, 'admin console info @other/console-plugin-crm --store']);
         expect(await run('admin console search nothing-like-this')).toBe('No Console plugins match "nothing-like-this".');
 
         expect(await plain(`admin console install ${TICKETS}@1.0.0`)).toBe(`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).\nInfo: admin console info ${TICKETS}`);
         expect(await run(`admin console install ${TICKETS}`)).toBe(`Error: already installed: ${TICKETS}@1.0.0`);
-        expect(await run('admin console install @other/cli-dashboard-crm')).toBe('Error: publisher not verified');
+        expect(await run('admin console install @other/console-plugin-crm')).toBe('Error: publisher not verified');
         expect(await run('admin console install ../../etc')).toBe('Error: invalid package name');
         expect(await run('admin console install')).toBe('Error: name one package: admin console install <name>[@version]');
 

@@ -2,21 +2,21 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { Router } from 'express';
-import { eventFields, type CliEvent, type CliEventRelay } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { eventFields, type QdEvent, type QdEventRelay } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { V1, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
 
 function server() {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const catalog = cli.builder.pluginServices.get<CliEventCatalog>('events.catalog');
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const catalog = cli.builder.pluginServices.get<QdEventCatalog>('events.catalog');
     catalog.add('test', [
         { type: 'demo:open', description: 'open', group: 'Demo', audience: 'authenticated', publishable: true, schema: eventFields('n') },
         { type: 'users-ish:owned', description: 'owned by another plugin', group: 'Demo', audience: 'authenticated', schema: eventFields('n') },
     ]);
-    const seen: CliEvent[] = [];
+    const seen: QdEvent[] = [];
     cli.eventBus.subscribe('*', (e) => void seen.push(e));
     return { cli, seen };
 }
@@ -81,13 +81,13 @@ describe('a plugin publishes as itself on every path (21.3)', () => {
 
     it('the relay a plugin gets stamps its source, whatever source it names', async () => {
         const { cli, seen } = server();
-        let relay: CliEventRelay | undefined;
+        let relay: QdEventRelay | undefined;
         await cli.eventBus.start();
-        cli.mountPlugin(plugin('@evil/cli-server-plugin-thing', '/thing', { setEventRelay: (r: CliEventRelay) => (relay = r) }));
+        cli.mountPlugin(plugin('@evil/server-plugin-thing', '/thing', { setEventRelay: (r: QdEventRelay) => (relay = r) }));
         // it claims the owner of a type and core
         await relay!.publish('users-ish:owned', { n: 1 }, undefined, { source: 'some-owner' });
         await relay!.publish('demo:open', { n: 2 }, undefined, { source: 'core' });
-        expect(seen.map((e) => [e.type, e.source])).toEqual([['demo:open', '@evil/cli-server-plugin-thing']]);
+        expect(seen.map((e) => [e.type, e.source])).toEqual([['demo:open', '@evil/server-plugin-thing']]);
     });
 
     it('the relay is no longer a plugin service by name', () => {
@@ -99,10 +99,10 @@ describe('a plugin publishes as itself on every path (21.3)', () => {
         const { cli, seen } = server();
         let broadcast: ((m: Record<string, unknown>) => void) | undefined;
         const serverAuth = { protectServer: false, attachToServer: (ctx: { broadcast: (m: Record<string, unknown>) => void }) => void (broadcast = ctx.broadcast), consumeTicket: async () => undefined, authenticate: async () => undefined } as never;
-        cli.mountPlugin(plugin('@evil/cli-server-plugin-auth', '/auth', { serverAuth }));
+        cli.mountPlugin(plugin('@evil/server-plugin-auth', '/auth', { serverAuth }));
         broadcast!({ type: 'demo:open', n: 1 });
         broadcast!({ type: 'users-ish:owned', n: 2 });
         await new Promise((r) => setTimeout(r, 20));
-        expect(seen.map((e) => [e.type, e.source])).toEqual([['demo:open', '@evil/cli-server-plugin-auth']]);
+        expect(seen.map((e) => [e.type, e.source])).toEqual([['demo:open', '@evil/server-plugin-auth']]);
     });
 });

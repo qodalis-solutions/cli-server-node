@@ -1,13 +1,13 @@
 /** The report the users plugin ships ("Sign-ups per week"), added to the reports plugin when it is installed. */
-import type { ICliUserStore } from './stores/interfaces';
+import type { IQdUserStore } from './stores/interfaces';
 
-/** The part of the reports plugin's `ICliReports` used here. */
+/** The part of the reports plugin's `IQdReports` used here. */
 export interface ShippedReports {
     add(definition: Record<string, unknown>): void;
     addDataSource(id: string, handler: (params: Record<string, any>) => Promise<{ columns: string[]; rows: unknown[][] }>): void;
 }
 
-export function registerUsersReports(reports: ShippedReports, users: Pick<ICliUserStore, 'getUsers'>): void {
+export function registerUsersReports(reports: ShippedReports, users: Pick<IQdUserStore, 'getUsers'>): void {
     reports.addDataSource('users.signups', async (params) => {
         const range = params.range as { from: string; to: string } | null | undefined;
         const from = range ? Date.parse(range.from) : -Infinity;

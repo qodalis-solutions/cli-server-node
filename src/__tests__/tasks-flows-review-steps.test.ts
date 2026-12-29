@@ -4,7 +4,7 @@
  * signal (M3); access lost during a wait, memberships removed and flows deleted with parked waits; leftover wait rows; the race guard of `tasks.wait`.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliEvent, type FlowStepContext, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { createQdEvent, type FlowStepContext, type FlowStepType } from '@qodalis/server-abstractions';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { ORDERS, addFlowMember, disposeBoth, finishedRun, newProject, newTask, publishFlow, runsOf, startBoth, statusId, until, waitingRun, type Both } from './tasks-flows-helpers';
 
@@ -69,7 +69,7 @@ describe.each(ORDERS)('H3 with the tasks trigger (%s)', (order) => {
         const w = await startBoth({ order, users: USERS });
         await newProject(w, 'ann', 'RB');
         const trigger = step(w, 'trigger.task').eventTrigger!;
-        const event = createCliEvent('task:created', { projectKey: 'RB', ref: 'RB-1' }, { source: 'tasks' } as never);
+        const event = createQdEvent('task:created', { projectKey: 'RB', ref: 'RB-1' }, { source: 'tasks' } as never);
         await expect(Promise.resolve(trigger.accept(event, { on: ['created'], project: 'RB' }, { id: 'f1', name: 'nogrant', permissions: [] }))).resolves.toEqual({ refused: { code: 'forbidden', message: 'the flow is not granted tasks:use' } });
         expect(trigger.matches!(event, { on: ['created'], project: 'RB' }, { id: 'f1', name: 'x' })).toBe(true);
         expect(trigger.matches!(event, { on: ['created'], project: 'OTHER' }, { id: 'f1', name: 'x' })).toBe(false);
@@ -286,7 +286,7 @@ describe.each(ORDERS)('the wait of tasks.wait (%s)', (order) => {
         await w.api('post', '/tasks/RB-1/move', 'ann', { statusId: statusId(project, 'Done') }).expect(200);
         await w.api('post', '/tasks/RB-1/move', 'ann', { statusId: statusId(project, 'Review') }).expect(200);
         const task = (await w.api('get', '/tasks/RB-1', 'ann')).body;
-        const event = createCliEvent('task:moved', { taskId: task.id, ref: 'RB-1', projectKey: 'RB', toStatusId: statusId(project, 'Done'), toCategory: 'done' }, { source: 'tasks' } as never);
+        const event = createQdEvent('task:moved', { taskId: task.id, ref: 'RB-1', projectKey: 'RB', toStatusId: statusId(project, 'Done'), toCategory: 'done' }, { source: 'tasks' } as never);
         const result = await resolve(event, { runId: 'r', nodeId: 'hold', visit: 1, flow: { id, name: 'quick' }, permissions: ['tasks:use'], data: { taskId: task.id, ref: 'RB-1', target: { category: 'done' } } });
         expect(result).toMatchObject({ port: 'out' });
     });

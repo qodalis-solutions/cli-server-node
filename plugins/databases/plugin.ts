@@ -1,8 +1,8 @@
 /**
  * The entry point of the databases plugin (`qodalis.entry`, `builder.addPlugin`): the server's SQL connections, shown with
  * their size, load, largest tables and migrations on the Console, in the terminal (`databases`), over MCP and at
- * `/api/v1/qcli/databases`. It loads before the plugins that use it (`CLI_PLUGIN_LOAD_ORDER.CORE`) and is shared as the
- * `databases` service (`CliDatabases`: `database(name?)` gives the migration runner of any SQL connection, opened on first
+ * `/api/v1/qd/databases`. It loads before the plugins that use it (`QD_PLUGIN_LOAD_ORDER.CORE`) and is shared as the
+ * `databases` service (`QdDatabases`: `database(name?)` gives the migration runner of any SQL connection, opened on first
  * use; filesystem-sqlite and others add theirs). The setting `connection` is the database the migrations folder and
  * "apply on startup" apply to. In code, `configure(builder)` adds the host's own databases (pools, migration sources); they
  * are listed as opaque connections. The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or
@@ -16,27 +16,27 @@ import {
     connectionTarget,
     describeConnectionError,
     preflightConnection,
-    type CliConfigSettingDefinition,
-    type CliConnectionTester,
-    type CliPluginContext,
-    type CliPluginEntryInfo,
-    type CliPluginEntryResult,
-    type CliResolvedConnection,
-    type ICliAuditStore,
-} from '@qodalis/cli-server-abstractions';
-import { CliDatabasesBuilder } from './builder';
-import type { CliDatabasesConnections } from './databases';
+    type QdConfigSettingDefinition,
+    type QdConnectionTester,
+    type QdPluginContext,
+    type QdPluginEntryInfo,
+    type QdPluginEntryResult,
+    type QdResolvedConnection,
+    type IQdAuditStore,
+} from '@qodalis/server-abstractions';
+import { QdDatabasesBuilder } from './builder';
+import type { QdDatabasesConnections } from './databases';
 import { sqlFolderSource } from './sources';
-import { mssqlConnection, mysqlConnection, postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlDialect } from './connection';
+import { mssqlConnection, mysqlConnection, postgresConnection, sqliteConnection, type QdSqlConnection, type QdSqlDialect } from './connection';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'databases', package: '@qodalis/cli-server-plugin-databases', title: 'Databases', icon: '🗄️' };
+export const plugin: QdPluginEntryInfo = { id: 'databases', package: '@qodalis/server-plugin-databases', title: 'Databases', icon: '🗄️' };
 
-/** Before the plugins that keep their data in it (`CLI_PLUGIN_LOAD_ORDER.CORE`). */
+/** Before the plugins that keep their data in it (`QD_PLUGIN_LOAD_ORDER.CORE`). */
 export const order = 30;
 
 /** The settings of a server with connections (code options of the same keys are their defaults; `configure` and `auditStore` are read from code only). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'connection',
         label: 'Database',
@@ -55,7 +55,7 @@ addConfigHints(settings, {
 });
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): one database. */
-export const legacySettings: CliConfigSettingDefinition[] = [
+export const legacySettings: QdConfigSettingDefinition[] = [
     { key: 'name', label: 'Name', description: 'The database in the API, the terminal and the Console', type: 'string', default: 'main', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' } },
     { key: 'dialect', label: 'Dialect', type: 'enum', default: 'postgres', requiresRestart: true, validation: { options: ['postgres', 'mysql', 'mssql', 'sqlite'] } },
     { key: 'connectionString', label: 'Connection', description: 'A connection string (postgres://, mysql://, mssql: Server=...), or the SQLite file (relative: the plugin data folder); kept as a secret', type: 'secret', required: true, requiresRestart: true },
@@ -77,16 +77,16 @@ export function requireDriver<T>(name: string): T {
             // the next place
         }
     }
-    throw new CliDriverMissingError(name);
+    throw new QdDriverMissingError(name);
 }
 
 /** A database driver package that is not installed. */
-export class CliDriverMissingError extends Error {
+export class QdDriverMissingError extends Error {
     /** The package to install (`pg`, `mysql2`, `mssql`, `better-sqlite3`). */
     readonly packageName: string;
     constructor(driver: string) {
         super(`the ${driver} driver is not installed (npm install ${driver} next to the server)`);
-        this.name = 'CliDriverMissingError';
+        this.name = 'QdDriverMissingError';
         this.packageName = driver.split('/')[0];
     }
 }
@@ -95,7 +95,7 @@ export class CliDriverMissingError extends Error {
  * A connection from a dialect and its connection string (or SQLite file), without waiting for the server: a pool connects when first
  * used (SQL Server opens a connection per session from the pool's settings anyway).
  */
-export function openConnectionSync(dialect: CliSqlDialect, connection: string, dataDir: string): { connection: CliSqlConnection; close: () => Promise<unknown> } {
+export function openConnectionSync(dialect: QdSqlDialect, connection: string, dataDir: string): { connection: QdSqlConnection; close: () => Promise<unknown> } {
     switch (dialect) {
         case 'postgres': {
             const { Pool } = requireDriver<{ Pool: new (c: { connectionString: string }) => Parameters<typeof postgresConnection>[0] & { end(): Promise<void> } }>('pg');
@@ -126,14 +126,14 @@ export function openConnectionSync(dialect: CliSqlDialect, connection: string, d
 }
 
 /** A connection from a dialect and its connection string (or SQLite file); SQL Server is connected before it returns. */
-export async function openConnection(dialect: CliSqlDialect, connection: string, dataDir: string): Promise<{ connection: CliSqlConnection; close: () => Promise<unknown> }> {
+export async function openConnection(dialect: QdSqlDialect, connection: string, dataDir: string): Promise<{ connection: QdSqlConnection; close: () => Promise<unknown> }> {
     if (dialect !== 'mssql') return openConnectionSync(dialect, connection, dataDir);
     const mssql = requireDriver<{ ConnectionPool: new (c: string) => { connect(): Promise<Parameters<typeof mssqlConnection>[0] & { close(): Promise<void> }> } }>('mssql');
     const pool = await new mssql.ConnectionPool(connection).connect();
     return { connection: mssqlConnection(pool), close: () => pool.close() };
 }
 
-const VERSION_QUERIES: Record<CliSqlDialect, string> = {
+const VERSION_QUERIES: Record<QdSqlDialect, string> = {
     postgres: 'SELECT version() AS v',
     mysql: 'SELECT VERSION() AS v',
     mssql: 'SELECT @@VERSION AS v',
@@ -141,8 +141,8 @@ const VERSION_QUERIES: Record<CliSqlDialect, string> = {
 };
 
 /** What tries a SQL connection: opens it with the driver, runs `SELECT 1` and the dialect's version query, closes it. */
-export function sqlConnectionTester(dialect: CliSqlDialect, dataDir: string): CliConnectionTester {
-    return async (resolved: CliResolvedConnection) => {
+export function sqlConnectionTester(dialect: QdSqlDialect, dataDir: string): QdConnectionTester {
+    return async (resolved: QdResolvedConnection) => {
         const secrets = [
             resolved.connectionString,
             ...Object.entries(resolved.settings)
@@ -161,7 +161,7 @@ export function sqlConnectionTester(dialect: CliSqlDialect, dataDir: string): Cl
             });
             return { ok: true, ...(version ? { serverVersion: version } : {}) };
         } catch (err) {
-            if (err instanceof CliDriverMissingError) return { ok: false, message: `the ${err.packageName} package is not installed` };
+            if (err instanceof QdDriverMissingError) return { ok: false, message: `the ${err.packageName} package is not installed` };
             // The driver's own error can be empty (a refused connection to localhost): when the host does not answer, say that
             return { ok: false, message: scrub((await preflightConnection(resolved)) ?? describeConnectionError(err, connectionTarget(resolved), 10)) };
         } finally {
@@ -176,23 +176,23 @@ export function sqlConnectionTester(dialect: CliSqlDialect, dataDir: string): Cl
 
 type Shutdown = { onShutdown?(name: string, fn: () => unknown): void };
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const connections = context.connections as (typeof context.connections & Partial<CliDatabasesConnections>) | undefined;
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
+    const connections = context.connections as (typeof context.connections & Partial<QdDatabasesConnections>) | undefined;
     if (!connections || typeof connections.list !== 'function' || typeof connections.registerExternal !== 'function') return createLegacyPlugin(context);
     const provider = await context.settings({ title: 'Databases', description: 'The database the databases plugin migrates', settings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
-    const configure = context.options.configure as ((builder: CliDatabasesBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdDatabasesBuilder) => void) | undefined;
     for (const dialect of ['postgres', 'mysql', 'mssql', 'sqlite'] as const) context.builder.addConnectionTester?.(dialect, sqlConnectionTester(dialect, context.dataDir));
 
-    const builder = new CliDatabasesBuilder();
-    const auditStore = context.options.auditStore as ICliAuditStore | undefined;
+    const builder = new QdDatabasesBuilder();
+    const auditStore = context.options.auditStore as IQdAuditStore | undefined;
     if (auditStore) builder.setAuditStore(auditStore);
 
     // An upgrade that failed leaves the old settings stored: the old single database then runs as it did
     const legacyString = String(provider.legacyValue('connectionString') ?? '').trim();
     let legacyName: string | undefined;
     if (legacyString) {
-        const dialect = String(provider.legacyValue('dialect') ?? 'postgres').trim() as CliSqlDialect;
+        const dialect = String(provider.legacyValue('dialect') ?? 'postgres').trim() as QdSqlDialect;
         const opened = await openConnection(dialect, legacyString, context.dataDir);
         (context.restart as Shutdown).onShutdown?.('databases connection', opened.close);
         legacyName = String(provider.legacyValue('name') ?? 'main').trim() || 'main';
@@ -203,7 +203,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     // `none` (or empty with no default): no database to migrate; the plugin still hosts the stored connections the other plugins name
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
-    result.databases.useConnections(connections as CliDatabasesConnections, (resolved) => openConnectionSync(resolved.type as CliSqlDialect, resolved.connectionString!, context.dataDir));
+    result.databases.useConnections(connections as QdDatabasesConnections, (resolved) => openConnectionSync(resolved.type as QdSqlDialect, resolved.connectionString!, context.dataDir));
 
     // The migrations folder and "apply on startup" apply to the database the setting names (the default SQL connection when empty)
     const target = legacyName ? undefined : connections.forSetting('connection');
@@ -233,18 +233,18 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
 }
 
 /** The plugin of a server without the connections service: one database from the old settings (name, dialect, connection string). */
-async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+async function createLegacyPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const provider = await context.settings({ title: 'Databases', description: 'The database the databases plugin shows and migrates', settings: legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
-    const configure = context.options.configure as ((builder: CliDatabasesBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdDatabasesBuilder) => void) | undefined;
     const connectionString = text('connectionString');
     if (!connectionString && typeof configure !== 'function') return context.needsConfiguration(provider.missingRequired());
 
-    const builder = new CliDatabasesBuilder();
-    const auditStore = context.options.auditStore as ICliAuditStore | undefined;
+    const builder = new QdDatabasesBuilder();
+    const auditStore = context.options.auditStore as IQdAuditStore | undefined;
     if (auditStore) builder.setAuditStore(auditStore);
     if (connectionString) {
-        const dialect = (text('dialect') || 'postgres') as CliSqlDialect;
+        const dialect = (text('dialect') || 'postgres') as QdSqlDialect;
         const opened = await openConnection(dialect, connectionString, context.dataDir);
         (context.restart as Shutdown).onShutdown?.('databases connection', opened.close);
         const name = text('name') || 'main';

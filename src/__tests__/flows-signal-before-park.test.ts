@@ -3,8 +3,8 @@
  * an event wait) and is still executing when the answer comes. Forced by holding the checkpoint that parks the run.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import type { FlowRunRecord, FlowRunStepRecord } from '../../plugins/flows/store';
 
@@ -37,7 +37,7 @@ class HoldStore extends MemoryFlowsStore {
     }
 }
 
-const open: Array<{ cli: ReturnType<typeof createCliServer>; flows: CliFlowsPluginResult }> = [];
+const open: Array<{ cli: ReturnType<typeof createQdServer>; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of open.splice(0)) {
         await flows.dispose();
@@ -49,8 +49,8 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function start() {
     const store = new HoldStore();
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const flows = new CliFlowsBuilder().useStore(store).setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const flows = new QdFlowsBuilder().useStore(store).setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
     cli.mountPlugin(flows);
     await flows.ready;
     open.push({ cli, flows });
@@ -58,12 +58,12 @@ async function start() {
 }
 const node = (id: string, type: string, config: object = {}) => ({ id, type, config });
 const edge = (from: string, to: string, port = 'out') => ({ id: `${from}_${to}_${port}`, from, to, port });
-const publish = async (flows: CliFlowsPluginResult, name: string, definition: object) => {
+const publish = async (flows: QdFlowsPluginResult, name: string, definition: object) => {
     const f = await flows.service.create(SYSTEM_CALLER, { name, definition: definition as never });
     await flows.service.publish(SYSTEM_CALLER, f.id, {});
     return f;
 };
-const finished = async (flows: CliFlowsPluginResult, runId: string, ms = 5000) => {
+const finished = async (flows: QdFlowsPluginResult, runId: string, ms = 5000) => {
     for (let i = 0; i < ms / 20; i++) {
         const run = await flows.service.run(SYSTEM_CALLER, runId);
         if (['completed', 'failed', 'cancelled', 'timed_out'].includes(run.status)) return run;

@@ -10,9 +10,9 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult, InMemoryAuditStore } from '../../plugins/users/index';
+import { DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult, InMemoryAuditStore } from '../../plugins/users/index';
 import { sqliteConnection } from '../../plugins/databases/index';
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
@@ -24,8 +24,8 @@ import type { SavedQueryAuditEntry, SavedQuerySourceView } from '../../plugins/d
 import type { DataExplorerSavedQueryStore, SavedQueryFilter, SavedQueryInput, SavedQueryVisibility } from '../../plugins/data-explorer/saved-queries/store';
 
 const L = DataExplorerLanguage;
-const V1 = '/api/v1/qcli';
-const DE = '/api/qcli/data-explorer';
+const V1 = '/api/v1/qd';
+const DE = '/api/qd/data-explorer';
 const SQ = `${DE}/saved-queries`;
 const ROOT_PASS = 'rootpass1';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -50,9 +50,9 @@ interface Made {
 }
 const FACTORIES: Record<string, () => Made> = {
     memory: () => ({ store: new MemorySavedQueryStore(), close: () => undefined }),
-    json: () => ({ store: new JsonSavedQueryStore({ file: path.join(tempDir('qcli-sq-json-'), 'saved-queries.json') }), close: () => undefined }),
+    json: () => ({ store: new JsonSavedQueryStore({ file: path.join(tempDir('qd-sq-json-'), 'saved-queries.json') }), close: () => undefined }),
     database: () => {
-        const db = new Database(path.join(tempDir('qcli-sq-db-'), 'sq.db'));
+        const db = new Database(path.join(tempDir('qd-sq-db-'), 'sq.db'));
         return { store: new SqlSavedQueryStore({ connection: sqliteConnection(db) }), close: () => db.close() };
     },
 };
@@ -230,7 +230,7 @@ describe.each(Object.keys(FACTORIES))('saved query store: %s', (kind) => {
 
 describe('the JSON file store', () => {
     it('survives a restart: a second instance on the same file has the queries, the versions and the order', async () => {
-        const file = path.join(tempDir('qcli-sq-json-restart-'), 'nested', 'saved-queries.json');
+        const file = path.join(tempDir('qd-sq-json-restart-'), 'nested', 'saved-queries.json');
         const first = new JsonSavedQueryStore({ file });
         const a = await first.create(input({ name: 'a', parameters: { p: 1 } }), owner('u1'));
         await first.create(input({ name: 'b', shared: true }), owner('u2'));
@@ -248,7 +248,7 @@ describe('the JSON file store', () => {
     });
 
     it('starts empty from a missing file and does not create it until something is written', async () => {
-        const dir = tempDir('qcli-sq-json-missing-');
+        const dir = tempDir('qd-sq-json-missing-');
         const file = path.join(dir, 'saved-queries.json');
         const store = new JsonSavedQueryStore({ file });
         expect((await store.list(filter())).total).toBe(0);
@@ -256,7 +256,7 @@ describe('the JSON file store', () => {
     });
 
     it('recovers from a corrupt file: moves it aside, starts empty, warns once, and writes a fresh file', async () => {
-        const dir = tempDir('qcli-sq-json-corrupt-');
+        const dir = tempDir('qd-sq-json-corrupt-');
         const file = path.join(dir, 'saved-queries.json');
         fs.writeFileSync(file, '{ "items": [ {"id": ');
         const warnings: string[] = [];
@@ -272,7 +272,7 @@ describe('the JSON file store', () => {
     });
 
     it('treats a file of the wrong shape as corrupt and drops a damaged entry', async () => {
-        const dir = tempDir('qcli-sq-json-shape-');
+        const dir = tempDir('qd-sq-json-shape-');
         const file = path.join(dir, 'saved-queries.json');
         fs.writeFileSync(file, '[1, 2]');
         const warnings: string[] = [];
@@ -286,7 +286,7 @@ describe('the JSON file store', () => {
     });
 
     it('undoes a change whose write failed', async () => {
-        const dir = tempDir('qcli-sq-json-fail-');
+        const dir = tempDir('qd-sq-json-fail-');
         const file = path.join(dir, 'saved-queries.json');
         const store = new JsonSavedQueryStore({ file });
         const a = await store.create(input({ name: 'a' }), owner('u1'));
@@ -304,7 +304,7 @@ describe('the JSON file store', () => {
 
 describe('the database store', () => {
     it('makes its table through the migrations (table name from the naming helper, indexes on OwnerId and Source) and honours a table prefix', async () => {
-        const db = new Database(path.join(tempDir('qcli-sq-db-names-'), 'sq.db'));
+        const db = new Database(path.join(tempDir('qd-sq-db-names-'), 'sq.db'));
         const store = new SqlSavedQueryStore({ connection: sqliteConnection(db), tablePrefix: 'Zz' });
         await store.ready;
         const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
@@ -317,7 +317,7 @@ describe('the database store', () => {
     });
 
     it('survives a restart on the same database', async () => {
-        const file = path.join(tempDir('qcli-sq-db-restart-'), 'sq.db');
+        const file = path.join(tempDir('qd-sq-db-restart-'), 'sq.db');
         const db1 = new Database(file);
         const first = new SqlSavedQueryStore({ connection: sqliteConnection(db1) });
         const created = await first.create(input({ name: 'kept' }), owner('u1'));
@@ -348,11 +348,11 @@ const addSources = (b: any) => {
 };
 
 describe('saved queries over the routes (a protected server)', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     let users: UsersPluginResult;
     let store: MemorySavedQueryStore;
     let auditStore: InMemoryAuditStore;
-    let app: CliServerResult['app'];
+    let app: QdServerResult['app'];
     let root: string;
     const tokens: Record<string, string> = {};
     const ids: Record<string, string> = {};
@@ -372,14 +372,14 @@ describe('saved queries over the routes (a protected server)', () => {
 
     beforeAll(async () => {
         store = new MemorySavedQueryStore();
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 addSources(b);
                 b.pluginServices.set('data-explorer.saved-queries', store);
             },
         });
         auditStore = new InMemoryAuditStore();
-        users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).setAuditStore(auditStore).build(() => {});
+        users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).setAuditStore(auditStore).build(() => {});
         await users.ready;
         cli.mountPlugin(users);
         app = cli.app;
@@ -739,9 +739,9 @@ describe('the service apart from HTTP', () => {
 // ── An open server and the plugin entry ─────────────────────────────
 
 describe('an open server', () => {
-    let cli: CliServerResult;
+    let cli: QdServerResult;
     beforeAll(() => {
-        cli = createCliServer({ configure: (b) => { addSources(b); b.pluginServices.set('data-explorer.saved-queries', new MemorySavedQueryStore()); } });
+        cli = createQdServer({ configure: (b) => { addSources(b); b.pluginServices.set('data-explorer.saved-queries', new MemorySavedQueryStore()); } });
     });
     afterAll(() => {
         cli.eventSocketManager.dispose();
@@ -762,7 +762,7 @@ describe('an open server', () => {
 
 describe('without a store', () => {
     it('the engine without the plugin entry: capability false and every saved query route 404', async () => {
-        const cli = createCliServer({ configure: addSources });
+        const cli = createQdServer({ configure: addSources });
         try {
             const sources = (await request(cli.app).get(`${DE}/sources`).expect(200)).body;
             expect(sources.every((s: any) => s.capabilities.savedQueries === false && s.capabilities.manageSavedQueries === false)).toBe(true);
@@ -779,7 +779,7 @@ describe('without a store', () => {
 });
 
 describe('the data-explorer plugin entry chooses the store', () => {
-    const servers: CliServerResult[] = [];
+    const servers: QdServerResult[] = [];
     afterEach(() => {
         for (const s of servers.splice(0)) {
             s.eventSocketManager.dispose();
@@ -787,16 +787,16 @@ describe('the data-explorer plugin entry chooses the store', () => {
         }
     });
 
-    async function start(dir: string, configure: (b: any) => void): Promise<CliServerResult> {
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure });
+    async function start(dir: string, configure: (b: any) => void): Promise<QdServerResult> {
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure });
         servers.push(cli);
         await cli.serverPlugins.ready();
         return cli;
     }
-    const make = (app: CliServerResult['app'], name = 'kept') => request(app).post(SQ).send({ name, source: 'main', query: 'SELECT 1' });
+    const make = (app: QdServerResult['app'], name = 'kept') => request(app).post(SQ).send({ name, source: 'main', query: 'SELECT 1' });
 
     it('auto without a database: a JSON file in the plugin data directory, read again after a restart', async () => {
-        const dir = tempDir('qcli-sq-entry-json-');
+        const dir = tempDir('qd-sq-entry-json-');
         const first = await start(dir, (b) => { addSources(b); b.addPlugin(dataExplorerEntry); });
         expect(first.serverPlugins.states().find((s) => s.name === 'data-explorer')).toMatchObject({ status: 'loaded' });
         expect(first.builder.pluginServices.get<DataExplorerSavedQueryStore>('data-explorer.saved-queries')!.kind).toBe('json');
@@ -809,7 +809,7 @@ describe('the data-explorer plugin entry chooses the store', () => {
     });
 
     it('memory: kept in memory only', async () => {
-        const dir = tempDir('qcli-sq-entry-mem-');
+        const dir = tempDir('qd-sq-entry-mem-');
         const cli = await start(dir, (b) => { addSources(b); b.addPlugin(dataExplorerEntry, { savedQueries: 'memory' }); });
         expect(cli.builder.pluginServices.get<DataExplorerSavedQueryStore>('data-explorer.saved-queries')!.kind).toBe('memory');
         await make(cli.app).expect(201);
@@ -817,7 +817,7 @@ describe('the data-explorer plugin entry chooses the store', () => {
     });
 
     it('off: no routes (404) and capabilities.savedQueries is false', async () => {
-        const cli = await start(tempDir('qcli-sq-entry-off-'), (b) => { addSources(b); b.addPlugin(dataExplorerEntry, { savedQueries: 'off' }); });
+        const cli = await start(tempDir('qd-sq-entry-off-'), (b) => { addSources(b); b.addPlugin(dataExplorerEntry, { savedQueries: 'off' }); });
         expect(cli.builder.pluginServices.has('data-explorer.saved-queries')).toBe(false);
         expect((await request(cli.app).get(`${DE}/sources`).expect(200)).body.every((s: any) => s.capabilities.savedQueries === false)).toBe(true);
         await request(cli.app).get(SQ).expect(404);
@@ -825,10 +825,10 @@ describe('the data-explorer plugin entry chooses the store', () => {
     });
 
     it('database: a table of the databases plugin made by its migrations, rows kept across a restart', async () => {
-        const dir = tempDir('qcli-sq-entry-db-');
+        const dir = tempDir('qd-sq-entry-db-');
         const setup = (b: any) => {
             addSources(b);
-            b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'qcli-sq.db', name: 'local' });
+            b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'qd-sq.db', name: 'local' });
             b.addPlugin(dataExplorerEntry, { database: 'local' });
         };
         const first = await start(dir, setup);
@@ -836,22 +836,22 @@ describe('the data-explorer plugin entry chooses the store', () => {
         expect(store.kind).toBe('database');
         const created = (await make(first.app, 'in the database').expect(201)).body;
         const migrations = (await request(first.app).get(`${V1}/databases/local/migrations`)).body;
-        expect(migrations.sources).toContain('qcli-data-explorer');
-        expect(migrations.migrations.find((m: any) => m.source === 'qcli-data-explorer')).toMatchObject({ id: '1', status: 'applied' });
+        expect(migrations.sources).toContain('qd-data-explorer');
+        expect(migrations.migrations.find((m: any) => m.source === 'qd-data-explorer')).toMatchObject({ id: '1', status: 'applied' });
         const files = fs.readdirSync(dir, { recursive: true }) as string[];
-        const dbFile = files.find((f) => f.endsWith('qcli-sq.db'));
+        const dbFile = files.find((f) => f.endsWith('qd-sq.db'));
         expect(dbFile).toBeDefined();
         const second = await start(dir, setup);
         expect((await request(second.app).get(`${SQ}/${created.id}`).expect(200)).body.name).toBe('in the database');
         // the data is in the table, as rows
         first.eventSocketManager.dispose();
         const db = new Database(path.join(dir, dbFile!), { readonly: true });
-        expect((db.prepare('SELECT Name, OwnerId, Shared, Version FROM QcliDataExplorerSavedQueries').all() as any[])).toEqual([{ Name: 'in the database', OwnerId: 'anonymous', Shared: 0, Version: 1 }]);
+        expect((db.prepare('SELECT Name, OwnerId, Shared, Version FROM QdDataExplorerSavedQueries').all() as any[])).toEqual([{ Name: 'in the database', OwnerId: 'anonymous', Shared: 0, Version: 1 }]);
         db.close();
     });
 
     it('a named database that is not loaded: saved queries answer 500 with the reason instead of losing data to a file', async () => {
-        const cli = await start(tempDir('qcli-sq-entry-nodb-'), (b) => { addSources(b); b.addPlugin(dataExplorerEntry, { database: 'missing' }); });
+        const cli = await start(tempDir('qd-sq-entry-nodb-'), (b) => { addSources(b); b.addPlugin(dataExplorerEntry, { database: 'missing' }); });
         const res = await make(cli.app);
         expect(res.status).toBe(500);
         expect(res.body.error).toMatch(/databases plugin is not loaded/);

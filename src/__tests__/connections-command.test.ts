@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { protect, runCommand, runInteractive, subPermissions } from './command-test-helpers';
 
 const closers: Array<() => void> = [];
@@ -12,8 +12,8 @@ afterEach(() => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-connections-cmd-'));
-    const cli = createCliServer({ dataDir });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-connections-cmd-'));
+    const cli = createQdServer({ dataDir });
     const audit: Array<Record<string, unknown>> = [];
     cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
     const { plugin, tokens } = await protect(cli, {

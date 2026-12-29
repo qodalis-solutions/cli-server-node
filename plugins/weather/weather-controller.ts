@@ -6,7 +6,7 @@ import { mapCurrentWeather, PlaceNotFoundError, mapWeatherForecast, WEATHER_FORE
 export const MAX_WEATHER_LOCATION_LENGTH = 100;
 
 /**
- * The weather API (mounted at `/api/v1/qcli/weather`): `GET /current?location=` and `GET /forecast?location=&days=`.
+ * The weather API (mounted at `/api/v1/qd/weather`): `GET /current?location=` and `GET /forecast?location=&days=`.
  * A missing or blank `location` is `defaultLocation()`. 400 for a place over 100 characters or `days` not 1-3, 404
  * for a place that is not found, 502 when Open-Meteo fails, as `{ error }`.
  */

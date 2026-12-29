@@ -10,12 +10,12 @@ import {
     eventRetryDelay,
     eventRoutingKey,
     eventToCloudEvent,
-    hasCliPermission,
+    hasQdPermission,
     limitWireData,
     resolveEventAudience,
-    type CliEvent,
-    type CliEventAudienceSpec,
-} from '@qodalis/cli-server-abstractions';
+    type QdEvent,
+    type QdEventAudienceSpec,
+} from '@qodalis/server-abstractions';
 import { EventSocketProtocol } from '../services/event-socket-protocol';
 import { customTypeDeclaration, type CustomTypeIssue } from '../events/custom-event-types';
 
@@ -42,8 +42,8 @@ describe('retryDelays', () => {
 });
 
 describe('cloudEvents', () => {
-    it.each(file.cloudEvents.toDocument.map((c: { event: CliEvent; document: unknown }, i: number) => [`event ${i} to document`, c]))('%s', (_n, c) => expect(eventToCloudEvent(c.event)).toEqual(c.document));
-    it.each(file.cloudEvents.toEvent.map((c: { event: CliEvent; document: unknown }, i: number) => [`document ${i} to event`, c]))('%s', (_n, c) => {
+    it.each(file.cloudEvents.toDocument.map((c: { event: QdEvent; document: unknown }, i: number) => [`event ${i} to document`, c]))('%s', (_n, c) => expect(eventToCloudEvent(c.event)).toEqual(c.document));
+    it.each(file.cloudEvents.toEvent.map((c: { event: QdEvent; document: unknown }, i: number) => [`document ${i} to event`, c]))('%s', (_n, c) => {
         const result = cloudEventToEvent(c.document);
         expect(result).toEqual({ ok: true, event: c.event });
     });
@@ -61,7 +61,7 @@ describe('groupNames', () => {
 describe('audiences', () => {
     interface Case {
         name: string;
-        declaration: CliEventAudienceSpec | null;
+        declaration: QdEventAudienceSpec | null;
         publish: { userId?: string; permission?: string } | null;
         principal: { userId: string; permissions: string[] } | null;
         signInRequired: boolean;
@@ -69,7 +69,7 @@ describe('audiences', () => {
     }
     it.each((file.audiences as Case[]).map((c, i) => [`${i}: ${c.name}`, c] as const))('%s', (_n, c) => {
         const audience = resolveEventAudience(c.declaration ?? undefined, c.publish ?? undefined);
-        const principal = c.principal ? { userId: c.principal.userId, can: (p: string) => hasCliPermission(c.principal!.permissions, p) } : undefined;
+        const principal = c.principal ? { userId: c.principal.userId, can: (p: string) => hasQdPermission(c.principal!.permissions, p) } : undefined;
         expect(audienceAllows(audience, principal, c.signInRequired)).toBe(c.delivered);
     });
 });

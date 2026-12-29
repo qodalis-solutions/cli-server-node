@@ -2,19 +2,19 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import type { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
-import { CliJobsBuilder, type CliJobsPluginResult } from '../../plugins/jobs/cli-jobs-builder';
+import type { IQdJob, IQdJobExecutionContext } from '@qodalis/server-abstractions';
+import { QdJobsBuilder, type QdJobsPluginResult } from '../../plugins/jobs/qd-jobs-builder';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
 import { expectPaged } from './paging-checks';
 
-let plugin: CliJobsPluginResult | undefined;
+let plugin: QdJobsPluginResult | undefined;
 afterEach(async () => {
     await plugin?.scheduler.stop();
     plugin = undefined;
 });
 
-class Noisy implements ICliJob {
-    async executeAsync(context: ICliJobExecutionContext): Promise<void> {
+class Noisy implements IQdJob {
+    async executeAsync(context: IQdJobExecutionContext): Promise<void> {
         for (let i = 0; i < 6; i++) context.logger.info(`line ${i}`);
         context.logger.warning('careful');
         context.logger.error('broken');
@@ -22,7 +22,7 @@ class Noisy implements ICliJob {
 }
 
 function build() {
-    const b = new CliJobsBuilder();
+    const b = new QdJobsBuilder();
     const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo'];
     for (const [i, name] of names.entries()) b.addJob(new Noisy(), { name, interval: '999s', group: i < 2 ? 'Reports' : 'Sync', tags: i % 2 ? ['nightly'] : ['hourly'], description: `Job number ${i}` });
     plugin = b.build();
@@ -50,7 +50,7 @@ describe('jobs list pages', () => {
 describe('executions page', () => {
     it('page/size with status, job, q, since and until filters, newest first, jobId and jobName on every item; limit/offset keep working', async () => {
         const storage = new InMemoryJobStorageProvider();
-        const b = new CliJobsBuilder().setStorageProvider(storage);
+        const b = new QdJobsBuilder().setStorageProvider(storage);
         b.addJob(new Noisy(), { id: 'sync', name: 'Sync rates', interval: '999s', tags: ['hourly'] });
         b.addJob(new Noisy(), { id: 'mail', name: 'Send mail', interval: '999s' });
         plugin = b.build();

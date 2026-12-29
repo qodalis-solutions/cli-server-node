@@ -1,28 +1,29 @@
-export { CliDatabasesBuilder, CliDatabasesPluginResult, DATABASES_PREFIX, DATABASES_PERMISSION_ENTRIES } from './builder';
-export { CliDatabases, CliDatabaseSummary, CliDatabasesConnections, CliDatabasesOpener, CliSqlConnectionListing, MIGRATION_RUN_EVENT } from './databases';
-export { CliEventOutbox, CliEventOutboxOptions, CliEventOutboxEnqueueOptions, OUTBOX_MIGRATION_SOURCE, outboxMigrations } from './outbox';
+export { QdDatabasesBuilder, QdDatabasesPluginResult, DATABASES_PREFIX, DATABASES_PERMISSION_ENTRIES } from './builder';
+export { QdDatabases, QdDatabaseSummary, QdDatabasesConnections, QdDatabasesOpener, QdSqlConnectionListing, MIGRATION_RUN_EVENT } from './databases';
+export { QdEventOutbox, QdEventOutboxOptions, QdEventOutboxEnqueueOptions, OUTBOX_MIGRATION_SOURCE, outboxMigrations } from './outbox';
 export {
-    CliMigrationRunner,
-    CliMigrationError,
-    CliMigrationState,
-    CliMigrationStatus,
-    CliMigrationRun,
-    CliMigrationRunOptions,
-    CliMigrationTrigger,
-    CliMigrationDatabaseOptions,
+    QdMigrationRunner,
+    QdMigrationError,
+    QdMigrationState,
+    QdMigrationStatus,
+    QdMigrationRun,
+    QdMigrationRunOptions,
+    QdMigrationTrigger,
+    QdMigrationDatabaseOptions,
 } from './runner';
-export { CliMigration, CliMigrationStep, CliMigrationSource, sqlFolderSource, codeSource, compareIds } from './sources';
+export { QdMigration, QdMigrationStep, QdMigrationSource, sqlFolderSource, codeSource, compareIds } from './sources';
 export {
-    CliSqlDialect,
-    CliSqlConnection,
-    CliSqlSession,
+    QdSqlDialect,
+    QdSqlConnection,
+    QdSqlSession,
     SQL_DIALECTS,
     postgresConnection,
     mysqlConnection,
     mssqlConnection,
     sqliteConnection,
-    cliDatabaseName,
+    qdDatabaseName,
 } from './connection';
+export { upgradeTablesFrom300, OLD_TABLE_PREFIX, type QdTableUpgradeOptions, type QdTableUpgradeResult } from './upgrade-tables';
 export { quoteIdent, quoteTable, tableExists, columnExists, renameTable, renameColumn, adoptLegacyTable } from './dialects';
 export { DatabaseScheduledEventStore, createScheduledEventsTable, scheduledEventsMigrations, SCHEDULED_MIGRATION_SOURCE, type ScheduledTableOptions } from './scheduled-events';
 export { isUniqueViolation } from './db-errors';
@@ -33,12 +34,9 @@ export {
     DATABASES_CONSOLE_PREFIX,
     DATABASES_CONSOLE_MODULE,
     databasesConsolePage,
-    DATABASES_DASHBOARD_MODULE,
-    databasesDashboardPage,
-    DATABASES_DASHBOARD_PREFIX,
 } from './console-page';
 export { databasesInstalledPlugin, DATABASES_PLUGIN_ID } from './package-info';
-export { CliDatabaseStats, CliDatabaseTableStats, collectDatabaseStats, databaseSize } from './stats';
-export { CliDatabaseConfigStore, CliDatabaseConfigStoreOptions, configStoreMigrations, SQL_DIALECT_TITLES } from './config-store';
+export { QdDatabaseStats, QdDatabaseTableStats, collectDatabaseStats, databaseSize } from './stats';
+export { QdDatabaseConfigStore, QdDatabaseConfigStoreOptions, configStoreMigrations, SQL_DIALECT_TITLES } from './config-store';
 /** The plugin's entry point (`builder.addPlugin(databasesPluginEntry, options)`; what the marketplace loads). */
 export * as databasesPluginEntry from './plugin';

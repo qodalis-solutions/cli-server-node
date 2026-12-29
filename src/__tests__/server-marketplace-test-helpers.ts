@@ -11,12 +11,12 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import { createHash } from 'crypto';
 import request from 'supertest';
-import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch } from '../../plugins/admin/index';
+import type { AuditEntry, QdEvent } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch } from '../../plugins/admin/index';
 import { response } from './console-marketplace-test-helpers';
 import { ROOT_PASS, V1 } from './command-test-helpers';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 
 export const MARKET = 'https://market.test';
 export const REGISTRY = 'https://registry.test';
@@ -103,9 +103,9 @@ export interface FakeServerPlugin {
     verified?: boolean;
     title?: string;
     icon?: string;
-    /** The Node package (default `@qodalis/cli-server-plugin-<name>`); null: no Node package. */
+    /** The Node package (default `@qodalis/server-plugin-<name>`); null: no Node package. */
     node?: string | null;
-    /** Other platforms' packages: `{ python: 'qodalis-cli-server-plugin-x' }`. */
+    /** Other platforms' packages: `{ python: 'qodalis-server-plugin-x' }`. */
     others?: Record<string, string>;
     versions: FakePlatformVersion[];
 }
@@ -171,7 +171,7 @@ export class FakeServerNet {
     };
 
     publish(name: string, options: FakeServerPlugin): void {
-        const pkg = options.node === undefined ? `@qodalis/cli-server-plugin-${name}` : options.node;
+        const pkg = options.node === undefined ? `@qodalis/server-plugin-${name}` : options.node;
         const versions: Array<Record<string, unknown>> = [];
         if (pkg) {
             for (const v of options.versions) {
@@ -233,7 +233,7 @@ export class FakeServerNet {
 
     private marketplace(url: string) {
         const u = new URL(url);
-        const path = u.pathname.slice('/api/v1/qcli/marketplace'.length);
+        const path = u.pathname.slice('/api/v1/qd/marketplace'.length);
         const platform = u.searchParams.get('platform');
         const serverVersion = u.searchParams.get('serverVersion');
         // The marketplace's own view of a platform: its newest listed version that fits serverVersion
@@ -285,12 +285,12 @@ export class FakeServerNet {
 }
 
 export interface ServerHost {
-    cli: CliServerResult;
-    admin: CliAdminPluginResult;
+    cli: QdServerResult;
+    admin: QdAdminPluginResult;
     dataDir: string;
     net: FakeServerNet;
     audit: AuditEntry[];
-    events: CliEvent[];
+    events: QdEvent[];
     token: string;
     tokens: Record<string, string>;
 }
@@ -299,7 +299,7 @@ const hosts: ServerHost[] = [];
 const dirs: string[] = [];
 
 export function serverTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-server-plugins-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-server-plugins-'));
     dirs.push(dir);
     return dir;
 }
@@ -325,7 +325,7 @@ export async function startServer(
         hostPackages?: Record<string, string | null>;
         trustedDependencies?: string[];         install?: ConsoleInstallPolicy;
         users?: Record<string, string[]>;
-        configure?: (cli: CliServerResult) => void;
+        configure?: (cli: QdServerResult) => void;
         serverPlugins?: false;
         /** Default true: the command tests run the installs without sign-in (the refusal has its own tests). */
         allowAnonymousAdmin?: boolean;
@@ -333,10 +333,10 @@ export async function startServer(
 ): Promise<ServerHost> {
     const net = options.net ?? new FakeServerNet();
     const dataDir = options.dataDir ?? serverTempDir();
-    const cli = createCliServer({ dataDir, allowAnonymousAdmin: options.allowAnonymousAdmin ?? true, ...(options.serverPlugins === false ? { serverPlugins: false as const } : {}) });
+    const cli = createQdServer({ dataDir, allowAnonymousAdmin: options.allowAnonymousAdmin ?? true, ...(options.serverPlugins === false ? { serverPlugins: false as const } : {}) });
     const audit: AuditEntry[] = [];
     cli.builder.setConfigAuditStore({ log: async (e) => void audit.push(e), getEntries: async () => audit, clear: async () => void audit.splice(0) });
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     cli.eventBus.subscribe('server:*', (e) => void events.push(e));
     options.configure?.(cli);
     const hostPackages = options.hostPackages ?? {};
@@ -350,11 +350,11 @@ export async function startServer(
         hostPackageVersion: (name: string) => (name in hostPackages ? (hostPackages[name] ?? undefined) : name.startsWith('@qodalis/') ? SERVER_VERSION : undefined),
     };
     const tokens: Record<string, string> = {};
-    let admin: CliAdminPluginResult;
+    let admin: QdAdminPluginResult;
     if (options.users) {
-        const usersPlugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+        const usersPlugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
         await usersPlugin.ready;
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setAuthProvider(usersPlugin.serverAuth)
             .setMarketplace(marketplace)
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor, broadcastFn: () => {} });
@@ -368,7 +368,7 @@ export async function startServer(
             tokens[name] = await login(name, `${name}pass`);
         }
     } else {
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setCredentials('admin', 'pass')
             .setJwtSecret('server-marketplace-test')
             .setMarketplace(marketplace)

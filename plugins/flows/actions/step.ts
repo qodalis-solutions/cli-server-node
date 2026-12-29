@@ -1,7 +1,7 @@
 import {
-    CliActionError,
+    QdActionError,
     FlowStepError,
-    hasCliPermission,
+    hasQdPermission,
     missingPermissions,
     runCommandAction,
     runHttpAction,
@@ -10,7 +10,7 @@ import {
     type FlowStepResult,
     type FlowStepType,
     type GuardedFetchFn,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { evaluate, renderConfig } from '../expression';
 import type { ActionDefinition } from './model';
 import { ACTION_PREFIX, DEFAULT_ACTION_GROUP, configSchemaOf, requiredPermissionsOf } from './model';
@@ -39,7 +39,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 export function effectivePermissions(using: readonly string[] | undefined, own: readonly string[] | undefined): string[] {
     const a = [...(using ?? [])];
     const b = [...(own ?? [])];
-    return [...new Set([...a.filter((p) => hasCliPermission(b, p)), ...b.filter((p) => hasCliPermission(a, p))])];
+    return [...new Set([...a.filter((p) => hasQdPermission(b, p)), ...b.filter((p) => hasQdPermission(a, p))])];
 }
 
 /** The run id of a test of an action (`POST /actions/{id}/test`) starts with this: there is no flow run. */
@@ -117,7 +117,7 @@ async function execute(def: ActionDefinition, run: Record<string, unknown>, ctx:
             return output;
         }
         case 'http': {
-            if (!hasCliPermission(ctx.caller.permissions, 'http:request')) throw new FlowStepError('permission_denied', 'the flow and the action together do not grant http:request');
+            if (!hasQdPermission(ctx.caller.permissions, 'http:request')) throw new FlowStepError('permission_denied', 'the flow and the action together do not grant http:request');
             const headers: Record<string, string> = {};
             if (isObject(run.headers)) for (const [name, value] of Object.entries(run.headers)) if (value !== null && value !== undefined) headers[name] = typeof value === 'string' ? value : JSON.stringify(value);
             try {
@@ -136,14 +136,14 @@ async function execute(def: ActionDefinition, run: Record<string, unknown>, ctx:
                     ctx.signal,
                 );
             } catch (err) {
-                if (err instanceof CliActionError) throw new FlowStepError(err.code, err.message, err.output);
+                if (err instanceof QdActionError) throw new FlowStepError(err.code, err.message, err.output);
                 throw err;
             }
         }
         case 'flow': {
             const flows = deps.flows();
             if (!flows) throw new FlowStepError('step_unavailable', 'the flows service is not available');
-            if (!hasCliPermission(ctx.caller.permissions, 'flows:run')) throw new FlowStepError('permission_denied', 'the flow does not grant flows:run');
+            if (!hasQdPermission(ctx.caller.permissions, 'flows:run')) throw new FlowStepError('permission_denied', 'the flow does not grant flows:run');
             const name = String(run.flow ?? '');
             let started: { runId: string };
             try {

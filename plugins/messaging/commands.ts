@@ -1,24 +1,24 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliPaging,
+    QdPaging,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
-    hasCliPermission,
+    hasQdPermission,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { MessagingError, MessagingPermissions } from './model';
 import { SYSTEM_CALLER, type MessagingCaller, type MessagingService } from './service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
 export function terminalCaller(): MessagingCaller {
-    const caller = getCliCaller();
+    const caller = getQdCaller();
     if (!caller) return SYSTEM_CALLER;
-    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasCliPermission(caller.permissions, p) };
+    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasQdPermission(caller.permissions, p) };
 }
 
 const errorText = (err: unknown) => (err instanceof MessagingError || err instanceof Error ? err.message : String(err));
@@ -107,13 +107,13 @@ class LogProcessor extends MessagingProcessor {
         new CliCommandParameterDescriptor('to', 'An address', false, 'string'),
         new CliCommandParameterDescriptor('template', 'A template key', false, 'string'),
         jsonParam,
-        ...CliPaging.parameters(),
+        ...QdPaging.parameters(),
     ];
     examples = [{ command: 'messaging log --status failed' }];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const query = this.service.parseQuery({ status: arg(command, 'status'), channel: arg(command, 'channel'), to: arg(command, 'to'), template: arg(command, 'template') });
             const { items, total } = await this.service.listMessages(terminalCaller(), { ...query, skip: page.skip, take: Math.min(page.take, 100) });
             if (command.args?.json) {
@@ -196,11 +196,11 @@ class ProvidersListProcessor extends MessagingProcessor {
     command = 'list';
     description = 'Lists the providers: type, channels, order, state';
     requiredPermissions = [MessagingPermissions.Admin];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const { items, total } = await this.service.listProviders(terminalCaller(), pageQuery(page));
             if (command.args?.json) {
                 out.text(JSON.stringify({ items, total }, null, 2));
@@ -264,11 +264,11 @@ class TemplatesListProcessor extends MessagingProcessor {
     command = 'list';
     description = 'Lists the templates (defaults and overrides)';
     requiredPermissions = [MessagingPermissions.Manage];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const { items, total } = await this.service.listTemplates(terminalCaller(), pageQuery(page));
             if (command.args?.json) {
                 out.text(JSON.stringify({ items, total }, null, 2));
@@ -340,11 +340,11 @@ class SuppressListProcessor extends MessagingProcessor {
     command = 'list';
     description = 'Lists the suppressed addresses';
     requiredPermissions = [MessagingPermissions.Admin];
-    parameters = [new CliCommandParameterDescriptor('channel', 'email, sms, push or chat', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the address', false, 'string'), jsonParam, ...CliPaging.parameters()];
+    parameters = [new CliCommandParameterDescriptor('channel', 'email, sms, push or chat', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the address', false, 'string'), jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const size = Math.min(page.take, 100);
             const result = await this.service.listSuppressions(terminalCaller(), { channel: arg(command, 'channel'), q: arg(command, 'q'), ...pageQuery(page) });
             if (command.args?.json) {

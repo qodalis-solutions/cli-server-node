@@ -6,11 +6,11 @@ import { join } from 'path';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { EVENTS_SUBSCRIBERS_SERVICE, queryEventSubscribers, type CliEventSubscriberEntry, type CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
-import { CliJobsBuilder, SYSTEM_JOBS_CALLER } from '../../plugins/jobs/index';
+import { EVENTS_SUBSCRIBERS_SERVICE, queryEventSubscribers, type QdEventSubscriberEntry, type QdEventSubscribersRegistrar } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdEventSubscribersRegistry } from '../events/qd-event-subscribers';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
+import { QdJobsBuilder, SYSTEM_JOBS_CALLER } from '../../plugins/jobs/index';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
@@ -29,12 +29,12 @@ interface Item {
     system?: boolean;
     key?: string;
 }
-const list = async (cli: CliServerResult, query = '') => (await request(cli.app).get(`${E}/subscribers${query}`).expect(200)).body as { items: Item[]; total: number; incomplete?: boolean };
+const list = async (cli: QdServerResult, query = '') => (await request(cli.app).get(`${E}/subscribers${query}`).expect(200)).body as { items: Item[]; total: number; incomplete?: boolean };
 /** Without the server's own plumbing (`system`), which every server has. */
 const own = (items: Item[]) => items.filter((i) => !i.system);
-const registrar = (cli: CliServerResult, source: string) => cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!.forSource(source);
+const registrar = (cli: QdServerResult, source: string) => cli.builder.pluginServices.get<QdEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!.forSource(source);
 
-const open: Array<{ cli: CliServerResult; flows?: CliFlowsPluginResult }> = [];
+const open: Array<{ cli: QdServerResult; flows?: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     vi.useRealTimers();
     for (const { cli, flows } of open.splice(0)) {
@@ -43,17 +43,17 @@ afterEach(async () => {
         cli.logSocketManager.dispose();
     }
 });
-function server(options: Parameters<typeof createCliServer>[0] = { allowAnonymousAdmin: true }) {
-    const cli = createCliServer(options);
+function server(options: Parameters<typeof createQdServer>[0] = { allowAnonymousAdmin: true }) {
+    const cli = createQdServer(options);
     open.push({ cli });
     return cli;
 }
 
 describe('the vectors shared with the Python and .NET servers', () => {
     const file = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-subscribers-vectors.json'), 'utf8')) as {
-        entries: CliEventSubscriberEntry[];
+        entries: QdEventSubscriberEntry[];
         cases: Array<{ name: string; can: string[]; query: { type?: string; kind?: string; q?: string; page: number; size: number }; expected: { items: unknown[]; total: number } }>;
-        dedupe: { entries: CliEventSubscriberEntry[]; cases: Array<{ name: string; can: string[]; query: { type?: string; kind?: string; q?: string; page: number; size: number }; expected: { items: unknown[]; total: number } }> };
+        dedupe: { entries: QdEventSubscriberEntry[]; cases: Array<{ name: string; can: string[]; query: { type?: string; kind?: string; q?: string; page: number; size: number }; expected: { items: unknown[]; total: number } }> };
     };
     for (const c of file.dedupe.cases) {
         it(`dedupe: ${c.name}`, () => {
@@ -138,7 +138,7 @@ describe('GET /events/subscribers', () => {
     });
 
     it('needs events:admin', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push({ cli });
         const { tokens } = await protect(cli, { reader: ['events:read'], admin: ['events:read', 'events:admin'] });
         const denied = await request(cli.app).get(`${E}/subscribers`).set(bearer(tokens.reader)).expect(403);
@@ -184,7 +184,7 @@ describe('GET /events/subscribers', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
-            const pending = cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!.collect();
+            const pending = cli.builder.pluginServices.get<QdEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!.collect();
             await vi.advanceTimersByTimeAsync(1999);
             let settled = false;
             void pending.then(() => (settled = true));
@@ -241,13 +241,13 @@ describe('GET /events/subscribers', () => {
         };
         try {
             for (let i = 0; i < 2; i++) {
-                const ws = await connect('/ws/v2/qcli/events');
+                const ws = await connect('/ws/v2/qd/events');
                 ws.send(JSON.stringify({ op: 'subscribe', id: 'a', patterns: ['demo:*', 'user:created'] }));
             }
-            const third = await connect('/ws/v2/qcli/events');
+            const third = await connect('/ws/v2/qd/events');
             third.send(JSON.stringify({ op: 'subscribe', id: 'a', patterns: ['demo:*'] }));
             third.send(JSON.stringify({ op: 'subscribe', id: 'b', patterns: ['demo:*'] }));
-            await connect('/ws/qcli/events');
+            await connect('/ws/qd/events');
             await sleep(200);
             const sock = (await list(cli, '?kind=socket')).items;
             expect(sock).toEqual([
@@ -265,8 +265,8 @@ describe('GET /events/subscribers', () => {
 
     it('the plugin handle of a builder plugin is stamped with its source (setEventSubscribers)', async () => {
         const cli = server();
-        let got: CliEventSubscribersRegistrar | undefined;
-        cli.mountPlugin({ prefix: '/api/v1/demo-sub', router: (await import('express')).Router(), setEventSubscribers: (r: CliEventSubscribersRegistrar) => (got = r) } as never);
+        let got: QdEventSubscribersRegistrar | undefined;
+        cli.mountPlugin({ prefix: '/api/v1/demo-sub', router: (await import('express')).Router(), setEventSubscribers: (r: QdEventSubscribersRegistrar) => (got = r) } as never);
         expect(got).toBeDefined();
         got!.register(undefined, () => [{ kind: 'handler', pattern: 'm:*' }]);
         const item = (await list(cli)).items.find((i) => i.pattern === 'm:*');
@@ -280,9 +280,9 @@ describe('flows and jobs', () => {
     const edge = (from: string, to: string, port = 'out') => ({ id: `${from}_${to}_${port}`, from, to, port });
 
     async function withFlows(users?: Record<string, string[]>) {
-        const cli = createCliServer(users ? {} : { allowAnonymousAdmin: true });
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
-        const jobs = new CliJobsBuilder().build(cli.eventBus);
+        const cli = createQdServer(users ? {} : { allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
+        const jobs = new QdJobsBuilder().build(cli.eventBus);
         cli.mountPlugin(flows);
         cli.mountPlugin(jobs);
         await flows.ready;
@@ -393,7 +393,7 @@ describe('events subscribers (command)', () => {
     });
 
     it('needs events:admin', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push({ cli });
         const { tokens } = await protect(cli, { reader: ['events:read'] });
         const denied = await runCommand(cli, 'events subscribers', tokens.reader);
@@ -406,8 +406,8 @@ describe('system subscriptions (contract 26.1)', () => {
     it('system is honoured for the core and the official plugins only (a list of ids, not a scope); a title is kept for anyone', async () => {
         const cli = server();
         const view = (source: string) => ({ subscribe: (p: string, h: () => void, o?: object) => cli.eventBus.subscribe(p, h, { ...o, source }) });
-        view('@qodalis/cli-server-plugin-flows').subscribe('a:*', () => undefined, { system: true, title: 'Official bookkeeping' });
-        view('@qodalis/cli-server-plugin-lookalike').subscribe('b:*', () => undefined, { system: true, title: 'Claims to be system' });
+        view('@qodalis/server-plugin-flows').subscribe('a:*', () => undefined, { system: true, title: 'Official bookkeeping' });
+        view('@qodalis/server-plugin-lookalike').subscribe('b:*', () => undefined, { system: true, title: 'Claims to be system' });
         const items = (await list(cli)).items;
         expect(items.find((i) => i.pattern === 'a:*')).toMatchObject({ system: true, title: 'Official bookkeeping' });
         expect(items.find((i) => i.pattern === 'b:*')).toMatchObject({ title: 'Claims to be system' });
@@ -415,7 +415,7 @@ describe('system subscriptions (contract 26.1)', () => {
     });
 
     it('the sign-in cache and the cache listeners are listed with their titles; their internal event types are in the catalog for an events:admin caller', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push({ cli });
         const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'] });
         // the cache listeners attach to the bus when the server starts its events

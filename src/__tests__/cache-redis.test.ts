@@ -1,6 +1,6 @@
 /**
- * The cache-redis plugin (contract 11.1): the store on a real Redis (QCLI_TEST_REDIS, e.g. `docker run --rm -d -p 56379:6379 redis:7` and
- * `QCLI_TEST_REDIS=redis://localhost:56379`), two caches sharing one Redis, the hybrid mode's memory kept in step through the event
+ * The cache-redis plugin (contract 11.1): the store on a real Redis (QD_TEST_REDIS, e.g. `docker run --rm -d -p 56379:6379 redis:7` and
+ * `QD_TEST_REDIS=redis://localhost:56379`), two caches sharing one Redis, the hybrid mode's memory kept in step through the event
  * cache:invalidated over a shared event transport, and the entry in a server.
  */
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,17 +9,17 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { MemoryCacheStore, type CliCacheStored } from '@qodalis/cli-server-abstractions';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { HybridCacheStore, RedisCacheStore, cacheRedisPluginEntry } from '@qodalis/cli-server-plugin-cache-redis';
+import { MemoryCacheStore, type QdCacheStored } from '@qodalis/server-abstractions';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import { HybridCacheStore, RedisCacheStore, cacheRedisPluginEntry } from '@qodalis/server-plugin-cache-redis';
 import { cacheKeyPrefix } from '../../plugins/cache-redis/plugin';
 import { eventsExchange } from '../../plugins/events-rabbitmq/plugin';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
-import { CliCache } from '../cache/cli-cache';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer } from '../create-cli-server';
+import { QdCache } from '../cache/qd-cache';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer } from '../create-qd-server';
 
-const URL = process.env.QCLI_TEST_REDIS;
+const URL = process.env.QD_TEST_REDIS;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean | Promise<boolean>, ms = 5000) => {
     const end = Date.now() + ms;
@@ -42,11 +42,11 @@ afterEach(async () => {
     }
 });
 const freshPrefix = () => {
-    const p = `qcli:test:${Math.random().toString(36).slice(2, 10)}:`;
+    const p = `qd:test:${Math.random().toString(36).slice(2, 10)}:`;
     prefixes.push(p);
     return p;
 };
-const entry = (value: unknown, over: Partial<CliCacheStored> = {}, ttlMs = 60_000): CliCacheStored => {
+const entry = (value: unknown, over: Partial<QdCacheStored> = {}, ttlMs = 60_000): QdCacheStored => {
     const now = Date.now();
     return { value: JSON.stringify(value), writtenAt: now, expiresAt: now + ttlMs, staleUntil: now + ttlMs, tags: [], ...over };
 };
@@ -150,7 +150,7 @@ describe.skipIf(!URL)('the core cache over Redis, two copies', () => {
         const prefix = freshPrefix();
         const mk = () => {
             const store = new RedisCacheStore({ url: URL, keyPrefix: prefix });
-            const cache = new CliCache({ store });
+            const cache = new QdCache({ store });
             cleanups.push(() => cache.stop());
             return cache;
         };
@@ -178,7 +178,7 @@ describe.skipIf(!URL)('the core cache over Redis, two copies', () => {
 
 describe.skipIf(!URL)('hybrid: two copies on one Redis and one event transport', () => {
     async function copies() {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-hybrid-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cache-hybrid-'));
         const file = join(dir, 'events.db');
         const handles = [new Database(file), new Database(file)];
         handles[0].pragma('journal_mode = WAL');
@@ -187,15 +187,15 @@ describe.skipIf(!URL)('hybrid: two copies on one Redis and one event transport',
             handles.forEach((h) => h.close());
             rmSync(dir, { recursive: true, force: true });
         });
-        const out: Array<{ cache: CliCache; front: MemoryCacheStore; bus: CliEventBus; back: RedisCacheStore }> = [];
+        const out: Array<{ cache: QdCache; front: MemoryCacheStore; bus: QdEventBus; back: RedisCacheStore }> = [];
         for (let i = 0; i < 2; i++) {
             const connection = sqliteConnection(handles[i]);
             const transport = new DatabaseEventTransport({ connection, pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100 });
             await transport.ready();
-            const bus = new CliEventBus({ transport, instanceId: `copy-${i}` });
+            const bus = new QdEventBus({ transport, instanceId: `copy-${i}` });
             const front = new MemoryCacheStore({ maxEntries: 2000 });
             const back = new RedisCacheStore({ url: URL, keyPrefix: prefix });
-            const cache = new CliCache({ store: new HybridCacheStore(back, front, Date.now, [30, 30, 30, 30]) });
+            const cache = new QdCache({ store: new HybridCacheStore(back, front, Date.now, [30, 30, 30, 30]) });
             await bus.start();
             await cache.start({ instanceId: `copy-${i}`, bus });
             cleanups.push(async () => {
@@ -299,12 +299,12 @@ describe.skipIf(!URL)('hybrid: two copies on one Redis and one event transport',
 
 describe('the cache-redis entry in a server', () => {
     it('without a url it is needs-configuration and the cache stays in memory; the backend option without the plugin fails the start', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-redis-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cache-redis-'));
         cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-        const saved = process.env.QCLI_CACHE_REDIS_URL;
-        delete process.env.QCLI_CACHE_REDIS_URL;
+        const saved = process.env.QD_CACHE_REDIS_URL;
+        delete process.env.QD_CACHE_REDIS_URL;
         try {
-            const cli = createCliServer({ dataDir: dir });
+            const cli = createQdServer({ dataDir: dir });
             cli.builder.addPlugin(cacheRedisPluginEntry, {});
             const states = await cli.serverPlugins.ready();
             expect(states.find((s) => s.name === 'cache-redis')?.status).toBe('needs-configuration');
@@ -312,20 +312,20 @@ describe('the cache-redis entry in a server', () => {
             expect(cli.cache.store.name).toBe('memory');
             await cli.eventBus.stop();
         } finally {
-            if (saved !== undefined) process.env.QCLI_CACHE_REDIS_URL = saved;
+            if (saved !== undefined) process.env.QD_CACHE_REDIS_URL = saved;
         }
-        await expect(createCliServer({ dataDir: dir, cache: { backend: 'redis' } }).startEvents()).rejects.toThrow(/cache-redis/);
+        await expect(createQdServer({ dataDir: dir, cache: { backend: 'redis' } }).startEvents()).rejects.toThrow(/cache-redis/);
     });
 
     it.skipIf(!URL)('with the url the server runs on the hybrid store by default and on redis with the option; the event is in the catalog', async () => {
         for (const backend of [undefined, 'redis', 'hybrid'] as const) {
-            const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-redis-'));
+            const dir = mkdtempSync(join(tmpdir(), 'qd-cache-redis-'));
             cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
             const prefix = freshPrefix();
-            const saved = process.env.QCLI_CACHE_BACKEND;
-            if (backend) process.env.QCLI_CACHE_BACKEND = backend;
+            const saved = process.env.QD_CACHE_BACKEND;
+            if (backend) process.env.QD_CACHE_BACKEND = backend;
             try {
-                const cli = createCliServer({ dataDir: dir, ...(backend ? { cache: { backend } } : {}) });
+                const cli = createQdServer({ dataDir: dir, ...(backend ? { cache: { backend } } : {}) });
                 cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: prefix });
                 await cli.serverPlugins.ready();
                 await cli.startEvents();
@@ -339,8 +339,8 @@ describe('the cache-redis entry in a server', () => {
                 expect(await cli.cache.get('app:k')).toEqual({ ok: true });
                 expect((await cli.cache.statistics()).shared).toBe(true);
             } finally {
-                if (saved === undefined) delete process.env.QCLI_CACHE_BACKEND;
-                else process.env.QCLI_CACHE_BACKEND = saved;
+                if (saved === undefined) delete process.env.QD_CACHE_BACKEND;
+                else process.env.QD_CACHE_BACKEND = saved;
             }
         }
     });
@@ -348,12 +348,12 @@ describe('the cache-redis entry in a server', () => {
 
 describe.skipIf(!URL)('the backend option alone decides the mode (23 review)', () => {
     it('cache: { backend: redis } without the environment variable runs the plain Redis store', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-redis-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cache-redis-'));
         cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-        const saved = process.env.QCLI_CACHE_BACKEND;
-        delete process.env.QCLI_CACHE_BACKEND;
+        const saved = process.env.QD_CACHE_BACKEND;
+        delete process.env.QD_CACHE_BACKEND;
         try {
-            const cli = createCliServer({ dataDir: dir, cache: { backend: 'redis' } });
+            const cli = createQdServer({ dataDir: dir, cache: { backend: 'redis' } });
             cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: freshPrefix() });
             await cli.serverPlugins.ready();
             await cli.startEvents();
@@ -363,29 +363,29 @@ describe.skipIf(!URL)('the backend option alone decides the mode (23 review)', (
             });
             expect(cli.cache.store.name).toBe('redis');
         } finally {
-            if (saved !== undefined) process.env.QCLI_CACHE_BACKEND = saved;
+            if (saved !== undefined) process.env.QD_CACHE_BACKEND = saved;
         }
     });
 });
 
 describe('the deployment id (contract 20.1)', () => {
     it('is part of the default Redis key prefix and RabbitMQ exchange; an explicit setting wins; a bad id fails the start', () => {
-        expect(cacheKeyPrefix('', undefined)).toBe('qcli:cache:default:');
-        expect(cacheKeyPrefix('', 'prod')).toBe('qcli:cache:prod:');
-        expect(cacheKeyPrefix('qcli:cache:', 'prod')).toBe('qcli:cache:prod:');
+        expect(cacheKeyPrefix('', undefined)).toBe('qd:cache:default:');
+        expect(cacheKeyPrefix('', 'prod')).toBe('qd:cache:prod:');
+        expect(cacheKeyPrefix('qd:cache:', 'prod')).toBe('qd:cache:prod:');
         expect(cacheKeyPrefix('mine:', 'prod')).toBe('mine:');
-        expect(eventsExchange('', undefined)).toBe('qcli.events.default');
-        expect(eventsExchange('qcli.events', 'prod')).toBe('qcli.events.prod');
+        expect(eventsExchange('', undefined)).toBe('qd.events.default');
+        expect(eventsExchange('qd.events', 'prod')).toBe('qd.events.prod');
         expect(eventsExchange('custom', 'prod')).toBe('custom');
-        for (const bad of ['has space', 'a'.repeat(33), 'x:y', 'ü']) expect(() => createCliServer({ deploymentId: bad })).toThrow(/deploymentId/);
-        expect(() => createCliServer({ deploymentId: 'ok-1_x' })).not.toThrow();
+        for (const bad of ['has space', 'a'.repeat(33), 'x:y', 'ü']) expect(() => createQdServer({ deploymentId: bad })).toThrow(/deploymentId/);
+        expect(() => createQdServer({ deploymentId: 'ok-1_x' })).not.toThrow();
     });
 
     it.skipIf(!URL)('two servers on one Redis with different deployment ids do not see each other\'s entries; with the same id they do', async () => {
         const make = async (deploymentId: string) => {
-            const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-dep-'));
+            const dir = mkdtempSync(join(tmpdir(), 'qd-cache-dep-'));
             cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-            const cli = createCliServer({ dataDir: dir, deploymentId });
+            const cli = createQdServer({ dataDir: dir, deploymentId });
             cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL });
             await cli.serverPlugins.ready();
             await cli.startEvents();
@@ -393,7 +393,7 @@ describe('the deployment id (contract 20.1)', () => {
                 await cli.cache.stop();
                 await cli.eventBus.stop();
                 const redis = new Redis(URL!);
-                const keys = await redis.keys('qcli:cache:*');
+                const keys = await redis.keys('qd:cache:*');
                 if (keys.length) await redis.del(...keys);
                 redis.disconnect();
             });
@@ -459,10 +459,10 @@ describe.skipIf(!URL)('Redis tag sets and the internal keys (contract 20.4)', ()
 describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 20.4)', () => {
     async function rig(back?: RedisCacheStore, retryMs = [20, 20, 20, 20]) {
         const redis = back ?? new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
-        const bus = new CliEventBus({ instanceId: 'copy-0' });
+        const bus = new QdEventBus({ instanceId: 'copy-0' });
         const front = new MemoryCacheStore({ maxEntries: 2000 });
         const store = new HybridCacheStore(redis, front, Date.now, retryMs);
-        const cache = new CliCache({ store });
+        const cache = new QdCache({ store });
         const announced: Array<Record<string, unknown>> = [];
         bus.subscribe('cache:invalidated', (e) => void announced.push(e.data));
         await bus.start();
@@ -563,10 +563,10 @@ describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 
 
 describe.skipIf(!URL)('cache:invalidated is internal and out of the history (contract 20.4)', () => {
     it('hybrid traffic leaves no cache:invalidated in the bus history and reaches no socket audience', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-hist-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cache-hist-'));
         cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
         const prefix = freshPrefix();
-        const cli = createCliServer({ dataDir: dir });
+        const cli = createQdServer({ dataDir: dir });
         cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: prefix });
         await cli.serverPlugins.ready();
         await cli.startEvents();

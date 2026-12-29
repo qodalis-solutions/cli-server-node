@@ -1,9 +1,9 @@
 import express from 'express';
 import request from 'supertest';
 import { vi } from 'vitest';
-import { CliUsersBuilder, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersModuleOptions, UsersPluginResult } from '../../plugins/users/index';
 
-export const BASE = '/api/v1/qcli';
+export const BASE = '/api/v1/qd';
 export const ROOT_PASS = 'admin123';
 
 export interface TestServer {
@@ -14,7 +14,7 @@ export interface TestServer {
 
 export async function createTestServer(options: UsersModuleOptions = {}): Promise<TestServer> {
     const broadcast = vi.fn();
-    const plugin = new CliUsersBuilder()
+    const plugin = new QdUsersBuilder()
         // Short test passwords and many logins per test: relax the policy and
         // the per-IP limiter here; dedicated tests cover the defaults.
         .setOptions({ defaultAdminPassword: ROOT_PASS, minPasswordLength: 4, ipRateLimit: 10_000, ...options })

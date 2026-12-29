@@ -2,7 +2,7 @@
  * The checks of one statement in the order every statement gets them, for the executor's execute, explain,
  * write confirmation and export. The checks themselves live in the policy file.
  */
-import { DataExplorerErrorCode, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerErrorCode, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { maskTextChecksOn } from './policy/patterns';
 import { maskedColumnError, objectsError, outsideAccessError, queryParseError, queryTextFunctionError, readOnlyError } from './data-explorer-policy';
 

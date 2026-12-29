@@ -6,19 +6,19 @@ import {
     actorsEmpty,
     actorsMatch,
     checkParameterValues,
-    cliEventBusWithSource,
-    hasCliPermission,
+    qdEventBusWithSource,
+    hasQdPermission,
     pagingOf,
     validateActors,
     type AuditEntry,
-    type CliPluginLogger,
+    type QdPluginLogger,
     type FlowActors,
     type FlowSignalResult,
     type FlowStepContext,
-    type ICliEventBus,
-    type ICliNotifications,
+    type IQdEventBus,
+    type IQdNotifications,
     type PageRequest,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { FlowsError } from '../errors';
 import { parseDuration } from '../model';
 import type { FlowTaskActorKey, FlowTaskMine, FlowsStore } from '../store';
@@ -48,11 +48,11 @@ export interface FlowTasksServiceOptions {
     store: FlowsStore;
     /** Resumes the run that waits for the task (`FlowsService.signal`). */
     signal(runId: string, nodeId: string, visit: number, result: FlowSignalResult): Promise<boolean>;
-    eventBus: ICliEventBus;
+    eventBus: IQdEventBus;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
-    notifications?: () => ICliNotifications | undefined;
+    notifications?: () => IQdNotifications | undefined;
     directory?: () => TaskDirectory | undefined;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     clock?: () => Date;
 }
 
@@ -67,12 +67,12 @@ const permissionKey = (id: string) => `flows:task:${id}:permission`;
  */
 export class FlowTasksService {
     private readonly store: FlowsStore;
-    private readonly bus: ICliEventBus;
+    private readonly bus: IQdEventBus;
     private timer?: ReturnType<typeof setInterval>;
 
     constructor(private readonly options: FlowTasksServiceOptions) {
         this.store = options.store;
-        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+        this.bus = qdEventBusWithSource(options.eventBus, 'flows');
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -129,7 +129,7 @@ export class FlowTasksService {
             ...(c.userName.toLowerCase() !== c.userId.toLowerCase() ? [{ kind: 'user' as const, value: c.userName.toLowerCase() }] : []),
             ...c.groups.map((g) => ({ kind: 'group' as const, value: g.toLowerCase() })),
         ];
-        for (const p of await this.store.openTaskPermissions()) if (hasCliPermission(c.permissions, p)) keys.push({ kind: 'permission', value: p });
+        for (const p of await this.store.openTaskPermissions()) if (hasQdPermission(c.permissions, p)) keys.push({ kind: 'permission', value: p });
         return { userId: c.userId, keys };
     }
 

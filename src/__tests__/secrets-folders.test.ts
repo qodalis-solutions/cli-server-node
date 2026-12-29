@@ -4,9 +4,9 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliStoredConfigProvider, InMemoryConfigStore, type CliSecretRecord, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdStoredConfigProvider, InMemoryConfigStore, type QdSecretRecord, type IQdSecretStore } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
@@ -18,10 +18,10 @@ const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
 describe('the folders of the service', () => {
     let dir: string;
-    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-folders-'))));
+    beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-folders-'))));
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const make = (store: ICliSecretStore = new JsonFileSecretStore(path.join(dir, 'secrets.json')), usage?: SecretUsageStore) =>
-        new CliSecrets({ store, keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, ...(usage ? { usage } : {}) } as never);
+    const make = (store: IQdSecretStore = new JsonFileSecretStore(path.join(dir, 'secrets.json')), usage?: SecretUsageStore) =>
+        new QdSecrets({ store, keys: loadSecretKeys({ env: { QD_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, ...(usage ? { usage } : {}) } as never);
 
     it('an explicit folder is kept (a file store, a settings store), listed beside the implied ones with its count, and survives a restart', async () => {
         for (const store of [() => new JsonFileSecretStore(path.join(dir, 'secrets.json')), (() => { const shared = new InMemoryConfigStore(); return () => new ConfigStoreSecretStore(shared); })()]) {
@@ -117,7 +117,7 @@ describe('the folders of the service', () => {
         // A record sealed under a key the server does not know cannot be moved (its AAD names it)
         const store = new JsonFileSecretStore(path.join(dir, 'secrets.json'));
         const records = await store.list();
-        await store.put({ ...records.find((r) => r.name === 'a/x')!, kid: 'ffffffffffffffff' } as CliSecretRecord);
+        await store.put({ ...records.find((r) => r.name === 'a/x')!, kid: 'ffffffffffffffff' } as QdSecretRecord);
         const t = make();
         await t.start();
         await expect(t.renameFolder('a', 'c')).rejects.toMatchObject({ code: 'unreadable' });
@@ -162,9 +162,9 @@ describe('the folders of a server', () => {
     });
 
     async function rig() {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-folders-api-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-folders-api-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const { plugin, tokens } = await protect(cli, {
             writer: ['secrets:read', 'secrets:write', 'commands:execute'],
             admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'commands:execute', 'connections:read', 'connections:write'],
@@ -202,7 +202,7 @@ describe('the folders of a server', () => {
         await call('put', '/prod/redis-pass', tokens.admin, { value: 'redis-pass-value1' }).expect(201);
         const connections = cli.builder.connections!;
         await connections.create({ name: 'cache', type: 'redis', settings: { host: 'localhost', password: { secretRef: 'prod/redis-pass' } } } as never);
-        const provider = new CliStoredConfigProvider({ id: 'tester', title: 'Tester', sections: [{ id: 's', settings: [{ key: 'k', label: 'K', type: 'secret' }] }] });
+        const provider = new QdStoredConfigProvider({ id: 'tester', title: 'Tester', sections: [{ id: 's', settings: [{ key: 'k', label: 'K', type: 'secret' }] }] });
         cli.builder.addConfigProvider(provider);
         await cli.builder.configRegistry.ready().catch(() => undefined);
         await provider.update('s', { k: { secretRef: 'prod/redis-pass' } } as never, undefined, { hasPermission: () => true });

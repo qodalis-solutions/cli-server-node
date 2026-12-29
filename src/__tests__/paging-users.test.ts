@@ -1,7 +1,7 @@
 /** Paging of the users plugin lists: users, sessions, groups, tokens. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { protect, V1 } from './command-test-helpers';
 import { expectPaged } from './paging-checks';
 
@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 async function setup() {
-    const cli: CliServerResult = createCliServer();
+    const cli: QdServerResult = createQdServer();
     cleanups.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();

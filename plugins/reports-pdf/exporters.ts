@@ -1,4 +1,4 @@
-import { escapeXml, formatValue, htmlExporter, renderChartSvg, ReportError, type IReportExporter, type ReportBlock, type ReportDefinition, type ReportExportOptions, type ReportRun } from '@qodalis/cli-server-plugin-reports';
+import { escapeXml, formatValue, htmlExporter, renderChartSvg, ReportError, type IReportExporter, type ReportBlock, type ReportDefinition, type ReportExportOptions, type ReportRun } from '@qodalis/server-plugin-reports';
 import { BrowserPool, DEFAULT_SETTINGS, PAGE_SIZES, type PdfSettings } from './browser';
 
 const truthy = (v: unknown) => v === true || v === 'true' || v === '1';

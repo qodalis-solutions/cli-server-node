@@ -15,12 +15,12 @@ import {
     DataExplorerProviderOptions,
     DataExplorerResult,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     DataExplorerExecutor,
     DataExplorerRegistry,
     AUDIT_QUERY_MAX_LENGTH,
-} from '@qodalis/cli-server-plugin-data-explorer';
+} from '@qodalis/server-plugin-data-explorer';
 import {
     applyColumnPolicy,
     DataExplorerRateLimiter,
@@ -35,8 +35,8 @@ import {
     readOnlyError,
     sqlObjects,
 } from '../../plugins/data-explorer/data-explorer-policy';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult, InMemoryAuditStore } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult, InMemoryAuditStore } from '../../plugins/users/index';
 import { DataExplorerMcpToolProvider } from '../mcp/providers/data-explorer-provider';
 
 const L = DataExplorerLanguage;
@@ -763,9 +763,9 @@ describe('data explorer MCP tools', () => {
 
 describe('data explorer routes on a protected server', () => {
     const ROOT_PASS = 'rootpass1';
-    const V1 = '/api/v1/qcli';
-    const DE = '/api/qcli/data-explorer';
-    let cli: CliServerResult;
+    const V1 = '/api/v1/qd';
+    const DE = '/api/qd/data-explorer';
+    let cli: QdServerResult;
     let users: UsersPluginResult;
     let server: http.Server;
     let app: express.Express;
@@ -781,7 +781,7 @@ describe('data explorer routes on a protected server', () => {
     };
 
     beforeAll(async () => {
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 b.addDataExplorerProvider(provider().provider, opts({ name: 'main', exportPermissions: ['data:export'] }));
                 b.addDataExplorerProvider(
@@ -791,7 +791,7 @@ describe('data explorer routes on a protected server', () => {
             },
         });
         auditStore = new InMemoryAuditStore();
-        users = new CliUsersBuilder()
+        users = new QdUsersBuilder()
             .setDefaultAdminPassword(ROOT_PASS)
             .setIpRateLimit(10_000)
             .setProtectServer(true)

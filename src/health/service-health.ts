@@ -1,4 +1,4 @@
-import { redactUrlsInText, scrubSecrets, CliServiceHealthEntry, CliServiceState, ICliServiceHealth, SERVICE_ERROR_MAX_LENGTH } from '@qodalis/cli-server-abstractions';
+import { redactUrlsInText, scrubSecrets, QdServiceHealthEntry, QdServiceState, IQdServiceHealth, SERVICE_ERROR_MAX_LENGTH } from '@qodalis/server-abstractions';
 
 /** Credentials in URLs (user info, query tokens) and in connection strings, bearer tokens and `password=` forms: the data explorer's one scrubber. */
 const hide = (text: string): string => scrubSecrets(redactUrlsInText(text));
@@ -10,7 +10,7 @@ interface ServiceRecord {
     id: string;
     name: string;
     description: string | null;
-    state: CliServiceState;
+    state: QdServiceState;
     lastOkAt: number | null;
     lastFailureAt: number | null;
     lastError: string | null;
@@ -21,8 +21,8 @@ interface ServiceRecord {
     buckets: Map<number, { checks: number; failures: number }>;
 }
 
-/** The registry of outside services (`ICliServiceHealth`): in memory, with 24 hours of hourly buckets. */
-export class CliServiceHealth implements ICliServiceHealth {
+/** The registry of outside services (`IQdServiceHealth`): in memory, with 24 hours of hourly buckets. */
+export class QdServiceHealth implements IQdServiceHealth {
     private readonly services = new Map<string, ServiceRecord>();
     /** Ids that were unregistered: late reports for them are ignored until `register` is called again (contract 38). */
     private readonly forgotten = new Set<string>();
@@ -73,12 +73,12 @@ export class CliServiceHealth implements ICliServiceHealth {
         this.forgotten.add(id);
     }
 
-    get(id: string): CliServiceHealthEntry | undefined {
+    get(id: string): QdServiceHealthEntry | undefined {
         const s = this.services.get(id);
         return s ? this.entry(s) : undefined;
     }
 
-    list(): CliServiceHealthEntry[] {
+    list(): QdServiceHealthEntry[] {
         return [...this.services.values()]
             .map((s) => this.entry(s))
             .sort((a, b) => Number(b.state === 'failing') - Number(a.state === 'failing') || compareNames(a.name, b.name));
@@ -107,7 +107,7 @@ export class CliServiceHealth implements ICliServiceHealth {
         for (const key of s.buckets.keys()) if (key <= hour - WINDOW_HOURS) s.buckets.delete(key);
     }
 
-    private entry(s: ServiceRecord): CliServiceHealthEntry {
+    private entry(s: ServiceRecord): QdServiceHealthEntry {
         const hour = Math.floor(this.now() / HOUR_MS);
         let checks = 0;
         let failures = 0;

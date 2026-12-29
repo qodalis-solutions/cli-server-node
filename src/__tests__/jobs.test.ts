@@ -1,29 +1,29 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
-    ICliJob,
-    ICliJobExecutionContext,
-    CliJobOptions,
+    IQdJob,
+    IQdJobExecutionContext,
+    QdJobOptions,
     JobExecution,
     JobState,
-    ICliJobStorageProvider,
+    IQdJobStorageProvider,
     queryJobExecutions,
     pruneJobExecutions,
     deleteJobExecution,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 // Use relative paths since these are not aliased in vitest config
 import { parseInterval } from '../../plugins/jobs/interval-parser';
-import { CliJobLogger } from '../../plugins/jobs/cli-job-logger';
-import { CliJobExecutionContext } from '../../plugins/jobs/cli-job-execution-context';
+import { QdJobLogger } from '../../plugins/jobs/qd-job-logger';
+import { QdJobExecutionContext } from '../../plugins/jobs/qd-job-execution-context';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler, JobError } from '../../plugins/jobs/cli-job-scheduler';
+import { QdJobScheduler, JobError } from '../../plugins/jobs/qd-job-scheduler';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 /** Resolves once the job has no run left (triggerAsync resolves when a run started). */
-async function untilIdle(scheduler: CliJobScheduler, id: string, timeoutMs = 10_000): Promise<void> {
+async function untilIdle(scheduler: QdJobScheduler, id: string, timeoutMs = 10_000): Promise<void> {
     const reg = scheduler.jobs.get(id)!;
     const start = Date.now();
     while (reg.runs.size > 0 || reg.queued) {
@@ -32,7 +32,7 @@ async function untilIdle(scheduler: CliJobScheduler, id: string, timeoutMs = 10_
     }
 }
 
-class DummyJob implements ICliJob {
+class DummyJob implements IQdJob {
     callCount = 0;
     private _sleep: number;
     private _fail: boolean;
@@ -42,7 +42,7 @@ class DummyJob implements ICliJob {
         this._fail = opts.fail ?? false;
     }
 
-    async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+    async executeAsync(context: IQdJobExecutionContext, signal: AbortSignal): Promise<void> {
         this.callCount++;
         context.logger.info('started');
         if (this._sleep) {
@@ -67,8 +67,8 @@ class DummyJob implements ICliJob {
     }
 }
 
-class SlowCancellableJob implements ICliJob {
-    async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+class SlowCancellableJob implements IQdJob {
+    async executeAsync(context: IQdJobExecutionContext, signal: AbortSignal): Promise<void> {
         context.logger.info('starting slow job');
         for (let i = 0; i < 50; i++) {
             if (signal.aborted) {
@@ -115,9 +115,9 @@ describe('parseInterval', () => {
 // Logger
 // ---------------------------------------------------------------------------
 
-describe('CliJobLogger', () => {
+describe('QdJobLogger', () => {
     it('captures entries at all levels', () => {
-        const log = new CliJobLogger();
+        const log = new QdJobLogger();
         log.debug('d');
         log.info('i');
         log.warning('w');
@@ -136,9 +136,9 @@ describe('CliJobLogger', () => {
 // Execution context
 // ---------------------------------------------------------------------------
 
-describe('CliJobExecutionContext', () => {
+describe('QdJobExecutionContext', () => {
     it('logger captures entries', () => {
-        const ctx = new CliJobExecutionContext();
+        const ctx = new QdJobExecutionContext();
         ctx.logger.info('hello');
         expect(ctx.logEntries).toHaveLength(1);
         expect(ctx.logEntries[0].message).toBe('hello');
@@ -261,13 +261,13 @@ describe('InMemoryJobStorageProvider', () => {
 // Scheduler
 // ---------------------------------------------------------------------------
 
-describe('CliJobScheduler', () => {
+describe('QdJobScheduler', () => {
     let storage: InMemoryJobStorageProvider;
-    let scheduler: CliJobScheduler;
+    let scheduler: QdJobScheduler;
 
     beforeEach(() => {
         storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage);
+        scheduler = new QdJobScheduler(storage);
     });
 
     afterEach(async () => {
@@ -440,17 +440,17 @@ describe('CliJobScheduler', () => {
 // Stable ids, interval rhythm, run on start, properties, discard, pruning
 // ---------------------------------------------------------------------------
 
-class PropsJob implements ICliJob {
+class PropsJob implements IQdJob {
     callCount = 0;
-    async executeAsync(context: ICliJobExecutionContext): Promise<void> {
+    async executeAsync(context: IQdJobExecutionContext): Promise<void> {
         this.callCount++;
         context.properties.calls = this.callCount;
     }
 }
 
-class DiscardingJob implements ICliJob {
+class DiscardingJob implements IQdJob {
     constructor(private readonly fail: boolean) {}
-    async executeAsync(context: ICliJobExecutionContext): Promise<void> {
+    async executeAsync(context: IQdJobExecutionContext): Promise<void> {
         context.discard();
         context.properties.seen = true;
         await Promise.resolve();
@@ -460,13 +460,13 @@ class DiscardingJob implements ICliJob {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('CliJobScheduler ids and start', () => {
+describe('QdJobScheduler ids and start', () => {
     let storage: InMemoryJobStorageProvider;
-    let scheduler: CliJobScheduler;
+    let scheduler: QdJobScheduler;
 
     beforeEach(() => {
         storage = new InMemoryJobStorageProvider();
-        scheduler = new CliJobScheduler(storage);
+        scheduler = new QdJobScheduler(storage);
     });
 
     afterEach(async () => {
@@ -518,7 +518,7 @@ describe('CliJobScheduler ids and start', () => {
             }
         }
         const refusing = new RefusingStore();
-        const s = new CliJobScheduler(refusing);
+        const s = new QdJobScheduler(refusing);
         const id = s.register(
             { executeAsync: async (ctx) => { ctx.properties.items = 3; } },
             { name: 'props' },
@@ -639,7 +639,7 @@ describe('CliJobScheduler ids and start', () => {
     });
 
     it('queryExecutions merges the per-job listings of a storage without its own query', async () => {
-        const plain: ICliJobStorageProvider = {
+        const plain: IQdJobStorageProvider = {
             saveExecution: (e) => storage.saveExecution(e),
             getExecutions: (id, o) => storage.getExecutions(id, o),
             getExecution: (id) => storage.getExecution(id),
@@ -647,7 +647,7 @@ describe('CliJobScheduler ids and start', () => {
             getJobState: (id) => storage.getJobState(id),
             getAllJobStates: () => storage.getAllJobStates(),
         };
-        const s = new CliJobScheduler(plain);
+        const s = new QdJobScheduler(plain);
         const job = new PropsJob();
         s.register(job, { name: 'a' });
         s.register(job, { name: 'b' });

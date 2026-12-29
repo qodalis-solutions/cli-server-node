@@ -11,7 +11,7 @@ export interface AdminBranding {
     /** An absolute http(s) URL, a root-relative path (`/favicon.svg`) or a base64 `data:image/...` URL. */
     iconUrl?: string;
     /** The terminal's name in its welcome banner, e.g. `RateBell CLI`. */
-    cliName?: string;
+    qdName?: string;
 }
 
 /** The `branding` part of `theme.json`: only the set values. */
@@ -63,7 +63,7 @@ export function validateAdminBranding(branding: AdminBranding | undefined | null
         }
         doc.icon = icon;
     }
-    const cliName = text(branding.cliName, 'cliName');
-    if (cliName) doc.cli = { name: cliName };
+    const qdName = text(branding.qdName, 'qdName');
+    if (qdName) doc.cli = { name: qdName };
     return Object.keys(doc).length > 0 ? doc : undefined;
 }

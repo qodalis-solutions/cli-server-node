@@ -1,5 +1,5 @@
 import { isIP } from 'net';
-import { requestOrigin, type OriginCheckRequest } from './cli-server-auth';
+import { requestOrigin, type OriginCheckRequest } from './qd-server-auth';
 
 /** The host name of a `Host` header value, a URL or an origin: lower case, no port, no brackets of an IPv6 literal. */
 export function hostnameOf(value: string): string {
@@ -14,7 +14,7 @@ export function isLoopbackOrIpHost(hostname: string): boolean {
     return hostname === 'localhost' || hostname.endsWith('.localhost') || isIP(hostname) !== 0;
 }
 
-/** The entries of the option and of `QCLI_ALLOWED_HOSTS` (comma separated), as host names. */
+/** The entries of the option and of `QD_ALLOWED_HOSTS` (comma separated), as host names. */
 export function parseAllowedHosts(option: readonly string[] | undefined, env: string | undefined): string[] {
     const entries = [...(option ?? []), ...(env ?? '').split(',')].map(hostnameOf).filter(Boolean);
     return [...new Set(entries)];
@@ -23,7 +23,7 @@ export function parseAllowedHosts(option: readonly string[] | undefined, env: st
 /**
  * Which `Host` an unprotected server answers (contract 21.2). DNS rebinding lets any page be "same origin" with a server it reaches by a name it
  * controls, so a server without sign-in (which treats every caller as its administrator) accepts a domain name only when it is listed (`allowedHosts`
- * / `QCLI_ALLOWED_HOSTS`, or the host of an allowed origin; `*` accepts every name, for a deployment that chose to). Loopback names and IP literals are always accepted. A protected server is not affected:
+ * / `QD_ALLOWED_HOSTS`, or the host of an allowed origin; `*` accepts every name, for a deployment that chose to). Loopback names and IP literals are always accepted. A protected server is not affected:
  * a page that rebinds a name has no session.
  */
 export class HostPolicy {

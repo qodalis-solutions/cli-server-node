@@ -1,11 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from 'crypto';
 
 /** The cookie that carries one sign-in attempt from `/start` to `/callback`. */
-export const COOKIE_NAME = 'qcli_identity';
-export const COOKIE_PATH = '/api/v1/qcli/identity';
+export const COOKIE_NAME = 'qd_identity';
+export const COOKIE_PATH = '/api/v1/qd/identity';
 export const COOKIE_MAX_AGE_SECONDS = 600;
 /** HKDF-SHA256 `info` of the cookie key. */
-export const COOKIE_KEY_INFO = 'qcli-identity-cookie-v1';
+export const COOKIE_KEY_INFO = 'qd-identity-cookie-v1';
 /** Prefix of the sealed value. */
 export const COOKIE_VERSION = 'v1.';
 
@@ -20,7 +20,7 @@ export interface AttemptCookie {
     exp: number;
 }
 
-/** The AES-256 key: HKDF-SHA256 of the secret (a string is its UTF-8 bytes), empty salt, info `qcli-identity-cookie-v1`. */
+/** The AES-256 key: HKDF-SHA256 of the secret (a string is its UTF-8 bytes), empty salt, info `qd-identity-cookie-v1`. */
 export function deriveCookieKey(secret: string | Buffer): Buffer {
     const ikm = typeof secret === 'string' ? Buffer.from(secret, 'utf8') : secret;
     return Buffer.from(hkdfSync('sha256', ikm, Buffer.alloc(0), COOKIE_KEY_INFO, 32));
@@ -35,8 +35,8 @@ export function sealCookie(key: Buffer, payload: AttemptCookie): string {
 }
 
 /** Additional authenticated data of a sealed link intent, and of a sealed link confirmation code. */
-export const INTENT_AAD = 'qcli_identity_intent';
-export const LINK_AAD = 'qcli_identity_link';
+export const INTENT_AAD = 'qd_identity_intent';
+export const LINK_AAD = 'qd_identity_link';
 
 /** `v1.` + base64url(iv ‖ ciphertext ‖ tag) of the JSON of `payload`, AES-256-GCM, `aad` as additional authenticated data. */
 export function seal(key: Buffer, aad: string, payload: object): string {

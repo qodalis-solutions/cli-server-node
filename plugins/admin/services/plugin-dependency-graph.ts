@@ -1,4 +1,4 @@
-import { pluginIdOfPackage, type CliInstalledPlugin, type CliServerPluginState } from '@qodalis/cli-server-abstractions';
+import { pluginIdOfPackage, type QdInstalledPlugin, type QdServerPluginState } from '@qodalis/server-abstractions';
 
 /** A plugin of the dependency graph: one this start loaded (or tried to), a host package, or a missing dependency. */
 export interface PluginDependencyGraphNode {
@@ -29,7 +29,7 @@ export interface PluginDependencyGraphEdge {
     message?: string;
 }
 
-/** `GET /api/v1/qcli/plugins/dependencies` and `admin plugins deps`. */
+/** `GET /api/v1/qd/plugins/dependencies` and `admin plugins deps`. */
 export interface PluginDependencyGraph {
     nodes: PluginDependencyGraphNode[];
     edges: PluginDependencyGraphEdge[];
@@ -39,7 +39,7 @@ export interface PluginDependencyGraph {
  * The dependency graph of this start: a node per plugin the server loaded through its entry (code or marketplace) and
  * per host package, an edge per declared dependency with its status; a dependency nobody has is a `missing` node.
  */
-export function pluginDependencyGraph(states: readonly CliServerPluginState[], installed: ReadonlyArray<CliInstalledPlugin>): PluginDependencyGraph {
+export function pluginDependencyGraph(states: readonly QdServerPluginState[], installed: ReadonlyArray<QdInstalledPlugin>): PluginDependencyGraph {
     const nodes = new Map<string, PluginDependencyGraphNode>();
     for (const s of states) {
         if (nodes.has(s.name)) continue;
@@ -77,10 +77,10 @@ export function pluginDependencyGraph(states: readonly CliServerPluginState[], i
 }
 
 /**
- * The installed plugins as `GET /api/v1/qcli/plugins/installed` serves them: every package with its `pluginId` (a host
+ * The installed plugins as `GET /api/v1/qd/plugins/installed` serves them: every package with its `pluginId` (a host
  * package's derived from its name) and, for a host package, the plugins of this start that hard-require it.
  */
-export function installedPluginsWithIds(installed: ReadonlyArray<CliInstalledPlugin>, states: readonly CliServerPluginState[]): CliInstalledPlugin[] {
+export function installedPluginsWithIds(installed: ReadonlyArray<QdInstalledPlugin>, states: readonly QdServerPluginState[]): QdInstalledPlugin[] {
     return installed.map((p) => {
         const pluginId = p.pluginId ?? pluginIdOfPackage(p.id);
         if (p.dependents) return { ...p, pluginId };

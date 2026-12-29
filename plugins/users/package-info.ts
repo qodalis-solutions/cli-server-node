@@ -3,10 +3,10 @@ import { dirname, join } from 'path';
 
 /**
  * A server plugin package, as listed among the server's installed plugins
- * (same shape as `CliInstalledPlugin` of `@qodalis/cli-server-abstractions`,
+ * (same shape as `QdInstalledPlugin` of `@qodalis/server-abstractions`,
  * which this package does not depend on).
  */
-export interface CliInstalledPlugin {
+export interface QdInstalledPlugin {
     id: string;
     name: string;
     version?: string;
@@ -15,7 +15,7 @@ export interface CliInstalledPlugin {
     icon?: string;
 }
 
-const PACKAGE_NAME = '@qodalis/cli-server-plugin-users';
+const PACKAGE_NAME = '@qodalis/server-plugin-users';
 
 function readPackage(): { version?: string; description?: string } {
     for (let dir = __dirname; ; dir = dirname(dir)) {
@@ -35,7 +35,7 @@ function readPackage(): { version?: string; description?: string } {
 const pkg = readPackage();
 
 /** This package, as listed among the server's installed plugins. */
-export const usersInstalledPlugin: CliInstalledPlugin = {
+export const usersInstalledPlugin: QdInstalledPlugin = {
     id: PACKAGE_NAME,
     name: 'Users',
     version: pkg.version,

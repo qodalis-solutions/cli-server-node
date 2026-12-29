@@ -1,5 +1,5 @@
 export {
-    CliMcpOptions,
+    QdMcpOptions,
     MCP_PROTOCOL_VERSIONS,
     MCP_SERVER_NAME,
     MCP_SERVER_VERSION,

@@ -5,9 +5,9 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CliHttpCommandProcessor } from '../processors';
-import { WeatherModule } from '@qodalis/cli-server-plugin-weather';
+import { WeatherModule } from '@qodalis/server-plugin-weather';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
 import { CliHashCommandProcessor } from '../../demo/src/processors/cli-hash-command-processor';
 import { CliBase64CommandProcessor } from '../../demo/src/processors/cli-base64-command-processor';
@@ -24,8 +24,8 @@ afterEach(() => {
     while (disposables.length) disposables.pop()!();
 });
 
-function start(): CliServerResult {
-    const cli = createCliServer({
+function start(): QdServerResult {
+    const cli = createQdServer({
         configure: (b) =>
             b
                 .addModule(new WeatherModule())
@@ -46,13 +46,13 @@ function start(): CliServerResult {
     return cli;
 }
 
-const v2 = (cli: CliServerResult, line: string) => runCommand(cli, line, undefined, { outputVersion: 2 });
+const v2 = (cli: QdServerResult, line: string) => runCommand(cli, line, undefined, { outputVersion: 2 });
 const error = (value: string) => [{ type: 'text', value, style: 'error' }];
 
 /** Reads a whole /execute/stream response as its SSE events. */
-async function stream(cli: CliServerResult, body: Record<string, unknown>): Promise<Array<{ event: string; data: any }>> {
+async function stream(cli: QdServerResult, body: Record<string, unknown>): Promise<Array<{ event: string; data: any }>> {
     const res = await request(cli.app)
-        .post('/api/v1/qcli/execute/stream')
+        .post('/api/v1/qd/execute/stream')
         .send(body)
         .buffer(true)
         .parse((r, cb) => {

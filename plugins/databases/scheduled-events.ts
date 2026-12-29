@@ -1,25 +1,25 @@
 import { randomUUID } from 'crypto';
-import { MAX_DATABASE_SCHEDULED, qcliTableName, type CliScheduledAddResult, type CliScheduledClaim, type CliScheduledEvent, type CliScheduledLimits, type CliTableNameOptions, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
-import type { CliSqlConnection, CliSqlDialect, CliSqlSession } from './connection';
+import { MAX_DATABASE_SCHEDULED, qdTableName, type QdScheduledAddResult, type QdScheduledClaim, type QdScheduledEvent, type QdScheduledLimits, type QdTableNameOptions, type IQdScheduledEventStore } from '@qodalis/server-abstractions';
+import type { QdSqlConnection, QdSqlDialect, QdSqlSession } from './connection';
 import { columnExists, quoteIdent, quoteTable, tableExists } from './dialects';
 import { isUniqueViolation } from './db-errors';
-import { codeSource, type CliMigrationSource } from './sources';
+import { codeSource, type QdMigrationSource } from './sources';
 
-/** The migration source of the scheduled events table (`qcli-events-scheduled`), for a database that is not the events database (RabbitMQ with `scheduleDatabase`). */
-export const SCHEDULED_MIGRATION_SOURCE = 'qcli-events-scheduled';
+/** The migration source of the scheduled events table (`qd-events-scheduled`), for a database that is not the events database (RabbitMQ with `scheduleDatabase`). */
+export const SCHEDULED_MIGRATION_SOURCE = 'qd-events-scheduled';
 
-export type ScheduledTableOptions = Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'>;
+export type ScheduledTableOptions = Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'>;
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
+const TYPES: Record<QdSqlDialect, { key: string; short: string; long: string; time: string; int: string }> = {
     postgres: { key: 'varchar(64)', short: 'varchar(200)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(64)', short: 'varchar(200)', long: 'longtext', time: 'varchar(30)', int: 'int' },
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', short: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
-/** Creates `QcliScheduledEvents` (when it is not there): the delayed events waiting for their time (contract 28.1). */
-export async function createScheduledEventsTable(db: CliSqlSession, options: ScheduledTableOptions = {}): Promise<void> {
-    const table = qcliTableName('ScheduledEvents', options);
+/** Creates `QdScheduledEvents` (when it is not there): the delayed events waiting for their time (contract 28.1). */
+export async function createScheduledEventsTable(db: QdSqlSession, options: ScheduledTableOptions = {}): Promise<void> {
+    const table = qdTableName('ScheduledEvents', options);
     const d = db.dialect;
     const t = TYPES[d];
     const q = (name: string) => quoteIdent(d, name);
@@ -40,8 +40,8 @@ export async function createScheduledEventsTable(db: CliSqlSession, options: Sch
 }
 
 /** The table as a migration source of its own (a database that does not hold the events). */
-export function scheduledEventsMigrations(options: ScheduledTableOptions = {}): CliMigrationSource {
-    const table = qcliTableName('ScheduledEvents', options);
+export function scheduledEventsMigrations(options: ScheduledTableOptions = {}): QdMigrationSource {
+    const table = qdTableName('ScheduledEvents', options);
     return codeSource(SCHEDULED_MIGRATION_SOURCE, [
         {
             id: '1',
@@ -68,7 +68,7 @@ const chunks = <T>(list: T[], size: number): T[][] => {
  * The delayed events in a database (contract 28.1): any copy claims a due row with a conditional update (the claim lasts a minute, then another copy may
  * take it), publishes it as an ordinary event and deletes the row. Retention never touches the table. At most 100,000 rows.
  */
-export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
+export class DatabaseScheduledEventStore implements IQdScheduledEventStore {
     readonly durable = true;
     readonly limit = MAX_DATABASE_SCHEDULED;
     private readonly table: string;
@@ -79,16 +79,16 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
      * that failed (a database that was down at start) is tried again instead of failing every later call until a restart.
      */
     constructor(
-        private readonly connection: CliSqlConnection,
+        private readonly connection: QdSqlConnection,
         options: ScheduledTableOptions,
         private readonly ready: Promise<void> | (() => Promise<void>) = Promise.resolve(),
         private readonly clock?: () => Date,
     ) {
-        this.table = qcliTableName('ScheduledEvents', options);
+        this.table = qdTableName('ScheduledEvents', options);
         this.schema = options.schema;
     }
 
-    private async session<T>(fn: (db: CliSqlSession, t: string, q: (n: string) => string) => Promise<T>): Promise<T> {
+    private async session<T>(fn: (db: QdSqlSession, t: string, q: (n: string) => string) => Promise<T>): Promise<T> {
         await (typeof this.ready === 'function' ? this.ready() : this.ready);
         return this.connection.session((db) => fn(db, quoteTable(db.dialect, this.table, this.schema), (n) => quoteIdent(db.dialect, n)));
     }
@@ -97,9 +97,9 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
      * The time every comparison uses (contract 30): the database's own current time, so copies whose clocks differ agree on what is due and on when a claim lapses.
      * A `clock` given to the store (tests) replaces it.
      */
-    private async now(db: CliSqlSession): Promise<Date> {
+    private async now(db: QdSqlSession): Promise<Date> {
         if (this.clock) return this.clock();
-        const sql: Record<CliSqlDialect, string> = {
+        const sql: Record<QdSqlDialect, string> = {
             postgres: `SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`,
             mysql: `SELECT DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ') AS t`,
             mssql: `SELECT FORMAT(SYSUTCDATETIME(), 'yyyy-MM-ddTHH:mm:ss.fffZ') AS t`,
@@ -110,11 +110,11 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         return Number.isNaN(parsed) ? new Date() : new Date(parsed);
     }
 
-    private static page(dialect: CliSqlDialect, take: number, skip: number): { sql: string; params: number[] } {
+    private static page(dialect: QdSqlDialect, take: number, skip: number): { sql: string; params: number[] } {
         return dialect === 'mssql' ? { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, take] } : { sql: ' LIMIT ? OFFSET ?', params: [take, skip] };
     }
 
-    private static eventOf(r: Row): CliScheduledEvent {
+    private static eventOf(r: Row): QdScheduledEvent {
         const parse = <T>(text: unknown, fallback: T): T => {
             try {
                 return JSON.parse(String(text)) as T;
@@ -141,7 +141,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
      * One conditional insert: the row goes in only while the table is under `maxRows` and the caller under `maxOwnerRows` (the counts are part of the
      * statement, so the caps hold without a count-then-insert gap). The same id answers `exists`.
      */
-    async add(e: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult> {
+    async add(e: QdScheduledEvent, limits: QdScheduledLimits): Promise<QdScheduledAddResult> {
         return this.session(async (db, t, q) => {
             const has = async () => (await db.query<Row>(`SELECT ${q('Id')} FROM ${t} WHERE ${q('Id')} = ?`, [e.id])).length > 0;
             if (await has()) return 'exists';
@@ -169,7 +169,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t}`))[0]?.N));
     }
 
-    async get(id: string): Promise<CliScheduledEvent | undefined> {
+    async get(id: string): Promise<QdScheduledEvent | undefined> {
         return this.session(async (db, t, q) => {
             const rows = await db.query<Row>(`SELECT * FROM ${t} WHERE ${q('Id')} = ?`, [id]);
             return rows[0] ? DatabaseScheduledEventStore.eventOf(rows[0]) : undefined;
@@ -184,7 +184,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         });
     }
 
-    async list(options: { pattern?: string; skip: number; take: number }): Promise<{ items: CliScheduledEvent[]; total: number }> {
+    async list(options: { pattern?: string; skip: number; take: number }): Promise<{ items: QdScheduledEvent[]; total: number }> {
         return this.session(async (db, t, q) => {
             const p = options.pattern;
             // `*` is everything, `ns:*` a prefix (LIKE with the wildcards of the namespace escaped), anything else the exact type
@@ -211,7 +211,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
     }
 
     /** `_now` is the calling copy's clock and is not used: the database's time decides what is due (contract 30). */
-    async claimDue(_now: Date, limit: number, claimMs: number): Promise<CliScheduledClaim[]> {
+    async claimDue(_now: Date, limit: number, claimMs: number): Promise<QdScheduledClaim[]> {
         return this.session(async (db, t, q) => {
             const now = await this.now(db);
             const nowIso = now.toISOString();
@@ -231,11 +231,11 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         });
     }
 
-    async complete(claim: CliScheduledClaim): Promise<void> {
+    async complete(claim: QdScheduledClaim): Promise<void> {
         await this.session((db, t, q) => db.query(`DELETE FROM ${t} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [claim.event.id, claim.token]));
     }
 
-    async unclaim(claim: CliScheduledClaim): Promise<void> {
+    async unclaim(claim: QdScheduledClaim): Promise<void> {
         await this.session((db, t, q) => db.query(`UPDATE ${t} SET ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [claim.event.id, claim.token]));
     }
 }

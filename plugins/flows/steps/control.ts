@@ -1,4 +1,4 @@
-import { FlowStepError, type FlowStepContext, type FlowStepResult } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type FlowStepContext, type FlowStepResult } from '@qodalis/server-abstractions';
 import { isTruthy, toText } from '../expression';
 import { parseDuration } from '../model';
 

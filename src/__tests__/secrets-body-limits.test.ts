@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const closers: Array<() => void> = [];
@@ -13,9 +13,9 @@ afterEach(() => {
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-body-limits-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-body-limits-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir } as never);
+    const cli = createQdServer({ dataDir } as never);
     const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'commands:execute'] });
     closers.push(() => plugin.dispose());
     await cli.serverPlugins.ready();
@@ -79,9 +79,9 @@ describe('body limits of the secrets API', () => {
 });
 
 async function rigApp() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-body-limits-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-body-limits-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-    const cli = createCliServer({ dataDir } as never);
+    const cli = createQdServer({ dataDir } as never);
     const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'commands:execute'] });
     closers.push(() => plugin.dispose());
     await cli.serverPlugins.ready();

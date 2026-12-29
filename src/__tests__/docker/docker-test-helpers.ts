@@ -2,9 +2,9 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
-import { CliDockerBuilder, type CliDockerPluginResult, type DockerSettings } from '@qodalis/cli-server-plugin-docker';
-import { createCliServer, type CliServerResult } from '../../create-cli-server';
+import type { AuditEntry, QdEvent } from '@qodalis/server-abstractions';
+import { QdDockerBuilder, type QdDockerPluginResult, type DockerSettings } from '@qodalis/server-plugin-docker';
+import { createQdServer, type QdServerResult } from '../../create-qd-server';
 import { FakeEngine, FIXTURE_NOW, FIXTURES_DIR, type FakeEngineOptions } from './fake-engine';
 
 export interface ComposeCall {
@@ -18,15 +18,15 @@ export interface ComposeCall {
 /** The fake compose CLI of the fixtures (a shell script that records its calls). */
 export const FAKE_COMPOSE = join(FIXTURES_DIR, 'compose', 'fake-compose.sh');
 
-export const DOCKER = '/api/v1/qcli/docker';
+export const DOCKER = '/api/v1/qd/docker';
 
 export interface DockerHarness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     engine: FakeEngine;
-    plugin: CliDockerPluginResult;
+    plugin: QdDockerPluginResult;
     settings: DockerSettings;
     audit: AuditEntry[];
-    events: CliEvent[];
+    events: QdEvent[];
     /** The folder that stands for the fixtures' `/srv` (the compose file of `shop` is under it; it is the default `composeRoots`). */
     composeRoot: string;
     /** The server's data folder (the plugin's own is `<dataDir>/plugin-data/docker`, the private compose files are under its `tmp/`). */
@@ -93,10 +93,10 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         ...options.settings,
     };
     const audit: AuditEntry[] = [];
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     let counter = 0;
     let suffixes = 0;
-    const builder = new CliDockerBuilder()
+    const builder = new QdDockerBuilder()
         .setSettings(() => settings)
         .setConsoleDir(false)
         .setDataDirs(...((options.noDataDir ? [] : [dataDir, serverDataDir]) as [string, string]))
@@ -104,7 +104,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     if (options.logs) builder.setLogger({ warn: (text: string, ...args: unknown[]) => void options.logs!.push([text, ...args.map(String)].join(' ')) });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
-    const cli = createCliServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
+    const cli = createQdServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
     cli.eventBus.subscribe('*', (event) => void events.push(event));
     if (!options.noMount) cli.mountPlugin(plugin);
     return {

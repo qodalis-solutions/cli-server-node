@@ -1,6 +1,6 @@
-import type { JobDto } from './cli-job-scheduler';
-import { jobHasTags } from './cli-job-scheduler';
-import { jobRunOutcome } from './cli-jobs-stats';
+import type { JobDto } from './qd-job-scheduler';
+import { jobHasTags } from './qd-job-scheduler';
+import { jobRunOutcome } from './qd-jobs-stats';
 
 /** The filters of `/jobs/stats` and `/jobs/executions` the server applies (`runStatus` and `jobState` on the paged executions) (announced as `jobs.filters` in `/capabilities`). */
 export const JOB_FILTERS = ['search', 'status', 'tag', 'group', 'runStatus', 'jobState'] as const;

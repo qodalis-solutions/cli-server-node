@@ -3,14 +3,14 @@ import express, { Express } from 'express';
 import request from 'supertest';
 import http from 'http';
 import { WebSocket } from 'ws';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 import { CliCommandRegistry } from '../services/cli-command-registry';
-import { CliEventSocketManager } from '../services/cli-event-socket-manager';
-import { CliLogSocketManager } from '../services/cli-log-socket-manager';
-import { CliBuilder } from '../extensions/cli-builder';
+import { QdEventSocketManager } from '../services/qd-event-socket-manager';
+import { QdLogSocketManager } from '../services/qd-log-socket-manager';
+import { QdBuilder } from '../extensions/qd-builder';
 import { ICliCommandProcessor } from '../abstractions/cli-command-processor';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
-import { ICliModule } from '@qodalis/cli-server-abstractions';
+import { ICliModule } from '@qodalis/server-abstractions';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -40,14 +40,14 @@ const testModule: ICliModule = {
 
 let app: Express;
 let server: http.Server;
-let adminPlugin: CliAdminPluginResult;
-let eventSocketManager: CliEventSocketManager;
-let logSocketManager: CliLogSocketManager;
+let adminPlugin: QdAdminPluginResult;
+let eventSocketManager: QdEventSocketManager;
+let logSocketManager: QdLogSocketManager;
 let token: string;
 
 async function login(): Promise<string> {
     const res = await request(app)
-        .post('/api/v1/qcli/auth/login')
+        .post('/api/v1/qd/auth/login')
         .send({ username: ADMIN_USER, password: ADMIN_PASS });
     return res.body.token;
 }
@@ -58,16 +58,16 @@ function authed(req: request.Test): request.Test {
 
 beforeAll(async () => {
     const registry = new CliCommandRegistry();
-    const builder = new CliBuilder(registry);
+    const builder = new QdBuilder(registry);
 
     builder.addProcessor(makeProcessor('echo'));
     builder.addProcessor(makeProcessor('greet'));
     builder.addModule(testModule);
 
-    eventSocketManager = new CliEventSocketManager();
-    logSocketManager = new CliLogSocketManager();
+    eventSocketManager = new QdEventSocketManager();
+    logSocketManager = new QdLogSocketManager();
 
-    adminPlugin = new CliAdminBuilder()
+    adminPlugin = new QdAdminBuilder()
         .setCredentials(ADMIN_USER, ADMIN_PASS)
         .setJwtSecret(JWT_SECRET)
         .setRegisteredJobs(2)
@@ -113,7 +113,7 @@ afterAll(async () => {
 describe('Admin Auth', () => {
     it('POST /auth/login — success', async () => {
         const res = await request(app)
-            .post('/api/v1/qcli/auth/login')
+            .post('/api/v1/qd/auth/login')
             .send({ username: ADMIN_USER, password: ADMIN_PASS })
             .expect(200);
 
@@ -124,7 +124,7 @@ describe('Admin Auth', () => {
 
     it('POST /auth/login — wrong credentials returns 401', async () => {
         const res = await request(app)
-            .post('/api/v1/qcli/auth/login')
+            .post('/api/v1/qd/auth/login')
             .send({ username: 'wrong', password: 'wrong' })
             .expect(401);
 
@@ -133,14 +133,14 @@ describe('Admin Auth', () => {
 
     it('POST /auth/login — missing fields returns 400', async () => {
         await request(app)
-            .post('/api/v1/qcli/auth/login')
+            .post('/api/v1/qd/auth/login')
             .send({})
             .expect(400);
     });
 
     it('GET /auth/me — returns user info', async () => {
         const res = await authed(
-            request(app).get('/api/v1/qcli/auth/me'),
+            request(app).get('/api/v1/qd/auth/me'),
         ).expect(200);
 
         expect(res.body.username).toBe(ADMIN_USER);
@@ -149,23 +149,23 @@ describe('Admin Auth', () => {
 
     it('GET /auth/me — no token returns 401', async () => {
         await request(app)
-            .get('/api/v1/qcli/auth/me')
+            .get('/api/v1/qd/auth/me')
             .expect(401);
     });
 
     it('GET /auth/me — invalid token returns 401', async () => {
         await request(app)
-            .get('/api/v1/qcli/auth/me')
+            .get('/api/v1/qd/auth/me')
             .set('Authorization', 'Bearer invalid-token')
             .expect(401);
     });
 
     it('authenticated endpoints reject missing token', async () => {
-        await request(app).get('/api/v1/qcli/status').expect(401);
-        await request(app).get('/api/v1/qcli/plugins').expect(401);
-        await request(app).get('/api/v1/qcli/config').expect(401);
-        await request(app).get('/api/v1/qcli/logs').expect(401);
-        await request(app).get('/api/v1/qcli/ws/clients').expect(401);
+        await request(app).get('/api/v1/qd/status').expect(401);
+        await request(app).get('/api/v1/qd/plugins').expect(401);
+        await request(app).get('/api/v1/qd/config').expect(401);
+        await request(app).get('/api/v1/qd/logs').expect(401);
+        await request(app).get('/api/v1/qd/ws/clients').expect(401);
     });
 });
 
@@ -176,7 +176,7 @@ describe('Admin Auth', () => {
 describe('Admin Status', () => {
     it('GET /status — returns server status', async () => {
         const res = await authed(
-            request(app).get('/api/v1/qcli/status'),
+            request(app).get('/api/v1/qd/status'),
         ).expect(200);
 
         expect(res.body).toHaveProperty('uptimeSeconds');
@@ -202,7 +202,7 @@ describe('Admin Status', () => {
 describe('Admin Plugins', () => {
     it('GET /plugins — lists registered modules', async () => {
         const res = await authed(
-            request(app).get('/api/v1/qcli/plugins'),
+            request(app).get('/api/v1/qd/plugins'),
         ).expect(200);
 
         expect(Array.isArray(res.body)).toBe(true);
@@ -218,7 +218,7 @@ describe('Admin Plugins', () => {
 
     it('POST /plugins/:id/toggle — toggles module', async () => {
         const res = await authed(
-            request(app).post('/api/v1/qcli/plugins/test-module/toggle'),
+            request(app).post('/api/v1/qd/plugins/test-module/toggle'),
         ).expect(200);
 
         expect(res.body.id).toBe('test-module');
@@ -226,7 +226,7 @@ describe('Admin Plugins', () => {
 
         // Toggle back
         const res2 = await authed(
-            request(app).post('/api/v1/qcli/plugins/test-module/toggle'),
+            request(app).post('/api/v1/qd/plugins/test-module/toggle'),
         ).expect(200);
 
         expect(res2.body.enabled).toBe(true);
@@ -234,7 +234,7 @@ describe('Admin Plugins', () => {
 
     it('POST /plugins/:id/toggle — unknown module returns 404', async () => {
         await authed(
-            request(app).post('/api/v1/qcli/plugins/nonexistent/toggle'),
+            request(app).post('/api/v1/qd/plugins/nonexistent/toggle'),
         ).expect(404);
     });
 });
@@ -245,7 +245,7 @@ describe('Admin Plugins', () => {
 
 describe('Admin Config', () => {
     it('GET /config — returns the providers: the plugin brings auth, logs, console and console-plugins', async () => {
-        const res = await authed(request(app).get('/api/v1/qcli/config')).expect(200);
+        const res = await authed(request(app).get('/api/v1/qd/config')).expect(200);
 
         expect(Array.isArray(res.body.providers)).toBe(true);
         const ids = res.body.providers.map((p: any) => p.id);
@@ -262,30 +262,30 @@ describe('Admin Config', () => {
     });
 
     it('PATCH /config/logs/buffer — changes the log buffer at runtime', async () => {
-        const before = await authed(request(app).get('/api/v1/qcli/config/logs')).expect(200);
+        const before = await authed(request(app).get('/api/v1/qd/config/logs')).expect(200);
         const version = before.body.sections[0].version;
         const res = await authed(
-            request(app).patch('/api/v1/qcli/config/logs/buffer').send({ changes: { capacity: 500 }, version }),
+            request(app).patch('/api/v1/qd/config/logs/buffer').send({ changes: { capacity: 500 }, version }),
         ).expect(200);
         expect(res.body.applied).toEqual(['capacity']);
         expect(res.body.section.entries.find((e: any) => e.key === 'capacity').value).toBe(500);
         expect(adminPlugin.logBuffer.capacity).toBe(500);
-        await authed(request(app).patch('/api/v1/qcli/config/logs/buffer').send({ changes: { capacity: null } })).expect(200);
+        await authed(request(app).patch('/api/v1/qd/config/logs/buffer').send({ changes: { capacity: null } })).expect(200);
         expect(adminPlugin.logBuffer.capacity).toBe(1000);
     });
 
     it('PUT /config — gone (replaced by PATCH /config/{provider}/{section})', async () => {
-        await authed(request(app).put('/api/v1/qcli/config').send({ theme: 'dark' })).expect(404);
+        await authed(request(app).put('/api/v1/qd/config').send({ theme: 'dark' })).expect(404);
     });
 
     it('PATCH /config/... — null body returns 400', async () => {
         await authed(
-            request(app).patch('/api/v1/qcli/config/logs/buffer').set('Content-Type', 'application/json').send('null'),
+            request(app).patch('/api/v1/qd/config/logs/buffer').set('Content-Type', 'application/json').send('null'),
         ).expect(400);
     });
 
     it('GET /config — requires the admin session', async () => {
-        await request(app).get('/api/v1/qcli/config').expect(401);
+        await request(app).get('/api/v1/qd/config').expect(401);
     });
 });
 
@@ -297,7 +297,7 @@ describe('Admin Logs', () => {
     it('GET /logs — returns log entries', async () => {
         // The admin plugin intercepts console, so there should be entries
         const res = await authed(
-            request(app).get('/api/v1/qcli/logs'),
+            request(app).get('/api/v1/qd/logs'),
         ).expect(200);
 
         expect(res.body).toHaveProperty('entries');
@@ -315,7 +315,7 @@ describe('Admin Logs', () => {
         });
 
         const res = await authed(
-            request(app).get('/api/v1/qcli/logs?level=ERROR'),
+            request(app).get('/api/v1/qd/logs?level=ERROR'),
         ).expect(200);
 
         expect(res.body.entries.every((e: any) => e.level === 'ERROR')).toBe(true);
@@ -332,7 +332,7 @@ describe('Admin Logs', () => {
         });
 
         const res = await authed(
-            request(app).get('/api/v1/qcli/logs?search=unique-search-token-xyz123'),
+            request(app).get('/api/v1/qd/logs?search=unique-search-token-xyz123'),
         ).expect(200);
 
         expect(res.body.total).toBeGreaterThanOrEqual(1);
@@ -341,7 +341,7 @@ describe('Admin Logs', () => {
 
     it('GET /logs — supports pagination', async () => {
         const res = await authed(
-            request(app).get('/api/v1/qcli/logs?limit=2&offset=0'),
+            request(app).get('/api/v1/qd/logs?limit=2&offset=0'),
         ).expect(200);
 
         expect(res.body.entries.length).toBeLessThanOrEqual(2);
@@ -355,7 +355,7 @@ describe('Admin Logs', () => {
 describe('Admin WS Clients', () => {
     it('GET /ws/clients — returns array', async () => {
         const res = await authed(
-            request(app).get('/api/v1/qcli/ws/clients'),
+            request(app).get('/api/v1/qd/ws/clients'),
         ).expect(200);
 
         expect(Array.isArray(res.body)).toBe(true);
@@ -363,44 +363,44 @@ describe('Admin WS Clients', () => {
 });
 
 // ---------------------------------------------------------------------------
-// CliLogSocketManager (unit)
+// QdLogSocketManager (unit)
 // ---------------------------------------------------------------------------
 
-describe('CliLogSocketManager', () => {
+describe('QdLogSocketManager', () => {
     describe('shouldSendLog', () => {
         it('null filter passes everything', () => {
-            expect(CliLogSocketManager.shouldSendLog(null, 'debug')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog(null, 'fatal')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog(null, 'debug')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog(null, 'fatal')).toBe(true);
         });
 
         it('filters by severity level', () => {
-            expect(CliLogSocketManager.shouldSendLog('warning', 'debug')).toBe(false);
-            expect(CliLogSocketManager.shouldSendLog('warning', 'information')).toBe(false);
-            expect(CliLogSocketManager.shouldSendLog('warning', 'warning')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog('warning', 'error')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog('warning', 'fatal')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'debug')).toBe(false);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'information')).toBe(false);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'warning')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'error')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'fatal')).toBe(true);
         });
 
         it('is case-insensitive', () => {
-            expect(CliLogSocketManager.shouldSendLog('WARNING', 'error')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog('Warning', 'debug')).toBe(false);
+            expect(QdLogSocketManager.shouldSendLog('WARNING', 'error')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('Warning', 'debug')).toBe(false);
         });
 
         it('handles aliases (INFO -> information, WARN -> warning)', () => {
-            expect(CliLogSocketManager.shouldSendLog('info', 'error')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog('warn', 'debug')).toBe(false);
-            expect(CliLogSocketManager.shouldSendLog('warn', 'warning')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('info', 'error')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('warn', 'debug')).toBe(false);
+            expect(QdLogSocketManager.shouldSendLog('warn', 'warning')).toBe(true);
         });
 
         it('unknown levels always pass', () => {
-            expect(CliLogSocketManager.shouldSendLog('custom', 'error')).toBe(true);
-            expect(CliLogSocketManager.shouldSendLog('warning', 'custom')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('custom', 'error')).toBe(true);
+            expect(QdLogSocketManager.shouldSendLog('warning', 'custom')).toBe(true);
         });
     });
 
     describe('formatLogMessage', () => {
         it('returns valid JSON with expected fields', () => {
-            const raw = CliLogSocketManager.formatLogMessage('INFO', 'hello world', 'test');
+            const raw = QdLogSocketManager.formatLogMessage('INFO', 'hello world', 'test');
             const msg = JSON.parse(raw);
 
             expect(msg.type).toBe('log');
@@ -411,12 +411,12 @@ describe('CliLogSocketManager', () => {
         });
 
         it('normalizes level aliases', () => {
-            expect(JSON.parse(CliLogSocketManager.formatLogMessage('WARN', 'x')).level).toBe('warning');
-            expect(JSON.parse(CliLogSocketManager.formatLogMessage('ERR', 'x')).level).toBe('error');
+            expect(JSON.parse(QdLogSocketManager.formatLogMessage('WARN', 'x')).level).toBe('warning');
+            expect(JSON.parse(QdLogSocketManager.formatLogMessage('ERR', 'x')).level).toBe('error');
         });
 
         it('category defaults to null', () => {
-            const msg = JSON.parse(CliLogSocketManager.formatLogMessage('debug', 'x'));
+            const msg = JSON.parse(QdLogSocketManager.formatLogMessage('debug', 'x'));
             expect(msg.category).toBeNull();
         });
     });
@@ -433,9 +433,9 @@ describe('WebSocket Log Streaming', () => {
         throw new Error('Server not listening');
     }
 
-    it('connects to /ws/qcli/logs and receives connected message', async () => {
+    it('connects to /ws/qd/logs and receives connected message', async () => {
         const port = getServerPort();
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qcli/logs`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qd/logs`);
 
         const msg = await new Promise<string>((resolve, reject) => {
             ws.on('message', (data) => resolve(data.toString()));
@@ -450,9 +450,9 @@ describe('WebSocket Log Streaming', () => {
         await new Promise((r) => setTimeout(r, 100));
     });
 
-    it('connects to /ws/v1/qcli/logs and receives connected message', async () => {
+    it('connects to /ws/v1/qd/logs and receives connected message', async () => {
         const port = getServerPort();
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/logs`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/logs`);
 
         const msg = await new Promise<string>((resolve, reject) => {
             ws.on('message', (data) => resolve(data.toString()));
@@ -468,7 +468,7 @@ describe('WebSocket Log Streaming', () => {
 
     it('receives broadcasted log messages', async () => {
         const port = getServerPort();
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qcli/logs`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qd/logs`);
 
         // Wait for connected message first
         await new Promise<void>((resolve, reject) => {
@@ -505,7 +505,7 @@ describe('WebSocket Log Streaming', () => {
 
     it('respects level filter on connection', async () => {
         const port = getServerPort();
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qcli/logs?level=error`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qd/logs?level=error`);
 
         // Wait for connected
         await new Promise<void>((resolve, reject) => {
@@ -541,7 +541,7 @@ describe('WebSocket Log Streaming', () => {
 
     it('getClients returns connected log clients', async () => {
         const port = getServerPort();
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qcli/logs?level=warning`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/qd/logs?level=warning`);
 
         await new Promise<void>((resolve, reject) => {
             ws.on('message', (data) => {
@@ -574,10 +574,10 @@ describe('Auth Rate Limiting', () => {
     it('blocks after 5 failed attempts', async () => {
         // Use a fresh app to avoid contaminating other tests' rate limit state
         const freshRegistry = new CliCommandRegistry();
-        const freshBuilder = new CliBuilder(freshRegistry);
-        const freshEsm = new CliEventSocketManager();
+        const freshBuilder = new QdBuilder(freshRegistry);
+        const freshEsm = new QdEventSocketManager();
 
-        const freshAdmin = new CliAdminBuilder()
+        const freshAdmin = new QdAdminBuilder()
             .setCredentials('ratelimit-user', 'ratelimit-pass')
             .setJwtSecret('rate-limit-secret')
             .build({ registry: freshRegistry, eventSocketManager: freshEsm, builder: freshBuilder });
@@ -591,14 +591,14 @@ describe('Auth Rate Limiting', () => {
         // 5 failed attempts
         for (let i = 0; i < 5; i++) {
             await request(freshApp)
-                .post('/api/v1/qcli/auth/login')
+                .post('/api/v1/qd/auth/login')
                 .send({ username: 'wrong', password: 'wrong' })
                 .expect(401);
         }
 
         // 6th attempt should be rate limited
         const res = await request(freshApp)
-            .post('/api/v1/qcli/auth/login')
+            .post('/api/v1/qd/auth/login')
             .send({ username: 'wrong', password: 'wrong' })
             .expect(429);
 

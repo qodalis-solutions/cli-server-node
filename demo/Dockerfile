@@ -104,7 +104,7 @@ RUN npx tsc
 
 # Providers import their host plugin (a peer dependency) at runtime; node resolves it from the provider's real path
 # (/app/plugins/<provider>), so the host plugins must be reachable from /app/node_modules
-RUN for host in messaging reports users identity; do ln -sfn ../../plugins/$host /app/node_modules/@qodalis/cli-server-plugin-$host; done
+RUN for host in messaging reports users identity; do ln -sfn ../../plugins/$host /app/node_modules/@qodalis/server-plugin-$host; done
 
 FROM node:22-alpine
 WORKDIR /app

@@ -3,7 +3,7 @@
  * second step as on the tenth and the same with 3 accounts as with 60, and the user directory is not read once per step.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FlowStepContext } from '@qodalis/cli-server-abstractions';
+import type { FlowStepContext } from '@qodalis/server-abstractions';
 import { addFlowMember, disposeBoth, newProject, newTask, publishFlow, startBoth, type Both } from './tasks-flows-helpers';
 
 afterEach(disposeBoth);

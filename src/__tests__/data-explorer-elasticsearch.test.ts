@@ -19,8 +19,8 @@ vi.mock('@elastic/elasticsearch', () => ({
     Client: MockClient,
 }));
 
-import { ElasticsearchDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-elasticsearch';
-import type { DataExplorerExecutionContext, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { ElasticsearchDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-elasticsearch';
+import type { DataExplorerExecutionContext, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 
 // ---------------------------------------------------------------------------
 // Helpers

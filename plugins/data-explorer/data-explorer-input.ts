@@ -3,7 +3,7 @@
  * server command: the refusal of a bad request, the limits, and the readers of each argument (a JSON number or the
  * digits of a query string; a text argument is a bounded string). One copy, so every caller refuses the same way.
  */
-import { DATA_EXPLORER_PARAMETER_TYPES, DataExplorerErrorCode, isParameterType } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_PARAMETER_TYPES, DataExplorerErrorCode, isParameterType } from '@qodalis/server-abstractions';
 
 /** A request the routes refuse before the executor sees it: answered 400 `{ error }` (the MCP tools answer `invalid_argument`). */
 export class BadRequest extends Error {}

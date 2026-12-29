@@ -1,9 +1,9 @@
-import { addConfigHints, type CliConfigSettingDefinition, type CliConfigValue, type CliConfigVisibleWhen } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type QdConfigSettingDefinition, type QdConfigValue, type QdConfigVisibleWhen } from '@qodalis/server-abstractions';
 import type { DockerHostConfig } from './engine';
 import type { DockerSettings } from './service';
 
 /** The settings of the plugin (config provider `docker`, section `settings`; also `qodalis.config` of its package.json). */
-export const dockerSettings: CliConfigSettingDefinition[] = [
+export const dockerSettings: QdConfigSettingDefinition[] = [
     {
         key: 'endpoint',
         label: 'Endpoint',
@@ -116,7 +116,7 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
 ];
 
 /** The TLS files and the verification matter only to a `tcp://` or `https://` endpoint (older Consoles show them whenever the endpoint is set). */
-const TLS_ENDPOINT: CliConfigVisibleWhen = { key: 'endpoint', notEmpty: true, startsWith: ['tcp://', 'https://'] };
+const TLS_ENDPOINT: QdConfigVisibleWhen = { key: 'endpoint', notEmpty: true, startsWith: ['tcp://', 'https://'] };
 
 /** Form of the settings: four groups, the TLS files only for a TCP endpoint, the other hosts as rows, the lists as choices (keys and stored values unchanged). */
 addConfigHints(dockerSettings, {
@@ -155,11 +155,11 @@ addConfigHints(dockerSettings, {
     statsHistoryHours: { group: 'Stats', advanced: true, unit: 'hours' },
 });
 
-const text = (value: CliConfigValue | undefined): string => (typeof value === 'string' ? value.trim() : '');
-const list = (value: CliConfigValue | undefined): string[] => (Array.isArray(value) ? value.map(String).map((s) => s.trim()).filter(Boolean) : []);
+const text = (value: QdConfigValue | undefined): string => (typeof value === 'string' ? value.trim() : '');
+const list = (value: QdConfigValue | undefined): string[] => (Array.isArray(value) ? value.map(String).map((s) => s.trim()).filter(Boolean) : []);
 
 /** The plugin's settings from a provider's `value(section, key)`, read on every call. */
-export function readDockerSettings(value: (key: string) => CliConfigValue | undefined): DockerSettings {
+export function readDockerSettings(value: (key: string) => QdConfigValue | undefined): DockerSettings {
     const hosts = value('hosts');
     let parsed: unknown = hosts;
     if (typeof hosts === 'string') {

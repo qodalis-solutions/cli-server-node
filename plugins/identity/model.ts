@@ -1,4 +1,4 @@
-import type { ICliConfigProvider } from '@qodalis/cli-server-abstractions';
+import type { IQdConfigProvider } from '@qodalis/server-abstractions';
 
 /** The codes of the failures a person sees (`?identityError=<code>`); the Console and hosts translate them. */
 export const IDENTITY_ERROR_CODES = [
@@ -61,7 +61,7 @@ export interface ProfileContext {
 }
 
 /** An external sign-in provider. A provider is always its own plugin: the identity plugin ships none. */
-export interface ICliIdentityProvider {
+export interface IQdIdentityProvider {
     /** `^[a-z][a-z0-9-]{1,31}$`, unique per server. */
     id: string;
     /** `GitHub`: the button reads "Continue with GitHub". */
@@ -77,7 +77,7 @@ export interface ICliIdentityProvider {
     /** Whether an administrator turned it on (setting `enabled`); absent reads as true. Disabled providers are not listed. */
     enabled?(): boolean;
     /** The config providers the provider brings (its settings), registered with the identity plugin's. */
-    configProviders?: ICliConfigProvider[];
+    configProviders?: IQdConfigProvider[];
 }
 
 /** A person's account at a provider, linked to a user. Timestamps are epoch milliseconds. */
@@ -109,7 +109,7 @@ export function isLinkConflict(err: unknown): boolean {
 }
 
 /** Where the links are kept: in memory by default, in PostgreSQL with `users-postgres`. */
-export interface ICliIdentityStore {
+export interface IQdIdentityStore {
     find(provider: string, subject: string): Promise<IdentityLink | undefined>;
     /** Oldest first. */
     listForUser(userId: string): Promise<IdentityLink[]>;

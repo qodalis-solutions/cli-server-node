@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import type { CliServerAuthContext } from '../auth/cli-server-auth';
+import type { QdServerAuthContext } from '../auth/qd-server-auth';
 
 /** JSON Schema of a property in a tool's input schema (the subset validated by the server). */
 export type McpSchemaType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null';
@@ -31,7 +31,7 @@ export interface McpToolAnnotations {
 /** Context of a tool call. */
 export interface McpToolCallContext {
     /** The caller (when an auth provider protects the server). */
-    auth?: CliServerAuthContext;
+    auth?: QdServerAuthContext;
     /** Aborted when the client disconnects. */
     signal: AbortSignal;
     /** The HTTP request carrying the call. */

@@ -1,4 +1,4 @@
-export { CliContentBuilder, CliContentPluginResult, ContentJobScheduler, ContentSourceInput, PUBLISH_JOB_ID, importJobId, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, CONTENT_PERMISSION_ENTRIES } from './builder';
+export { QdContentBuilder, QdContentPluginResult, ContentJobScheduler, ContentSourceInput, PUBLISH_JOB_ID, importJobId, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, CONTENT_PERMISSION_ENTRIES } from './builder';
 export { ContentService, ContentServiceOptions, ContentCaller, SYSTEM_CALLER, ArticleLookup } from './service';
 export type { ContentStore } from './store';
 export { MemoryContentStore } from './memory-store';

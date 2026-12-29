@@ -1,7 +1,7 @@
 /** The events of the tasks plugin (audience per recipient, field names only) and its use of the server cache (boards and lists, ten seconds, tag per project). */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { audienceAllows, hasCliPermission, type CliEvent, type CliEventPrincipal } from '@qodalis/cli-server-abstractions';
+import { audienceAllows, hasQdPermission, type QdEvent, type QdEventPrincipal } from '@qodalis/server-abstractions';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
 
 afterEach(disposeWorlds);
@@ -9,11 +9,11 @@ afterEach(disposeWorlds);
 const USERS = { ann: ['tasks:use'], bob: ['tasks:use'], cy: ['tasks:use'], dee: [] as string[], boss: ['tasks:admin'], onlyadmin: ['tasks:admin'] };
 
 /** A principal as the events socket builds one for a signed-in account. */
-const principal = (w: TasksWorld, name: string): CliEventPrincipal => {
+const principal = (w: TasksWorld, name: string): QdEventPrincipal => {
     const permissions = name === 'root' ? ['*'] : (USERS as Record<string, string[]>)[name] ?? [];
-    return { userId: w.ids[name], can: (p) => hasCliPermission(permissions, p) };
+    return { userId: w.ids[name], can: (p) => hasQdPermission(permissions, p) };
 };
-const receivers = (w: TasksWorld, event: CliEvent): string[] => Object.keys(w.ids).filter((name) => audienceAllows(event.audience, principal(w, name))).sort();
+const receivers = (w: TasksWorld, event: QdEvent): string[] => Object.keys(w.ids).filter((name) => audienceAllows(event.audience, principal(w, name))).sort();
 
 describe.each(['memory', 'sql'] as const)('tasks events (%s)', (store) => {
     const world = () => startWorld({ store, users: USERS });
@@ -89,7 +89,7 @@ describe.each(['memory', 'sql'] as const)('tasks events (%s)', (store) => {
         const text = JSON.stringify([created.data, updated.data, moved.data]);
         for (const secret of ['Plan the', 'launch', 'notes', 'urgent', 'Review']) expect(text).not.toContain(secret);
         // the data schema in the catalog agrees
-        const catalog = await request(w.cli.app).get('/api/v1/qcli/events/catalog?size=100&q=task').set({ Authorization: `Bearer ${w.tokens.root}` });
+        const catalog = await request(w.cli.app).get('/api/v1/qd/events/catalog?size=100&q=task').set({ Authorization: `Bearer ${w.tokens.root}` });
         const declared = (catalog.body.items ?? catalog.body.types ?? catalog.body) as Array<{ type: string; source?: string; audience?: unknown }>;
         expect(declared.find((d) => d.type === 'task:updated')).toMatchObject({ audience: 'authenticated', group: 'Tasks' });
     });

@@ -3,10 +3,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { OFFICIAL_PLUGIN_IDS, isOfficialSource } from '../events/official-plugins';
-import { validDraft } from '../events/cli-event-subscribers';
+import { validDraft } from '../events/qd-event-subscribers';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
-import { CliEventBus } from '../services/cli-event-bus';
+import { createQdServer } from '../create-qd-server';
+import { QdEventBus } from '../services/qd-event-bus';
 import { protect } from './command-test-helpers';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8'));
@@ -21,8 +21,8 @@ describe('who is official', () => {
         it(`${JSON.stringify(c.source)} is ${c.official ? '' : 'not '}official`, () => expect(isOfficialSource(c.source)).toBe(c.official));
     }
     it('a subscription claims system only when its source is official', () => {
-        const bus = new CliEventBus({});
-        bus.subscribe('x:*', () => undefined, { source: '@qodalis/cli-server-plugin-flows', title: 'official', system: true });
+        const bus = new QdEventBus({});
+        bus.subscribe('x:*', () => undefined, { source: '@qodalis/server-plugin-flows', title: 'official', system: true });
         bus.subscribe('x:*', () => undefined, { source: '@qodalis/evil', title: 'lookalike', system: true });
         const subs = bus.subscriptions();
         expect(subs.find((s) => s.title === 'official')?.system).toBe(true);
@@ -39,8 +39,8 @@ describe('a malformed provider entry', () => {
 describe('?internal on /events/stats', () => {
     for (const c of vectors.internalFlag.cases as Array<{ query: string; status: number }>) {
         it(`${JSON.stringify(c.query)} answers ${c.status}`, async () => {
-            const cli = createCliServer({ allowAnonymousAdmin: true });
-            const res = await request(cli.app).get(`/api/v1/qcli/events/stats${c.query ? `?${c.query}` : ''}`);
+            const cli = createQdServer({ allowAnonymousAdmin: true });
+            const res = await request(cli.app).get(`/api/v1/qd/events/stats${c.query ? `?${c.query}` : ''}`);
             expect(res.status).toBe(c.status);
             if (c.status === 400) expect(res.body.code).toBe('invalid_request');
         });
@@ -49,21 +49,21 @@ describe('?internal on /events/stats', () => {
 
 describe('what the outbox relay does with a refused delayed row', () => {
     it('removes a row refused for good (400, a transport without delayed events) and defers a full store (429)', async () => {
-        const { CliEventScheduleError } = await import('../services/cli-event-bus');
-        expect(new CliEventScheduleError(400, 'invalid_event', 'x').refused).toBe(true);
-        expect(new CliEventScheduleError(409, 'delay_needs_database', 'x').refused).toBe(true);
-        expect(new CliEventScheduleError(429, 'too_many_scheduled', 'x').refused).toBe(false);
-        expect(new CliEventScheduleError(429, 'too_many_scheduled', 'x').deferred).toBe(true);
-        expect(new CliEventScheduleError(400, 'invalid_event', 'x').deferred).toBe(false);
+        const { QdEventScheduleError } = await import('../services/qd-event-bus');
+        expect(new QdEventScheduleError(400, 'invalid_event', 'x').refused).toBe(true);
+        expect(new QdEventScheduleError(409, 'delay_needs_database', 'x').refused).toBe(true);
+        expect(new QdEventScheduleError(429, 'too_many_scheduled', 'x').refused).toBe(false);
+        expect(new QdEventScheduleError(429, 'too_many_scheduled', 'x').deferred).toBe(true);
+        expect(new QdEventScheduleError(400, 'invalid_event', 'x').deferred).toBe(false);
     });
 });
 
 describe('a released event has the audience of an immediate publish now (contract 33)', () => {
     for (const c of vectors.releasedAudience.cases as Array<{ name: string; change: 'none' | 'narrow' | 'delete'; readerSees: boolean; adminSees: boolean }>) {
         it(`${c.name}: reader ${c.readerSees ? 'sees' : 'does not see'} it`, async () => {
-            const E = '/api/v1/qcli/events';
+            const E = '/api/v1/qd/events';
             const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
-            const cli = createCliServer({ scheduledSweepMs: 3_600_000 } as never);
+            const cli = createQdServer({ scheduledSweepMs: 3_600_000 } as never);
             try {
                 const { tokens } = await protect(cli, { reader: ['events:read'] });
                 await cli.startEvents();

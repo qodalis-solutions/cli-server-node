@@ -1,18 +1,18 @@
-import { CliConfigConflictError, type DataExplorerSourceRecord, type DataExplorerSourceStore, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
+import { readUpgraded, QdConfigConflictError, type DataExplorerSourceRecord, type DataExplorerSourceStore, type IQdConfigStore } from '@qodalis/server-abstractions';
 import { checkSourceVersion, storedSourceOf } from './store';
 
-const PROVIDER = 'qcli.data-sources';
+const PROVIDER = 'qd.data-sources';
 const SECTION = 'items';
 const ITEM_PREFIX = 'item.';
 
 /**
- * Source records in the server's settings store (provider `qcli.data-sources`, section `items`): one key `item.<name>` per record holding its JSON.
+ * Source records in the server's settings store (provider `qd.data-sources`, section `items`): one key `item.<name>` per record holding its JSON.
  * Copies of a server sharing the store share the records.
  */
 export class ConfigStoreDataExplorerSourceStore implements DataExplorerSourceStore {
     readonly shared = true;
 
-    constructor(private readonly store: ICliConfigStore) {}
+    constructor(private readonly store: IQdConfigStore) {}
 
     private static parse(value: unknown): DataExplorerSourceRecord | undefined {
         if (typeof value !== 'string') return undefined;
@@ -24,7 +24,7 @@ export class ConfigStoreDataExplorerSourceStore implements DataExplorerSourceSto
     }
 
     async list(): Promise<DataExplorerSourceRecord[]> {
-        const { values } = await this.store.read(PROVIDER, SECTION);
+        const { values } = await readUpgraded(this.store, PROVIDER, SECTION);
         const items: DataExplorerSourceRecord[] = [];
         for (const [key, value] of Object.entries(values)) {
             if (!key.startsWith(ITEM_PREFIX)) continue;
@@ -35,13 +35,13 @@ export class ConfigStoreDataExplorerSourceStore implements DataExplorerSourceSto
     }
 
     async get(name: string): Promise<DataExplorerSourceRecord | undefined> {
-        const { values } = await this.store.read(PROVIDER, SECTION);
+        const { values } = await readUpgraded(this.store, PROVIDER, SECTION);
         return ConfigStoreDataExplorerSourceStore.parse(values[`${ITEM_PREFIX}${name}`]);
     }
 
     private async change(build: (values: Record<string, unknown>) => Record<string, string | null> | undefined): Promise<boolean> {
         for (let attempt = 0; ; attempt++) {
-            const section = await this.store.read(PROVIDER, SECTION);
+            const section = await readUpgraded(this.store, PROVIDER, SECTION);
             const changes = build(section.values);
             if (!changes) return false;
             try {
@@ -49,7 +49,7 @@ export class ConfigStoreDataExplorerSourceStore implements DataExplorerSourceSto
                 return true;
             } catch (err) {
                 // Another copy wrote another key meanwhile: look again (the version check in `build` still guards the record)
-                if (!(err instanceof CliConfigConflictError) || attempt >= 5) throw err;
+                if (!(err instanceof QdConfigConflictError) || attempt >= 5) throw err;
             }
         }
     }

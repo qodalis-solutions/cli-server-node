@@ -1,9 +1,9 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
 import { ReportsPermissions, type ReportsCaller } from './records';
 import type { ReportsService } from './service';
 
 /** `reports` (the reports the caller may see, by id, the title as label) and `reports.formats` (the formats the server makes: csv, xlsx, pdf...), for `reports:read`. */
-export function createReportsChoices(service: () => ReportsService): CliChoiceRegistration[] {
+export function createReportsChoices(service: () => ReportsService): QdChoiceRegistration[] {
     return [
         {
             id: 'reports',

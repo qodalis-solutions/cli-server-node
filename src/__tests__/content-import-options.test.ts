@@ -5,7 +5,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { SqlContentStore, type ContentImportContext, type ContentJobScheduler } from '../../plugins/content/index';
 import { ADMIN, PUBLIC, STORES, recordedFeeds, startContent, type Harness } from './content/content-test-helpers';
 
@@ -312,9 +312,9 @@ describe('upgrading a database from before the import options', () => {
     it('adds the source columns (migration 2) and reads old rows as defaults', async () => {
         const db = new Database(':memory:');
         // The ContentSources table as it was before: no new columns, one row
-        db.exec(`CREATE TABLE "QcliContentSources" ("Id" TEXT NOT NULL, "Name" TEXT NOT NULL, "FeedUrl" TEXT NOT NULL, "Enabled" INTEGER NOT NULL, "RequireApproval" INTEGER NOT NULL, "SummaryLength" INTEGER NOT NULL,
-            "AllowImages" INTEGER NOT NULL, "Language" TEXT NULL, "Terms" TEXT NOT NULL, "Categories" TEXT NOT NULL, "IntervalMinutes" INTEGER NOT NULL, "LastFetchedAt" TEXT NULL, "LastError" TEXT NULL, CONSTRAINT "PK_QcliContentSources" PRIMARY KEY ("Id"))`);
-        db.exec(`INSERT INTO "QcliContentSources" VALUES ('old', 'Old', 'https://f.x/o', 1, 1, 300, 0, 'en', '{}', '[]', 60, NULL, NULL)`);
+        db.exec(`CREATE TABLE "QdContentSources" ("Id" TEXT NOT NULL, "Name" TEXT NOT NULL, "FeedUrl" TEXT NOT NULL, "Enabled" INTEGER NOT NULL, "RequireApproval" INTEGER NOT NULL, "SummaryLength" INTEGER NOT NULL,
+            "AllowImages" INTEGER NOT NULL, "Language" TEXT NULL, "Terms" TEXT NOT NULL, "Categories" TEXT NOT NULL, "IntervalMinutes" INTEGER NOT NULL, "LastFetchedAt" TEXT NULL, "LastError" TEXT NULL, CONSTRAINT "PK_QdContentSources" PRIMARY KEY ("Id"))`);
+        db.exec(`INSERT INTO "QdContentSources" VALUES ('old', 'Old', 'https://f.x/o', 1, 1, 300, 0, 'en', '{}', '[]', 60, NULL, NULL)`);
         const connection = sqliteConnection(db);
         const store = new SqlContentStore({ connection });
         await store.ready;

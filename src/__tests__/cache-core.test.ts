@@ -1,9 +1,9 @@
 /** The core cache over the memory store (contract sections 11 and 17): ttl, sliding expiry, eviction, single flight, stale-while-revalidate, tags, namespaces, counters, a failing store. */
 import { describe, expect, it } from 'vitest';
-import type { CliCacheStored, ICliCacheStore } from '@qodalis/cli-server-abstractions';
-import { CliCache } from '../cache/cli-cache';
+import type { QdCacheStored, IQdCacheStore } from '@qodalis/server-abstractions';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-import { CliEventBus } from '../services/cli-event-bus';
+import { QdEventBus } from '../services/qd-event-bus';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -11,7 +11,7 @@ function rig(options: { maxEntries?: number; maxBytes?: number; maxEntryBytes?: 
     let now = 1_000_000;
     const store = new MemoryCacheStore({ maxEntries: options.maxEntries, maxBytes: options.maxBytes, now: () => now });
     const health: string[] = [];
-    const cache = new CliCache({ store, now: () => now, defaultTtl: options.defaultTtl, maxEntryBytes: options.maxEntryBytes, health: { ok: () => health.push('ok'), failing: (m) => health.push(`failing: ${m}`) } });
+    const cache = new QdCache({ store, now: () => now, defaultTtl: options.defaultTtl, maxEntryBytes: options.maxEntryBytes, health: { ok: () => health.push('ok'), failing: (m) => health.push(`failing: ${m}`) } });
     return { cache, store, health, tick: (seconds: number) => void (now += seconds * 1000) };
 }
 
@@ -239,7 +239,7 @@ describe('tags, prefixes, namespaces', () => {
 
     it('invalidateOn deletes tags when an event arrives; the view prefixes them; unsubscribe stops it', async () => {
         const { cache } = rig();
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         cache.attachBus(bus);
         const view = cache.namespace('content');
         await view.set('article:1', 'a', { tags: ['articles'] });
@@ -259,12 +259,12 @@ describe('a failing store', () => {
     it('behaves as empty: get misses, set does nothing, getOrCreate runs the factory, nothing throws; health fails then recovers', async () => {
         let broken = true;
         const inner = new MemoryCacheStore();
-        const store: ICliCacheStore = {
+        const store: IQdCacheStore = {
             name: 'flaky',
             shared: false,
             lists: true,
             get: async (k) => (broken ? Promise.reject(new Error('down')) : inner.get(k)),
-            set: async (k: string, e: CliCacheStored) => (broken ? Promise.reject(new Error('down')) : inner.set(k, e)),
+            set: async (k: string, e: QdCacheStored) => (broken ? Promise.reject(new Error('down')) : inner.set(k, e)),
             delete: async (k) => (broken ? Promise.reject(new Error('down')) : inner.delete(k)),
             deleteByTag: async (t) => (broken ? Promise.reject(new Error('down')) : inner.deleteByTag(t)),
             deleteByPrefix: async (p) => (broken ? Promise.reject(new Error('down')) : inner.deleteByPrefix(p)),
@@ -272,7 +272,7 @@ describe('a failing store', () => {
             stats: async () => (broken ? Promise.reject(new Error('down')) : inner.stats()),
         };
         const health: string[] = [];
-        const cache = new CliCache({ store, health: { ok: () => health.push('ok'), failing: (m) => health.push(m) } });
+        const cache = new QdCache({ store, health: { ok: () => health.push('ok'), failing: (m) => health.push(m) } });
         expect(await cache.get('a')).toBeUndefined();
         await cache.set('a', 1);
         expect(await cache.delete('a')).toBe(false);
@@ -296,12 +296,12 @@ describe('a store that answers from memory while its backend is down (the Redis 
         let pings = 0;
         const inner = new MemoryCacheStore();
         const down = () => Promise.reject(new Error('redis down'));
-        const store: ICliCacheStore = {
+        const store: IQdCacheStore = {
             name: 'hybrid',
             shared: false,
             lists: true,
             get: (k) => inner.get(k),
-            set: async (k: string, e: CliCacheStored) => (up ? inner.set(k, e) : down()),
+            set: async (k: string, e: QdCacheStored) => (up ? inner.set(k, e) : down()),
             delete: async (k) => (up ? inner.delete(k) : down()),
             deleteByTag: async (t) => (up ? inner.deleteByTag(t) : down()),
             deleteByPrefix: async (p) => (up ? inner.deleteByPrefix(p) : down()),
@@ -313,7 +313,7 @@ describe('a store that answers from memory while its backend is down (the Redis 
             },
         };
         const health: string[] = [];
-        const cache = new CliCache({ store, health: { ok: () => health.push('ok'), failing: (m) => health.push(m) } });
+        const cache = new QdCache({ store, health: { ok: () => health.push('ok'), failing: (m) => health.push(m) } });
         await cache.set('a', 1);
         up = false;
         await cache.set('b', 2);
@@ -343,7 +343,7 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         const sets: string[] = [];
         const set = store.set.bind(store);
         store.set = async (k, e) => (sets.push(k), set(k, e));
-        return { cache: new CliCache({ store }), sets };
+        return { cache: new QdCache({ store }), sets };
     };
 
     it('local is process memory whatever the store: its entries are not in the store, not listed by main, a store of its own (listed, cleared) in the API', async () => {
@@ -398,7 +398,7 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         expect(await cache.deleteByTag('a:id:7')).toBe(1);
         await cache.set('a:x:1', 1);
         await cache.set('a:y:1', 1);
-        const bus = new CliEventBus();
+        const bus = new QdEventBus();
         cache.attachBus(bus);
         cache.namespace('a').invalidatePrefixOn('thing:*', () => ['x:']);
         await bus.publish('thing:changed', {}, 'internal' as never);
@@ -410,7 +410,7 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
 
 describe('no namespace holds more than half of the memory store (contract 20.2)', () => {
     it('a flood of keys in one namespace evicts its own entries, not another namespace\'s', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore({ maxEntries: 100 }) });
+        const cache = new QdCache({ store: new MemoryCacheStore({ maxEntries: 100 }) });
         for (let i = 0; i < 10; i++) await cache.set(`keep:${i}`, i);
         for (let i = 0; i < 1000; i++) await cache.set(`http:flood:${i}`, i);
         const stats = await cache.statistics();
@@ -422,7 +422,7 @@ describe('no namespace holds more than half of the memory store (contract 20.2)'
     });
 
     it('the same by bytes', async () => {
-        const cache = new CliCache({ store: new MemoryCacheStore({ maxBytes: 1000 }) });
+        const cache = new QdCache({ store: new MemoryCacheStore({ maxBytes: 1000 }) });
         await cache.set('keep:a', 'k'.repeat(100));
         for (let i = 0; i < 20; i++) await cache.set(`big:${i}`, 'x'.repeat(100));
         expect(await cache.get('keep:a')).toBe('k'.repeat(100));
@@ -432,7 +432,7 @@ describe('no namespace holds more than half of the memory store (contract 20.2)'
 });
 
 describe('the core cache rules of the review (contract 20.3)', () => {
-    const make = (now?: () => number) => new CliCache({ store: new MemoryCacheStore({ now }), ...(now ? { now } : {}) });
+    const make = (now?: () => number) => new QdCache({ store: new MemoryCacheStore({ now }), ...(now ? { now } : {}) });
 
     it('more than 16 tags, or an invalid tag, makes set (and getOrCreate) throw; nothing is cut', async () => {
         const cache = make();

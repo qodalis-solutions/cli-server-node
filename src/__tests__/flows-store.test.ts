@@ -1,5 +1,5 @@
 /**
- * The flows stores: one suite run against the memory store, SQLite (and PostgreSQL, MySQL and SQL Server when QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL and QCLI_TEST_MSSQL are set), then the
+ * The flows stores: one suite run against the memory store, SQLite (and PostgreSQL, MySQL and SQL Server when QD_TEST_POSTGRES, QD_TEST_MYSQL and QD_TEST_MSSQL are set), then the
  * counted tests of contract section 9a on a connection that records its statements, and two stores on one database.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection, type QdSqlConnection, type QdSqlSession } from '@qodalis/server-plugin-databases';
 import { REAL_KINDS, openPool } from './tasks-test-helpers';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { FLOWS_TABLES, SqlFlowsStore } from '../../plugins/flows/sql-store';
@@ -1071,8 +1071,8 @@ const sqliteHarness = async (): Promise<Harness> => {
 sharedSuite('memory', async () => ({ store: new MemoryFlowsStore(), cleanup: async () => undefined }));
 sharedSuite('sqlite', sqliteHarness);
 
-// The real databases, from the variables the other SQL tests use: QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL, QCLI_TEST_MSSQL (a kind is skipped when its variable is not set)
-const PG = process.env.QCLI_TEST_POSTGRES;
+// The real databases, from the variables the other SQL tests use: QD_TEST_POSTGRES, QD_TEST_MYSQL, QD_TEST_MSSQL (a kind is skipped when its variable is not set)
+const PG = process.env.QD_TEST_POSTGRES;
 for (const kind of REAL_KINDS) {
     sharedSuite(kind, async () => {
         const { connection, close } = await openPool(kind);
@@ -1098,7 +1098,7 @@ if (PG) {
         const pools = [new Pool({ connectionString: PG, max: 6 }), new Pool({ connectionString: PG, max: 6 })];
         let stores: SqlFlowsStore[];
         beforeAll(async () => {
-            const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+            const { postgresConnection } = await import('@qodalis/server-plugin-databases');
             stores = pools.map((pool) => new SqlFlowsStore({ connection: postgresConnection(pool as never), tablePrefix: prefix }));
             await stores[0].ready();
             await stores[1].ready();
@@ -1188,12 +1188,12 @@ describe('flows store: memory', () => {
 
 /** A connection that records every statement a store sends. */
 function recording(
-    inner: CliSqlConnection,
+    inner: QdSqlConnection,
     /** Runs after a statement answered; may replace its rows (to let another store act, or to hide a row). */
     after?: (sql: string, rows: unknown[]) => Promise<unknown[] | void>,
-): { connection: CliSqlConnection; statements: string[]; reset(): void } {
+): { connection: QdSqlConnection; statements: string[]; reset(): void } {
     const statements: string[] = [];
-    const wrap = (session: CliSqlSession): CliSqlSession => ({
+    const wrap = (session: QdSqlSession): QdSqlSession => ({
         dialect: session.dialect,
         query: async (sql, params) => {
             statements.push(sql);
@@ -1279,9 +1279,9 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
             // The statement is a union (one branch per status), and the plan never walks the whole runs table
             expect(sql.match(/UNION ALL/g)!.length).toBeGreaterThanOrEqual(1);
             const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as Array<{ detail: string }>;
-            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN (QcliFlowRuns|"QcliFlowRuns")\b(?! USING)/);
+            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN (QdFlowRuns|"QdFlowRuns")\b(?! USING)/);
             // every branch searches the runs table by an index (the status index; with a flow filter the planner may take the flow's)
-            const searches = plan.filter((s) => /^SEARCH QcliFlowRuns USING (COVERING )?INDEX/.test(s.detail));
+            const searches = plan.filter((s) => /^SEARCH QdFlowRuns USING (COVERING )?INDEX/.test(s.detail));
             expect(searches.length, JSON.stringify(plan)).toBeGreaterThanOrEqual(sql.match(/UNION ALL/g)!.length + 1);
         }
         db.close();
@@ -1313,7 +1313,7 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
         expect(countStatements).toHaveLength(1);
         for (const { sql, params } of [...listStatements, ...countStatements]) {
             const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as Array<{ detail: string }>;
-            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN QcliFlowTasks$/);
+            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN QdFlowTasks$/);
         }
         db.close();
     });
@@ -1391,10 +1391,10 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
 
     it('the runs table has the indexes of the contract, including CreatedAt for the newest-first listing', async () => {
         const { db } = await setup();
-        const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QcliFlowRuns' AND name LIKE 'IX_%'").all() as Array<{ name: string }>).map((i) => i.name).sort();
-        expect(indexes).toEqual(['IX_QcliFlowRuns_CompletedAt', 'IX_QcliFlowRuns_CreatedAt', 'IX_QcliFlowRuns_FlowId_CreatedAt', 'IX_QcliFlowRuns_Status_CreatedAt', 'IX_QcliFlowRuns_Status_FlowId', 'IX_QcliFlowRuns_Status_WakeAt']);
-        const plan = db.prepare("EXPLAIN QUERY PLAN SELECT \"Id\" FROM \"QcliFlowRuns\" ORDER BY \"CreatedAt\" DESC, \"Id\" DESC LIMIT 20").all() as Array<{ detail: string }>;
-        expect(plan.map((r) => r.detail).join(' ')).toContain('IX_QcliFlowRuns_CreatedAt');
+        const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QdFlowRuns' AND name LIKE 'IX_%'").all() as Array<{ name: string }>).map((i) => i.name).sort();
+        expect(indexes).toEqual(['IX_QdFlowRuns_CompletedAt', 'IX_QdFlowRuns_CreatedAt', 'IX_QdFlowRuns_FlowId_CreatedAt', 'IX_QdFlowRuns_Status_CreatedAt', 'IX_QdFlowRuns_Status_FlowId', 'IX_QdFlowRuns_Status_WakeAt']);
+        const plan = db.prepare("EXPLAIN QUERY PLAN SELECT \"Id\" FROM \"QdFlowRuns\" ORDER BY \"CreatedAt\" DESC, \"Id\" DESC LIMIT 20").all() as Array<{ detail: string }>;
+        expect(plan.map((r) => r.detail).join(' ')).toContain('IX_QdFlowRuns_CreatedAt');
         db.close();
     });
 

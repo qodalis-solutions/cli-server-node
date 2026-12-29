@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'crypto';
-import { PagingError, hasCliPermission, pagingOf, type FlowGuards, type FlowsNamesPort, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasQdPermission, pagingOf, type FlowGuards, type FlowsNamesPort, type IQdCache, type IQdEventBus, type IQdNotifications, type QdPluginLogger, type AuditEntry } from '@qodalis/server-abstractions';
 import { userHolds, type DirectoryUser, type TasksDirectory } from './directory';
 import { TasksError } from './errors';
 import { DEFAULT_FLOW_TASKS_PER_HOUR, DEFAULT_FLOW_TASKS_PER_RUN, flowLimitDecision, publishDecision, publishRefusalText, runDataDecision } from './flow-rules';
@@ -103,14 +103,14 @@ export interface TasksServiceOptions {
     directory?: () => TasksDirectory | undefined;
     settings?: () => TasksSettings;
     clock?: () => Date;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** How long a My work provider may take before it is left out (default 2000 ms). */
     myWorkTimeoutMs?: number;
     /** The least time between two re-reads of the user directory for a name the cached copy lacks (default 5000 ms). */
     directoryRefreshMs?: number;
     /** The server's notifications (the Console's bell), read live; without them nobody is notified. */
-    notifications?: () => ICliNotifications | undefined;
+    notifications?: () => IQdNotifications | undefined;
     /** The tasks time zone (IANA): the calendar day for overdue, the due filters, My work and the daily reminders (default: the server's). */
     timeZone?: string;
     /** The flows plugin's shared service (names of flows), read live; without it a member of kind flow cannot be added and a flow's name reads as deleted. */
@@ -270,9 +270,9 @@ const sameList = (a: string[], b: string[]): boolean => a.length === b.length &&
  */
 export class TasksService {
     private readonly store: TasksStore;
-    private bus?: ICliEventBus;
+    private bus?: IQdEventBus;
     /** The server's cache, the namespace `tasks` (set when mounted). */
-    cache?: ICliCache;
+    cache?: IQdCache;
     readonly myWork: MyWorkRegistry;
     private readonly notifier: TasksNotifier;
 
@@ -292,7 +292,7 @@ export class TasksService {
 
     private unsubscribeFlows?: () => void;
 
-    setEventBus(bus: ICliEventBus | undefined): void {
+    setEventBus(bus: IQdEventBus | undefined): void {
         this.bus = bus;
         this.unsubscribeFlows?.();
         this.unsubscribeFlows = undefined;
@@ -538,7 +538,7 @@ export class TasksService {
             canPublish: async (caller, flow, definition) => {
                 const admin = caller.can(TASKS_PERMISSIONS.admin);
                 const projects = await this.flowProjects(flow.id);
-                const grantsAdmin = hasCliPermission(definition?.permissions ?? [], TASKS_PERMISSIONS.admin);
+                const grantsAdmin = hasQdPermission(definition?.permissions ?? [], TASKS_PERMISSIONS.admin);
                 if (!projects.length && !grantsAdmin) return undefined;
                 const access = await this.guardSubject(caller);
                 const decision = publishDecision({
@@ -552,7 +552,7 @@ export class TasksService {
                 const out: Array<{ nodeId?: string; field?: string; code: string; message: string }> = [];
                 const uses = definition.nodes.filter((n) => n.type === 'trigger.task' || n.type.startsWith('tasks.'));
                 if (!uses.length) return out;
-                if (!hasCliPermission(definition.permissions ?? [], TASKS_PERMISSIONS.use)) {
+                if (!hasQdPermission(definition.permissions ?? [], TASKS_PERMISSIONS.use)) {
                     out.push({ nodeId: uses[0].id, field: 'permissions', code: 'tasks_use_missing', message: 'the flow does not grant tasks:use: its task steps and trigger will fail' });
                 }
                 if (flow.id) {
@@ -2117,7 +2117,7 @@ export class TasksService {
 
     /** The permission check for a plugin that acts on the server's behalf. */
     static holds(permissions: string[] | undefined, permission: string): boolean {
-        return hasCliPermission(permissions, permission);
+        return hasQdPermission(permissions, permission);
     }
 }
 

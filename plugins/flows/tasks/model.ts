@@ -1,5 +1,5 @@
 /** Tasks for people (contract section 7c): the record, the outcomes and their rules. */
-import { actorsEmpty, validateActors, validateParameters, type FlowActors, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { actorsEmpty, validateActors, validateParameters, type FlowActors, type ParameterDefinition } from '@qodalis/server-abstractions';
 import { parseDuration } from '../model';
 
 export type FlowTaskStatus = 'open' | 'completed' | 'cancelled' | 'expired';

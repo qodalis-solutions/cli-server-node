@@ -1,7 +1,7 @@
-import { eventFields, type CliEventDeclaration, type ICliEventBus } from '@qodalis/cli-server-node';
+import { eventFields, type QdEventDeclaration, type IQdEventBus } from '@qodalis/server-node';
 
 /** The bus the demo's commands publish on (set once the server is created). */
-export const demoEventBus: { current?: ICliEventBus } = {};
+export const demoEventBus: { current?: IQdEventBus } = {};
 
 /**
  * The demo's own event types, each with its audience and schema (an undeclared type is internal: no socket receives it).
@@ -10,14 +10,14 @@ export const demoEventBus: { current?: ICliEventBus } = {};
  *  - `demo:fail`: published by `demo fail-event`; the group `demo.always-fails` always throws on it, so after the retries it is a dead letter
  *    (`events dead-letters --group demo.always-fails`, then `events replay` or `events discard`).
  */
-export const DEMO_EVENTS: CliEventDeclaration[] = [
+export const DEMO_EVENTS: QdEventDeclaration[] = [
     { type: 'demo:ping', description: 'A ping anyone may publish', group: 'Demo', audience: 'authenticated', publishable: true, schema: eventFields('note'), sample: { note: 'hi' } },
     { type: 'demo:order-placed', description: 'An order was placed (demo command `demo order`)', group: 'Demo', audience: { permission: 'demo:read' }, schema: eventFields('orderId', 'total'), sample: { orderId: 'o-1', total: 42 } },
     { type: 'demo:fail', description: 'An event the demo group `demo.always-fails` always fails on (dead letters and replay)', group: 'Demo', audience: 'authenticated', schema: eventFields('n'), sample: { n: 1 } },
 ];
 
 /** Declares the demo's events and subscribes the group that always fails (maxAttempts 3, so a dead letter appears after the first retries). */
-export function registerDemoEvents(catalog: { add(source: string, events: CliEventDeclaration[]): void }, bus: ICliEventBus): void {
+export function registerDemoEvents(catalog: { add(source: string, events: QdEventDeclaration[]): void }, bus: IQdEventBus): void {
     catalog.add('demo', DEMO_EVENTS);
     demoEventBus.current = bus;
     bus.subscribe(

@@ -10,7 +10,7 @@ import path from 'path';
 import request from 'supertest';
 import express from 'express';
 import Database from 'better-sqlite3';
-import { DataExplorerCaller, DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, DataExplorerLanguage, DataExplorerOutputFormat, DataExplorerProviderOptions, IDataExplorerProvider } from '@qodalis/server-abstractions';
 import { DataExplorerFacade, DataAnswer, DataCall, errorCodeOfStatus } from '../../plugins/data-explorer/data-explorer-facade';
 import { DataExplorerExecutor } from '../../plugins/data-explorer/data-explorer-executor';
 import { DataExplorerRegistry } from '../../plugins/data-explorer/data-explorer-registry';
@@ -50,7 +50,7 @@ const broken: IDataExplorerProvider = {
 };
 
 beforeAll(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-facade-errors-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-facade-errors-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('a'), ('b'); CREATE TABLE other (id INTEGER)");
@@ -69,7 +69,7 @@ beforeAll(() => {
     facade = new DataExplorerFacade({ registry: () => registry, executor: () => executor, savedQueries: { store: () => store } });
     app = express();
     app.use(express.json());
-    app.use('/api/qcli/data-explorer', createDataExplorerController(registry, executor, { caller: () => everything, savedQueries: { store: () => store } }));
+    app.use('/api/qd/data-explorer', createDataExplorerController(registry, executor, { caller: () => everything, savedQueries: { store: () => store } }));
 });
 
 afterAll(() => {
@@ -185,7 +185,7 @@ describe('every error path of the facade yields a code', () => {
 
 describe('the REST routes answer the same codes', () => {
     const body = async (method: 'get' | 'post' | 'put' | 'delete', url: string, payload?: object) => {
-        const req = request(app)[method](`/api/qcli/data-explorer${url}`);
+        const req = request(app)[method](`/api/qd/data-explorer${url}`);
         const res = payload ? await req.send(payload) : await req;
         return { status: res.status, body: res.body };
     };

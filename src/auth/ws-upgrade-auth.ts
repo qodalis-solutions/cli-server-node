@@ -1,14 +1,14 @@
 import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import {
-    CliServerAuthContext,
-    CliServerAuthError,
-    HOST_TOKENS_CANNOT_USE_CLI_ROUTES,
-    ICliServerAuth,
+    QdServerAuthContext,
+    QdServerAuthError,
+    HOST_TOKENS_CANNOT_USE_QD_ROUTES,
+    IQdServerAuth,
     isOriginAllowed,
     isSameOrigin,
     authHasPermission,
-} from './cli-server-auth';
+} from './qd-server-auth';
 import { hasServerAccess } from './server-access';
 import type { HostPolicy } from './allowed-hosts';
 import { createLogger } from '../utils/logger';
@@ -16,23 +16,25 @@ import { createLogger } from '../utils/logger';
 const logger = createLogger('WsUpgradeAuth');
 
 /** Prefix of the users plugin's API tokens, the only bearers {@link hostTokenRefusal} looks at. */
-const API_TOKEN_PREFIX = 'qcli_pat_';
+const API_TOKEN_PREFIX = 'qd_pat_';
+/** Tokens issued by 3.0.0 (see isApiToken in the users plugin). */
+const OLD_API_TOKEN_PREFIX = 'qcli_pat_';
 
 /**
  * Sockets authenticate with tickets, never with a bearer. When an upgrade carries an
- * API token (`Authorization: Bearer qcli_pat_…`) that the auth provider identifies
- * as a host token ({@link ICliServerAuth.isHostTokenBearer}: a token-store lookup
+ * API token (`Authorization: Bearer qd_pat_…`) that the auth provider identifies
+ * as a host token ({@link IQdServerAuth.isHostTokenBearer}: a token-store lookup
  * only, no host adapter, no `lastUsedAt` write), returns
  * `forbidden: host tokens cannot use CLI routes` so the socket is refused with a 403
  * instead of a 401. Grants nothing: any other outcome returns undefined. The scheme
  * is matched exactly (`Bearer `, case-sensitive), as the users plugin's authenticator
  * reads it: a `bearer …` header is no credential there, so it is not a host token here.
  */
-export async function hostTokenRefusal(auth: ICliServerAuth, request: Pick<IncomingMessage, 'headers'>): Promise<string | undefined> {
+export async function hostTokenRefusal(auth: IQdServerAuth, request: Pick<IncomingMessage, 'headers'>): Promise<string | undefined> {
     const header = request.headers.authorization;
-    if (!auth.isHostTokenBearer || typeof header !== 'string' || !header.startsWith(`Bearer ${API_TOKEN_PREFIX}`)) return undefined;
+    if (!auth.isHostTokenBearer || typeof header !== 'string' || !(header.startsWith(`Bearer ${API_TOKEN_PREFIX}`) || header.startsWith(`Bearer ${OLD_API_TOKEN_PREFIX}`))) return undefined;
     try {
-        return (await auth.isHostTokenBearer(header.slice('Bearer '.length).trim())) ? HOST_TOKENS_CANNOT_USE_CLI_ROUTES : undefined;
+        return (await auth.isHostTokenBearer(header.slice('Bearer '.length).trim())) ? HOST_TOKENS_CANNOT_USE_QD_ROUTES : undefined;
     } catch (err) {
         logger.warn('host token check failed: %s', (err as Error)?.message ?? err);
         return undefined;
@@ -40,7 +42,7 @@ export async function hostTokenRefusal(auth: ICliServerAuth, request: Pick<Incom
 }
 
 export interface WsUpgradeAuthOptions {
-    auth?: ICliServerAuth;
+    auth?: IQdServerAuth;
     allowedOrigins?: string[];
     /** Honour `X-Forwarded-Proto`/`X-Forwarded-Host` when deciding whether the Origin is the server's own. */
     trustProxy?: boolean | number;
@@ -53,7 +55,7 @@ export interface WsUpgradeAuthOptions {
 }
 
 export type WsUpgradeAuthResult =
-    | { ok: true; ctx?: CliServerAuthContext }
+    | { ok: true; ctx?: QdServerAuthContext }
     | { ok: false; status: 401 | 403 };
 
 /**
@@ -85,7 +87,7 @@ export async function authorizeWsUpgrade(
     const ticket = url.searchParams.get('ticket');
     let hostToken = false;
     const ctx = ticket
-        ? await auth.consumeTicket(ticket).catch((err: CliServerAuthError) => {
+        ? await auth.consumeTicket(ticket).catch((err: QdServerAuthError) => {
               hostToken = err?.hostToken === true;
               return undefined;
           })

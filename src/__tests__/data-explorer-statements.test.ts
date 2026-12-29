@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { describeTiming, expectLinear } from './data-explorer-timing';
 import { join } from 'path';
-import { DataExplorerLanguage, DataExplorerProviderOptions, parseMongoQuery } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerProviderOptions, parseMongoQuery } from '@qodalis/server-abstractions';
 import {
     SQL_DBLINK_FUNCTIONS,
     SQL_OUTSIDE_FUNCTIONS_MYSQL,

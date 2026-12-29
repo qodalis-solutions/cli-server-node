@@ -2,16 +2,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { sqliteConnection, DatabaseScheduledEventStore, createScheduledEventsTable } from '@qodalis/cli-server-plugin-databases';
-import { SCHEDULED_PAGE, type CliScheduledEvent } from '@qodalis/cli-server-abstractions';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { sqliteConnection, DatabaseScheduledEventStore, createScheduledEventsTable } from '@qodalis/server-plugin-databases';
+import { SCHEDULED_PAGE, type QdScheduledEvent } from '@qodalis/server-abstractions';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 const closers: Array<() => void> = [];
 afterEach(() => {
     for (const cli of open.splice(0)) {
@@ -23,7 +23,7 @@ afterEach(() => {
 
 describe('review 4 transports #4: a sweep keeps going until the due events are out', () => {
     it('250 events due together are released by one sweep, in pages of 20', async () => {
-        const bus = new CliEventBus({ scheduledSweepMs: 3_600_000 });
+        const bus = new QdEventBus({ scheduledSweepMs: 3_600_000 });
         const got: string[] = [];
         bus.subscribe('t:*', (e) => void got.push(e.id), { group: 'test.work' });
         await bus.start();
@@ -47,7 +47,7 @@ describe('review 4 transports #4: a sweep keeps going until the due events are o
 
 describe('review 4 transports #5: a claim covers a page, a row goes before any local handler, a late row is left to the next sweep', () => {
     it('the row is deleted when the transport took the event, before a slow local handler finishes', async () => {
-        const bus = new CliEventBus({ scheduledSweepMs: 3_600_000 });
+        const bus = new QdEventBus({ scheduledSweepMs: 3_600_000 });
         const seenInStore: number[] = [];
         bus.subscribe('t:*', async () => {
             seenInStore.push(await bus.scheduledStore!.count());
@@ -62,7 +62,7 @@ describe('review 4 transports #5: a claim covers a page, a row goes before any l
     });
 
     it('rows whose claim is about to lapse are given back at once and are released exactly once overall', async () => {
-        const bus = new CliEventBus({ scheduledSweepMs: 3_600_000, scheduledClaimMs: 600 });
+        const bus = new QdEventBus({ scheduledSweepMs: 3_600_000, scheduledClaimMs: 600 });
         const got: string[] = [];
         bus.subscribe('t:*', (e) => void got.push(e.id), { group: 'test.work' });
         await bus.start();
@@ -93,7 +93,7 @@ describe('review 4 transports #5: a claim covers a page, a row goes before any l
 
 describe('review 4 api #3: a released event takes the audience of the catalog at release', () => {
     it('a type narrowed after scheduling is hidden from the old audience when the row is released', async () => {
-        const cli = createCliServer({ scheduledSweepMs: 3_600_000 } as never);
+        const cli = createQdServer({ scheduledSweepMs: 3_600_000 } as never);
         open.push(cli);
         const { tokens } = await protect(cli, { reader: ['events:read'] });
         await cli.startEvents();
@@ -116,7 +116,7 @@ describe('review 4 transports #10: the database decides what is due', () => {
         const connection = sqliteConnection(db);
         await connection.session((s) => createScheduledEventsTable(s));
         const store = new DatabaseScheduledEventStore(connection, {});
-        const row: CliScheduledEvent = { id: 'a', type: 't:x', data: {}, audience: {}, source: 'manual', hops: 0, notBefore: new Date(Date.now() + 3_600_000).toISOString(), requestedAt: new Date().toISOString() };
+        const row: QdScheduledEvent = { id: 'a', type: 't:x', data: {}, audience: {}, source: 'manual', hops: 0, notBefore: new Date(Date.now() + 3_600_000).toISOString(), requestedAt: new Date().toISOString() };
         await store.add(row, { maxRows: 10, maxOwnerRows: 10 });
         const skewed = new Date(Date.now() + 10 * 3_600_000);
         expect(await store.claimDue(skewed, 20, 60_000)).toHaveLength(0);

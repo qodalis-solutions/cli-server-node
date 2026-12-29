@@ -1,30 +1,30 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
-import { CliJobsBuilder, CliJobsPluginResult } from '../../plugins/jobs/cli-jobs-builder';
+import { IQdJob, IQdJobExecutionContext } from '@qodalis/server-abstractions';
+import { QdJobsBuilder, QdJobsPluginResult } from '../../plugins/jobs/qd-jobs-builder';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
 import { JOB_FILTERS } from '../../plugins/jobs/job-filters';
-import { createCliVersionController } from '../controllers/cli-version-controller';
+import { createQdVersionController } from '../controllers/qd-version-controller';
 
-class Noop implements ICliJob {
-    async executeAsync(context: ICliJobExecutionContext): Promise<void> {
+class Noop implements IQdJob {
+    async executeAsync(context: IQdJobExecutionContext): Promise<void> {
         context.logger.info('ran');
     }
 }
-class Boom implements ICliJob {
+class Boom implements IQdJob {
     async executeAsync(): Promise<void> {
         throw new Error('boom');
     }
 }
 
-let plugin: CliJobsPluginResult | undefined;
+let plugin: QdJobsPluginResult | undefined;
 afterEach(async () => {
     await plugin?.scheduler.stop();
     plugin = undefined;
 });
 
-function appOf(p: CliJobsPluginResult) {
+function appOf(p: QdJobsPluginResult) {
     const app = express();
     app.use(p.prefix, p.router);
     return app;
@@ -33,14 +33,14 @@ function appOf(p: CliJobsPluginResult) {
 describe('job filters (search, status, tag, group)', () => {
     it('announces the filters in /capabilities', async () => {
         const app = express();
-        app.use('/api/qcli', createCliVersionController({ extraCapabilities: () => ({ jobs: { filters: JOB_FILTERS } }) }));
-        const res = await request(app).get('/api/qcli/capabilities');
+        app.use('/api/qd', createQdVersionController({ extraCapabilities: () => ({ jobs: { filters: JOB_FILTERS } }) }));
+        const res = await request(app).get('/api/qd/capabilities');
         expect(res.body.jobs.filters).toEqual(['search', 'status', 'tag', 'group', 'runStatus', 'jobState']);
     });
 
     it('answers stats for a one-letter search among 500 jobs without ids', async () => {
         const storage = new InMemoryJobStorageProvider();
-        const builder = new CliJobsBuilder().setStorageProvider(storage);
+        const builder = new QdJobsBuilder().setStorageProvider(storage);
         for (let i = 0; i < 500; i++) {
             builder.addJob(new Noop(), { name: i % 2 === 0 ? `alpha-${i}` : `beta-${i}`, interval: '999s' });
         }
@@ -53,17 +53,17 @@ describe('job filters (search, status, tag, group)', () => {
                 startedAt: new Date().toISOString(), completedAt: new Date().toISOString(), duration: 5, logs: [],
             } as any);
         }
-        const res = await request(appOf(plugin)).get('/api/v1/qcli/jobs/stats?search=a');
+        const res = await request(appOf(plugin)).get('/api/v1/qd/jobs/stats?search=a');
         expect(res.status).toBe(200);
         expect(res.body.totals.total).toBe(4);
-        const none = await request(appOf(plugin)).get('/api/v1/qcli/jobs/stats?search=zzzz');
+        const none = await request(appOf(plugin)).get('/api/v1/qd/jobs/stats?search=zzzz');
         expect(none.body.totals.total).toBe(0);
-        const exec = await request(appOf(plugin)).get('/api/v1/qcli/jobs/executions?search=alpha');
+        const exec = await request(appOf(plugin)).get('/api/v1/qd/jobs/executions?search=alpha');
         expect(exec.body.total).toBe(2);
     });
 
     it('combines search, group, tags, status and job with AND', async () => {
-        plugin = new CliJobsBuilder()
+        plugin = new QdJobsBuilder()
             .addJob(new Noop(), { name: 'rates', description: 'Fetch ECB', group: 'Finance', tags: ['bank', 'daily'], interval: '999s' })
             .addJob(new Noop(), { name: 'news', group: 'Content', tags: ['daily'], interval: '999s' })
             .addJob(new Boom(), { name: 'bad', group: 'Finance', interval: '999s', maxRetries: 0 })
@@ -76,7 +76,7 @@ describe('job filters (search, status, tag, group)', () => {
         await new Promise((r) => setTimeout(r, 150));
 
         const names = async (q: string) =>
-            (await request(app).get(`/api/v1/qcli/jobs/stats?${q}`)).body.jobs.map((j: any) => j.jobName).sort();
+            (await request(app).get(`/api/v1/qd/jobs/stats?${q}`)).body.jobs.map((j: any) => j.jobName).sort();
         expect(await names('')).toEqual(['bad', 'rates']);
         expect(await names('search=ecb')).toEqual(['rates']); // description
         expect(await names('search=FINANCE')).toEqual(['bad', 'rates']); // group, any case
@@ -86,12 +86,12 @@ describe('job filters (search, status, tag, group)', () => {
         expect(await names('status=active&group=Finance&search=a')).toEqual(['bad', 'rates']);
         expect(await names(`job=${id('rates')}&group=Finance`)).toEqual(['rates']);
         expect(await names(`job=${id('news')}&group=Finance`)).toEqual([]);
-        const bad = await request(app).get('/api/v1/qcli/jobs/stats?status=nope');
+        const bad = await request(app).get('/api/v1/qd/jobs/stats?status=nope');
         expect(bad.status).toBe(400);
 
-        const exec = await request(app).get('/api/v1/qcli/jobs/executions?status=failing');
+        const exec = await request(app).get('/api/v1/qd/jobs/executions?status=failing');
         expect(exec.body.items.map((e: any) => e.jobName)).toEqual(['bad']);
-        const byRun = await request(app).get('/api/v1/qcli/jobs/executions?status=failed&search=bad');
+        const byRun = await request(app).get('/api/v1/qd/jobs/executions?status=failed&search=bad');
         expect(byRun.body.total).toBeGreaterThanOrEqual(1);
     });
 });

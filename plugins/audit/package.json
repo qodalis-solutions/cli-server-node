@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-audit",
-    "version": "3.0.0",
-    "description": "Audit log plugin for Qodalis CLI server — the audit log, its in-memory store and REST API",
+    "name": "@qodalis/server-plugin-audit",
+    "version": "3.1.0",
+    "description": "Audit log plugin for Qodalis server — the audit log, its in-memory store and REST API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -21,18 +21,18 @@
         "qodalis",
         "audit",
         "audit-log",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/audit"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "peerDependencies": {
         "express": "^4.18.0"

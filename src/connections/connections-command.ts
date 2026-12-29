@@ -1,23 +1,23 @@
 import {
-    CLI_CONNECTION_NAME_PATTERN,
+    QD_CONNECTION_NAME_PATTERN,
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliConnectionError,
+    QdConnectionError,
     CliPromptUnavailableError,
-    CliSecretError,
+    QdSecretError,
     col,
     getPositionals,
     isSecretReference,
     secretReferenceName,
-    type CliConfigValue,
-    type CliConnectionTypeDescriptor,
+    type QdConfigValue,
+    type QdConnectionTypeDescriptor,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { getCliCaller } from '../auth/cli-caller';
+} from '@qodalis/server-abstractions';
+import { getQdCaller } from '../auth/qd-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
-import { CONNECTIONS_READ, CONNECTIONS_WRITE, connectionAuditEntry, type CliConnectionsApiOptions } from './connections-controller';
+import { CONNECTIONS_READ, CONNECTIONS_WRITE, connectionAuditEntry, type QdConnectionsApiOptions } from './connections-controller';
 
 const fail = (out: ICliOutput, message: string): number => {
     out.error(`Error: ${message}`);
@@ -25,17 +25,17 @@ const fail = (out: ICliOutput, message: string): number => {
 };
 const text = (command: CliProcessCommand, name: string): string | undefined => (typeof command.args?.[name] === 'string' && command.args[name] ? (command.args[name] as string) : undefined);
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
-const audit = (options: CliConnectionsApiOptions, event: string, details: string): void => {
-    void options.audit?.(connectionAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
+const audit = (options: QdConnectionsApiOptions, event: string, details: string): void => {
+    void options.audit?.(connectionAuditEntry(event, getQdCaller()?.userName ?? 'anonymous', details));
 };
 const nameParam = new CliCommandParameterDescriptor('name', 'The connection name', true, 'string');
 
 /** The error of the service as one line. */
 const serviceError = (out: ICliOutput, err: unknown): number => {
-    if (err instanceof CliConnectionError) {
+    if (err instanceof QdConnectionError) {
         return fail(out, printable(err.message));
     }
-    if (err instanceof CliSecretError || err instanceof CliPromptUnavailableError) return fail(out, err.message);
+    if (err instanceof QdSecretError || err instanceof CliPromptUnavailableError) return fail(out, err.message);
     throw err;
 };
 
@@ -56,7 +56,7 @@ function setPairs(command: CliProcessCommand): Array<[string, string]> | string 
 }
 
 /** A typed value of a field from the text of `--set key=value` (`secret://name` points a secret field at a shared secret; empty clears). */
-function fieldValue(d: CliConnectionTypeDescriptor | undefined, key: string, raw: string): CliConfigValue | { secretRef: string } | null {
+function fieldValue(d: QdConnectionTypeDescriptor | undefined, key: string, raw: string): QdConfigValue | { secretRef: string } | null {
     const f = d?.fields.find((x) => x.key === key);
     if (raw === '') return null;
     if (f?.type === 'secret' && isSecretReference(raw)) return { secretRef: secretReferenceName(raw) };
@@ -65,7 +65,7 @@ function fieldValue(d: CliConnectionTypeDescriptor | undefined, key: string, raw
     return raw;
 }
 
-type ConnectionsOptions = () => CliConnectionsApiOptions | undefined;
+type ConnectionsOptions = () => QdConnectionsApiOptions | undefined;
 
 abstract class ConnectionsProcessor extends CliCommandProcessor {
     constructor(private readonly service: ConnectionsOptions) {
@@ -81,7 +81,7 @@ abstract class ConnectionsProcessor extends CliCommandProcessor {
         return this.run(command, out, options);
     }
 
-    protected abstract run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number>;
+    protected abstract run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number>;
 
     protected nameOf(command: CliProcessCommand, out: ICliOutput, usage: string): string | undefined {
         const name = text(command, 'name') ?? getPositionals(command)[0];
@@ -89,7 +89,7 @@ abstract class ConnectionsProcessor extends CliCommandProcessor {
             fail(out, `usage: ${usage}`);
             return undefined;
         }
-        if (!CLI_CONNECTION_NAME_PATTERN.test(name)) {
+        if (!QD_CONNECTION_NAME_PATTERN.test(name)) {
             fail(out, `${printable(name)} is not a valid connection name`);
             return undefined;
         }
@@ -97,13 +97,13 @@ abstract class ConnectionsProcessor extends CliCommandProcessor {
     }
 
     /** The patch of `--set` pairs, with the secret fields named by `--ask` (and a required secret left out) asked without echo when the terminal can. */
-    protected async patch(command: CliProcessCommand, out: ICliOutput, d: CliConnectionTypeDescriptor | undefined, asks: string[]): Promise<Record<string, CliConfigValue | { secretRef: string } | null> | undefined> {
+    protected async patch(command: CliProcessCommand, out: ICliOutput, d: QdConnectionTypeDescriptor | undefined, asks: string[]): Promise<Record<string, QdConfigValue | { secretRef: string } | null> | undefined> {
         const pairs = setPairs(command);
         if (typeof pairs === 'string') {
             fail(out, pairs);
             return undefined;
         }
-        const settings: Record<string, CliConfigValue | { secretRef: string } | null> = {};
+        const settings: Record<string, QdConfigValue | { secretRef: string } | null> = {};
         for (const [key, raw] of pairs) settings[key] = fieldValue(d, key, raw);
         for (const key of asks) {
             const f = d?.fields.find((x) => x.key === key);
@@ -134,7 +134,7 @@ class ConnectionsListProcessor extends ConnectionsProcessor {
     description = 'Lists the connections: name, type, kind, origin and which one is the default of its kind';
     requiredPermissions = [CONNECTIONS_READ];
     parameters = [new CliCommandParameterDescriptor('kind', 'Only this kind (sql, redis, ...)', false, 'string')];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const result = options.connections.list({ ...(text(command, 'kind') ? { kind: text(command, 'kind') } : {}) });
         if (!result.items.length) {
             out.info('No connections.');
@@ -155,7 +155,7 @@ class ConnectionsShowProcessor extends ConnectionsProcessor {
     requiredPermissions = [CONNECTIONS_READ];
     acceptsValue = true;
     parameters = [nameParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections show <name>');
         if (!name) return 1;
         const c = options.connections.get(name);
@@ -193,7 +193,7 @@ class ConnectionsAddProcessor extends ConnectionsProcessor {
         askParam,
         new CliCommandParameterDescriptor('default', 'Make it the default of its kind', false, 'boolean'),
     ];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections add <name> --type <type> [--set key=value ...] [--default]');
         if (!name) return 1;
         const type = text(command, 'type');
@@ -218,7 +218,7 @@ class ConnectionsSetProcessor extends ConnectionsProcessor {
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
     parameters = [nameParam, new CliCommandParameterDescriptor('description', 'What the connection is for', false, 'string'), setParam, askParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections set <name> --set key=value ...');
         if (!name) return 1;
         const current = options.connections.get(name);
@@ -246,7 +246,7 @@ class ConnectionsRmProcessor extends ConnectionsProcessor {
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
     parameters = [nameParam, new CliCommandParameterDescriptor('force', 'Delete although it is used', false, 'boolean')];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections rm <name> [--force]');
         if (!name) return 1;
         try {
@@ -256,7 +256,7 @@ class ConnectionsRmProcessor extends ConnectionsProcessor {
             out.success(`Deleted ${printable(name)}.`);
             return 0;
         } catch (err) {
-            if (err instanceof CliConnectionError && err.code === 'in_use') return fail(out, `${printable(name)} is used by ${err.usedBy?.length ?? 0} setting(s) or source(s): add --force to delete it anyway`);
+            if (err instanceof QdConnectionError && err.code === 'in_use') return fail(out, `${printable(name)} is used by ${err.usedBy?.length ?? 0} setting(s) or source(s): add --force to delete it anyway`);
             return serviceError(out, err);
         }
     }
@@ -268,7 +268,7 @@ class ConnectionsTestProcessor extends ConnectionsProcessor {
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
     parameters = [nameParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections test <name>');
         if (!name) return 1;
         try {
@@ -291,7 +291,7 @@ class ConnectionsDefaultProcessor extends ConnectionsProcessor {
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
     parameters = [nameParam];
-    async run(command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         const name = this.nameOf(command, out, 'connections default <name>');
         if (!name) return 1;
         try {
@@ -309,7 +309,7 @@ class ConnectionsTypesProcessor extends ConnectionsProcessor {
     command = 'types';
     description = 'Lists the connection types and their fields (a field marked * is a secret)';
     requiredPermissions = [CONNECTIONS_READ];
-    async run(_command: CliProcessCommand, out: ICliOutput, options: CliConnectionsApiOptions): Promise<number> {
+    async run(_command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {
         out.table(
             options.connections.types().map((t) => [t.id, t.title, t.kind, t.fields.map((f) => `${f.key}${f.type === 'secret' ? '*' : ''}${f.validation?.required ? ' (required)' : ''}`).join(', '), options.connections.testable(t.id) ? 'yes' : 'host only']),
             [col.code('Type'), col.text('Title'), col.text('Kind'), col.text('Fields'), col.text('Testable')],

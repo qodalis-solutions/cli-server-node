@@ -1,6 +1,6 @@
 import { JobExecution, JobExecutionStatus } from './job-execution';
 
-/** Which executions to list across jobs (`GET /api/v1/qcli/jobs/executions`), newest first. */
+/** Which executions to list across jobs (`GET /api/v1/qd/jobs/executions`), newest first. */
 export interface JobExecutionQuery {
     /** Only the executions of these jobs; undefined for every job. */
     jobIds?: string[];

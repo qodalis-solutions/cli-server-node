@@ -2,7 +2,7 @@
  * Circular buffer capturing application logs for the Qodalis Console.
  */
 import { format } from 'util';
-import { redactSecretValues } from '@qodalis/cli-server-abstractions';
+import { redactSecretValues } from '@qodalis/server-abstractions';
 
 /** A single log entry captured by the ring buffer. */
 export interface LogEntry {
@@ -48,7 +48,7 @@ export interface LogHistogramParams extends Pick<LogQueryParams, 'level' | 'sear
     buckets: number;
 }
 
-/** `GET /api/v1/qcli/logs/histogram` */
+/** `GET /api/v1/qd/logs/histogram` */
 export interface LogHistogramResult {
     from: string;
     to: string;

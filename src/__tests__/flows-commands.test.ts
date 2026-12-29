@@ -1,9 +1,9 @@
 /** The `flows` terminal command: every subcommand with --json and as output v2, permissions through the gate and the executor, --yes, --wait, --input. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect, runCommand } from './command-test-helpers';
 
 const hello = {
@@ -21,7 +21,7 @@ const hello = {
 const boom = { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'bad', type: 'control.fail', config: { message: 'no luck' } }], edges: [{ id: 'e1', from: 'trigger', to: 'bad', port: 'out' }] };
 const waiter = { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'w', type: 'control.wait', config: { duration: '1h' } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'w', port: 'out' }, { id: 'e2', from: 'w', to: 'done', port: 'out' }] };
 
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -31,8 +31,8 @@ afterEach(async () => {
 });
 
 async function start(users?: Record<string, string[]>, server: Record<string, unknown> = {}) {
-    const cli = createCliServer({ allowAnonymousAdmin: true, ...server });
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+    const cli = createQdServer({ allowAnonymousAdmin: true, ...server });
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
     cli.mountPlugin(flows);
     running.push({ cli, flows });
     const auth = users ? await protect(cli, users) : undefined;

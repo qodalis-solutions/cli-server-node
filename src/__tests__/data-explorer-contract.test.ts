@@ -9,7 +9,7 @@ import {
     normalizeValue,
     parseMongoQuery,
     parseRelaxedJson,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 interface Vector {
     name: string;

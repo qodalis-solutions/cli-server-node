@@ -6,7 +6,7 @@
  * allowed / refused decision (the decisions are `policyRegressions` vectors, shared with the Python and .NET ports).
  */
 import { describe, expect, it } from 'vitest';
-import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import {
     MAX_QUERY_LENGTH,
     applyColumnPolicy,

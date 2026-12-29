@@ -1,5 +1,5 @@
 import * as crypto from 'node:crypto';
-import { SecretFieldsError } from '@qodalis/cli-server-abstractions';
+import { SecretFieldsError } from '@qodalis/server-abstractions';
 import { SECRET_WORDS } from './wordlist';
 
 /** Where the generator takes its randomness: tests inject a fixed source, the server uses node:crypto. */

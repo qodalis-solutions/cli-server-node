@@ -2,7 +2,7 @@
  * Actors: who may act (contract section 7c). `users` (ids or names), `groups` (the roles of the users plugin) and `permission`
  * (anyone who holds it), in any combination. Dependency-free; the permission matcher is the server's.
  */
-import { hasCliPermission } from '../config/config-types';
+import { hasQdPermission } from '../config/config-types';
 
 export interface FlowActors {
     users?: string[];
@@ -40,7 +40,7 @@ export function actorsMatch(actors: FlowActors | undefined, who: FlowActorCandid
     if (actors.users?.some((u) => names.includes(lower(u)))) return true;
     const groups = (who.groups ?? []).map(lower);
     if (actors.groups?.some((g) => groups.includes(lower(g)))) return true;
-    return !!actors.permission && hasCliPermission(who.permissions, actors.permission);
+    return !!actors.permission && hasQdPermission(who.permissions, actors.permission);
 }
 
 /** The keys the actors are indexed by (`user`, `group`, `permission` and the lower-cased value). */

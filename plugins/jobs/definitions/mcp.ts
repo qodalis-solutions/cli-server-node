@@ -2,7 +2,7 @@ import { jobsCallerFromAuth } from './controller';
 import { JobDefinitionError } from './errors';
 import { JobsPermissions, type JobDefinitionsService, type JobsCaller } from './service';
 
-// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' } };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
 type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };

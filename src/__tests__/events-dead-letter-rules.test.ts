@@ -3,12 +3,12 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
-const open: CliServerResult[] = [];
+const open: QdServerResult[] = [];
 afterEach(async () => {
     for (const cli of open.splice(0)) {
         cli.copies.stop();
@@ -18,7 +18,7 @@ afterEach(async () => {
     }
 });
 
-async function withLetters(cli: CliServerResult, group: string, n: number, options: { system?: boolean } = {}) {
+async function withLetters(cli: QdServerResult, group: string, n: number, options: { system?: boolean } = {}) {
     cli.eventBus.subscribe('dl:*', () => {
         throw new Error('boom');
     }, { group, maxAttempts: 1, parallel: 50, ...(options.system ? { system: true, source: 'core' } : {}) });
@@ -27,11 +27,11 @@ async function withLetters(cli: CliServerResult, group: string, n: number, optio
     await cli.eventBus.idle();
     await new Promise((r) => setTimeout(r, 20));
 }
-const letters = async (cli: CliServerResult, group: string) => (await cli.eventBus.deadLetters(group, 1, 1000)).total;
+const letters = async (cli: QdServerResult, group: string) => (await cli.eventBus.deadLetters(group, 1, 1000)).total;
 
 describe('POST /events/dead-letters/replay and /discard', () => {
     it('need events:operate: events:admin alone is 403, and every attempt is audited', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const audits: Array<{ event: string; username?: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
@@ -53,7 +53,7 @@ describe('POST /events/dead-letters/replay and /discard', () => {
     });
 
     it('refuse an anonymous caller on a server without sign-in', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         await withLetters(cli, 'w.work', 1);
         await request(cli.app).post(`${E}/dead-letters/discard`).send({ group: 'w.work' }).expect(403);
@@ -62,7 +62,7 @@ describe('POST /events/dead-letters/replay and /discard', () => {
     });
 
     it('a system group needs confirm=<group> (409 confirm_required), with ids and without', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
         await withLetters(cli, 'sys.group', 2, { system: true });
         const id = (await cli.eventBus.deadLetters('sys.group', 1, 10)).items[0].id;
@@ -76,7 +76,7 @@ describe('POST /events/dead-letters/replay and /discard', () => {
     });
 
     it('act on at most 500 ids a call (400 too_many_ids) and without ids on 500 letters, saying whether more are left', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
         await withLetters(cli, 'big.group', 600);
         const tooMany = await request(cli.app).post(`${E}/dead-letters/discard`).send({ group: 'big.group', ids: Array.from({ length: 501 }, (_, i) => `id${i}`) }).expect(400);
@@ -89,7 +89,7 @@ describe('POST /events/dead-letters/replay and /discard', () => {
     });
 
     it('answer unknown_group and group_required, and clean what goes into the audit entry', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
         const audits: Array<{ event: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
@@ -106,7 +106,7 @@ describe('POST /events/dead-letters/replay and /discard', () => {
 
 describe('events replay and events discard', () => {
     it('need events:operate; --all acts like the group action (500, before) and a system group needs --confirm; ids are capped', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const audits: Array<{ event: string; username?: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
@@ -136,7 +136,7 @@ describe('the bodies of the older dead-letter routes (shared vectors)', () => {
     for (const action of ['replay', 'discard']) {
         for (const c of cases) {
             it(`${action} ${JSON.stringify(c.body)} is ${c.status}${c.code ? ` ${c.code}` : ''}`, async () => {
-                const cli = createCliServer({ allowAnonymousAdmin: true });
+                const cli = createQdServer({ allowAnonymousAdmin: true });
                 open.push(cli);
                 await withLetters(cli, 'w.work', 1);
                 const res = await request(cli.app).post(`${E}/dead-letters/${action}`).send({ group: 'w.work', ...c.body });
@@ -155,7 +155,7 @@ describe('the bodies of the older dead-letter routes (shared vectors)', () => {
     }
 
     it('checks the permission before the body, and audits a refused body', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         open.push(cli);
         const audits: Array<{ event: string; details?: string }> = [];
         cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);

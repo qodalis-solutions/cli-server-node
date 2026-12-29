@@ -1,6 +1,6 @@
 import { BSON, Document } from 'mongodb';
-import { accessLevelsOf } from '@qodalis/cli-server-abstractions';
-import type { DataExplorerAccessObject, DataExplorerAccessResult, DataExplorerField, DataExplorerIndex, DataExplorerObject, DataExplorerPlanNode } from '@qodalis/cli-server-abstractions';
+import { accessLevelsOf } from '@qodalis/server-abstractions';
+import type { DataExplorerAccessObject, DataExplorerAccessResult, DataExplorerField, DataExplorerIndex, DataExplorerObject, DataExplorerPlanNode } from '@qodalis/server-abstractions';
 
 const EJSON = BSON.EJSON;
 

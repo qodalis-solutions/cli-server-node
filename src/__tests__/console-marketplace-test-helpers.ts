@@ -7,19 +7,18 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createHash } from 'crypto';
-import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult, type CliServerConfigOptions } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch, compareConsolePluginVersions } from '../../plugins/admin/index';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import type { AuditEntry, QdEvent } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult, type QdServerConfigOptions } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch, compareConsolePluginVersions } from '../../plugins/admin/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { ROOT_PASS, V1 } from './command-test-helpers';
 
 export const MARKET = 'https://market.test';
-export const API = `${MARKET}/api/v1/qcli/marketplace`;
+export const API = `${MARKET}/api/v1/qd/marketplace`;
 export const JSDELIVR = 'https://cdn.jsdelivr.net/npm';
 export const UNPKG = 'https://unpkg.com';
 export const BASE = `${V1}/console/marketplace`;
 /** The old path of the same routes, still served. */
-export const LEGACY_BASE = `${V1}/dashboard/marketplace`;
 
 export const integrityOf = (text: string) => `sha384-${createHash('sha384').update(text).digest('base64')}`;
 
@@ -124,7 +123,7 @@ export class FakeNet {
 
     private marketplace(url: string) {
         const u = new URL(url);
-        const path = u.pathname.slice('/api/v1/qcli/marketplace'.length);
+        const path = u.pathname.slice('/api/v1/qd/marketplace'.length);
         if (path === '/plugins') {
             const query = (u.searchParams.get('query') ?? '').toLowerCase();
             const kind = u.searchParams.get('kind');
@@ -165,13 +164,13 @@ export function response(status: number, body: unknown) {
 }
 
 export interface Host {
-    cli: CliServerResult;
-    admin: CliAdminPluginResult;
+    cli: QdServerResult;
+    admin: QdAdminPluginResult;
     users?: UsersPluginResult;
     dir: string;
     net: FakeNet;
     audit: AuditEntry[];
-    events: CliEvent[];
+    events: QdEvent[];
     token: string;
 }
 
@@ -194,7 +193,7 @@ export function trackHost(host: Host): void {
 }
 
 export function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-console-plugins-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-console-plugins-'));
     dirs.push(dir);
     return dir;
 }
@@ -205,21 +204,21 @@ export async function start(
         net?: FakeNet;
         dir?: string;
         install?: ConsoleInstallPolicy;
-        configure?: (cli: CliServerResult) => void;
-        config?: CliServerConfigOptions;
+        configure?: (cli: QdServerResult) => void;
+        config?: QdServerConfigOptions;
         /** Default true: the command tests run the installs without sign-in (the refusal has its own tests). */
         allowAnonymousAdmin?: boolean;
     } = {},
 ): Promise<Host> {
     const net = options.net ?? new FakeNet();
     const dir = options.dir ?? tempDir();
-    const cli = createCliServer({ allowAnonymousAdmin: options.allowAnonymousAdmin ?? true, ...(options.config ? { config: options.config } : {}) });
+    const cli = createQdServer({ allowAnonymousAdmin: options.allowAnonymousAdmin ?? true, ...(options.config ? { config: options.config } : {}) });
     const audit: AuditEntry[] = [];
     cli.builder.setConfigAuditStore({ log: async (e) => void audit.push(e), getEntries: async () => audit, clear: async () => void audit.splice(0) });
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     cli.eventBus.subscribe('console:*', (e) => void events.push(e));
     options.configure?.(cli);
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setCredentials('admin', 'pass')
         .setJwtSecret('marketplace-test')
         .setMarketplace({ url: MARKET, dir, fetch: net.fetch, install: options.install })
@@ -234,15 +233,15 @@ export async function start(
 }
 
 /** A protected server (users plugin) whose Console signs in through it; one user per entry with those permissions. */
-export async function startProtected(users: Record<string, string[]>, options: { config?: CliServerConfigOptions } = {}): Promise<Host & { tokens: Record<string, string> }> {
+export async function startProtected(users: Record<string, string[]>, options: { config?: QdServerConfigOptions } = {}): Promise<Host & { tokens: Record<string, string> }> {
     const net = new FakeNet();
     const dir = tempDir();
-    const cli = createCliServer(options.config ? { config: options.config } : {});
+    const cli = createQdServer(options.config ? { config: options.config } : {});
     const audit: AuditEntry[] = [];
-    const events: CliEvent[] = [];
-    const usersPlugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
+    const events: QdEvent[] = [];
+    const usersPlugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).build();
     await usersPlugin.ready;
-    const admin = new CliAdminBuilder()
+    const admin = new QdAdminBuilder()
         .setAuthProvider(usersPlugin.serverAuth)
         .setMarketplace({ url: MARKET, dir, fetch: net.fetch })
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor, broadcastFn: () => {} });
@@ -267,7 +266,6 @@ export async function startProtected(users: Record<string, string[]>, options: {
 }
 
 export const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
-export const TICKETS = '@acme/cli-dashboard-tickets';
+export const TICKETS = '@acme/console-plugin-tickets';
 export const JOBS = '@qodalis/console-module-jobs';
 /** The official Jobs module under its old package name. */
-export const LEGACY_JOBS = '@qodalis/cli-dashboard-module-jobs';

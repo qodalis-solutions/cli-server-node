@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FlowStepError, type FlowStepContext } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type FlowStepContext } from '@qodalis/server-abstractions';
 import { CompiledCache, compileDefinition } from '../../plugins/flows/compile';
 import type { FlowDefinition } from '../../plugins/flows/model';
 import { checkRenderedConfig } from '../../plugins/flows/steps/check-config';

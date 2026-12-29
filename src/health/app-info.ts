@@ -1,15 +1,15 @@
-import { CliAppInfo, CliAppOptions } from '@qodalis/cli-server-abstractions';
+import { QdAppInfo, QdAppOptions } from '@qodalis/server-abstractions';
 
 /** The process start, as the status' `startedAt`. */
 export const PROCESS_STARTED_AT = new Date().toISOString();
 
-/** The app info: the host's option, else `QCLI_APP_VERSION` / `QCLI_APP_BUILT_AT` (read once, here). */
-export function resolveAppInfo(options?: CliAppOptions, env: NodeJS.ProcessEnv = process.env, startedAt = PROCESS_STARTED_AT): CliAppInfo {
+/** The app info: the host's option, else `QD_APP_VERSION` / `QD_APP_BUILT_AT` (read once, here). */
+export function resolveAppInfo(options?: QdAppOptions, env: NodeJS.ProcessEnv = process.env, startedAt = PROCESS_STARTED_AT): QdAppInfo {
     const builtAt = options?.builtAt instanceof Date ? options.builtAt.toISOString() : options?.builtAt;
     return {
         name: clean(options?.name),
-        version: clean(options?.version) ?? clean(env.QCLI_APP_VERSION),
-        builtAt: clean(builtAt) != null ? normalizeTime(clean(builtAt)) : normalizeTime(clean(env.QCLI_APP_BUILT_AT)),
+        version: clean(options?.version) ?? clean(env.QD_APP_VERSION),
+        builtAt: clean(builtAt) != null ? normalizeTime(clean(builtAt)) : normalizeTime(clean(env.QD_APP_BUILT_AT)),
         startedAt,
     };
 }

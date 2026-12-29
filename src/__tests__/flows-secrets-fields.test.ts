@@ -1,6 +1,6 @@
 /** `{{ secrets["prod/db"].password }}` beside `{{ secrets.NAME }}`: a field of a vault secret in a flow, a missing field unresolved like a missing secret. */
 import { describe, it, expect } from 'vitest';
-import { evaluate, isBareSecretReference, parseExpression, renderTemplate } from '@qodalis/cli-server-abstractions';
+import { evaluate, isBareSecretReference, parseExpression, renderTemplate } from '@qodalis/server-abstractions';
 import { createSecretResolver, SecretMasker } from '../../plugins/flows/secrets';
 
 const vault: Record<string, string> = { 'prod/db': 'pw-default', 'prod/db#username': 'ann', 'prod/db#password': 'pw-default', 'plain': 'plain-value-1', 'cfg#smtp.user': 'u' };

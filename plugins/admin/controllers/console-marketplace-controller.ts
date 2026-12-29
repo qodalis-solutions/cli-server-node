@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import type { AuthenticatedRequest } from '../auth/auth-middleware';
 import {
     CONSOLE_INSTALL_PERMISSION,
@@ -8,7 +8,7 @@ import {
     ConsoleMarketplaceError,
 } from '../services/console-marketplace';
 
-/** The caller as the users plugin's gate authenticated it (`req.qcliServerAuth` on a protected server). */
+/** The caller as the users plugin's gate authenticated it (`req.qdServerAuth` on a protected server). */
 interface GateCaller {
     userId: string;
     userName: string;
@@ -17,7 +17,7 @@ interface GateCaller {
 
 /** Who is asking and what they may do: the server's caller, else the Console session (the static admin may do everything). */
 export function callerOf(req: Request): ConsoleMarketplaceActor & { permissions: string[] } {
-    const gate = (req as Request & { qcliServerAuth?: GateCaller }).qcliServerAuth;
+    const gate = (req as Request & { qdServerAuth?: GateCaller }).qdServerAuth;
     if (gate) return { userId: gate.userId, userName: gate.userName, permissions: gate.permissions ?? [] };
     const user = (req as AuthenticatedRequest).user;
     const permissions = Array.isArray(user?.permissions) ? (user!.permissions as string[]) : ['*'];
@@ -29,7 +29,7 @@ export function sendError(res: Response, err: unknown): void {
         res.status(err.status).json({ error: err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.details ?? {}) });
         return;
     }
-    console.error('[qcli-admin] Console plugin store request failed:', (err as Error)?.message ?? err);
+    console.error('[qd-admin] Console plugin store request failed:', (err as Error)?.message ?? err);
     res.status(500).json({ error: 'internal server error' });
 }
 
@@ -51,11 +51,10 @@ export function nameBelow(req: Request, prefix: string): string {
 }
 
 /**
- * Console plugins from the marketplace (`/api/v1/qcli/console/marketplace`, also served at the old
- * `/api/v1/qcli/dashboard/marketplace`): reading needs `admin:access`, installing, updating and removing
- * `console:install` (or its old name `dashboard:install`).
+ * Console plugins from the marketplace (`/api/v1/qd/console/marketplace`): reading needs `admin:access`, installing, updating and removing
+ * `console:install`.
  *
- * - `GET /` — `{ marketplaceUrl, install, consoleApi, dashboardApi }`
+ * - `GET /` — `{ marketplaceUrl, install, consoleApi }`
  * - `GET /plugins?query=&page=&pageSize=` — the marketplace's Console plugins, annotated (`installed`, `updateAvailable`, `allowed`, `blockedReason`, `requires`)
  * - `GET /plugins/{name}` — one plugin with its versions
  * - `GET /installed` — the installed plugins (`updateAvailable` when the marketplace answers)
@@ -72,7 +71,7 @@ export function createConsoleMarketplaceController(marketplace: ConsoleMarketpla
 
     const canInstall = (req: Request, res: Response): ConsoleMarketplaceActor | undefined => {
         const caller = callerOf(req);
-        if (!hasCliPermission(caller.permissions, CONSOLE_INSTALL_PERMISSION)) {
+        if (!hasQdPermission(caller.permissions, CONSOLE_INSTALL_PERMISSION)) {
             res.status(403).json({ error: `forbidden: missing permission ${CONSOLE_INSTALL_PERMISSION}` });
             return undefined;
         }
@@ -164,4 +163,3 @@ export function createConsoleMarketplaceController(marketplace: ConsoleMarketpla
 }
 
 /** @deprecated Use {@link createConsoleMarketplaceController}. */
-export const createDashboardMarketplaceController = createConsoleMarketplaceController;

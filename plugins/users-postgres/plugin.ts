@@ -1,11 +1,11 @@
 /**
  * The entry point of the users-postgres plugin (`qodalis.entry`, `builder.addPlugin`): the users plugin's stores
  * (users, groups, passwords, sessions, API tokens, audit log) in PostgreSQL. It loads before the users plugin
- * (`CLI_PLUGIN_LOAD_ORDER.AUTH - 5`), applies the schema migrations and shares the stores as the `users.stores`
+ * (`QD_PLUGIN_LOAD_ORDER.AUTH - 5`), applies the schema migrations and shares the stores as the `users.stores`
  * service, which the users entry takes. Without a connection (or a `pool` in code) it is
  * `needs-configuration` and the users plugin keeps its stores in memory.
  */
-import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult } from '@qodalis/server-abstractions';
 import type { Pool } from 'pg';
 import { createPostgresUsersStores } from './postgres-users-stores';
 
@@ -13,24 +13,24 @@ import { createPostgresUsersStores } from './postgres-users-stores';
  * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). It
  * requires the users plugin, which takes its stores, and loads before it (`before:`).
  */
-export const plugin: CliPluginEntryInfo = {
+export const plugin: QdPluginEntryInfo = {
     id: 'users-postgres',
-    package: '@qodalis/cli-server-plugin-users-postgres',
+    package: '@qodalis/server-plugin-users-postgres',
     title: 'Users on PostgreSQL',
     icon: '🐘',
     requires: { users: 'before:*' },
 };
 
-/** Before the users plugin (`CLI_PLUGIN_LOAD_ORDER.AUTH - 5`), which takes its stores. */
+/** Before the users plugin (`QD_PLUGIN_LOAD_ORDER.AUTH - 5`), which takes its stores. */
 export const order = 5;
 
 /** The service the stores are shared as (the users entry reads it). */
 export const USERS_STORES_SERVICE = 'users.stores';
-/** The identity plugin's links (`ICliIdentityStore`), shared for it. */
+/** The identity plugin's links (`IQdIdentityStore`), shared for it. */
 export const IDENTITY_STORE_SERVICE = 'identity.store';
 
 /** Its settings (code options of the same keys are their defaults; `pool`, a pg Pool, is read from code only). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'connection',
         label: 'Database',
@@ -41,22 +41,22 @@ export const settings: CliConfigSettingDefinition[] = [
         requiresRestart: true,
     },
     { key: 'schema', label: 'Schema', description: 'The schema of the tables; empty: the search path', type: 'string', default: '', requiresRestart: true, validation: { pattern: '^([A-Za-z_][A-Za-z0-9_]*)?$' } },
-    { key: 'tablePrefix', label: 'Table prefix', description: 'Prepended to the table names (default Qcli)', type: 'string', default: 'Qcli', requiresRestart: true, validation: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$' } },
+    { key: 'tablePrefix', label: 'Table prefix', description: 'Prepended to the table names (default Qd)', type: 'string', default: 'Qd', requiresRestart: true, validation: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$' } },
 ];
 
 /** Form of the settings: placeholders (keys and stored values unchanged). */
 addConfigHints(settings, {
     schema: { placeholder: 'public' },
-    tablePrefix: { placeholder: 'Qcli' },
+    tablePrefix: { placeholder: 'Qd' },
 });
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a secret connection string. */
-export const legacySettings: CliConfigSettingDefinition[] = [
+export const legacySettings: QdConfigSettingDefinition[] = [
     { key: 'connectionString', label: 'Connection string', description: 'postgres://user:password@host:5432/database (kept as a secret, never returned)', type: 'secret', required: true, requiresRestart: true },
     ...settings.slice(1),
 ];
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     const connections = context.connections;
     const provider = await context.settings({ title: 'Users on PostgreSQL', description: "The users plugin's stores in PostgreSQL", settings: connections ? settings : legacySettings });
     const pool = context.options.pool as Pool | undefined;
@@ -71,8 +71,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     // The users plugin set up already (mounted in code, as the marketplace's own server does) never reads the stores:
     // refused (failed, with why) instead of loaded and unused
-    if (context.builder.installedPlugins.some((p) => p.id === '@qodalis/cli-server-plugin-users')) {
-        throw new Error('the users plugin is set up in code before its stores: pass createPostgresUsersStores() to CliUsersBuilder, or add users and users-postgres with builder.addPlugin');
+    if (context.builder.installedPlugins.some((p) => p.id === '@qodalis/server-plugin-users')) {
+        throw new Error('the users plugin is set up in code before its stores: pass createPostgresUsersStores() to QdUsersBuilder, or add users and users-postgres with builder.addPlugin');
     }
     const schema = String(provider.value('settings', 'schema') ?? '').trim();
     const tablePrefix = String(provider.value('settings', 'tablePrefix') ?? '').trim();

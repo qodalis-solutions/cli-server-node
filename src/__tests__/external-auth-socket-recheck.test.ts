@@ -2,19 +2,19 @@
  * Events and logs sockets opened through an external auth adapter are
  * re-checked by running the adapter again on the request the identity came
  * from (the `POST /sessions/ws-ticket` request) every `sessionCheckIntervalMs`
- * (mirrors qodalis-solutions/cli-server-dotnet#25).
+ * (mirrors qodalis-solutions/server-dotnet#25).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { effectiveSessionCheckIntervalMs } from '../services/cli-shell-options';
-import { AuthAdapter, CliUsersBuilder, UsersPluginResult, User } from '../../plugins/users/index';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { effectiveSessionCheckIntervalMs } from '../services/qd-shell-options';
+import { AuthAdapter, QdUsersBuilder, UsersPluginResult, User } from '../../plugins/users/index';
 
 const ORIGIN = 'http://localhost:4300';
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ENDED = { code: 4401, reason: 'session ended' };
 
 /**
@@ -59,7 +59,7 @@ const adapter: AuthAdapter = async (req) => {
 };
 
 interface Harness {
-    cli: CliServerResult;
+    cli: QdServerResult;
     users: UsersPluginResult;
     server: http.Server;
     port: number;
@@ -71,8 +71,8 @@ async function start(sessionCheckIntervalMs = 50): Promise<Harness> {
     host = new Map();
     calls = 0;
     delayMs = 0;
-    const cli = createCliServer({ allowedOrigins: [ORIGIN], shell: { sessionCheckIntervalMs } });
-    const users = new CliUsersBuilder().setAuthAdapter(adapter).build((msg) => cli.eventSocketManager.broadcastMessage(msg));
+    const cli = createQdServer({ allowedOrigins: [ORIGIN], shell: { sessionCheckIntervalMs } });
+    const users = new QdUsersBuilder().setAuthAdapter(adapter).build((msg) => cli.eventSocketManager.broadcastMessage(msg));
     await users.ready;
     cli.mountPlugin(users);
     const server = http.createServer(cli.app);
@@ -109,7 +109,7 @@ interface Conn {
 async function open(h: Harness, path: 'events' | 'logs', id: string): Promise<Conn> {
     const t = await ticket(h, id);
     return new Promise((resolve, reject) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qcli/${path}?ticket=${t}`);
+        const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws/v1/qd/${path}?ticket=${t}`);
         const closed = new Promise<{ code: number; reason: string }>((r) =>
             ws.on('close', (code, reason) => r({ code, reason: reason.toString() })),
         );

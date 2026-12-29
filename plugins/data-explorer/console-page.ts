@@ -1,7 +1,7 @@
-import { CliConsoleModuleInfo, CliConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { QdConsoleModuleInfo, QdConsoleModulePage, findConsoleModule, resolveConsoleModulePage } from '@qodalis/server-abstractions';
 
-/** The Qodalis Console's Data explorer page: `@qodalis/console-module-data-explorer`, served at `/qcli/modules/data-explorer`. */
-export const DATA_EXPLORER_CONSOLE_MODULE: CliConsoleModuleInfo = {
+/** The Qodalis Console's Data explorer page: `@qodalis/console-module-data-explorer`, served at `/qd/modules/data-explorer`. */
+export const DATA_EXPLORER_CONSOLE_MODULE: QdConsoleModuleInfo = {
     id: 'data-explorer',
     title: 'Data explorer',
     titles: {
@@ -24,15 +24,8 @@ export const DATA_EXPLORER_CONSOLE_MODULE: CliConsoleModuleInfo = {
 
 /**
  * The page from its build: `dir`, else the copy next to the package (`npm run copy-console`), else the installed
- * `@qodalis/console-module-data-explorer` (or its old name `@qodalis/cli-dashboard-module-data-explorer`). `false` or no build leaves it out.
+ * `@qodalis/console-module-data-explorer`. `false` or no build leaves it out.
  */
-export function dataExplorerConsolePage(dir?: string | false): CliConsoleModulePage | undefined {
+export function dataExplorerConsolePage(dir?: string | false): QdConsoleModulePage | undefined {
     return resolveConsoleModulePage(dir, () => findConsoleModule(__dirname, '@qodalis/console-module-data-explorer', require), DATA_EXPLORER_CONSOLE_MODULE);
 }
-
-// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
-
-/** @deprecated Use {@link DATA_EXPLORER_CONSOLE_MODULE}. */
-export const DATA_EXPLORER_DASHBOARD_MODULE = DATA_EXPLORER_CONSOLE_MODULE;
-/** @deprecated Use {@link dataExplorerConsolePage}. */
-export const dataExplorerDashboardPage = dataExplorerConsolePage;

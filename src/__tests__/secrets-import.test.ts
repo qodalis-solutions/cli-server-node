@@ -4,7 +4,7 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createCliServer } from '../create-cli-server';
+import { createQdServer } from '../create-qd-server';
 import { entriesOfJson, importName, parseEnv } from '../secrets/secret-transfer';
 import { V1, protect, runCommand } from './command-test-helpers';
 
@@ -42,9 +42,9 @@ describe('import through the API', () => {
         for (const c of closers.splice(0).reverse()) c();
     });
     async function rig() {
-        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-import-'));
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-import-'));
         closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-        const cli = createCliServer({ dataDir } as never);
+        const cli = createQdServer({ dataDir } as never);
         const audit: Array<Record<string, any>> = [];
         cli.builder.setConfigAuditStore({ log: async (e: unknown) => void audit.push(e as never), getEntries: async () => [...audit].reverse() } as never);
         const { plugin, tokens } = await protect(cli, {

@@ -1,6 +1,6 @@
 /**
  * Console modules: the pages plugins serve themselves (`consoleModulePage`, a mounted plugin's
- * `consolePages`), served at `/qcli/modules/<id>` without a token, and registered as Console extensions
+ * `consolePages`), served at `/qd/modules/<id>` without a token, and registered as Console extensions
  * with the contract's fields (widgets, search) by the plugins that own their APIs.
  */
 import { describe, it, expect, afterEach } from 'vitest';
@@ -10,22 +10,22 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-    CliConsoleExtension,
+    QdConsoleExtension,
     DataExplorerLanguage,
     DataExplorerOutputFormat,
     consoleModuleIdentity,
     consoleModulePage,
     validateConsoleExtension,
-} from '@qodalis/cli-server-abstractions';
-import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliTasksBuilder } from '../../plugins/tasks/builder';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAuditBuilder } from '../../plugins/audit/index';
-import { CliUsersBuilder } from '../../plugins/users/index';
-import { CliAdminBuilder } from '../../plugins/admin';
+} from '@qodalis/server-abstractions';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdTasksBuilder } from '../../plugins/tasks/builder';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAuditBuilder } from '../../plugins/audit/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
+import { QdAdminBuilder } from '../../plugins/admin';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 const disposables: Array<() => void> = [];
 afterEach(() => {
@@ -34,7 +34,7 @@ afterEach(() => {
 
 /** A fake module build: `extension.js` (and `extension.css`). */
 function build(js = 'export default {};', css: string | null = '.x{}'): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-module-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-module-'));
     fs.writeFileSync(path.join(dir, 'extension.js'), js);
     if (css !== null) fs.writeFileSync(path.join(dir, 'extension.css'), css);
     fs.mkdirSync(path.join(dir, 'assets'));
@@ -43,23 +43,23 @@ function build(js = 'export default {};', css: string | null = '.x{}'): string {
     return dir;
 }
 
-function dispose(cli: CliServerResult) {
+function dispose(cli: QdServerResult) {
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });
 }
 
-const TITLES = (extension: CliConsoleExtension) => Object.keys(extension.titles ?? {}).sort();
+const TITLES = (extension: QdConsoleExtension) => Object.keys(extension.titles ?? {}).sort();
 const LANGUAGES = ['de', 'es', 'fr', 'it', 'ja', 'ko', 'pt', 'ro', 'ru', 'zh'];
 
 describe('consoleModulePage', () => {
     it('hashes the entry and styles and serves the files with no-cache, falling through for anything else', async () => {
         const dir = build();
         const page = consoleModulePage(dir, { id: 'jobs', title: 'Jobs' });
-        expect(page.prefix).toBe('/qcli/modules/jobs');
-        expect(page.extension.entry).toMatch(/^\/qcli\/modules\/jobs\/extension\.js\?v=[0-9a-f]{12}$/);
-        expect(page.extension.styles).toEqual([expect.stringMatching(/^\/qcli\/modules\/jobs\/extension\.css\?v=[0-9a-f]{12}$/)]);
+        expect(page.prefix).toBe('/qd/modules/jobs');
+        expect(page.extension.entry).toMatch(/^\/qd\/modules\/jobs\/extension\.js\?v=[0-9a-f]{12}$/);
+        expect(page.extension.styles).toEqual([expect.stringMatching(/^\/qd\/modules\/jobs\/extension\.css\?v=[0-9a-f]{12}$/)]);
         // Another build, another hash
         expect(consoleModulePage(build('export default { mount() {} };'), { id: 'jobs', title: 'Jobs' }).extension.entry).not.toBe(page.extension.entry);
         expect(consoleModulePage(build(undefined, null), { id: 'x', title: 'X' }).extension.styles).toBeUndefined();
@@ -69,41 +69,41 @@ describe('consoleModulePage', () => {
         app.use((_req, res) => void res.status(404).send('fallthrough'));
 
         const hash = new URL(page.extension.entry, 'http://x').searchParams.get('v');
-        const js = await request(app).get(`/qcli/modules/jobs/extension.js?v=${hash}`);
+        const js = await request(app).get(`/qd/modules/jobs/extension.js?v=${hash}`);
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default {};');
         expect(js.headers['content-type']).toMatch(/^text\/javascript/);
         // asked for with its content hash the entry never changes under that URL; without it the browser asks every time
         expect(js.headers['cache-control']).toBe('public, max-age=31536000, immutable');
-        expect((await request(app).get('/qcli/modules/jobs/extension.js')).headers['cache-control']).toBe('no-cache');
+        expect((await request(app).get('/qd/modules/jobs/extension.js')).headers['cache-control']).toBe('no-cache');
         // a hash that is not the file's (another build's URL reaching this copy) is never immutable
-        expect((await request(app).get('/qcli/modules/jobs/extension.js?v=abc')).headers['cache-control']).toBe('no-cache');
-        expect((await request(app).get('/qcli/modules/jobs/extension.css')).headers['content-type']).toMatch(/^text\/css/);
-        expect((await request(app).get('/qcli/modules/jobs/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
-        const again = await request(app).get('/qcli/modules/jobs/extension.js').set('If-None-Match', js.headers.etag);
+        expect((await request(app).get('/qd/modules/jobs/extension.js?v=abc')).headers['cache-control']).toBe('no-cache');
+        expect((await request(app).get('/qd/modules/jobs/extension.css')).headers['content-type']).toMatch(/^text\/css/);
+        expect((await request(app).get('/qd/modules/jobs/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
+        const again = await request(app).get('/qd/modules/jobs/extension.js').set('If-None-Match', js.headers.etag);
         expect(again.status).toBe(304);
-        expect((await request(app).head('/qcli/modules/jobs/extension.js')).status).toBe(200);
+        expect((await request(app).head('/qd/modules/jobs/extension.js')).status).toBe(200);
 
-        expect((await request(app).get('/qcli/modules/jobs/missing.js')).text).toBe('fallthrough');
-        expect((await request(app).get('/qcli/modules/jobs/')).text).toBe('fallthrough');
-        expect((await request(app).get('/qcli/modules/jobs/assets')).text).toBe('fallthrough');
-        expect((await request(app).get('/qcli/modules/jobs/..%2f..%2fetc%2fpasswd')).text).toBe('fallthrough');
-        expect((await request(app).post('/qcli/modules/jobs/extension.js')).text).toBe('fallthrough');
+        expect((await request(app).get('/qd/modules/jobs/missing.js')).text).toBe('fallthrough');
+        expect((await request(app).get('/qd/modules/jobs/')).text).toBe('fallthrough');
+        expect((await request(app).get('/qd/modules/jobs/assets')).text).toBe('fallthrough');
+        expect((await request(app).get('/qd/modules/jobs/..%2f..%2fetc%2fpasswd')).text).toBe('fallthrough');
+        expect((await request(app).post('/qd/modules/jobs/extension.js')).text).toBe('fallthrough');
     });
 
     it('the package and version of a build: the banner of extension.js, else the npm package around dist; the info wins', () => {
-        const banner = build('/*! @qodalis/cli-dashboard-module-jobs 1.0.0-beta.29 */\nexport default {};');
+        const banner = build('/*! @qodalis/console-module-jobs 1.0.0-beta.29 */\nexport default {};');
         const page = consoleModulePage(banner, { id: 'jobs', title: 'Jobs' });
-        expect(page.extension).toMatchObject({ package: '@qodalis/cli-dashboard-module-jobs', version: '1.0.0-beta.29' });
-        expect(validateConsoleExtension(page.extension)).toMatchObject({ package: '@qodalis/cli-dashboard-module-jobs', version: '1.0.0-beta.29' });
+        expect(page.extension).toMatchObject({ package: '@qodalis/console-module-jobs', version: '1.0.0-beta.29' });
+        expect(validateConsoleExtension(page.extension)).toMatchObject({ package: '@qodalis/console-module-jobs', version: '1.0.0-beta.29' });
         expect(consoleModulePage(banner, { id: 'jobs', title: 'Jobs', version: '9.9.9' }).extension.version).toBe('9.9.9');
         // an npm package's dist
-        const pkg = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-module-pkg-'));
+        const pkg = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-module-pkg-'));
         disposables.push(() => fs.rmSync(pkg, { recursive: true, force: true }));
         fs.mkdirSync(path.join(pkg, 'dist'));
         fs.writeFileSync(path.join(pkg, 'dist', 'extension.js'), 'export default {};');
-        fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@qodalis/cli-dashboard-module-audit', version: '1.0.0-beta.28' }));
-        expect(consoleModuleIdentity(path.join(pkg, 'dist'))).toEqual({ package: '@qodalis/cli-dashboard-module-audit', version: '1.0.0-beta.28' });
+        fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@qodalis/console-module-audit', version: '1.0.0-beta.28' }));
+        expect(consoleModuleIdentity(path.join(pkg, 'dist'))).toEqual({ package: '@qodalis/console-module-audit', version: '1.0.0-beta.28' });
         // neither: nothing
         const plain = consoleModulePage(build(), { id: 'plain', title: 'Plain' }).extension;
         expect(plain.package).toBeUndefined();
@@ -131,17 +131,17 @@ describe('consoleModulePage', () => {
 
 describe('Console pages of the plugins', () => {
     it('tasks: the Tasks page in the operations group with the menu badge widget', () => {
-        const [page] = new CliTasksBuilder().setConsoleDir(build()).build().consolePages;
-        expect(page.prefix).toBe('/qcli/modules/tasks');
-        expect(page.extension).toMatchObject({ id: 'tasks', title: 'Tasks', group: 'operations', order: 25, permission: 'tasks:use', search: '/list?q=', entry: expect.stringMatching(/^\/qcli\/modules\/tasks\/extension\.js\?v=/) });
+        const [page] = new QdTasksBuilder().setConsoleDir(build()).build().consolePages;
+        expect(page.prefix).toBe('/qd/modules/tasks');
+        expect(page.extension).toMatchObject({ id: 'tasks', title: 'Tasks', group: 'operations', order: 25, permission: 'tasks:use', search: '/list?q=', entry: expect.stringMatching(/^\/qd\/modules\/tasks\/extension\.js\?v=/) });
         expect(page.extension.widgets).toEqual(['menu']);
         expect(TITLES(page.extension)).toEqual(LANGUAGES.slice().sort());
-        expect(new CliTasksBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
+        expect(new QdTasksBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
     });
 
     it('jobs: Jobs page with overview and palette widgets and search, or none', () => {
-        const [page] = new CliJobsBuilder().setConsoleDir(build()).build().consolePages;
-        expect(page.prefix).toBe('/qcli/modules/jobs');
+        const [page] = new QdJobsBuilder().setConsoleDir(build()).build().consolePages;
+        expect(page.prefix).toBe('/qd/modules/jobs');
         expect(page.extension).toMatchObject({
             id: 'jobs',
             title: 'Jobs',
@@ -154,35 +154,35 @@ describe('Console pages of the plugins', () => {
         });
         expect(page.extension.titles?.ro).toBe('Joburi');
         expect(TITLES(page.extension)).toEqual(LANGUAGES);
-        expect(new CliJobsBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
+        expect(new QdJobsBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
     });
 
     it('audit: Audit page with search, or none', () => {
-        const [page] = new CliAuditBuilder().setConsoleDir(build()).build().consolePages;
-        expect(page.prefix).toBe('/qcli/modules/audit');
+        const [page] = new QdAuditBuilder().setConsoleDir(build()).build().consolePages;
+        expect(page.prefix).toBe('/qd/modules/audit');
         expect(page.extension).toMatchObject({ id: 'audit', title: 'Audit', icon: '🛡', group: 'operations', order: 30, permission: 'audit:read', search: '/?q=' });
         expect(page.extension.widgets).toBeUndefined();
         expect(TITLES(page.extension)).toEqual(LANGUAGES);
-        expect(new CliAuditBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
+        expect(new QdAuditBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
     });
 
     it("users: Users, Account and API tokens pages and the Audit page of the audit plugin it serves; none in guard-only mode", async () => {
-        const audit = new CliAuditBuilder().setConsoleDir(build()).build();
-        const users = new CliUsersBuilder().setUsersConsoleDir(build('export const users = 1;')).setConsoleDir(build()).setAuditPlugin(audit).build(() => {});
+        const audit = new QdAuditBuilder().setConsoleDir(build()).build();
+        const users = new QdUsersBuilder().setUsersConsoleDir(build('export const users = 1;')).setConsoleDir(build()).setAuditPlugin(audit).build(() => {});
         disposables.push(() => users.dispose());
         expect(users.consolePages.map((p) => p.extension.id)).toEqual(['users', 'account', 'tokens', 'audit']);
         const [usersPage, accountPage, tokensPage] = users.consolePages;
-        expect(usersPage.prefix).toBe('/qcli/modules/users');
+        expect(usersPage.prefix).toBe('/qd/modules/users');
         expect(usersPage.extension).toMatchObject({ id: 'users', title: 'Users', icon: '👥', group: 'access', order: 5, permission: 'users:read', search: '/?q=' });
         expect(usersPage.extension.titles?.ro).toBe('Utilizatori');
-        expect(usersPage.extension.entry).toMatch(/^\/qcli\/modules\/users\/extension\.js\?v=[0-9a-f]{12}$/);
+        expect(usersPage.extension.entry).toMatch(/^\/qd\/modules\/users\/extension\.js\?v=[0-9a-f]{12}$/);
         expect(TITLES(usersPage.extension)).toEqual(LANGUAGES);
-        expect(accountPage.prefix).toBe('/qcli/modules/account');
+        expect(accountPage.prefix).toBe('/qd/modules/account');
         expect(accountPage.extension).toMatchObject({ id: 'account', title: 'Account', icon: '👤', group: 'account', order: 0 });
         expect(accountPage.extension.permission).toBeUndefined();
         expect(accountPage.extension.titles?.ru).toBe('Учётная запись');
-        expect(accountPage.extension.entry).toMatch(/^\/qcli\/modules\/account\/extension\.js\?v=[0-9a-f]{12}$/);
-        expect(accountPage.extension.styles).toEqual([expect.stringMatching(/^\/qcli\/modules\/account\/extension\.css\?v=/)]);
+        expect(accountPage.extension.entry).toMatch(/^\/qd\/modules\/account\/extension\.js\?v=[0-9a-f]{12}$/);
+        expect(accountPage.extension.styles).toEqual([expect.stringMatching(/^\/qd\/modules\/account\/extension\.css\?v=/)]);
         expect(TITLES(accountPage.extension)).toEqual(LANGUAGES);
         // The extensions pass validation as they are (`account` is a known group)
         expect(validateConsoleExtension(accountPage.extension).group).toBe('account');
@@ -196,34 +196,34 @@ describe('Console pages of the plugins', () => {
         // One build served at both prefixes
         const app = express();
         for (const page of users.consolePages) app.use(page.prefix, page.handler);
-        expect((await request(app).get('/qcli/modules/users/extension.js')).text).toBe('export const users = 1;');
-        expect((await request(app).get('/qcli/modules/account/extension.js')).text).toBe('export const users = 1;');
-        expect((await request(app).get('/qcli/modules/account/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
+        expect((await request(app).get('/qd/modules/users/extension.js')).text).toBe('export const users = 1;');
+        expect((await request(app).get('/qd/modules/account/extension.js')).text).toBe('export const users = 1;');
+        expect((await request(app).get('/qd/modules/account/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
 
-        const none = new CliUsersBuilder()
+        const none = new QdUsersBuilder()
             .setUsersConsoleDir(false)
             .setConsoleDir(false)
-            .setAuditPlugin(new CliAuditBuilder().setConsoleDir(false).build())
+            .setAuditPlugin(new QdAuditBuilder().setConsoleDir(false).build())
             .build(() => {});
         disposables.push(() => none.dispose());
         expect(none.consolePages).toEqual([]);
         // A folder without a build: no Users or Account page
-        const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-module-'));
+        const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-module-'));
         disposables.push(() => fs.rmSync(empty, { recursive: true, force: true }));
-        const unbuilt = new CliUsersBuilder().setUsersConsoleDir(empty).setConsoleDir(build()).setAuditPlugin(new CliAuditBuilder().setConsoleDir(false).build()).build(() => {});
+        const unbuilt = new QdUsersBuilder().setUsersConsoleDir(empty).setConsoleDir(build()).setAuditPlugin(new QdAuditBuilder().setConsoleDir(false).build()).build(() => {});
         disposables.push(() => unbuilt.dispose());
         expect(unbuilt.consolePages.map((p) => p.extension.id)).toEqual(['tokens']);
-        const guard = new CliUsersBuilder().setGuardOnly(true).setUsersConsoleDir(build()).setConsoleDir(build()).setAuditPlugin(audit).build(() => {});
+        const guard = new QdUsersBuilder().setGuardOnly(true).setUsersConsoleDir(build()).setConsoleDir(build()).setAuditPlugin(audit).build(() => {});
         disposables.push(() => guard.dispose());
         expect(guard.consolePages).toEqual([]);
     });
 
     it('users: Users and Account pages also when the host application signs users in', () => {
-        const users = new CliUsersBuilder()
+        const users = new QdUsersBuilder()
             .setAuthAdapter(() => null)
             .setUsersConsoleDir(build())
             .setConsoleDir(false)
-            .setAuditPlugin(new CliAuditBuilder().setConsoleDir(false).build())
+            .setAuditPlugin(new QdAuditBuilder().setConsoleDir(false).build())
             .build(() => {});
         disposables.push(() => users.dispose());
         expect(users.consolePages.map((p) => p.extension.id)).toEqual(['users', 'account']);
@@ -233,7 +233,7 @@ describe('Console pages of the plugins', () => {
         const provider = {
             executeAsync: async () => ({ success: true, source: 'db', language: DataExplorerLanguage.Sql, defaultOutputFormat: DataExplorerOutputFormat.Table, columns: [], rows: [], rowCount: 0, truncated: false, executionTime: 0 }),
         };
-        const cli = createCliServer({
+        const cli = createQdServer({
             configure: (b) => {
                 b.setFileStorageProvider(new InMemoryFileStorageProvider());
                 b.addDataExplorerProvider(provider as never, { name: 'db', description: 'Db', language: DataExplorerLanguage.Sql, defaultOutputFormat: DataExplorerOutputFormat.Table });
@@ -247,10 +247,10 @@ describe('Console pages of the plugins', () => {
         expect(byId['data-explorer']).toMatchObject({ title: 'Data explorer', icon: '⛁', group: 'data', order: 15, permission: 'data:query' });
         expect(TITLES(byId.filesystem)).toEqual(LANGUAGES);
         expect(TITLES(byId['data-explorer'])).toEqual(LANGUAGES);
-        expect((await request(cli.app).get('/qcli/modules/filesystem/extension.js')).text).toBe('export const fs = 1;');
-        expect((await request(cli.app).get('/qcli/modules/data-explorer/extension.js')).text).toBe('export const de = 1;');
+        expect((await request(cli.app).get('/qd/modules/filesystem/extension.js')).text).toBe('export const fs = 1;');
+        expect((await request(cli.app).get('/qd/modules/data-explorer/extension.js')).text).toBe('export const de = 1;');
 
-        const without = createCliServer({
+        const without = createQdServer({
             configure: (b) => {
                 b.setFileStorageProvider(new InMemoryFileStorageProvider());
                 b.setConsoleModuleDir('filesystem', false);
@@ -259,24 +259,24 @@ describe('Console pages of the plugins', () => {
         dispose(without);
         expect(without.builder.consoleExtensions.map((e) => e.id)).not.toContain('filesystem');
         // No filesystem API, no page
-        const bare = createCliServer({ configure: (b) => void b.setConsoleModuleDir('filesystem', build()) });
+        const bare = createQdServer({ configure: (b) => void b.setConsoleModuleDir('filesystem', build()) });
         dispose(bare);
         expect(bare.builder.consoleExtensions).toEqual([]);
     });
 
     it('a mounted plugin serves its pages to anyone on a protected server; the extensions list carries widgets and search', async () => {
-        const cli = createCliServer();
-        const users = new CliUsersBuilder()
+        const cli = createQdServer();
+        const users = new QdUsersBuilder()
             .setOptions({ defaultAdminPassword: 'root-pass-123', protectServer: true })
             .setUsersConsoleDir(false)
             .setConsoleDir(false)
-            .setAuditPlugin(new CliAuditBuilder().setConsoleDir(false).build())
+            .setAuditPlugin(new QdAuditBuilder().setConsoleDir(false).build())
             .build(cli.eventBus);
         await users.ready;
         cli.mountPlugin(users);
-        const jobs = new CliJobsBuilder().setConsoleDir(build('export default { jobs: true };')).build();
+        const jobs = new QdJobsBuilder().setConsoleDir(build('export default { jobs: true };')).build();
         cli.mountPlugin(jobs);
-        const admin = new CliAdminBuilder().setAuthProvider(users.serverAuth).build({
+        const admin = new QdAdminBuilder().setAuthProvider(users.serverAuth).build({
             registry: cli.registry,
             eventSocketManager: cli.eventSocketManager,
             builder: cli.builder,
@@ -290,7 +290,7 @@ describe('Console pages of the plugins', () => {
         });
         dispose(cli);
 
-        const js = await request(cli.app).get('/qcli/modules/jobs/extension.js');
+        const js = await request(cli.app).get('/qd/modules/jobs/extension.js');
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default { jobs: true };');
         expect(js.headers['cache-control']).toBe('no-cache');
@@ -301,7 +301,7 @@ describe('Console pages of the plugins', () => {
         const res = await request(cli.app).get(`${V1}/console/extensions`).set('Authorization', `Bearer ${login.body.token}`);
         expect(res.status).toBe(200);
         expect(res.body.extensions).toEqual([
-            expect.objectContaining({ id: 'jobs', widgets: ['overview', 'palette'], search: '/?q=', entry: expect.stringMatching(/^\/qcli\/modules\/jobs\/extension\.js\?v=/) }),
+            expect.objectContaining({ id: 'jobs', widgets: ['overview', 'palette'], search: '/?q=', entry: expect.stringMatching(/^\/qd\/modules\/jobs\/extension\.js\?v=/) }),
         ]);
     });
 });

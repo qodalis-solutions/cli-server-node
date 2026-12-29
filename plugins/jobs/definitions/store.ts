@@ -1,4 +1,4 @@
-import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { PageRequest } from '@qodalis/server-abstractions';
 import type { JobDefinition } from './model';
 
 /** A stored runtime job: the definition, its revision (the optimistic-lock counter) and the version it was last saved as. */
@@ -30,7 +30,7 @@ export type JobDefinitionVersionRow = Omit<JobDefinitionVersionRecord, 'definiti
  * Where the definitions of runtime jobs are kept (a JSON file by default, a database with the `database` setting).
  * Run history is the scheduler's, not the store's.
  */
-export interface ICliJobDefinitionStore {
+export interface IQdJobDefinitionStore {
     readonly kind: 'memory' | 'json' | 'sql';
     ready(): Promise<void>;
     /** Every definition, by name. */
@@ -54,7 +54,7 @@ export interface ICliJobDefinitionStore {
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Definitions in memory (the default without a data directory; lost on a restart). */
-export class MemoryJobDefinitionStore implements ICliJobDefinitionStore {
+export class MemoryJobDefinitionStore implements IQdJobDefinitionStore {
     readonly kind: 'memory' | 'json' | 'sql' = 'memory';
     protected records = new Map<string, JobDefinitionRecord>();
     protected versions = new Map<string, JobDefinitionVersionRecord[]>();

@@ -2,7 +2,7 @@ import { taskPorts } from '../tasks/model';
 import { TRIGGER_NODE_ID, canonicalActors, type FlowDefinition, type FlowEdge, type FlowNode } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
 import { isBuiltInType, portKeysOf, shortTypeName } from './names';
-import { actorsEmpty, byCodeUnits, camelToSnake, emitYamlMap, writeYamlDocuments, type YamlOrdered } from '@qodalis/cli-server-abstractions';
+import { actorsEmpty, byCodeUnits, camelToSnake, emitYamlMap, writeYamlDocuments, type YamlOrdered } from '@qodalis/server-abstractions';
 
 /** A flow as the writer takes it: the stored shape (the definition in canonical form). */
 export interface FlowYamlInput {

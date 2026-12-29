@@ -4,10 +4,10 @@ import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
-import { eventFields, type CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { eventFields, type QdEvent } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { CustomEventTypes } from '../events/custom-event-types';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { V1, protect, runCommand } from './command-test-helpers';
 
 const E = `${V1}/events`;
@@ -15,8 +15,8 @@ const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function server() {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
-    const catalog = cli.builder.pluginServices.get<CliEventCatalog>('events.catalog');
+    const cli = createQdServer({ allowAnonymousAdmin: true });
+    const catalog = cli.builder.pluginServices.get<QdEventCatalog>('events.catalog');
     catalog.add('test', [
         { type: 'demo:open', description: 'open', group: 'Demo', audience: 'authenticated', publishable: true, schema: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'] } },
         { type: 'demo:closed', description: 'closed', group: 'Demo', audience: 'authenticated', schema: eventFields('n') },
@@ -29,7 +29,7 @@ function server() {
 describe('POST /events/publish', () => {
     it('publishes a publishable declared type (201, source manual) and an undeclared one; refuses a reserved type; checks the schema', async () => {
         const { cli } = server();
-        const seen: CliEvent[] = [];
+        const seen: QdEvent[] = [];
         cli.eventBus.subscribe('*', (e) => void seen.push(e));
         const ok = await request(cli.app).post(`${E}/publish`).send({ type: 'demo:open', data: { n: 1 } }).expect(201);
         expect(ok.body).toMatchObject({ type: 'demo:open', id: expect.any(String) });
@@ -59,13 +59,13 @@ describe('custom types', () => {
         const list = await request(cli.app).get(`${E}/types`).expect(200);
         expect(list.body).toMatchObject({ total: 1, items: [{ type: 'app:order.paid' }] });
         // a flow or a person can publish it, and the bus gives it the declared audience
-        const seen: CliEvent[] = [];
+        const seen: QdEvent[] = [];
         cli.eventBus.subscribe('app:*', (e) => void seen.push(e));
         await request(cli.app).post(`${E}/publish`).send({ type: 'app:order.paid', data: { id: 'o1' } }).expect(201);
         expect(seen[0].audience).toEqual({ permission: 'orders:read' });
 
         // kept in the config store: a fresh catalog reads it back
-        const again = new CliEventCatalog();
+        const again = new QdEventCatalog();
         await new CustomEventTypes(again, () => cli.builder.config.registry.defaultStore).load();
         expect(again.find('app:order.paid')).toMatchObject({ description: 'An order was paid', custom: true });
 
@@ -109,8 +109,8 @@ describe('GET /events/transport, /history, /catalog', () => {
     });
 
     it('catalog: the source filter; a protected server lists a type outside the caller\'s audience without schema and sample', async () => {
-        const cli = createCliServer({});
-        cli.builder.pluginServices.get<CliEventCatalog>('events.catalog').add('test', [
+        const cli = createQdServer({});
+        cli.builder.pluginServices.get<QdEventCatalog>('events.catalog').add('test', [
             { type: 'demo:secret', description: 's', group: 'D', audience: { permission: 'demo:read' }, schema: eventFields('n'), sample: { n: 1 } },
             { type: 'demo:plain', description: 'p', group: 'D', audience: 'authenticated', schema: eventFields('n'), sample: { n: 1 } },
         ]);
@@ -127,8 +127,8 @@ describe('GET /events/transport, /history, /catalog', () => {
 
 describe('permissions on a protected server', () => {
     it('events:admin guards connections, types, dead letters and internal history; events:publish guards publish', async () => {
-        const cli = createCliServer({});
-        const catalog = cli.builder.pluginServices.get<CliEventCatalog>('events.catalog');
+        const cli = createQdServer({});
+        const catalog = cli.builder.pluginServices.get<QdEventCatalog>('events.catalog');
         catalog.add('test', [{ type: 'demo:inner', description: 'i', group: 'D', audience: 'internal', schema: eventFields('a') }, { type: 'demo:mine', description: 'm', group: 'D', audience: 'authenticated', schema: eventFields('a') }]);
         const { tokens } = await protect(cli, { reader: ['events:read'], publisher: ['events:read', 'events:publish'], admin: ['events:read', 'events:admin'] });
         await cli.eventBus.publish('demo:inner', { a: 1, secret: 2 });
@@ -162,7 +162,7 @@ describe('connections', () => {
         await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
         cli.eventSocketManager.attach(srv);
         const port = (srv.address() as AddressInfo).port;
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v2/qcli/events`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v2/qd/events`);
         await new Promise((r) => ws.on('open', r));
         ws.send(JSON.stringify({ op: 'subscribe', id: 'a', patterns: ['demo:*'] }));
         await sleep(100);
@@ -181,7 +181,7 @@ describe('connections', () => {
 });
 
 describe('dead letters', () => {
-    async function withDeadLetter(cli: CliServerResult) {
+    async function withDeadLetter(cli: QdServerResult) {
         let fail = true;
         cli.eventBus.subscribe('demo:open', () => {
             if (fail) throw new Error('boom');

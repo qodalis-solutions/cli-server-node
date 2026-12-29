@@ -1,9 +1,9 @@
-import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type QdEventDeclaration } from '@qodalis/server-abstractions';
 
 const RUN = { flowId: 'f1', name: 'big-orders', runId: 'r1', status: 'completed' };
 
 /** The events the flows plugin publishes (its event catalog entries; source `flows`). */
-export const FLOWS_EVENTS: CliEventDeclaration[] = [
+export const FLOWS_EVENTS: QdEventDeclaration[] = [
     { type: 'flow:created', description: 'A flow was created or duplicated', group: 'Flows', audience: { permission: 'flows:read' }, sample: { flowId: 'f1', name: 'big-orders' }, schema: eventFields({ flowId: 'string', name: 'string', version: 'string', runId: 'string', status: 'string', error: 'string', taskId: 'string', flowName: 'string', nodeId: 'string', title: 'string', claimedBy: 'string', outcome: 'string', completedBy: 'string', type: 'string', revision: 'integer', source: 'string', detail: 'string', message: 'string', startup: 'boolean', reason: 'string' }) },
     { type: 'flow:updated', description: 'A flow draft was saved or restored', group: 'Flows', audience: { permission: 'flows:read' }, sample: { flowId: 'f1', name: 'big-orders' }, schema: eventFields({ flowId: 'string', name: 'string', version: 'string', runId: 'string', status: 'string', error: 'string', taskId: 'string', flowName: 'string', nodeId: 'string', title: 'string', claimedBy: 'string', outcome: 'string', completedBy: 'string', type: 'string', revision: 'integer', source: 'string', detail: 'string', message: 'string', startup: 'boolean', reason: 'string' }) },
     { type: 'flow:deleted', description: 'A flow was deleted', group: 'Flows', audience: { permission: 'flows:read' }, sample: { flowId: 'f1', name: 'big-orders' }, schema: eventFields({ flowId: 'string', name: 'string', version: 'string', runId: 'string', status: 'string', error: 'string', taskId: 'string', flowName: 'string', nodeId: 'string', title: 'string', claimedBy: 'string', outcome: 'string', completedBy: 'string', type: 'string', revision: 'integer', source: 'string', detail: 'string', message: 'string', startup: 'boolean', reason: 'string' }) },

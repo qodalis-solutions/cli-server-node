@@ -4,8 +4,8 @@ import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { awsSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-aws';
-import { createCliServer } from '../create-cli-server';
+import { awsSecretsPluginEntry } from '@qodalis/server-plugin-secrets-aws';
+import { createQdServer } from '../create-qd-server';
 import { V1, protect } from './command-test-helpers';
 
 const closers: Array<() => void> = [];
@@ -16,7 +16,7 @@ const NOW = '2026-12-01T00:00:00.000Z';
 const REASON = "no credentials: enter keys or turn on 'Use the server's credentials'";
 
 async function rig(settings: Record<string, unknown>, secrets: Record<string, unknown> = {}) {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-aws-nocred-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-aws-nocred-'));
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
     fs.writeFileSync(
         path.join(dataDir, 'secret-mounts.json'),
@@ -29,7 +29,7 @@ async function rig(settings: Record<string, unknown>, secrets: Record<string, un
     closers.push(() => {
         for (const [k, v] of [['AWS_ACCESS_KEY_ID', saved.id], ['AWS_SECRET_ACCESS_KEY', saved.key]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
     });
-    const cli = createCliServer({ dataDir } as never);
+    const cli = createQdServer({ dataDir } as never);
     cli.builder.addPlugin(awsSecretsPluginEntry);
     const { plugin, tokens } = await protect(cli, { admin: ['secrets:read', 'secrets:write', 'secrets:admin', 'commands:execute'] });
     closers.push(() => plugin.dispose());

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { CliPluginLogger, DataExplorerSourceRecord, DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
+import type { QdPluginLogger, DataExplorerSourceRecord, DataExplorerSourceStore } from '@qodalis/server-abstractions';
 import { checkSourceVersion, storedSourceOf } from './store';
 
 /**
@@ -13,7 +13,7 @@ export class JsonFileDataExplorerSourceStore implements DataExplorerSourceStore 
 
     constructor(
         readonly file: string,
-        private readonly logger?: CliPluginLogger,
+        private readonly logger?: QdPluginLogger,
     ) {}
 
     private read(): Map<string, DataExplorerSourceRecord> {

@@ -1,13 +1,13 @@
-import { CliStructuredOutput, CliTablePage } from '../abstractions';
-import { CliOutputBlock, describeTablePage, renderOutputText } from '@qodalis/cli-server-abstractions';
-import { CliServerResponse } from '../models';
+import { CliStructuredOutput, QdTablePage } from '../abstractions';
+import { CliOutputBlock, describeTablePage, renderOutputText } from '@qodalis/server-abstractions';
+import { QdServerResponse } from '../models';
 import { McpToolResult } from './mcp-types';
 
 /**
  * The line under a paged table: which rows these are (1-based) and the `skip` for the next ones,
  * e.g. `(rows 51-100 of 120; next: skip=100)`.
  */
-export const describePage: (page: CliTablePage, rowCount: number) => string = describeTablePage;
+export const describePage: (page: QdTablePage, rowCount: number) => string = describeTablePage;
 
 /**
  * Renders command outputs as plain text (text as-is, tables `a | b`, lists one per line, json pretty, key-value `k: v`).
@@ -18,7 +18,7 @@ export function renderOutputsAsText(outputs: readonly (CliStructuredOutput | Cli
 }
 
 /** Tool result of a command response (`structured` when the outputs are exactly one json object). */
-export function commandResult(response: CliServerResponse): McpToolResult {
+export function commandResult(response: QdServerResponse): McpToolResult {
     const outputs = response.outputs ?? [];
     const result: McpToolResult = { text: renderOutputsAsText(outputs), isError: response.exitCode !== 0 };
     if (outputs.length === 1 && outputs[0].type === 'json') {

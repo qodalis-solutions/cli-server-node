@@ -1,11 +1,11 @@
 import { Router, Request, Response } from 'express';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 import { PLUGINS_INSTALL_PERMISSION, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 import { callerOf, intParam, nameBelow, sendError } from './console-marketplace-controller';
 
 /**
- * Server plugins from the marketplace (`/api/v1/qcli/server/marketplace`): reading needs `admin:access`, installing,
+ * Server plugins from the marketplace (`/api/v1/qd/server/marketplace`): reading needs `admin:access`, installing,
  * updating and removing `plugins:install`. Every change takes effect after a restart: 202 with `restartRequired`.
  *
  * - `GET /` — `{ marketplaceUrl, install, platform: 'node', serverVersion, enabled }`
@@ -29,7 +29,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
 
     const canInstall = (req: Request, res: Response): ConsoleMarketplaceActor | undefined => {
         const caller = callerOf(req);
-        if (!hasCliPermission(caller.permissions, PLUGINS_INSTALL_PERMISSION)) {
+        if (!hasQdPermission(caller.permissions, PLUGINS_INSTALL_PERMISSION)) {
             res.status(403).json({ error: `forbidden: missing permission ${PLUGINS_INSTALL_PERMISSION}` });
             return undefined;
         }

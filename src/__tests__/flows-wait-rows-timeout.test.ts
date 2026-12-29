@@ -5,10 +5,10 @@
 import Database from 'better-sqlite3';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import type { FlowStepType } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
 import type { FlowsStore } from '../../plugins/flows/store';
@@ -51,7 +51,7 @@ const stores: Array<[string, () => { store: FlowsStore; close: () => void }]> = 
     ],
 ];
 
-const open: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult; close: () => void }> = [];
+const open: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult; close: () => void }> = [];
 afterEach(async () => {
     for (const w of open.splice(0)) {
         await w.flows.dispose();
@@ -67,9 +67,9 @@ describe.each(stores)('event-wait rows after a timeout (%s store)', (_label, mak
         ['control.waitForEvent', { type: 'control.waitForEvent', config: { event: 'demo:ping', timeout: '1s' } }],
     ])('%s: the rows of the visit are gone once it left by timeout, while the run goes on waiting', async (_name, step) => {
         const { store, close } = make();
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const demo = { prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: [hold] } };
-        const flows = new CliFlowsBuilder().useStore(store).setConsoleDir(false).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const demo = { prefix: '/api/v1/qd/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: [hold] } };
+        const flows = new QdFlowsBuilder().useStore(store).setConsoleDir(false).setSettings(() => ({ maxParallelRuns: 10, workerIntervalMs: 50 })).build();
         cli.mountPlugin(demo);
         cli.mountPlugin(flows);
         await flows.ready;

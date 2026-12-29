@@ -13,9 +13,9 @@ describe('the model of the SQL store', () => {
         const store = new SqlTasksStore({ connection: countingConnection(db).connection });
         await store.ready();
         const columns = (table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
-        expect(columns('QcliTasksTasks')).toContain('DeletedAt');
-        expect(columns('QcliTasksMentions')).toEqual(expect.arrayContaining(['Id', 'TaskId', 'CommentId', 'UserId', 'ById', 'At', 'ReadAt']));
-        expect(columns('QcliTasksMentions')).not.toContain('ActorId');
+        expect(columns('QdTasksTasks')).toContain('DeletedAt');
+        expect(columns('QdTasksMentions')).toEqual(expect.arrayContaining(['Id', 'TaskId', 'CommentId', 'UserId', 'ById', 'At', 'ReadAt']));
+        expect(columns('QdTasksMentions')).not.toContain('ActorId');
         db.close();
     });
 
@@ -24,7 +24,7 @@ describe('the model of the SQL store', () => {
         await makeProject(w, 'ann');
         await makeTask(w, 'ann', 'RB', { description: 'ask @bob' });
         const store = w.tasks.store as SqlTasksStore;
-        const rows = await store.connection.session((db) => db.query<{ ById: string; UserId: string }>('SELECT "ById", "UserId" FROM "QcliTasksMentions"'));
+        const rows = await store.connection.session((db) => db.query<{ ById: string; UserId: string }>('SELECT "ById", "UserId" FROM "QdTasksMentions"'));
         expect(rows).toEqual([{ ById: w.ids.ann, UserId: w.ids.bob }]);
     });
 });

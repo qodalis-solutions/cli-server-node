@@ -5,7 +5,7 @@
  */
 import * as yamlLib from 'yaml';
 import { isMap, isScalar, isSeq } from 'yaml';
-import { YamlTreeReader, camelToSnake, snakeToCamel, writeYamlDocuments, type YamlOrdered, type YamlProblem } from '@qodalis/cli-server-abstractions';
+import { YamlTreeReader, camelToSnake, snakeToCamel, writeYamlDocuments, type YamlOrdered, type YamlProblem } from '@qodalis/server-abstractions';
 import { JOB_DEFINITION_KEYS, canonicalizeJob, hasErrors, runKeys, validateJob, type JobDefinition, type JobIssue, type JobValidationContext } from './model';
 
 export type JobYamlError = YamlProblem;

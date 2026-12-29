@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliSecretBackendClient, CliSecretBackendItem, CliSecretType, ICliSecretBackend } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import type { QdSecretBackendClient, QdSecretBackendItem, QdSecretType, IQdSecretBackend } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { SecretUsageStore } from '../secrets/secret-usage';
@@ -30,7 +30,7 @@ describe('the fixture: mountNames', () => {
 });
 
 /** A backend whose content and failures the test sets. */
-class FakeBackend implements ICliSecretBackend {
+class FakeBackend implements IQdSecretBackend {
     id = 'fake';
     title = 'Fake vault';
     settings = [
@@ -38,11 +38,11 @@ class FakeBackend implements ICliSecretBackend {
         { key: 'token', label: 'Token', type: 'secret' as const, default: null, validation: { required: true } },
     ];
     capabilities = { write: true, versions: true, list: true };
-    items = new Map<string, CliSecretBackendItem>();
+    items = new Map<string, QdSecretBackendItem>();
     fail: string | undefined;
     calls: string[] = [];
     connects: Array<Record<string, unknown>> = [];
-    connect(settings: Record<string, any>): CliSecretBackendClient {
+    connect(settings: Record<string, any>): QdSecretBackendClient {
         this.connects.push({ ...settings });
         const self = this;
         const guard = (what: string): void => {
@@ -84,7 +84,7 @@ class FakeBackend implements ICliSecretBackend {
             },
         };
     }
-    set(name: string, item: Partial<CliSecretBackendItem> & { type?: CliSecretType }): void {
+    set(name: string, item: Partial<QdSecretBackendItem> & { type?: QdSecretType }): void {
         this.items.set(name, { name, version: 1, updatedAt: '2026-12-28T09:00:00.000Z', ...item });
     }
 }
@@ -92,16 +92,16 @@ class FakeBackend implements ICliSecretBackend {
 let dir: string;
 let clock: number;
 let backend: FakeBackend;
-let secrets: CliSecrets;
+let secrets: QdSecrets;
 let mounts: SecretMounts;
 let usage: SecretUsageStore;
 const start = Date.parse('2026-12-29T12:00:00.000Z');
 
 async function boot(options: { file?: boolean } = {}): Promise<void> {
     usage = new SecretUsageStore({ file: path.join(dir, 'secrets-usage.json'), now: () => clock });
-    secrets = new CliSecrets({
+    secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }),
         logger,
         usage,
         now: () => clock,
@@ -122,7 +122,7 @@ const create = (extra: Record<string, unknown> = {}) =>
     mounts.create({ id: 'prod', path: 'vault/prod', backend: 'fake', settings: { address: 'https://v.example', token: TOKEN }, ...extra } as never);
 
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-mounts-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-mounts-'));
     clock = start;
     backend = new FakeBackend();
     backend.set('db/password', { type: 'text', value: DB_PASSWORD });
@@ -277,7 +277,7 @@ describe('the states of a mount (fixture mountStates)', () => {
         mounts.stop();
         secrets.stop();
         backend.fail = 'connection refused';
-        secrets = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, now: () => clock } as never);
+        secrets = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: loadSecretKeys({ env: { QD_SECRETS_KEY: KEY }, dataDir: dir, allowGenerated: false }), logger, now: () => clock } as never);
         await secrets.start();
         mounts = new SecretMounts({ secrets, store: new JsonFileSecretMountStore(path.join(dir, 'secret-mounts.json')), backends: () => [backend], logger, now: () => clock, timeoutMs: 500 });
         await mounts.start();

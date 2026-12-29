@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/server-node';
 
 export class CliHelloCommandProcessor extends CliCommandProcessor {
     command = 'hello';

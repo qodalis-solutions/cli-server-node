@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cliEventBusFromBroadcast, createCliEvent, type CliEvent, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { qdEventBusFromBroadcast, createQdEvent, type QdEvent, type IQdEventBus } from '@qodalis/server-abstractions';
 import { FlowEngine, type FlowTimer } from '../../plugins/flows/engine';
 import { CompiledCache } from '../../plugins/flows/compile';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
@@ -101,19 +101,19 @@ async function env(options: EnvOptions = {}) {
     const { store, calls } = counting(raw);
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry, { scheduleAvailable: () => options.scheduleAvailable ?? options.scheduler !== false });
-    const plain: ICliEventBus = cliEventBusFromBroadcast(() => undefined);
+    const plain: IQdEventBus = qdEventBusFromBroadcast(() => undefined);
     // The group `flows.triggers` is a batch group on a real bus: the handler it registers is kept to be called with a list of events, as a transport does
-    let batchHandler: ((events: CliEvent[]) => unknown) | undefined;
-    const bus: ICliEventBus = {
+    let batchHandler: ((events: QdEvent[]) => unknown) | undefined;
+    const bus: IQdEventBus = {
         ...plain,
         // A publish reaches the group as a one-event delivery that the publisher waits for (a test bus: no transport between them)
         publish: async (type, data, audience, options) => {
             await plain.publish(type, data, audience, options);
-            await batchHandler?.([createCliEvent(type, data, audience, options)]);
+            await batchHandler?.([createQdEvent(type, data, audience, options)]);
         },
         subscribeBatch: (_pattern, handler) => ((batchHandler = handler), () => undefined),
     };
-    const eventOf = (type: string, data: Record<string, unknown> = {}, id?: string): CliEvent => createCliEvent(type, data, undefined, id ? { id } : undefined);
+    const eventOf = (type: string, data: Record<string, unknown> = {}, id?: string): QdEvent => createQdEvent(type, data, undefined, id ? { id } : undefined);
     const scheduler = options.scheduler === false ? undefined : new FakeScheduler();
     const audits: Array<Record<string, any>> = [];
     let wakes = 0;
@@ -158,7 +158,7 @@ async function env(options: EnvOptions = {}) {
         await bus.publish(type, data, undefined, opts as never);
     };
     /** One delivery of a batch to the group (rejects when the handler throws, as the transport sees it). */
-    const deliver = async (events: CliEvent[]) => {
+    const deliver = async (events: QdEvent[]) => {
         await batchHandler?.(events);
     };
     const settle = async () => {

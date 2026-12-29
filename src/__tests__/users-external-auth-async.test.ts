@@ -1,15 +1,15 @@
 /**
- * Async external auth adapters (mirrors qodalis-solutions/cli-server-dotnet#26):
+ * Async external auth adapters (mirrors qodalis-solutions/server-dotnet#26):
  * `setAuthAdapter` accepts sync and async functions; the plugin awaits the
  * result for requests, protected server routes and ticket issuance.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
-import { AuthAdapter, CliUsersBuilder, ExternalAuthResult, UsersPluginResult, User } from '../../plugins/users/index';
+import { createQdServer } from '../create-qd-server';
+import { AuthAdapter, QdUsersBuilder, ExternalAuthResult, UsersPluginResult, User } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const ORIGIN = 'http://localhost:4300';
 
 const user = (id: string, extra: Partial<User> = {}): User => ({
@@ -39,7 +39,7 @@ const asyncAdapter: AuthAdapter = async (req) => {
 const plugins: UsersPluginResult[] = [];
 
 function build(adapter: AuthAdapter): { app: express.Express; plugin: UsersPluginResult } {
-    const plugin = new CliUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([ORIGIN]).build();
+    const plugin = new QdUsersBuilder().setAuthAdapter(adapter).setAllowedOrigins([ORIGIN]).build();
     plugins.push(plugin);
     const app = express();
     app.use(plugin.prefix, plugin.router);
@@ -114,8 +114,8 @@ describe('async external auth adapter', () => {
 
     it('protects server routes through the async adapter', async () => {
         db = new Map([['alice', { user: user('alice'), isAdmin: true }]]);
-        const cli = createCliServer({ allowedOrigins: [ORIGIN] });
-        const plugin = new CliUsersBuilder().setAuthAdapter(asyncAdapter).build((m) => cli.eventSocketManager.broadcastMessage(m));
+        const cli = createQdServer({ allowedOrigins: [ORIGIN] });
+        const plugin = new QdUsersBuilder().setAuthAdapter(asyncAdapter).build((m) => cli.eventSocketManager.broadcastMessage(m));
         plugins.push(plugin);
         cli.mountPlugin(plugin);
         await plugin.ready;

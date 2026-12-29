@@ -4,10 +4,10 @@
  * once and returns without storing. A ping always goes to Redis. No Redis needed: a client that answers after a delay with the error of ioredis.
  */
 import { describe, expect, it } from 'vitest';
-import { CliConfigStoreUnavailableError, type CliCacheStored } from '@qodalis/cli-server-abstractions';
-import { RedisCacheStore, RedisUnavailableError } from '@qodalis/cli-server-plugin-cache-redis';
-import { CliRedisConfigStore } from '@qodalis/cli-server-plugin-config-redis';
-import { CliCache } from '../cache/cli-cache';
+import { QdConfigStoreUnavailableError, type QdCacheStored } from '@qodalis/server-abstractions';
+import { RedisCacheStore, RedisUnavailableError } from '@qodalis/server-plugin-cache-redis';
+import { QdRedisConfigStore } from '@qodalis/server-plugin-config-redis';
+import { QdCache } from '../cache/qd-cache';
 
 /** Every command is counted; while `down` it fails after `delayMs` with `error`, as ioredis does when Redis hangs or refuses. */
 class DownClient {
@@ -33,7 +33,7 @@ class DownClient {
     };
 }
 
-const entry = (value: unknown, ttlMs = 60_000): CliCacheStored => {
+const entry = (value: unknown, ttlMs = 60_000): QdCacheStored => {
     const now = Date.now();
     return { value: JSON.stringify(value), writtenAt: now, expiresAt: now + ttlMs, staleUntil: now + ttlMs, tags: [] };
 };
@@ -89,7 +89,7 @@ describe('the Redis cache store fails fast (contract 40)', () => {
 
     it('getOrCreate on an unavailable store runs the factory once per call and stores nothing: one timeout in all, never one per step', async () => {
         const client = new DownClient();
-        const cache = new CliCache({ store: new RedisCacheStore({ client: client as never }), health: { ok() {}, failing() {} } });
+        const cache = new QdCache({ store: new RedisCacheStore({ client: client as never }), health: { ok() {}, failing() {} } });
         let runs = 0;
         const started = Date.now();
         const values: unknown[] = [];
@@ -105,12 +105,12 @@ describe('the Redis cache store fails fast (contract 40)', () => {
 describe('the Redis settings store fails fast (contract 40)', () => {
     it('after a timeout read, write and versions are refused at once for a second; a ping always asks Redis', async () => {
         const client = new DownClient();
-        const store = new CliRedisConfigStore({ client: client as never });
-        await expect(store.read('p', 's')).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
+        const store = new QdRedisConfigStore({ client: client as never });
+        await expect(store.read('p', 's')).rejects.toBeInstanceOf(QdConfigStoreUnavailableError);
         const started = Date.now();
-        await expect(store.read('p', 's')).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
-        await expect(store.write('p', 's', { a: 1 })).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
-        await expect(store.versions([{ provider: 'p', section: 's' }])).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
+        await expect(store.read('p', 's')).rejects.toBeInstanceOf(QdConfigStoreUnavailableError);
+        await expect(store.write('p', 's', { a: 1 })).rejects.toBeInstanceOf(QdConfigStoreUnavailableError);
+        await expect(store.versions([{ provider: 'p', section: 's' }])).rejects.toBeInstanceOf(QdConfigStoreUnavailableError);
         expect(Date.now() - started).toBeLessThan(30);
         expect(client.calls).toEqual(['hgetall']);
         await expect(store.ping()).rejects.toThrow('Command timed out');

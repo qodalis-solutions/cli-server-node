@@ -44,8 +44,8 @@ export const REDIS_PATTERN_UNSAFE = /[\[\\]/;
 /** Commands whose every argument is a key. */
 export const REDIS_ALL_KEYS = new Set(['MGET', 'EXISTS', 'DEL', 'UNLINK', 'TOUCH']);
 
-export { redisWords } from '@qodalis/cli-server-abstractions';
-import { redisWords } from '@qodalis/cli-server-abstractions';
+export { redisWords } from '@qodalis/server-abstractions';
+import { redisWords } from '@qodalis/server-abstractions';
 
 /** Scans and the words before their options: the key (not for `SCAN`) and the cursor. */
 export const REDIS_SCAN_LEADING_ARGUMENTS: Record<string, number> = { SCAN: 1, HSCAN: 2, SSCAN: 2, ZSCAN: 2 };

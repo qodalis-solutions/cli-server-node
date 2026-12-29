@@ -1,6 +1,6 @@
-import { CliPageRequest } from './cli-paging';
+import { QdPageRequest } from './qd-paging';
 import { CliProcessCommand } from './cli-process-command';
-import { CliStructuredOutput, CliTablePage } from './cli-structured-response';
+import { CliStructuredOutput, QdTablePage } from './cli-structured-response';
 import {
     CliOutputAction,
     CliOutputBadge,
@@ -66,12 +66,12 @@ export class CliPromptUnavailableError extends Error {
  * Thrown by {@link ICliOutput.session} when the request cannot open an interactive session (an older client, `/execute`
  * from a script, MCP, a job). Uncaught, it ends the command with exit code 1 and its message as the one error text.
  */
-export class CliSessionUnavailableError extends Error {
+export class QdSessionUnavailableError extends Error {
     readonly title?: string;
 
     constructor(title?: string) {
         super(`This command opens an interactive session${title ? ` (${title})` : ''}. Run it in a web CLI terminal, version 2.12 or newer`);
-        this.name = 'CliSessionUnavailableError';
+        this.name = 'QdSessionUnavailableError';
         if (title) this.title = title;
     }
 }
@@ -81,8 +81,8 @@ export type CliOutputKeyValueInput = string | number | boolean | null | undefine
 
 /** Options of {@link ICliOutput.table}. */
 export interface CliOutputTableOptions {
-    /** The rows that were asked for (`CliPaging.from(command)`): the table is one page of a longer result. */
-    page?: CliPageRequest;
+    /** The rows that were asked for (`QdPaging.from(command)`): the table is one page of a longer result. */
+    page?: QdPageRequest;
     /** All rows of the result, when known. */
     total?: number;
     /** Whether more rows follow; default `page.skip + rows.length < total` (false without a total). */
@@ -148,7 +148,7 @@ export interface ICliOutput {
     /**
      * Asks the client to open an interactive session on one of this server's WebSockets (`path` starts with `/ws/`;
      * `params` are added to its query) once the blocks before it are shown. Write it last and return 0. Throws
-     * {@link CliSessionUnavailableError} when {@link ICliOutput.sessions} is false.
+     * {@link QdSessionUnavailableError} when {@link ICliOutput.sessions} is false.
      */
     session(path: string, params?: Record<string, string>, options?: { title?: string }): void;
 
@@ -303,10 +303,10 @@ export abstract class CliOutput implements ICliOutput {
 
     table(rows: ReadonlyArray<Record<string, unknown> | unknown[]>, columns: CliOutputColumn[], options: CliOutputTableOptions = {}): void {
         const cells = rows.map((row) => (Array.isArray(row) ? [...row] : columns.map((c) => (c.key ? (row as Record<string, unknown>)?.[c.key] : undefined) ?? null)));
-        let page: CliTablePage | undefined;
+        let page: QdTablePage | undefined;
         if (options.page) {
             const hasMore = options.hasMore ?? (options.total !== undefined && options.page.skip + rows.length < options.total);
-            page = put({ skip: options.page.skip, take: options.page.take } as CliTablePage, { total: options.total });
+            page = put({ skip: options.page.skip, take: options.page.take } as QdTablePage, { total: options.total });
             page.hasMore = hasMore;
         }
         let rowCommands: (string | null)[] | undefined;
@@ -393,7 +393,7 @@ export abstract class CliOutput implements ICliOutput {
     }
 
     session(path: string, params?: Record<string, string>, options: { title?: string } = {}): void {
-        if (!this.sessions) throw new CliSessionUnavailableError(options.title);
+        if (!this.sessions) throw new QdSessionUnavailableError(options.title);
         this.emit(put({ type: 'session', path } as CliOutputBlock, { params, title: options.title }));
     }
 
@@ -534,7 +534,7 @@ export async function runCliOutputMethod(fn: () => Promise<number | void> | numb
         const code = await fn();
         return typeof code === 'number' ? code : 0;
     } catch (err) {
-        if (err instanceof CliPromptUnavailableError || err instanceof CliSessionUnavailableError || (err as Error)?.name === 'CliPromptUnavailableError' || (err as Error)?.name === 'CliSessionUnavailableError') {
+        if (err instanceof CliPromptUnavailableError || err instanceof QdSessionUnavailableError || (err as Error)?.name === 'CliPromptUnavailableError' || (err as Error)?.name === 'QdSessionUnavailableError') {
             out.error((err as Error).message);
             return 1;
         }

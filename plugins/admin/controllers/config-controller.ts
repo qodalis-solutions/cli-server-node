@@ -1,13 +1,13 @@
 import { Router, Request, Response } from 'express';
 import {
-    cliConfigContext,
-    isCliConfigError,
-    type CliConfigContext,
-    type ICliConfigService,
-} from '@qodalis/cli-server-abstractions';
+    qdConfigContext,
+    isQdConfigError,
+    type QdConfigContext,
+    type IQdConfigService,
+} from '@qodalis/server-abstractions';
 import type { AuthenticatedRequest } from '../auth/auth-middleware';
 
-/** The caller as the users plugin's gate authenticated it (`req.qcliServerAuth` on a protected server). */
+/** The caller as the users plugin's gate authenticated it (`req.qdServerAuth` on a protected server). */
 interface GateCaller {
     userId: string;
     userName: string;
@@ -18,20 +18,20 @@ interface GateCaller {
  * Who is asking: the server's caller on a protected server, else the Console session (a users
  * session carries its permissions; the static admin of password mode may do everything).
  */
-export function configContextOf(req: Request): CliConfigContext {
-    const gate = (req as Request & { qcliServerAuth?: GateCaller }).qcliServerAuth;
-    if (gate) return cliConfigContext({ userId: gate.userId, userName: gate.userName, permissions: gate.permissions }, 'api');
+export function configContextOf(req: Request): QdConfigContext {
+    const gate = (req as Request & { qdServerAuth?: GateCaller }).qdServerAuth;
+    if (gate) return qdConfigContext({ userId: gate.userId, userName: gate.userName, permissions: gate.permissions }, 'api');
     const user = (req as AuthenticatedRequest).user;
     const permissions = Array.isArray(user?.permissions) ? (user!.permissions as string[]) : ['*'];
-    return cliConfigContext({ userName: user?.username ?? 'admin', permissions }, 'api');
+    return qdConfigContext({ userName: user?.username ?? 'admin', permissions }, 'api');
 }
 
 function sendError(res: Response, err: unknown): void {
-    if (isCliConfigError(err)) {
+    if (isQdConfigError(err)) {
         res.status(err.status).json(err.toJSON());
         return;
     }
-    console.error('[qcli-admin] config request failed:', (err as Error)?.message ?? err);
+    console.error('[qd-admin] config request failed:', (err as Error)?.message ?? err);
     res.status(500).json({ error: 'internal server error' });
 }
 
@@ -44,10 +44,10 @@ function sendError(res: Response, err: unknown): void {
  * - `PATCH /:provider/:section` — `{ changes, version? }` (`config:write`): 200 with the section,
  *   400 `{ error, errors }` per key, 403, 404, 409 `{ error, version }` when the version is stale
  */
-export function createConfigController(getService: () => ICliConfigService | undefined): Router {
+export function createConfigController(getService: () => IQdConfigService | undefined): Router {
     const router = Router();
 
-    const service = (res: Response): ICliConfigService | undefined => {
+    const service = (res: Response): IQdConfigService | undefined => {
         const s = getService();
         if (!s) res.status(404).json({ error: 'config providers are not available on this server' });
         return s;

@@ -210,15 +210,15 @@ import {
     DataExplorerOperationContext,
     DataExplorerObject,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { isSingleSelect, MssqlDataExplorerProvider } from '../../plugins/data-explorer-mssql/mssql-data-explorer-provider';
 import { decimalText, inexactDecimalNotice, timeText } from '../../plugins/data-explorer-mssql/mssql-catalog';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 
 type Call = (typeof h.state.calls)[number];
 type Answer = ReturnType<typeof h.state.respond>;
 
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 
 function options(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
     return { name: 'ms', description: 'SQL Server', language: DataExplorerLanguage.Sql, dialect: 'mssql', defaultOutputFormat: DataExplorerOutputFormat.Table, readOnly: true, ...extra };
@@ -758,11 +758,11 @@ describe('export', () => {
 
 describe('through the routes', () => {
     let dir: string;
-    let cli: CliServerResult;
+    let cli: QdServerResult;
 
     beforeAll(async () => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-ms-routes-'));
-        cli = createCliServer({
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-ms-routes-'));
+        cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -999,8 +999,8 @@ describe('decimal and money values are exact text (finding 5) and a cut at the c
         const result = await provider().browseObjectAsync!(object('t'), { object: 't', sort: { field: 'Price', descending: true } }, undefined, op());
         const text = withText('OFFSET @p1 ROWS')[0].text;
         expect(text).toBe(
-            'SELECT [qcli_t].[Id], CAST([qcli_t].[Price] AS varchar(64)) AS [Price], CONVERT(varchar(40), [qcli_t].[Cash], 2) AS [Cash], CONVERT(varchar(40), [qcli_t].[Small], 2) AS [Small], [qcli_t].[Name] ' +
-                'FROM [dbo].[t] AS [qcli_t] ORDER BY [qcli_t].[Price] DESC, [qcli_t].[Id] ASC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY',
+            'SELECT [qd_t].[Id], CAST([qd_t].[Price] AS varchar(64)) AS [Price], CONVERT(varchar(40), [qd_t].[Cash], 2) AS [Cash], CONVERT(varchar(40), [qd_t].[Small], 2) AS [Small], [qd_t].[Name] ' +
+                'FROM [dbo].[t] AS [qd_t] ORDER BY [qd_t].[Price] DESC, [qd_t].[Id] ASC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY',
         );
         expect(result.rows).toEqual([[1, '12345678901234567890123456789012345.89', '922337203685477.5807', '214748.3647', 'x']]);
         expect(result.columnTypes).toEqual(['int', 'decimal(38,2)', 'money', 'smallmoney', 'nvarchar(10)']);
@@ -1053,7 +1053,7 @@ describe('decimal and money values are exact text (finding 5) and a cut at the c
 
 describe('exact numeric parameters (coordinator item C)', () => {
     it('casts the text the driver sends to bigint or decimal(38,s) on the server, since tedious sends a decimal parameter through parseFloat', async () => {
-        const { exactNumericParameters } = await import('@qodalis/cli-server-abstractions');
+        const { exactNumericParameters } = await import('@qodalis/server-abstractions');
         script([[/FROM t/, { recordsets: [recordset([meta('n', 'int')], [[1]])] }]]);
         const parameters = exactNumericParameters({ big: '9007199254740993', dec: '12345678901234567890.25', n: 5 }, { big: 'integer', dec: 'decimal', n: 'integer' }, 'mssql');
         await provider().executeAsync({ ...ctx('SELECT n FROM t WHERE a = @big AND b = @dec AND c = @n'), parameters });

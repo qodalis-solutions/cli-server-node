@@ -1,7 +1,7 @@
 {
-    "name": "@qodalis/cli-server-plugin-docs",
-    "version": "3.0.0",
-    "description": "Docs plugin for Qodalis CLI server — markdown guides from folders or code, with front matter and variables, served as JSON",
+    "name": "@qodalis/server-plugin-docs",
+    "version": "3.1.0",
+    "description": "Docs plugin for Qodalis server — markdown guides from folders or code, with front matter and variables, served as JSON",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
@@ -18,18 +18,18 @@
         "docs",
         "markdown",
         "guides",
-        "cli-server",
+        "server",
         "plugin"
     ],
     "author": "Nicolae Lupei",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "url": "https://github.com/qodalis-solutions/server-node",
         "directory": "plugins/docs"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
     },
     "peerDependencies": {
         "express": "^4.18.0"
@@ -64,7 +64,7 @@
                     "label": "Path",
                     "description": "Where the guides are served",
                     "type": "string",
-                    "default": "/qcli/docs",
+                    "default": "/qd/docs",
                     "validation": {
                         "required": true,
                         "pattern": "^(/[A-Za-z0-9._~-]+)+$"

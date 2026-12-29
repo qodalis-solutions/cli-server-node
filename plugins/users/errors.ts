@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
-import { PagingError } from '@qodalis/cli-server-abstractions';
+import { PagingError } from '@qodalis/server-abstractions';
 
 /** An error carrying an HTTP status; rendered as `{ error: message }`, plus `code` when one is set. */
 export class HttpError extends Error {

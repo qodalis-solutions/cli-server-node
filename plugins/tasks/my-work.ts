@@ -1,4 +1,4 @@
-import type { MyWorkItem, MyWorkProvider, MyWorkUser } from '@qodalis/cli-server-abstractions';
+import type { MyWorkItem, MyWorkProvider, MyWorkUser } from '@qodalis/server-abstractions';
 import { MY_WORK_KINDS } from './store';
 
 /** One entry of My work (section 8), the provider contract and who a provider answers for: shared with the plugins that register providers. */

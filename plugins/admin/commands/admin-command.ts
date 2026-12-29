@@ -6,17 +6,17 @@ import {
     getPositionals,
     ICliCommandProcessor,
     ICliOutput,
-    type CliAttentionItem,
-    type CliServerPluginState,
-    type ICliAttentionService,
-} from '@qodalis/cli-server-abstractions';
+    type QdAttentionItem,
+    type QdServerPluginState,
+    type IQdAttentionService,
+} from '@qodalis/server-abstractions';
 import { ConsoleMarketplace } from '../services/console-marketplace';
 import { ADMIN_ACCESS_PERMISSION } from '../auth/auth-provider';
 import { DEFAULT_HISTORY_MINUTES, MAX_HISTORY_MINUTES, StatusDeps, statusSnapshot } from '../controllers/status-controller';
 import type { WsClientsDeps } from '../controllers/ws-clients-controller';
 import { LOG_LEVELS, LogEntry, LogRingBuffer } from '../services/log-ring-buffer';
 import { ModuleRegistry } from '../services/module-registry';
-import type { CliInstalledPlugin } from '../services/package-info';
+import type { QdInstalledPlugin } from '../services/package-info';
 import { QueryError, parseSince } from '../services/query-time';
 import { StatusSampler, summarizeStatusHistory } from '../services/status-sampler';
 import { AdminRestartProcessor } from './admin-restart-command';
@@ -25,7 +25,7 @@ import { serverPluginProcessors } from './admin-server-plugins-command';
 import { AdminPluginsDepsProcessor } from './admin-plugin-deps-command';
 import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 import type { ServerPluginMarketplace } from '../services/server-plugin-marketplace';
-import type { ICliServerRestart } from '@qodalis/cli-server-abstractions';
+import type { IQdServerRestart } from '@qodalis/server-abstractions';
 import type { UpdateChecker } from '../services/update-checker';
 import { AdminConsoleProcessor } from './admin-console-command';
 import { AdminPluginsShowProcessor, MODULE_TONES } from './admin-plugin-show-command';
@@ -47,7 +47,7 @@ export interface AdminCommandDeps {
     moduleRegistry: ModuleRegistry;
     logBuffer: LogRingBuffer;
     clients: WsClientsDeps;
-    installedPlugins: () => ReadonlyArray<CliInstalledPlugin>;
+    installedPlugins: () => ReadonlyArray<QdInstalledPlugin>;
     /** The plugins' dependency graph (`admin plugins deps`); absent: the command is not offered. */
     dependencyGraph?: () => PluginDependencyGraph;
     /** Console plugins from the marketplace (`admin console`); absent when the marketplace is off. */
@@ -55,9 +55,9 @@ export interface AdminCommandDeps {
     /** Server plugins from the marketplace (`admin plugins search|installed|install|update|remove`). */
     serverMarketplace?: ServerPluginMarketplace;
     /** The server's restart service (`admin restart`); absent on a server without one. */
-    restart?: ICliServerRestart;
+    restart?: IQdServerRestart;
     /** What this start loaded through the plugin entries (`admin plugins show`); none: the command modules only. */
-    pluginStates?: () => readonly CliServerPluginState[];
+    pluginStates?: () => readonly QdServerPluginState[];
     /** The update checker (`admin updates`); absent when the plugin store is off. */
     updates?: UpdateChecker;
 }
@@ -84,13 +84,13 @@ export class AttentionProcessor extends CliCommandProcessor {
     requiredPermissions = [ADMIN_ACCESS_PERMISSION];
     parameters = [jsonParam];
 
-    constructor(private readonly attention: () => ICliAttentionService | undefined) {
+    constructor(private readonly attention: () => IQdAttentionService | undefined) {
         super();
     }
 
     /** Output v2: a table Level (status), Title, Detail, Count (number); info `Nothing needs attention.` when empty. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
-        const result = (await this.attention()?.collectAsync()) ?? { items: [] as CliAttentionItem[], generatedAt: new Date().toISOString() };
+        const result = (await this.attention()?.collectAsync()) ?? { items: [] as QdAttentionItem[], generatedAt: new Date().toISOString() };
         if (command.args?.json) return out.text(json(result));
         if (result.items.length === 0) return out.info('Nothing needs attention.');
         out.table(
@@ -469,8 +469,8 @@ class AdminLogsProcessor extends CliCommandProcessor {
 /**
  * `admin`: `status [--history]`, `plugins [list|show|enable|disable <id>|deps|search|info|installed|install|update|remove]`,
  * `clients`, `logs [...]`, `restart [status]`, `updates [check]`, `console [list|search|info|config|install|update|remove]`
- * (alias `dashboard`). Needs `admin:access` on a protected server; `logs` also `logs:read`,
- * `console install|update|remove` also `console:install` (or its old name `dashboard:install`). Server settings are the core `config` command.
+ * Needs `admin:access` on a protected server; `logs` also `logs:read`,
+ * `console install|update|remove` also `console:install`. Server settings are the core `config` command.
  */
 export class CliAdminCommandProcessor extends CliCommandProcessor {
     command = 'admin';

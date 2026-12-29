@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput } from '@qodalis/server-node';
 
 export class CliTimeCommandProcessor extends CliCommandProcessor {
     command = 'time';

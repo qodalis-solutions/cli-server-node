@@ -1,4 +1,4 @@
-export { CliAdminBuilder, CliAdminBuildDeps, CliAdminPluginResult, IExecutorLike } from './cli-admin-builder';
+export { QdAdminBuilder, QdAdminBuildDeps, QdAdminPluginResult, IExecutorLike } from './qd-admin-builder';
 export {
     CliAdminCommandProcessor,
     AdminCommandDeps,
@@ -60,7 +60,7 @@ export {
     isBrandingIcon,
     validateAdminBranding,
 } from './services/admin-branding';
-export { adminInstalledPlugin, CliInstalledPlugin } from './services/package-info';
+export { adminInstalledPlugin, QdInstalledPlugin } from './services/package-info';
 export {
     ConsoleMarketplace,
     ConsoleMarketplaceOptions,
@@ -100,41 +100,10 @@ export {
     sameConsolePlugin,
     resolveConsolePluginsDir,
     CONSOLE_PLUGINS_FOLDER,
-    LEGACY_CONSOLE_PLUGINS_FOLDER,
-    LEGACY_CONSOLE_EXTENSIONS_CHANGED_EVENT,
     // Deprecated names
-    DashboardMarketplace,
-    DashboardMarketplaceOptions,
-    DashboardMarketplaceDeps,
-    DashboardMarketplaceError,
-    DashboardMarketplaceActor,
-    DashboardMarketplaceAuditEntry,
-    DashboardInstallPolicy,
-    DashboardExtensionHost,
-    DashboardPluginAnnotations,
-    InstalledDashboardPlugin,
-    InstalledDashboardPluginResult,
-    InstalledDashboardPluginRecord,
-    DashboardPluginUpdateResult,
-    DashboardPluginInfo,
-    InstalledDashboardPluginFile,
-    MarketplaceDashboardItem,
-    MarketplaceDashboardVersion,
-    MarketplaceDashboardFile,
-    DASHBOARD_API_VERSION,
-    DASHBOARD_EXTENSIONS_CHANGED_EVENT,
-    DASHBOARD_INSTALL_PERMISSION,
-    DASHBOARD_PLUGIN_MAX_FILE_BYTES,
-    DEFAULT_DASHBOARD_PLUGIN_CDNS,
-    DEFAULT_DASHBOARD_PLUGINS_DIR,
-    compareDashboardPluginVersions,
-    dashboardPluginDirName,
-    dashboardPluginId,
-    isValidDashboardPluginName,
-    isValidDashboardPluginVersion,
 } from './services/console-marketplace';
-export { createConsoleMarketplaceController, createDashboardMarketplaceController } from './controllers/console-marketplace-controller';
-export { resolveConsoleDir, resolveDashboardDir } from './services/console-dir';
+export { createConsoleMarketplaceController } from './controllers/console-marketplace-controller';
+export { resolveConsoleDir } from './services/console-dir';
 export {
     ConsolePluginsConfigProvider,
     ConsolePluginConfig,
@@ -147,19 +116,7 @@ export {
     CONSOLE_PLUGIN_CONFIG_TYPES,
     parseConsolePluginConfig,
     validateConsolePluginConfigValues,
-    LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID,
     // Deprecated names
-    DashboardPluginsConfigProvider,
-    DashboardPluginConfig,
-    DashboardPluginConfigEntry,
-    DashboardPluginConfigEntryType,
-    DASHBOARD_PLUGINS_CONFIG_PROVIDER_ID,
-    DASHBOARD_PLUGIN_CONFIG_KEY,
-    DASHBOARD_PLUGIN_CONFIG_MAX_BYTES,
-    DASHBOARD_PLUGIN_CONFIG_MAX_ENTRIES,
-    DASHBOARD_PLUGIN_CONFIG_TYPES,
-    parseDashboardPluginConfig,
-    validateDashboardPluginConfigValues,
 } from './services/console-plugin-config';
 export {
     ServerPluginMarketplace,

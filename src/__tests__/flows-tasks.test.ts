@@ -1,15 +1,15 @@
 /** Tasks for people (contract section 7c): the step human.task, actors, claim, complete, the API, commands, MCP and YAML. */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { usersDirectory } from '../../plugins/flows/tasks/directory';
 import { protect, runCommand } from './command-test-helpers';
 import type { UsersPluginResult } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const F = `${V1}/flows`;
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -26,10 +26,10 @@ const PERMS = {
     eve: ['flows:tasks'],
 };
 
-async function start(configure?: (b: CliFlowsBuilder) => void) {
-    const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
+async function start(configure?: (b: QdFlowsBuilder) => void) {
+    const cli = createQdServer({ allowAnonymousAdmin: true, mcp: true });
     let users: UsersPluginResult | undefined;
-    const b = new CliFlowsBuilder()
+    const b = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setTaskSweep(0)
@@ -618,8 +618,8 @@ describe('who may start a flow (runners) and lanes', () => {
     });
     const RUN_PERMS = { ann: ['flows:read', 'flows:run'], bob: ['flows:read', 'flows:run'], cara: ['flows:read', 'flows:run', 'flows:admin', 'flows:edit', 'flows:publish'], dave: ['flows:read'] };
     const setup = async (runners?: object) => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
         cli.mountPlugin(flows);
         running.push({ cli, flows });
         const auth = await protect(cli, RUN_PERMS);
@@ -648,8 +648,8 @@ describe('who may start a flow (runners) and lanes', () => {
     });
 
     it('a caller who is not a runner is refused with 403 not_runner, and a trigger still starts the flow', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
-        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
         cli.mountPlugin(flows);
         running.push({ cli, flows });
         const auth = await protect(cli, { ann: ['flows:read', 'flows:run'] });

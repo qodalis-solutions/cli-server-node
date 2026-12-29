@@ -1,4 +1,4 @@
-import { actorKeys, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { actorKeys, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/server-abstractions';
 import type { FlowTaskRecord } from './tasks/model';
 import {
     ACTIVE_RUN_STATUSES,

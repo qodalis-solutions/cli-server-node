@@ -74,7 +74,7 @@ function createHostSessionMiddleware(provider: AdminAuthProvider, accountStatus:
                 const status = (err as { status?: unknown })?.status;
                 if (typeof status !== 'number') {
                     // not an auth error (e.g. a failing adapter): log it, never expose its message
-                    console.error('[qcli-admin] authentication failed unexpectedly:', err);
+                    console.error('[qd-admin] authentication failed unexpectedly:', err);
                     res.status(500).json({ error: 'internal server error' });
                     return;
                 }

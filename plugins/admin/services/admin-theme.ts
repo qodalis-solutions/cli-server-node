@@ -1,6 +1,6 @@
 /**
  * Color scheme of the Qodalis Console. The Console reads it from
- * `GET /qcli/admin/theme.json` before its first render; every token left out
+ * `GET /qd/admin/theme.json` before its first render; every token left out
  * keeps the Console's default (see the README for the list and defaults).
  */
 

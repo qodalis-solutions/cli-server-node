@@ -1,23 +1,23 @@
 import { Router, type Request, type Response } from 'express';
 import {
-    CLI_CONNECTION_NAME_PATTERN,
-    CliConnectionError,
-    CliSecretError,
+    QD_CONNECTION_NAME_PATTERN,
+    QdConnectionError,
+    QdSecretError,
     pagingOf,
     sendPagingError,
     type AuditEntry,
-    type CliConfigSettingDefinition,
-    type CliConnectionRecord,
-    type CliConnectionTypeDescriptor,
-    type CliConnectionUse,
-} from '@qodalis/cli-server-abstractions';
-import type { CliConnections } from './cli-connections';
+    type QdConfigSettingDefinition,
+    type QdConnectionRecord,
+    type QdConnectionTypeDescriptor,
+    type QdConnectionUse,
+} from '@qodalis/server-abstractions';
+import type { QdConnections } from './qd-connections';
 import { ActorRateLimit } from './rate-limit';
 import type { SecretPerson } from '../secrets/secret-access';
 
 /** What the API and the `connections` command share. */
-export interface CliConnectionsApiOptions {
-    connections: CliConnections;
+export interface QdConnectionsApiOptions {
+    connections: QdConnections;
     /** Writes an audit entry (create, update, delete, default, test); never carries a value. */
     audit?: (entry: AuditEntry & { timestamp?: number }) => Promise<void>;
     /** The limit of the test routes per caller (default 10 per minute). */
@@ -43,7 +43,7 @@ export function connectionAuditEntry(event: string, actor: string, details: stri
 }
 
 /** A field as the API shows it: plain data, no functions. */
-export function fieldData(f: CliConfigSettingDefinition): Record<string, unknown> {
+export function fieldData(f: QdConfigSettingDefinition): Record<string, unknown> {
     return {
         key: f.key,
         label: f.label ?? f.key,
@@ -59,7 +59,7 @@ export function fieldData(f: CliConfigSettingDefinition): Record<string, unknown
     };
 }
 
-function typeData(connections: CliConnections, d: CliConnectionTypeDescriptor) {
+function typeData(connections: QdConnections, d: QdConnectionTypeDescriptor) {
     return {
         id: d.id,
         title: d.title,
@@ -70,7 +70,7 @@ function typeData(connections: CliConnections, d: CliConnectionTypeDescriptor) {
     };
 }
 
-const STATUS: Record<CliConnectionError['code'], number> = { invalid: 400, not_found: 404, exists: 409, in_use: 409, read_only_origin: 409, default_in_code: 409, version_conflict: 409 };
+const STATUS: Record<QdConnectionError['code'], number> = { invalid: 400, not_found: 404, exists: 409, in_use: 409, read_only_origin: 409, default_in_code: 409, version_conflict: 409 };
 
 const bad = (res: Response, message: string, code = 'invalid', status = 400, extra: Record<string, unknown> = {}): void => void res.status(status).json({ error: message, code, ...extra });
 
@@ -87,15 +87,15 @@ export function refuseUnknownKeys(res: Response, body: unknown, allowed: readonl
 }
 
 /**
- * `/api/v1/qcli/connections` (the gate requires `connections:read` for reads and `connections:write` for the rest, except `/choices`, which any of
+ * `/api/v1/qd/connections` (the gate requires `connections:read` for reads and `connections:write` for the rest, except `/choices`, which any of
  * `connections:read`, `config:read` and `data:admin` may read): types, connections, defaults, tests. A secret value is in no answer.
  */
-export function createConnectionsRouter(options: CliConnectionsApiOptions): Router {
+export function createConnectionsRouter(options: QdConnectionsApiOptions): Router {
     const router = Router();
     const { connections } = options;
     const limit = options.rateLimit ?? { max: 10, windowMs: 60_000 };
     const calls = new ActorRateLimit(limit.max, limit.windowMs);
-    const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
+    const actorOf = (req: Request): string => req.qdServerAuth?.userName ?? 'anonymous';
     const audit = (req: Request, event: string, details: string): void => {
         void options.audit?.(connectionAuditEntry(event, actorOf(req), details))?.catch?.(() => undefined);
     };
@@ -103,7 +103,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
     /** Who the rules of the vault judge: the signed-in person (or the token's owner) and whether they hold `secrets:admin`. */
     const personOf = (req: Request): SecretPerson => {
         if (options.personOf) return options.personOf(req);
-        const a = req.qcliServerAuth;
+        const a = req.qdServerAuth;
         return {
             kind: 'person',
             ...(a?.userId ? { userId: a.userId } : {}),
@@ -119,10 +119,10 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         return false;
     };
     const fail = (res: Response, err: unknown): void => {
-        if (err instanceof CliConnectionError) {
+        if (err instanceof QdConnectionError) {
             return bad(res, err.message, err.code, STATUS[err.code], { ...(err.fields ? { fields: err.fields } : {}), ...(err.usedBy ? { usedBy: err.usedBy } : {}) });
         }
-        if (err instanceof CliSecretError) {
+        if (err instanceof QdSecretError) {
             const fields = err.code === 'invalid' ? { fields: { settings: err.message } } : {};
             return bad(res, err.message, err.code, err.code === 'invalid' ? 400 : err.code === 'scope' ? 403 : 409, fields);
         }
@@ -130,14 +130,14 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
     };
     const nameOf = (req: Request, res: Response): string | undefined => {
         const name = String(req.params.name ?? '');
-        if (!CLI_CONNECTION_NAME_PATTERN.test(name)) {
+        if (!QD_CONNECTION_NAME_PATTERN.test(name)) {
             bad(res, 'not a valid connection name', 'invalid', 400, { fields: { name: 'not a valid connection name' } });
             return undefined;
         }
         return name;
     };
-    const uses = (name: string): CliConnectionUse[] => connections.usedBy(name);
-    const withUsage = (record: CliConnectionRecord) => {
+    const uses = (name: string): QdConnectionUse[] => connections.usedBy(name);
+    const withUsage = (record: QdConnectionRecord) => {
         // The counts are the settings and sources that name the connection; an empty setting that falls back to the default is listed in `usedBy` of one connection but not counted
         const list = uses(record.name).filter((u) => !u.implicit);
         return {
@@ -209,7 +209,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
             res.json(result);
         } catch (err) {
             // Settings that fail validation ran nothing: the slot is given back
-            if (err instanceof CliConnectionError && err.code === 'invalid') calls.release(actorOf(req), slot);
+            if (err instanceof QdConnectionError && err.code === 'invalid') calls.release(actorOf(req), slot);
             fail(res, err);
         }
     });

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CliStoredConfigProvider, InMemoryConfigStore, validateCliConfigValue, type CliConfigSectionDefinition, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
+import { QdStoredConfigProvider, InMemoryConfigStore, validateQdConfigValue, type QdConfigSectionDefinition, type QdPluginLogger } from '@qodalis/server-abstractions';
 
 const redisCalls = vi.hoisted(() => ({ urls: [] as string[] }));
 vi.mock('ioredis', () => ({
@@ -52,35 +52,35 @@ import * as eventsDatabaseEntry from '../../plugins/events-database/plugin';
 import * as eventsRabbitmqEntry from '../../plugins/events-rabbitmq/plugin';
 import * as cacheRedisEntry from '../../plugins/cache-redis/plugin';
 import * as usersPostgresEntry from '../../plugins/users-postgres/plugin';
-import type { CliDatabases } from '../../plugins/databases/index';
-import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import type { QdDatabases } from '../../plugins/databases/index';
+import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
 import Database from 'better-sqlite3';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { upgradePluginSettings } from '../connections/connection-upgrade';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { serverExistedBefore } from '../server-plugins/cli-server-plugins';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { serverExistedBefore } from '../server-plugins/qd-server-plugins';
 
 let dir: string;
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-keeps-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-keeps-'));
     redisCalls.urls.length = 0;
     pgCalls.connections.length = 0;
-    delete process.env.QCLI_CACHE_REDIS_URL;
-    delete process.env.QCLI_RABBITMQ_URL;
+    delete process.env.QD_CACHE_REDIS_URL;
+    delete process.env.QD_RABBITMQ_URL;
 });
 afterEach(async () => {
-    delete process.env.QCLI_CACHE_REDIS_URL;
-    delete process.env.QCLI_RABBITMQ_URL;
+    delete process.env.QD_CACHE_REDIS_URL;
+    delete process.env.QD_RABBITMQ_URL;
     for (const s of servers.splice(0)) await stop(s);
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function stop(s: CliServerResult): Promise<void> {
+async function stop(s: QdServerResult): Promise<void> {
     await s.restart?.shutdown?.().catch(() => undefined);
     void s.builder.secrets?.stop();
     s.builder.connections?.stop();
@@ -112,28 +112,28 @@ function seed(s: Seed): void {
 }
 const storedSettings = (id: string): Record<string, unknown> => (fs.existsSync(file('plugin-settings.json')) ? JSON.parse(fs.readFileSync(file('plugin-settings.json'), 'utf8'))[id]?.settings?.values ?? {} : {});
 
-async function boot(configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void, extra: Record<string, unknown> = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never), ...extra });
+async function boot(configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void, extra: Record<string, unknown> = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never), ...extra });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
 }
-const restart = async (run: () => Promise<CliServerResult>): Promise<CliServerResult> => {
+const restart = async (run: () => Promise<QdServerResult>): Promise<QdServerResult> => {
     const old = servers.pop();
     if (old) await stop(old);
     return run();
 };
 
-const opened = (cli: CliServerResult): string[] =>
+const opened = (cli: QdServerResult): string[] =>
     cli.builder.pluginServices
-        .get<CliDatabases>('databases')!
+        .get<QdDatabases>('databases')!
         .sqlConnections()
         .filter((c) => c.opened)
         .map((c) => c.name)
         .sort();
 
 /** What an administrator creating connections later does: the first of each kind (it becomes that kind's default). */
-async function adminCreates(cli: CliServerResult, step: number): Promise<void> {
+async function adminCreates(cli: QdServerResult, step: number): Promise<void> {
     const c = cli.builder.connections!;
     if (step === 0) await c.create({ name: 'later-sql', type: 'sqlite', settings: { file: file('later-sql.db') } });
     if (step === 1) await c.create({ name: 'later-redis', type: 'redis', settings: { host: 'later-redis-host' } });
@@ -156,7 +156,7 @@ interface SqlRow {
     before: unknown[];
     /** What nothing configured meant: no database (memory or the plugin's own file), or the database main. */
     old: 'none' | 'main';
-    start?: (cli: CliServerResult) => Promise<void>;
+    start?: (cli: QdServerResult) => Promise<void>;
     envMq?: boolean;
 }
 const SQL: SqlRow[] = [
@@ -193,8 +193,8 @@ const SQL: SqlRow[] = [
 const optionsOf = (row: SqlRow, extra: Record<string, unknown>): Record<string, unknown> =>
     row.id === 'events-rabbitmq' ? { secret: 'a-secret-that-is-at-least-32-characters-long', driver: { connect: async () => { throw new Error('not a broker'); } }, reconnectMinMs: 3_600_000, ...extra } : extra;
 
-async function startSql(row: SqlRow, options: Record<string, unknown> = {}): Promise<CliServerResult> {
-    if (row.envMq) process.env.QCLI_RABBITMQ_URL = 'amqp://env-host:5672';
+async function startSql(row: SqlRow, options: Record<string, unknown> = {}): Promise<QdServerResult> {
+    if (row.envMq) process.env.QD_RABBITMQ_URL = 'amqp://env-host:5672';
     const cli = await boot((b) => {
         for (const e of row.before) b.addPlugin(e, e === usersEntry ? { defaultAdminPassword: 'rootpass1', ipRateLimit: 10_000 } : {});
         b.addPlugin(row.entry, optionsOf(row, options));
@@ -204,7 +204,7 @@ async function startSql(row: SqlRow, options: Record<string, unknown> = {}): Pro
 }
 
 /** The storage target: the databases opened plus what the setting resolves to. */
-function sqlTarget(row: SqlRow, cli: CliServerResult, options: Record<string, unknown>): string {
+function sqlTarget(row: SqlRow, cli: QdServerResult, options: Record<string, unknown>): string {
     const stored = storedSettings(row.provider)[row.key];
     const value = typeof stored === 'string' ? stored : typeof options[row.key] === 'string' ? (options[row.key] as string) : '';
     const decl = row.entry.settings.find((s) => s.key === row.key) as unknown as { connection: Record<string, unknown> };
@@ -282,8 +282,8 @@ describe('what is saved for the plugins that needed configuration', () => {
     }
     // The users plugin it needs is not part of this probe: the plugin's own line `forSetting('connection')?.connectionString ?? legacyValue` is what is observed
     const usersPostgresProbe = {
-        plugin: { id: 'users-postgres', package: '@qodalis/cli-server-plugin-users-postgres' },
-        createPlugin: async (context: import('@qodalis/cli-server-abstractions').CliPluginContext) => {
+        plugin: { id: 'users-postgres', package: '@qodalis/server-plugin-users-postgres' },
+        createPlugin: async (context: import('@qodalis/server-abstractions').QdPluginContext) => {
             const provider = await context.settings({ title: 'Users on PostgreSQL', settings: usersPostgresEntry.settings });
             const target = (context.connections!.forSetting('connection')?.connectionString ?? String(provider.legacyValue('connectionString') ?? '')).trim();
             if (!target) return context.needsConfiguration(['settings.connection']);
@@ -307,7 +307,7 @@ describe('what is saved for the plugins that needed configuration', () => {
         if (c.id === 'events-rabbitmq') await cli.startEvents().catch(() => undefined);
         return cli;
     };
-    const status = (cli: CliServerResult, id: string) => cli.serverPlugins.states().find((s) => s.name === id)?.status;
+    const status = (cli: QdServerResult, id: string) => cli.serverPlugins.states().find((s) => s.name === id)?.status;
 
     describe.each(CONN)('$id', (c) => {
         it('with nothing configured it still needs configuration after the administrator creates connections, never opening one of them', async () => {
@@ -350,7 +350,7 @@ describe('what is saved for the plugins that needed configuration', () => {
     });
 
     it('cache-redis and events-rabbitmq keep the environment variable when a default connection appears', async () => {
-        process.env.QCLI_CACHE_REDIS_URL = 'redis://env-host:6379';
+        process.env.QD_CACHE_REDIS_URL = 'redis://env-host:6379';
         seed({ existing: ['cache-redis', 'databases'] });
         let cli = await start(CONN[1]);
         expect(redisCalls.urls[0]).toContain('env-host');
@@ -359,7 +359,7 @@ describe('what is saved for the plugins that needed configuration', () => {
         cli = await restart(() => start(CONN[1]));
         expect(redisCalls.urls[0]).toContain('env-host');
         void cli;
-        process.env.QCLI_RABBITMQ_URL = 'amqp://env-host:5672';
+        process.env.QD_RABBITMQ_URL = 'amqp://env-host:5672';
         seed({ existing: ['events-rabbitmq'] });
         urls.length = 0;
         const mq = await restart(() => start(CONN[2]));
@@ -396,8 +396,8 @@ describe('databases with nothing stored', () => {
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 describe('data-explorer-sql', () => {
-    const sources = (cli: CliServerResult) => cli.builder.pluginServices.get<{ list(): Promise<{ items?: Array<{ name: string; connection: string }> } | Array<{ name: string; connection: string }>> }>('data-explorer.sources');
-    const names = async (cli: CliServerResult): Promise<string[]> => {
+    const sources = (cli: QdServerResult) => cli.builder.pluginServices.get<{ list(): Promise<{ items?: Array<{ name: string; connection: string }> } | Array<{ name: string; connection: string }>> }>('data-explorer.sources');
+    const names = async (cli: QdServerResult): Promise<string[]> => {
         const l = await sources(cli)?.list();
         const items = Array.isArray(l) ? l : (l?.items ?? []);
         return items.filter((i) => i.name === 'sql').map((i) => `${i.name}->${i.connection}`);
@@ -474,9 +474,9 @@ describe('a database added in code', () => {
 
     it('also when it is mounted from code (mountPlugin) before any plugin of the server', async () => {
         const db = new Database(':memory:');
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true });
         servers.push(cli);
-        cli.mountPlugin(new CliDatabasesBuilder().addDatabase('app', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+        cli.mountPlugin(new QdDatabasesBuilder().addDatabase('app', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
         await cli.serverPlugins.ready();
         const connections = cli.builder.connections!;
         expect(connections.get('app')).toMatchObject({ origin: 'code' });
@@ -493,13 +493,13 @@ describe('a database added in code', () => {
 describe('none', () => {
     it('is accepted by every connection setting, optional or not', () => {
         for (const optional of [true, false, undefined]) {
-            expect(validateCliConfigValue({ type: 'connection', connection: { kind: 'sql', ...(optional === undefined ? {} : { optional }) } }, 'none')).toBeUndefined();
+            expect(validateQdConfigValue({ type: 'connection', connection: { kind: 'sql', ...(optional === undefined ? {} : { optional }) } }, 'none')).toBeUndefined();
         }
-        expect(validateCliConfigValue({ type: 'connection', connection: { kind: 'sql' } }, 'default')).toBeDefined();
+        expect(validateQdConfigValue({ type: 'connection', connection: { kind: 'sql' } }, 'default')).toBeDefined();
     });
 
     it('the connections choice provider offers it with the label of the setting, first', async () => {
-        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true });
+        const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true });
         servers.push(cli);
         await cli.serverPlugins.ready();
         await cli.builder.connections!.create({ name: 'a', type: 'sqlite', settings: { file: file('a.db') } });
@@ -602,27 +602,27 @@ describe('the server-level decision', () => {
     it('a stop before the marker repeats the decision: the plugins upgraded in the stopped start do not make the server fresh, and a fresh one stays fresh', async () => {
         // existing server: the start wrote the upgrade record of one plugin and stopped before the settle step
         seed({ settings: { unrelated: { x: 1 } } });
-        const first = new CliConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
+        const first = new QdConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
         await first.start();
         expect(first.decideEra(serverExistedBefore(dir))).toBe(true);
         await first.markUpgraded('messaging');
         first.stop();
         expect(serverExistedBefore(dir)).toBe(true);
-        const second = new CliConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
+        const second = new QdConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
         await second.start();
         expect(second.decideEra(serverExistedBefore(dir))).toBe(true);
         second.stop();
         // fresh server: the first write carries the marker; what the stopped start wrote of the feature does not matter
         const fresh = file('fresh-dir');
         fs.mkdirSync(fresh);
-        const f1 = new CliConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
+        const f1 = new QdConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
         await f1.start();
         expect(f1.decideEra(serverExistedBefore(fresh))).toBe(false);
         await f1.markUpgraded('messaging');
         f1.stop();
         fs.writeFileSync(path.join(fresh, 'secrets.key'), 'k');
         expect(serverExistedBefore(fresh)).toBe(false);
-        const f2 = new CliConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
+        const f2 = new QdConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
         await f2.start();
         expect(f2.decideEra(serverExistedBefore(fresh))).toBe(false);
         f2.stop();
@@ -633,8 +633,8 @@ describe('the server-level decision', () => {
 // The step itself: twice, and a stop after every single write
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-const logger = { debug() {}, info() {}, warn() {}, error() {} } as unknown as CliPluginLogger;
-const DECLS: Array<{ id: string; sections: CliConfigSectionDefinition[]; stored: Record<string, unknown> }> = [
+const logger = { debug() {}, info() {}, warn() {}, error() {} } as unknown as QdPluginLogger;
+const DECLS: Array<{ id: string; sections: QdConfigSectionDefinition[]; stored: Record<string, unknown> }> = [
     {
         id: 'databases',
         sections: [{ id: 'settings', title: 's', settings: databasesEntry.settings as never }],
@@ -648,13 +648,13 @@ const DECLS: Array<{ id: string; sections: CliConfigSectionDefinition[]; stored:
 
 async function rig(root: string, stored: Record<string, Record<string, unknown>>) {
     fs.mkdirSync(root, { recursive: true });
-    const secrets = new CliSecrets({
+    const secrets = new QdSecrets({
         store: new JsonFileSecretStore(path.join(root, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: root, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 7).toString('hex') }, dataDir: root, allowGenerated: false }),
         logger,
     });
     await secrets.start();
-    const connections = new CliConnections({ store: new JsonFileConnectionStore(path.join(root, 'connections.json')), secrets, logger, dataDir: root });
+    const connections = new QdConnections({ store: new JsonFileConnectionStore(path.join(root, 'connections.json')), secrets, logger, dataDir: root });
     await connections.start();
     const store = new InMemoryConfigStore();
     for (const [id, values] of Object.entries(stored)) if (Object.keys(values).length) await store.write(id, 'settings', values as never);
@@ -664,7 +664,7 @@ async function rig(root: string, stored: Record<string, Record<string, unknown>>
 async function runAll(r: Awaited<ReturnType<typeof rig>>, root: string, hook?: { wrap(name: string, fn: () => Promise<unknown>): Promise<unknown> }): Promise<void> {
     (r.connections as unknown as { beginUpgrade?: () => void }).beginUpgrade?.();
     for (const d of DECLS) {
-        const provider = new CliStoredConfigProvider({ id: d.id, title: d.id, sections: JSON.parse(JSON.stringify(d.sections)) });
+        const provider = new QdStoredConfigProvider({ id: d.id, title: d.id, sections: JSON.parse(JSON.stringify(d.sections)) });
         await provider.attachStore(r.store);
         const real = provider.update.bind(provider);
         provider.update = (async (...a: Parameters<typeof real>) => (hook ? hook.wrap('update', () => real(...a)) : real(...a))) as never;
@@ -722,14 +722,14 @@ describe('the step', () => {
     it('two plugins that shared one old value share one connection and both keep it when another one appears', async () => {
         const shared = 'postgres://u:pw@h:5432/app';
         const two = [
-            { id: 'databases', sections: [{ id: 'settings', title: 's', settings: databasesEntry.settings as never }] as CliConfigSectionDefinition[], stored: { dialect: 'postgres', connectionString: shared, name: 'main' } },
-            { id: 'users-postgres', sections: [{ id: 'settings', title: 's', settings: usersPostgresEntry.settings as never }] as CliConfigSectionDefinition[], stored: { connectionString: shared } },
+            { id: 'databases', sections: [{ id: 'settings', title: 's', settings: databasesEntry.settings as never }] as QdConfigSectionDefinition[], stored: { dialect: 'postgres', connectionString: shared, name: 'main' } },
+            { id: 'users-postgres', sections: [{ id: 'settings', title: 's', settings: usersPostgresEntry.settings as never }] as QdConfigSectionDefinition[], stored: { connectionString: shared } },
         ];
         const root = file('shared');
         const r = await rig(root, Object.fromEntries(two.map((d) => [d.id, d.stored])));
         (r.connections as unknown as { beginUpgrade?: () => void }).beginUpgrade?.();
         for (const d of two) {
-            const provider = new CliStoredConfigProvider({ id: d.id, title: d.id, sections: JSON.parse(JSON.stringify(d.sections)) });
+            const provider = new QdStoredConfigProvider({ id: d.id, title: d.id, sections: JSON.parse(JSON.stringify(d.sections)) });
             await provider.attachStore(r.store);
             await upgradePluginSettings({ pluginId: d.id, provider, sections: d.sections, codeOptions: {}, connections: r.connections, secrets: r.secrets, dataDir: root, logger });
         }

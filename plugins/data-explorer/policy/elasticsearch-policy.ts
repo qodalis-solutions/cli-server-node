@@ -1,6 +1,6 @@
 import {
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import {
     MAX_MASK_WALK_DEPTH,
     decodeJsonEscapes,

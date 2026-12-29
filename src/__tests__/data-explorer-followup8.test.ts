@@ -4,7 +4,7 @@
  * rules per dialect without a database. A refusal is `statementRefusal`'s (the order the executor takes the checks in).
  */
 import { describe, expect, it } from 'vitest';
-import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/server-abstractions';
 import { INTERNAL_REFUSAL, isSqlNameAllowed, recognise, sqlReadingFor, tokenizeSql } from '../../plugins/data-explorer/data-explorer-policy';
 import { statementRefusal } from '../../plugins/data-explorer/data-explorer-policy-ops';
 import { COLUMN_WORDS_BY_DIALECT } from '../../plugins/data-explorer/policy/sql-grammar';

@@ -1,8 +1,8 @@
 /** `cache` is `ok` only after the Redis or hybrid store answered a ping at start, and `failing` when it did not (contract 38). */
 import { describe, expect, it } from 'vitest';
-import { MemoryCacheStore } from '@qodalis/cli-server-abstractions';
-import { HybridCacheStore, RedisCacheStore } from '@qodalis/cli-server-plugin-cache-redis';
-import { createCliServer } from '../create-cli-server';
+import { MemoryCacheStore } from '@qodalis/server-abstractions';
+import { HybridCacheStore, RedisCacheStore } from '@qodalis/server-plugin-cache-redis';
+import { createQdServer } from '../create-qd-server';
 
 /** A client that answers a ping (or refuses it) and nothing else: the store only pings at start. */
 const client = (answers: boolean) =>
@@ -21,7 +21,7 @@ describe('the cache entry of the health list at start', () => {
         };
 
         it(`${mode}: ok once the store answered`, async () => {
-            const cli = createCliServer({});
+            const cli = createQdServer({});
             cli.builder.setCacheStore(make(true));
             await cli.startEvents();
             expect(cli.serviceHealth.get('cache')).toMatchObject({ state: 'ok', failuresInRow: 0 });
@@ -29,7 +29,7 @@ describe('the cache entry of the health list at start', () => {
         });
 
         it(`${mode}: failing when the store refuses`, async () => {
-            const cli = createCliServer({});
+            const cli = createQdServer({});
             cli.builder.setCacheStore(make(false));
             await cli.startEvents();
             expect(cli.serviceHealth.get('cache')).toMatchObject({ state: 'failing' });
@@ -39,7 +39,7 @@ describe('the cache entry of the health list at start', () => {
     }
 
     it('the memory store is ok at start without a ping', async () => {
-        const cli = createCliServer({});
+        const cli = createQdServer({});
         await cli.startEvents();
         expect(cli.serviceHealth.get('cache')?.state).toBe('ok');
         await cli.eventBus.stop();

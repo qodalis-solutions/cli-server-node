@@ -1,11 +1,11 @@
 /** An entry does not outlive what it describes (contract 38): reports after `unregister` are ignored until `register`. */
 import { describe, expect, it } from 'vitest';
-import { registerPluginHealth } from '@qodalis/cli-server-abstractions';
-import { CliServiceHealth } from '../health/service-health';
+import { registerPluginHealth } from '@qodalis/server-abstractions';
+import { QdServiceHealth } from '../health/service-health';
 
-describe('CliServiceHealth: unregistered ids', () => {
+describe('QdServiceHealth: unregistered ids', () => {
     it('a late report after unregister is ignored until the id is registered again', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.register('docker:x', 'Docker: x');
         health.reportOk('docker:x');
         health.unregister('docker:x');
@@ -19,7 +19,7 @@ describe('CliServiceHealth: unregistered ids', () => {
     });
 
     it('an id that was never registered is created by its first report (callers that only report keep working)', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         health.reportFailure('only-reports', 'down');
         expect(health.get('only-reports')).toMatchObject({ name: 'only-reports', state: 'failing' });
         health.reportOk('also-new');
@@ -27,7 +27,7 @@ describe('CliServiceHealth: unregistered ids', () => {
     });
 
     it('a handle that was unregistered stays quiet even when a newer handle registered the same id', () => {
-        const health = new CliServiceHealth();
+        const health = new QdServiceHealth();
         const services = { get: <T>() => health as unknown as T };
         const old = registerPluginHealth(services, 'weather', 'Weather');
         old.unregister();

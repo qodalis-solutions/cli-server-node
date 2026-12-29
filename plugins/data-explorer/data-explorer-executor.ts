@@ -19,7 +19,7 @@ import {
     normalizeValue,
     scrubSecrets,
     exactNumericParameters,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import { DataExplorerRegistry, DataExplorerRegistryEntry } from './data-explorer-registry';
 import {
     ansiQuoteName,

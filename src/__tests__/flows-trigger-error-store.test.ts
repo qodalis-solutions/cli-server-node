@@ -5,11 +5,11 @@
 import express from 'express';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
-import { CliMigrationRunner } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import type { FlowStepType } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
+import { QdMigrationRunner } from '@qodalis/server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { FLOWS_TABLES, SqlFlowsStore, flowsMigrations } from '../../plugins/flows/sql-store';
 import { REAL_KINDS, openPool } from './tasks-test-helpers';
@@ -39,8 +39,8 @@ const trigger: FlowStepType = {
 };
 
 interface Rig {
-    cli: CliServerResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    flows: QdFlowsPluginResult;
     audit: string[];
 }
 const rigs: Rig[] = [];
@@ -56,10 +56,10 @@ afterEach(async () => {
 
 /** A server with the flows plugin on `store`; a second one on the same store is "another copy" or "after a restart". */
 async function start(store: FlowsStore, clock: () => Date = () => new Date()): Promise<Rig> {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const audit: string[] = [];
-    const flows = new CliFlowsBuilder().useStore(store).setConsoleDir(false).setClock(clock).setAudit((e) => void audit.push(String(e.event))).build();
-    cli.mountPlugin({ prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: [trigger] } });
+    const flows = new QdFlowsBuilder().useStore(store).setConsoleDir(false).setClock(clock).setAudit((e) => void audit.push(String(e.event))).build();
+    cli.mountPlugin({ prefix: '/api/v1/qd/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: [trigger] } });
     cli.mountPlugin(flows as never);
     await flows.ready;
     await cli.startEvents();
@@ -68,7 +68,7 @@ async function start(store: FlowsStore, clock: () => Date = () => new Date()): P
     return rig;
 }
 
-/** A SQLite store, or a store on a real database (QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL, QCLI_TEST_MSSQL) in tables of its own that are dropped afterwards. */
+/** A SQLite store, or a store on a real database (QD_TEST_POSTGRES, QD_TEST_MYSQL, QD_TEST_MSSQL) in tables of its own that are dropped afterwards. */
 async function realStore(kind: (typeof REAL_KINDS)[number]) {
     const { connection, close } = await openPool(kind);
     const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
@@ -213,11 +213,11 @@ describe.each(['sql', ...REAL_KINDS] as const)('flows migration 11: a database o
         for (const f of flows) await store.insertFlow(f as never);
         // Back to migration 10: the column is gone, the rows stay
         const options = prefix ? { tablePrefix: prefix } : {};
-        const runner = new CliMigrationRunner('flows', { connection, ...options }).addSource(flowsMigrations(options));
+        const runner = new QdMigrationRunner('flows', { connection, ...options }).addSource(flowsMigrations(options));
         const down = await runner.down({ to: '10', trigger: 'startup', wait: true });
         expect('status' in down && down.status).toBe('succeeded');
         const q = kind === 'mysql' ? '`' : '"';
-        const columns = async () => (await connection.session((x) => x.query(`SELECT * FROM ${q}${prefix ?? 'Qcli'}Flows${q} WHERE ${q}Id${q} = ?`, ['m1'])))[0] as Record<string, unknown>;
+        const columns = async () => (await connection.session((x) => x.query(`SELECT * FROM ${q}${prefix ?? 'Qd'}Flows${q} WHERE ${q}Id${q} = ?`, ['m1'])))[0] as Record<string, unknown>;
         expect(Object.keys(await columns())).not.toContain('LastTriggerErrorJson');
         expect(Object.keys(await columns())).toContain('Name');
         // A store opened on that database migrates it up

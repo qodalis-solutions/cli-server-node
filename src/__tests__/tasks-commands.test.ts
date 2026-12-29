@@ -347,7 +347,7 @@ describe.each(['memory', 'sql'] as const)('todo commands (%s)', (store) => {
     it('a caller that sends only structured args and positionals (no raw line) is understood', async () => {
         const w = await start(store);
         const res = await (await import('supertest')).default(w.cli.app)
-            .post('/api/v1/qcli/execute')
+            .post('/api/v1/qd/execute')
             .set('Authorization', `Bearer ${w.tokens.ann}`)
             .send({ command: 'todo', chainCommands: ['add'], rawCommand: '', positionals: ['From a script'], args: { project: 'RB', label: [], priority: 'low' }, outputVersion: 2 });
         expect(res.body.exitCode, JSON.stringify(res.body)).toBe(0);

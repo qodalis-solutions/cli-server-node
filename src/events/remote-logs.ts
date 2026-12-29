@@ -1,6 +1,6 @@
 import { hostname } from 'os';
-import { EventTokenBucket, type CliEvent } from '@qodalis/cli-server-abstractions';
-import type { CliEventBus } from '../services/cli-event-bus';
+import { EventTokenBucket, type QdEvent } from '@qodalis/server-abstractions';
+import type { QdEventBus } from '../services/qd-event-bus';
 import { cleanPeerText, COPY_TTL_MS, LOG_REMOTE_EVENT, MAX_COPIES } from './copies';
 
 /** Lines one copy forwards (and one peer is accepted) per second. */
@@ -47,7 +47,7 @@ export class RemoteLogs {
     private readonly host = cleanPeerText(hostname(), 100);
 
     constructor(
-        private readonly bus: CliEventBus,
+        private readonly bus: QdEventBus,
         private readonly sink: () => ((entry: RemoteLogEntry) => void) | undefined,
         private readonly now: () => number = () => Date.now(),
     ) {
@@ -67,7 +67,7 @@ export class RemoteLogs {
         this.offs = [];
     }
 
-    private forward(event: CliEvent): void {
+    private forward(event: QdEvent): void {
         const d = event.data;
         // On the memory transport there is no other copy; a line that came from another copy is not sent on
         if (this.bus.transportName === 'memory' || d.copy !== undefined) return;
@@ -80,7 +80,7 @@ export class RemoteLogs {
         void this.bus.publish(LOG_REMOTE_EVENT, { instanceId: this.bus.instanceId, host: this.host, level, message: d.message.slice(0, 2000), source: typeof d.source === 'string' ? d.source.slice(0, 100) : '', timestamp: typeof d.timestamp === 'string' ? d.timestamp : new Date(this.now()).toISOString() }).catch(() => undefined);
     }
 
-    private receive(event: CliEvent): void {
+    private receive(event: QdEvent): void {
         const entry = validateRemoteLog(event.data);
         if (!entry || entry.instanceId === this.bus.instanceId) return;
         const sink = this.sink();

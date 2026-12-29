@@ -5,7 +5,7 @@
  * the cap of a line that never ends (L3), shared version checks and one `up` at a time (L4), the real path given to the CLI (L6),
  * stopping the CLI processes with the plugin (L7) and `--host` before `exec` (E1).
  */
-import { eventFields } from '@qodalis/cli-server-abstractions';
+import { eventFields } from '@qodalis/server-abstractions';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'http';
 import { AddressInfo } from 'net';
@@ -20,10 +20,10 @@ import { join } from 'path';
 import { runCompose } from '../../plugins/docker/compose';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand, ROOT_PASS, V1 } from './command-test-helpers';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
 
 // These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
-process.env.QCLI_ALLOWED_HOSTS = '*';
+process.env.QD_ALLOWED_HOSTS = '*';
 
 
 const harnesses: DockerHarness[] = [];
@@ -250,10 +250,10 @@ describe('M3: the compose log is for docker:admin only', () => {
             await new Promise<void>((r) => server.close(() => r()));
         });
         const port = (server.address() as AddressInfo).port;
-        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qcli/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
+        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qd/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
         const connect = async (token: string) => {
             const messages: any[] = [];
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/events?ticket=${await ticket(token)}`);
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/events?ticket=${await ticket(token)}`);
             ws.on('message', (raw) => {
                 const m = JSON.parse(raw.toString());
                 if (m.type === 'docker:operation') messages.push(m);
@@ -456,7 +456,7 @@ describe('the temp file of config --quiet is not shown', () => {
         expect(res.status).toBe(400);
         // the 400 carries only compose's first line
         expect(res.body.error).toBe('failed to parse compose.yaml: yaml: line 4: bad');
-        expect(res.body.error).not.toContain('.qcli-');
+        expect(res.body.error).not.toContain('.qd-');
     });
 });
 
@@ -465,7 +465,7 @@ describe('the temp file of config --quiet is not shown', () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** A compose CLI that sleeps in `config` and in `down` (and touches `<marker>.<sub>` when it starts), for holding a change. */
-const slowCli = (dir: string, seconds = 1) => {
+const slowQd = (dir: string, seconds = 1) => {
     const script = join(dir, 'slow-cli');
     const marker = join(dir, 'started');
     writeFileSync(script, `#!/bin/sh\ncase "$*" in\n*version*) echo v5.7.1;;\n*json*) echo '{"services":{}}';;\n*config*) touch "${marker}.config"; sleep ${seconds};;\n*" down"*) touch "${marker}.down"; sleep ${seconds};;\n*" up "*) echo up;;\nesac\nexit 0\n`);
@@ -483,7 +483,7 @@ describe('the event personalizer fails closed and has one owner per type', () =>
             await new Promise<void>((r) => server.close(() => r()));
         });
         const messages: any[] = [];
-        const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/v1/qcli/events`);
+        const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/v1/qd/events`);
         ws.on('message', (raw) => {
             const m = JSON.parse(raw.toString());
             if (String(m.type).startsWith('test:')) messages.push(m);
@@ -568,7 +568,7 @@ describe('one change per stack: up, down, write and delete reserve <host>/<stack
     it('a write in progress (config --quiet running) refuses up, down, a second write and a delete with 409', async () => {
         const dir = folder();
         const root = folder();
-        const cli = slowCli(dir, 1);
+        const cli = slowQd(dir, 1);
         stackFile(root, 's');
         const { post, put, del } = await start({ settings: { composeRoots: [root], composeCommand: cli.script } });
         const first = put('/admin/stacks/s/compose', { content: 'services: {}\n' }).then((r) => r);
@@ -584,7 +584,7 @@ describe('one change per stack: up, down, write and delete reserve <host>/<stack
     it('a compose down in progress refuses up, write and delete with 409', async () => {
         const dir = folder();
         const root = folder();
-        const cli = slowCli(dir, 1);
+        const cli = slowQd(dir, 1);
         stackFile(root, 's');
         const { post, put, del } = await start({ settings: { composeRoots: [root], composeCommand: cli.script } });
         const first = post('/admin/stacks/s/down', {}).then((r) => r);
@@ -707,7 +707,7 @@ describe('composeEnv and the exec socket user', () => {
         const port = (server.address() as AddressInfo).port;
         const attempt = (user: string) =>
             new Promise<{ code: number; messages: any[] }>((resolve) => {
-                const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web&user=${user}`);
+                const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=web&user=${user}`);
                 const messages: any[] = [];
                 ws.on('error', () => undefined);
                 ws.on('message', (raw) => {
@@ -731,7 +731,7 @@ describe('composeEnv and the exec socket user', () => {
 
 /** A users plugin that does NOT protect the server: sockets and routes still carry a principal when a ticket or token is given. */
 async function usersWithoutProtection(h: DockerHarness, groups: Record<string, string[]>) {
-    const plugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).setProtectServer(false).build();
+    const plugin = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).setProtectServer(false).build();
     await plugin.ready;
     disposables.push(() => plugin.dispose());
     h.cli.mountPlugin(plugin);
@@ -779,7 +779,7 @@ describe('a principal needs the permission of a plugin socket on a server that i
         const { h } = await start({ settings: { allowUnprotected: true } });
         const { tokens, ticket } = await usersWithoutProtection(h, groups);
         const port = await listen(h);
-        const url = async (token?: string) => `ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web${token ? `&ticket=${await ticket(token)}` : ''}`;
+        const url = async (token?: string) => `ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=web${token ? `&ticket=${await ticket(token)}` : ''}`;
         const nobody = await socket(await url(tokens.nobody));
         expect((await nobody.closed).code).toBe(4403);
         expect(nobody.messages.filter((m) => m.type === 'stdout')).toEqual([]);
@@ -794,12 +794,12 @@ describe('a principal needs the permission of a plugin socket on a server that i
     it('the framework hook refuses any plugin socket that declares a permission (not only the exec socket): 4403 for a principal without it', async () => {
         const { h } = await start();
         const { tokens, ticket } = await usersWithoutProtection(h, groups);
-        h.cli.eventSocketManager.addSocket({ path: '/ws/v1/qcli/test-perm', permission: 'thing:use', handle: (ws: any) => ws.send(JSON.stringify({ type: 'hello' })) } as any);
+        h.cli.eventSocketManager.addSocket({ path: '/ws/v1/qd/test-perm', permission: 'thing:use', handle: (ws: any) => ws.send(JSON.stringify({ type: 'hello' })) } as any);
         const port = await listen(h);
-        const nobody = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/test-perm?ticket=${await ticket(tokens.nobody)}`);
+        const nobody = await socket(`ws://127.0.0.1:${port}/ws/v1/qd/test-perm?ticket=${await ticket(tokens.nobody)}`);
         expect((await nobody.closed).code).toBe(4403);
         expect(nobody.messages).toEqual([]);
-        const root = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/test-perm?ticket=${await ticket(tokens.root)}`);
+        const root = await socket(`ws://127.0.0.1:${port}/ws/v1/qd/test-perm?ticket=${await ticket(tokens.root)}`);
         await until(() => root.messages.length === 1);
         root.ws.terminate();
     });
@@ -808,7 +808,7 @@ describe('a principal needs the permission of a plugin socket on a server that i
         const { h } = await start({ settings: { allowUnprotected: true } });
         const { tokens, ticket } = await usersWithoutProtection(h, groups);
         const port = await listen(h);
-        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web&ticket=${await ticket(tokens.shell)}`);
+        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=web&ticket=${await ticket(tokens.shell)}`);
         await until(() => s.messages.some((m) => m.type === 'ready'));
         await request(h.cli.app).put(`${V1}/groups/shells`).set('Authorization', `Bearer ${tokens.root}`).send({ permissions: ['commands:execute', 'docker:read'] }).expect(200);
         expect(await s.closed).toEqual({ code: 4401, reason: 'permission removed' });
@@ -824,7 +824,7 @@ describe('the deploy log goes to a caller without a principal only with allowUnp
         const collect = async (token?: string) => {
             const messages: any[] = [];
             // an events socket needs a ticket whenever there is an auth provider: without one the upgrade is refused (401)
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/events${token ? `?ticket=${await ticket(token)}` : ''}`);
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/events${token ? `?ticket=${await ticket(token)}` : ''}`);
             ws.on('message', (raw) => {
                 const m = JSON.parse(raw.toString());
                 if (m.type === 'docker:operation') messages.push(m);
@@ -893,7 +893,7 @@ describe('cross-site calls without a signed-in caller are refused (allowUnprotec
     it('the exec socket upgrade is refused with 403 for a foreign Origin; the same host and no Origin are served', async () => {
         const { h } = await start();
         const port = await listen(h);
-        const url = `ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web`;
+        const url = `ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=web`;
         // the server refuses the upgrade itself (HTTP 403) for a foreign Origin, before the plugin's socket sees it
         const status = await new Promise<number>((resolve) => {
             const ws = new WebSocket(url, { headers: { Origin: 'https://evil.example' } });
@@ -935,7 +935,7 @@ describe('events and the exec socket of hidden and stopped containers', () => {
         const port = await listen(h);
         const stopped = (await h.cli.app && (await request(h.cli.app).get(`${DOCKER}/containers?all=true`)).body.containers.find((c: any) => c.state === 'exited'))?.name;
         expect(stopped).toBeTruthy();
-        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=${stopped}`);
+        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qd/docker/exec?container=${stopped}`);
         expect(await s.closed).toMatchObject({ code: 1000 });
         expect(s.messages).toEqual([{ type: 'error', message: `container ${stopped} is not running` }]);
         expect(h.engine.calls('POST', '/containers/').filter((c) => c.path.endsWith('/exec'))).toEqual([]);

@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import type { CliNotification } from '@qodalis/cli-server-abstractions';
+import type { QdNotification } from '@qodalis/server-abstractions';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
 
 afterEach(async () => {
@@ -15,13 +15,13 @@ afterEach(async () => {
 const PEOPLE = { ann: ['tasks:use'], bob: ['tasks:use'], cy: ['tasks:use'], dee: ['tasks:use'] };
 const TEAM = { members: [['ann', 'admin'], ['bob', 'member'], ['cy', 'member'], ['dee', 'member']].map(([subjectId, role]) => ({ kind: 'user', subjectId, role })) };
 
-function inbox(w: TasksWorld, who: string): CliNotification[] {
+function inbox(w: TasksWorld, who: string): QdNotification[] {
     return w.cli.notifications.list({ userId: w.ids[who], can: () => true }).items.filter((n) => n.kind.startsWith('tasks.')).reverse();
 }
 const kinds = (w: TasksWorld, who: string) => inbox(w, who).map((n) => n.kind);
 
 describe.each(['memory', 'sql'] as const)('notifications after the write (%s)', (store) => {
-    async function start(configure?: (b: import('../../plugins/tasks/index').CliTasksBuilder) => void) {
+    async function start(configure?: (b: import('../../plugins/tasks/index').QdTasksBuilder) => void) {
         const w = await startWorld({ store, users: PEOPLE, configure });
         await makeProject(w, 'ann');
         await w.api('put', '/projects/RB/members', 'ann', TEAM).expect(200);
@@ -69,7 +69,7 @@ describe.each(['memory', 'sql'] as const)('notifications after the write (%s)', 
             return real();
         };
         const started = Date.now();
-        const res = await request(w.cli.app).post(`/api/v1/qcli/tasks/tasks/${t.ref}/comments`).set('Authorization', `Bearer ${w.tokens.ann}`).send({ body: 'any news?' });
+        const res = await request(w.cli.app).post(`/api/v1/qd/tasks/tasks/${t.ref}/comments`).set('Authorization', `Bearer ${w.tokens.ann}`).send({ body: 'any news?' });
         const took = Date.now() - started;
         expect(res.status).toBe(201);
         expect(took).toBeLessThan(700);

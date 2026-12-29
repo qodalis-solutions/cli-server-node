@@ -1,28 +1,28 @@
 /** The tasks and flows plugins mounted together, in either order, on one server with the users plugin: the world of the tests of section 19. */
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { COMMANDS_EXECUTOR_SERVICE, type CliEvent, type CliPluginCommandExecutor } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, type QdEvent, type CliPluginCommandExecutor } from '@qodalis/server-abstractions';
 import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from '../../plugins/tasks/service';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdTasksBuilder, type QdTasksPluginResult } from '../../plugins/tasks/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect } from './command-test-helpers';
 import { countingConnection } from './tasks-test-helpers';
 
-export const TASKS = '/api/v1/qcli/tasks';
-export const FLOWS = '/api/v1/qcli/flows';
+export const TASKS = '/api/v1/qd/tasks';
+export const FLOWS = '/api/v1/qd/flows';
 
 export type Order = 'tasks-first' | 'flows-first';
 export const ORDERS: Order[] = ['tasks-first', 'flows-first'];
 
 export interface Both {
-    cli: CliServerResult;
-    tasks: CliTasksPluginResult;
-    flows: CliFlowsPluginResult;
+    cli: QdServerResult;
+    tasks: QdTasksPluginResult;
+    flows: QdFlowsPluginResult;
     statements: string[];
     ids: Record<string, string>;
     tokens: Record<string, string>;
-    events: CliEvent[];
+    events: QdEvent[];
     users: Awaited<ReturnType<typeof protect>>['plugin'];
     api(method: 'get' | 'post' | 'put' | 'delete', path: string, who?: string, body?: object): request.Test;
     flowApi(method: 'get' | 'post' | 'put' | 'delete', path: string, who?: string, body?: object): request.Test;
@@ -41,7 +41,7 @@ export interface BothOptions {
     /** Mount only one of the plugins. */
     only?: 'tasks' | 'flows';
     flowsBackground?: boolean;
-    configureFlows?: (b: CliFlowsBuilder) => void;
+    configureFlows?: (b: QdFlowsBuilder) => void;
     /** `action.command` runs through the server's command executor. */
     commands?: boolean;
     /** Overrides of the tasks settings (`flowTasksPerRun`, ...). */
@@ -49,8 +49,8 @@ export interface BothOptions {
 }
 
 export async function startBoth(options: BothOptions = {}): Promise<Both> {
-    const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false } });
-    const tasksBuilder = new CliTasksBuilder().background(false);
+    const cli = createQdServer({ allowAnonymousAdmin: true, notifications: { file: false } });
+    const tasksBuilder = new QdTasksBuilder().background(false);
     if (options.tasksSettings) tasksBuilder.setSettings(() => ({ ...DEFAULT_TASKS_SETTINGS, ...options.tasksSettings }));
     let db: Database.Database | undefined;
     let statements: string[] = [];
@@ -61,7 +61,7 @@ export async function startBoth(options: BothOptions = {}): Promise<Both> {
         tasksBuilder.useConnection(counted.connection);
     } else tasksBuilder.useMemory();
     const tasks = tasksBuilder.build();
-    const flowsBuilder = new CliFlowsBuilder().useMemory().setConsoleDir(false);
+    const flowsBuilder = new QdFlowsBuilder().useMemory().setConsoleDir(false);
     if (options.flowsBackground === false) flowsBuilder.background(false);
     if (options.commands) flowsBuilder.setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE));
     options.configureFlows?.(flowsBuilder);
@@ -70,7 +70,7 @@ export async function startBoth(options: BothOptions = {}): Promise<Both> {
     for (const plugin of mount) cli.mountPlugin(plugin as never);
     await Promise.all([tasks.ready, flows.ready]);
     await cli.startEvents();
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     cli.eventBus.subscribe('*', (e) => void events.push(e));
     const auth = await protect(cli, options.users ?? {});
     const ids: Record<string, string> = {};

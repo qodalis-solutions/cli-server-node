@@ -1,6 +1,6 @@
-import { CliJobScheduler, jobHasTags } from '@qodalis/cli-server-plugin-jobs';
-import { CliEventPermissions, ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { CliServerPermissions as P } from '../../auth/cli-server-auth';
+import { QdJobScheduler, jobHasTags } from '@qodalis/server-plugin-jobs';
+import { QdEventPermissions, IQdEventBus } from '@qodalis/server-abstractions';
+import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolAnnotations, McpToolCallContext, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 const errorMessage = (err: unknown) => (err as Error)?.message ?? String(err);
@@ -9,7 +9,7 @@ const errorMessage = (err: unknown) => (err as Error)?.message ?? String(err);
  * Resolves a job by id, or by a unique name (exact, then case-insensitive).
  * Returns the id, or an error message (not found / ambiguous name).
  */
-export function resolveJobId(scheduler: CliJobScheduler, idOrName: string): { id: string } | { error: string } {
+export function resolveJobId(scheduler: QdJobScheduler, idOrName: string): { id: string } | { error: string } {
     if (scheduler.get(idOrName)) return { id: idOrName };
     const jobs = scheduler.getAll();
     let matches = jobs.filter((j) => j.name === idOrName);
@@ -32,8 +32,8 @@ export class JobsMcpToolProvider implements McpToolProvider {
     readonly name = 'jobs';
 
     constructor(
-        private readonly scheduler: CliJobScheduler,
-        private readonly eventBus?: ICliEventBus,
+        private readonly scheduler: QdJobScheduler,
+        private readonly eventBus?: IQdEventBus,
     ) {}
 
     private publish(type: string, data: Record<string, unknown>, context: McpToolCallContext): Promise<void> {

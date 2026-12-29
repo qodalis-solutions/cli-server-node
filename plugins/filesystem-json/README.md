@@ -1,21 +1,21 @@
-# @qodalis/cli-server-plugin-filesystem-json
+# @qodalis/server-plugin-filesystem-json
 
-JSON file-backed storage provider for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Persists a virtual filesystem tree to a single JSON file on disk, providing simple file-based persistence without external dependencies.
+JSON file-backed storage provider for [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). Persists a virtual filesystem tree to a single JSON file on disk, providing simple file-based persistence without external dependencies.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-filesystem-json
+npm install @qodalis/server-plugin-filesystem-json
 ```
 
 ## Quick Start
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
-import { FileSystemModule } from '@qodalis/cli-server-plugin-filesystem';
-import { JsonFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-json';
+import { createQdServer } from '@qodalis/server-node';
+import { FileSystemModule } from '@qodalis/server-plugin-filesystem';
+import { JsonFileStorageProvider } from '@qodalis/server-plugin-filesystem-json';
 
-const { app } = createCliServer({
+const { app } = createQdServer({
     configure: (builder) => {
         builder.addModule(new FileSystemModule());
         builder.setFileStorageProvider(

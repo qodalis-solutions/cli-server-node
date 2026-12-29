@@ -4,7 +4,7 @@
  * (already there, timeout, deleted, after a restart), the trigger (kinds, filters, membership, input, no self-trigger, depth 5) and the cost of a step.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCliEvent, type FlowStepContext, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { createQdEvent, type FlowStepContext, type FlowStepType } from '@qodalis/server-abstractions';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
 import { TasksError } from '../../plugins/tasks/errors';
@@ -229,7 +229,7 @@ describe.each(ORDERS)('the tasks steps and trigger with both plugins (%s)', (ord
         // a fresh waiter over the same store (a restarted server) judges the event
         const fresh = new EventWaiters({ service: () => w.flows.service, store: w.flows.store, eventBus: w.cli.eventBus, clock: () => new Date(), registry: w.flows.registry });
         await w.api('post', '/tasks/RB-1/move', 'ann', { statusId: statusId(b, 'Review') }).expect(200);
-        await (fresh as unknown as { process(e: unknown[]): Promise<void> }).process([createCliEvent('task:moved', { taskId: (await w.api('get', '/tasks/RB-1', 'ann')).body.id })]);
+        await (fresh as unknown as { process(e: unknown[]): Promise<void> }).process([createQdEvent('task:moved', { taskId: (await w.api('get', '/tasks/RB-1', 'ann')).body.id })]);
         expect((await finishedRun(w, runId)).status).toBe('completed');
     });
 });

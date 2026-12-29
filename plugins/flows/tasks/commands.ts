@@ -1,10 +1,10 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliPaging, col, getCliCaller, getPositionals, type CliProcessCommand, type ICliCommandProcessor, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, QdPaging, col, getQdCaller, getPositionals, type CliProcessCommand, type ICliCommandProcessor, type ICliOutput } from '@qodalis/server-abstractions';
 import { callerFromAuth } from '../controller';
 import { FlowsError } from '../errors';
 import type { FlowTasksService } from './service';
 import { TASKS_PERMISSION } from './service';
 
-const caller = () => callerFromAuth(getCliCaller());
+const caller = () => callerFromAuth(getQdCaller());
 const fail = (out: ICliOutput, err: unknown): number => {
     out.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     return 1;
@@ -31,11 +31,11 @@ class ListProcessor extends TaskProcessor {
     command = 'list';
     description = 'Your open tasks (those for you and those you claimed); --all lists every task (flows:admin); --status open|completed|cancelled|expired';
     requiredPermissions = [TASKS_PERMISSION];
-    parameters = [new CliCommandParameterDescriptor('all', 'Every task of every flow (flows:admin)', false, 'boolean'), new CliCommandParameterDescriptor('status', 'open, completed, cancelled or expired (a list with commas)', false, 'string'), jsonParam, ...CliPaging.parameters()];
+    parameters = [new CliCommandParameterDescriptor('all', 'Every task of every flow (flows:admin)', false, 'boolean'), new CliCommandParameterDescriptor('status', 'open, completed, cancelled or expired (a list with commas)', false, 'string'), jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const size = Math.min(Math.max(page.take, 1), 100);
             const result = await this.tasks.list(caller(), { page: Math.floor(page.skip / size) + 1, size, ...(command.args?.all ? { scope: 'all' } : {}), ...(arg(command, 'status') ? { status: arg(command, 'status') } : {}) });
             if (command.args?.json) return json(out, result), 0;

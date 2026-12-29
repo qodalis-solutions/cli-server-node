@@ -1,4 +1,4 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputTone, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputTone, type ICliOutput } from '@qodalis/server-abstractions';
 import type { PluginDependencyGraph, PluginDependencyGraphEdge } from '../services/plugin-dependency-graph';
 import { sourceText } from './admin-output';
 

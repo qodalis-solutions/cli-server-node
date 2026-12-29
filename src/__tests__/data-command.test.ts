@@ -1,5 +1,5 @@
 /**
- * The `data` server command: every sub-command through the real `POST /api/v1/qcli/execute` route, on a protected
+ * The `data` server command: every sub-command through the real `POST /api/v1/qd/execute` route, on a protected
  * server (the users plugin) with the real SQLite provider and a fake provider. Held to the REST routes (`--json`
  * equals the REST answer; the same refusals), to the confirmation flow, to exact numeric parameters and to the MCP
  * tool list (`mcp-data-tools.json`: every tool has a sub-command and every sub-command a tool).
@@ -19,16 +19,16 @@ import {
     IDataExplorerProvider,
     commandMatches,
     splitShellWords,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { DATA_COMMAND_TOOLS, jsonText, parseParameters, safeText } from '../../plugins/data-explorer/data-command';
 import { ROOT_PASS, V1, runCommand } from './command-test-helpers';
 
 const L = DataExplorerLanguage;
-const DE = '/api/qcli/data-explorer';
+const DE = '/api/qd/data-explorer';
 const BIG = '9007199254740993';
 const DECIMAL = '12345678901234567890.25';
 const ESC = String.fromCharCode(27);
@@ -66,7 +66,7 @@ function fakeProvider(): IDataExplorerProvider {
 }
 
 let dir: string;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let users: UsersPluginResult;
 const tokens: Record<string, string> = {};
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -85,7 +85,7 @@ const tableOf = (r: { body: any }) => (r.body.outputs as any[]).filter((o) => o.
 const allText = (r: { body: any }) => JSON.stringify(r.body.outputs);
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-data-command-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-data-command-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec(`CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, owner TEXT);
@@ -97,7 +97,7 @@ beforeAll(async () => {
     db.prepare('INSERT INTO notes (body, owner) VALUES (?, ?)').run(`${ESC}[31mred${ESC}[0m`, 'esc');
     db.close();
 
-    cli = createCliServer({
+    cli = createQdServer({
         configure: (b) => {
             b.addPlugin(dataExplorerEntry, { savedQueries: 'memory' });
             b.addDataExplorerProvider(new SqlDataExplorerProvider({ type: 'sqlite', filename: file }), opts({ name: 'lite', description: 'SQLite', dialect: 'sqlite', readOnly: false }));
@@ -108,7 +108,7 @@ beforeAll(async () => {
         },
     });
     await cli.serverPlugins.ready();
-    users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
+    users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
     await users.ready;
     cli.mountPlugin(users);
 
@@ -379,7 +379,7 @@ describe('permissions', () => {
     });
 
     it('an unprotected server lets the command run (no caller, no permission to check)', async () => {
-        const open = createCliServer({ configure: (b) => void b.addPlugin(dataExplorerEntry).addDataExplorerProvider(fakeProvider(), opts({ name: 'fake' })) });
+        const open = createQdServer({ configure: (b) => void b.addPlugin(dataExplorerEntry).addDataExplorerProvider(fakeProvider(), opts({ name: 'fake' })) });
         try {
             await open.serverPlugins.ready();
             const r = await runCommand(open, 'data sources');
@@ -569,7 +569,7 @@ describe('output safety', () => {
     });
 
     it('an error never carries a connection string', async () => {
-        const failing = createCliServer({
+        const failing = createQdServer({
             configure: (b) => {
                 b.addPlugin(dataExplorerEntry);
                 b.addDataExplorerProvider(

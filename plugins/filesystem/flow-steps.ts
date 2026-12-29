@@ -1,4 +1,4 @@
-import { FlowStepError, hasCliPermission, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type FlowStepType } from '@qodalis/server-abstractions';
 import type { IFileStorageProvider } from './i-file-storage-provider';
 
 /** The most a `filesystem.read` returns. */
@@ -13,7 +13,7 @@ const encodingOf = (value: unknown): 'utf8' | 'base64' => {
 };
 
 function needs(ctx: { caller: { permissions?: string[] } }, permission: string): void {
-    if (!hasCliPermission(ctx.caller.permissions, permission)) throw new FlowStepError('permission_denied', `needs ${permission}`);
+    if (!hasQdPermission(ctx.caller.permissions, permission)) throw new FlowStepError('permission_denied', `needs ${permission}`);
 }
 
 /** A storage failure as a step failure: the provider's path rules (outside the allowed folders, read-only storage) are `permission_denied`. */

@@ -1,58 +1,58 @@
 import {
-    CLI_CONFIG_KEY,
-    CliConfigConflictError,
-    CliConfigValidationError,
-    type CliConfigContext,
-    type CliConfigEntry,
-    type CliConfigEntryType,
-    type CliConfigErrors,
-    type CliConfigOrigin,
-    type CliConfigProviderStorage,
-    type CliConfigSecretRefValue,
-    type CliConfigSecretResolver,
-    type CliConfigSection,
-    type CliConfigSource,
-    type CliConfigUpdateResult,
-    type CliConfigValidation,
-    type CliConfigValue,
-    type ICliConfigProvider,
-    type ICliConfigWriter,
+    QD_CONFIG_KEY,
+    QdConfigConflictError,
+    QdConfigValidationError,
+    type QdConfigContext,
+    type QdConfigEntry,
+    type QdConfigEntryType,
+    type QdConfigErrors,
+    type QdConfigOrigin,
+    type QdConfigProviderStorage,
+    type QdConfigSecretRefValue,
+    type QdConfigSecretResolver,
+    type QdConfigSection,
+    type QdConfigSource,
+    type QdConfigUpdateResult,
+    type QdConfigValidation,
+    type QdConfigValue,
+    type IQdConfigProvider,
+    type IQdConfigWriter,
 } from './config-types';
-import { CLI_CONFIG_STORE_STORAGE, InMemoryConfigStore, type CliConfigStoredSection, type ICliConfigStore } from './config-store';
+import { QD_CONFIG_STORE_STORAGE, InMemoryConfigStore, type QdConfigStoredSection, type IQdConfigStore } from './config-store';
 import { isSecretReference, secretReferenceName } from '../secrets';
-import { cliConfigConditionHolds, type CliConfigChoicesDeclaration, type CliConfigConnectionDeclaration, type CliConfigItems, type CliConfigVisibleWhen } from './config-choices';
-import { cloneCliConfigValue, inferCliConfigEntryType, isCliConfigSecretRef } from './config-validation';
-import { CliSectionQueue } from './section-queue';
+import { qdConfigConditionHolds, type QdConfigChoicesDeclaration, type QdConfigConnectionDeclaration, type QdConfigItems, type QdConfigVisibleWhen } from './config-choices';
+import { cloneQdConfigValue, inferQdConfigEntryType, isQdConfigSecretRef } from './config-validation';
+import { QdSectionQueue } from './section-queue';
 
-/** A setting of a {@link CliStoredConfigProvider}. */
-export interface CliConfigSettingDefinition {
+/** A setting of a {@link QdStoredConfigProvider}. */
+export interface QdConfigSettingDefinition {
     key: string;
     label?: string;
     description?: string;
-    type: CliConfigEntryType;
+    type: QdConfigEntryType;
     /** The value when nothing is stored (what the host configured); `null` when none. */
-    default?: CliConfigValue;
+    default?: QdConfigValue;
     /**
      * Where `default` comes from (e.g. `environment` when the host read it from a variable, `code` for a plugin's code
      * options); default `default`. A stored value shows the store's source and origin `setting`.
      */
-    source?: CliConfigSource;
+    source?: QdConfigSource;
     /** Can be changed (default true). A read-only setting shows `value()` (or `default`). */
     mutable?: boolean;
     requiresRestart?: boolean;
     /** Never returned; every `secret` is sensitive. */
     sensitive?: boolean;
-    validation?: CliConfigValidation;
+    validation?: QdConfigValidation;
     /**
      * The plugin needs a value to run: without one (`null`, `''`, `[]`) it loads as `needs-configuration`
-     * ({@link CliStoredConfigProvider.missingRequired}). Unlike `validation.required`, the value may still be reset.
+     * ({@link QdStoredConfigProvider.missingRequired}). Unlike `validation.required`, the value may still be reset.
      */
     required?: boolean;
     editor?: string;
     /** The value is picked from a choice provider's list (`string` and `string[]`): the server refuses a value outside it unless `allowCustom`. */
-    choices?: CliConfigChoicesDeclaration;
+    choices?: QdConfigChoicesDeclaration;
     /** The setting takes a connection by name (`type: 'connection'`). */
-    connection?: CliConfigConnectionDeclaration;
+    connection?: QdConfigConnectionDeclaration;
     /** An example shown in the empty input. */
     placeholder?: string;
     /** Shown after a number (`ms`, `days`). */
@@ -67,74 +67,74 @@ export interface CliConfigSettingDefinition {
      */
     endpoint?: boolean;
     /** Shown only while a setting of the same section has a value; a hidden setting is not required and keeps its stored value. */
-    visibleWhen?: CliConfigVisibleWhen;
+    visibleWhen?: QdConfigVisibleWhen;
     /** A `json` setting edited as rows. */
-    items?: CliConfigItems;
+    items?: QdConfigItems;
     /** The live value of a read-only setting (read on every `getSections`). */
-    value?: () => CliConfigValue;
+    value?: () => QdConfigValue;
     /** A further rule on a new value (after the type and `validation`); the message, or undefined. */
-    validate?(value: CliConfigValue, context?: CliConfigContext): string | undefined;
+    validate?(value: QdConfigValue, context?: QdConfigContext): string | undefined;
     /**
      * Makes the effective value take effect (the stored value, or `default` after a reset):
      * called for every stored value when the store is attached, and after every change.
      */
-    apply?(value: CliConfigValue): void;
+    apply?(value: QdConfigValue): void;
 }
 
 /**
  * A provider that can read one of its sections again from its store when another copy of the server changed it (contract 35.2). `reloadSource` names
  * the plugin that subscribes to `config:changed` for this provider (default: the core does, for every provider that has `reloadSection`).
  */
-export interface CliReloadableConfigProvider {
+export interface QdReloadableConfigProvider {
     readonly id: string;
     readonly reloadSource?: string;
     /** Reads the section again and applies what changed; whether anything did. Throws when it cannot, leaving the section as it was. */
     reloadSection(sectionId: string): Promise<boolean>;
     /** The store the sections are kept in and the version of each this copy holds, for the periodic comparison with the store (contract 36). */
-    heldVersions?(): { store: ICliConfigStore; sections: Array<{ id: string; version: number }> } | undefined;
+    heldVersions?(): { store: IQdConfigStore; sections: Array<{ id: string; version: number }> } | undefined;
 }
 
-export function isReloadableConfigProvider(provider: unknown): provider is CliReloadableConfigProvider {
-    return typeof (provider as Partial<CliReloadableConfigProvider> | undefined)?.reloadSection === 'function';
+export function isReloadableConfigProvider(provider: unknown): provider is QdReloadableConfigProvider {
+    return typeof (provider as Partial<QdReloadableConfigProvider> | undefined)?.reloadSection === 'function';
 }
 
-/** A section of a {@link CliStoredConfigProvider}. */
-export interface CliConfigSectionDefinition {
+/** A section of a {@link QdStoredConfigProvider}. */
+export interface QdConfigSectionDefinition {
     id: string;
     title?: string;
     description?: string;
-    settings: CliConfigSettingDefinition[];
+    settings: QdConfigSettingDefinition[];
     /** Keys not in `settings` may be added and removed (`null`): a free key/value section. */
     allowCustomKeys?: boolean;
 }
 
-export interface CliStoredConfigProviderOptions {
+export interface QdStoredConfigProviderOptions {
     id: string;
     title: string;
     description?: string;
     order?: number;
     requiredPermission?: string;
-    sections: CliConfigSectionDefinition[];
+    sections: QdConfigSectionDefinition[];
     /**
      * The store this provider's changes are kept in. The host's store for this id
      * (`config.stores`, `builder.setConfigStore(store, id)`) still wins; without either the
      * server's default store is used (in memory unless the host sets one).
      */
-    store?: ICliConfigStore;
+    store?: IQdConfigStore;
 }
 
 /**
  * A provider of settings described in code, whose changes are kept in an
- * {@link ICliConfigStore}: the server attaches a store when the provider is registered and the
+ * {@link IQdConfigStore}: the server attaches a store when the provider is registered and the
  * stored values are applied then. Which store: the host's store for this provider's id
  * (`config.stores`, `builder.setConfigStore(store, id)`), else the provider's own (`store`
  * option, {@link setStore}), else the server's default store (`builder.setConfigStore(store)`),
  * else in memory. Built-in providers and plugins use it; a host can too:
  *
  * ```ts
- * builder.addConfigProvider(new CliStoredConfigProvider({
+ * builder.addConfigProvider(new QdStoredConfigProvider({
  *     id: 'billing', title: 'Billing',
- *     store: new JsonFileConfigStore('config/app.json', { section: 'qcli' }),
+ *     store: new JsonFileConfigStore('config/app.json', { section: 'qd' }),
  *     sections: [{ id: 'invoices', settings: [
  *         { key: 'dueDays', type: 'number', default: 30, validation: { min: 1, max: 90 }, apply: (v) => (billing.dueDays = v as number) },
  *         { key: 'apiKey', type: 'secret' },
@@ -142,25 +142,25 @@ export interface CliStoredConfigProviderOptions {
  * }));
  * ```
  */
-export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWriter {
+export class QdStoredConfigProvider implements IQdConfigProvider, IQdConfigWriter {
     readonly id: string;
     readonly title: string;
     readonly description?: string;
     readonly order?: number;
     readonly requiredPermission?: string;
     /** Changes are saved to the config store. */
-    readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
-    private readonly sections: CliConfigSectionDefinition[];
-    private _ownStore?: ICliConfigStore;
+    readonly storage: QdConfigProviderStorage = { ...QD_CONFIG_STORE_STORAGE };
+    private readonly sections: QdConfigSectionDefinition[];
+    private _ownStore?: IQdConfigStore;
     /** Reloads and saves of one section run one at a time. */
-    private readonly queue = new CliSectionQueue();
-    private _attached?: ICliConfigStore;
-    private _fallback?: ICliConfigStore;
-    private readonly cache = new Map<string, CliConfigStoredSection>();
+    private readonly queue = new QdSectionQueue();
+    private _attached?: IQdConfigStore;
+    private _fallback?: IQdConfigStore;
+    private readonly cache = new Map<string, QdConfigStoredSection>();
     private loading?: Promise<void>;
-    private secretResolver?: CliConfigSecretResolver;
+    private secretResolver?: QdConfigSecretResolver;
 
-    constructor(options: CliStoredConfigProviderOptions) {
+    constructor(options: QdStoredConfigProviderOptions) {
         this.id = options.id;
         this.title = options.title;
         this.description = options.description;
@@ -168,11 +168,11 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         this.requiredPermission = options.requiredPermission;
         const ids = new Set<string>();
         for (const section of options.sections) {
-            if (!CLI_CONFIG_KEY.test(section.id) || ids.has(section.id)) throw new Error(`invalid or duplicate config section: ${section.id}`);
+            if (!QD_CONFIG_KEY.test(section.id) || ids.has(section.id)) throw new Error(`invalid or duplicate config section: ${section.id}`);
             ids.add(section.id);
             const keys = new Set<string>();
             for (const setting of section.settings) {
-                if (!CLI_CONFIG_KEY.test(setting.key) || keys.has(setting.key)) {
+                if (!QD_CONFIG_KEY.test(setting.key) || keys.has(setting.key)) {
                     throw new Error(`invalid or duplicate config key: ${section.id}.${setting.key}`);
                 }
                 keys.add(setting.key);
@@ -183,17 +183,17 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** The provider's own store (the `store` option or {@link setStore}); the host's store for this id still wins. */
-    get ownStore(): ICliConfigStore | undefined {
+    get ownStore(): IQdConfigStore | undefined {
         return this._ownStore;
     }
 
     /** The store its changes are kept in: the one the server attached, else its own; undefined before either. */
-    get store(): ICliConfigStore | undefined {
+    get store(): IQdConfigStore | undefined {
         return this._attached ?? this._ownStore;
     }
 
     /** Sets the provider's own store (as the `store` option); before the provider is registered. */
-    setStore(store: ICliConfigStore | undefined): this {
+    setStore(store: IQdConfigStore | undefined): this {
         if (this._attached) throw new Error(`the config store of ${this.id} must be set before the provider is registered`);
         this._ownStore = store;
         return this;
@@ -203,7 +203,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
      * Uses `store` and applies the values stored there. Called by the server when the provider is
      * registered, with the store it resolved; without it the provider uses its own store, else memory.
      */
-    attachStore(store: ICliConfigStore): Promise<void> {
+    attachStore(store: IQdConfigStore): Promise<void> {
         this._attached = store;
         this.cache.clear();
         this.loading = (async () => {
@@ -212,7 +212,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 this.cache.set(section.id, stored);
                 for (const setting of section.settings) {
                     if (setting.mutable !== false && Object.prototype.hasOwnProperty.call(stored.values, setting.key)) {
-                        setting.apply?.(setting.type === 'secret' ? this.readSecret(stored.values[setting.key], section.id, setting.key) : cloneCliConfigValue(stored.values[setting.key]));
+                        setting.apply?.(setting.type === 'secret' ? this.readSecret(stored.values[setting.key], section.id, setting.key) : cloneQdConfigValue(stored.values[setting.key]));
                     }
                 }
             }
@@ -225,7 +225,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
      * the vault and a reference is resolved on every read. The server sets it once the vault exists (providers registered earlier get it then);
      * the references already stored are applied again. Without one a secret setting is kept as the literal it was written with.
      */
-    setSecretResolver(resolver: CliConfigSecretResolver | undefined): this {
+    setSecretResolver(resolver: QdConfigSecretResolver | undefined): this {
         this.secretResolver = resolver;
         if (resolver && this.loading) {
             void this.loading.then(() => {
@@ -246,8 +246,8 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** What a stored value of a secret setting stands for: a reference gives the secret's value, or `null` when it is missing or unreadable (or no vault yet). */
-    private readSecret(stored: CliConfigValue | undefined, section: string, key: string, probe = false): CliConfigValue {
-        if (typeof stored !== 'string' || !isSecretReference(stored)) return cloneCliConfigValue(stored ?? null);
+    private readSecret(stored: QdConfigValue | undefined, section: string, key: string, probe = false): QdConfigValue {
+        if (typeof stored !== 'string' || !isSecretReference(stored)) return cloneQdConfigValue(stored ?? null);
         return this.secretResolver?.resolve(stored, { provider: this.id, section, key, ...(probe ? { probe: true } : {}) }) ?? null;
     }
 
@@ -266,8 +266,8 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** The `connection` settings and the connection each names now (`''`: the default of its kind), for usage scans and `forSetting`. */
-    connectionSettings(): Array<{ section: string; key: string; value: string; connection: CliConfigConnectionDeclaration; requiresRestart: boolean }> {
-        const found: Array<{ section: string; key: string; value: string; connection: CliConfigConnectionDeclaration; requiresRestart: boolean }> = [];
+    connectionSettings(): Array<{ section: string; key: string; value: string; connection: QdConfigConnectionDeclaration; requiresRestart: boolean }> {
+        const found: Array<{ section: string; key: string; value: string; connection: QdConfigConnectionDeclaration; requiresRestart: boolean }> = [];
         for (const section of this.sections) {
             for (const setting of section.settings) {
                 if (setting.type !== 'connection') continue;
@@ -278,24 +278,24 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return found;
     }
 
-    private legacy = new Map<string, CliConfigValue>();
+    private legacy = new Map<string, QdConfigValue>();
 
     /**
      * What a setting this version no longer has held under its old key and the upgrade step could not convert yet (a failed step leaves it
      * stored): a plugin falls back to it for the run. Undefined once converted or when there was none.
      */
-    legacyValue(key: string): CliConfigValue | undefined {
-        return this.legacy.has(key) ? cloneCliConfigValue(this.legacy.get(key) as CliConfigValue) : undefined;
+    legacyValue(key: string): QdConfigValue | undefined {
+        return this.legacy.has(key) ? cloneQdConfigValue(this.legacy.get(key) as QdConfigValue) : undefined;
     }
 
     /** Set by the server's upgrade step: the old values still stored (`{}` once converted). */
-    setLegacyValues(values: Record<string, CliConfigValue>): this {
+    setLegacyValues(values: Record<string, QdConfigValue>): this {
         this.legacy = new Map(Object.entries(values));
         return this;
     }
 
     /** The default of a setting for this run only (nothing is stored): the old code options a plugin turned into a code connection. */
-    setRuntimeDefault(sectionId: string, key: string, value: CliConfigValue): this {
+    setRuntimeDefault(sectionId: string, key: string, value: QdConfigValue): this {
         const si = this.sections.findIndex((s) => s.id === sectionId);
         const section = this.sections[si];
         if (!section || !section.settings.some((s) => s.key === key)) return this;
@@ -309,11 +309,11 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return this.loading ?? Promise.resolve();
     }
 
-    private ensureStore(): ICliConfigStore {
+    private ensureStore(): IQdConfigStore {
         return this._attached ?? this._ownStore ?? (this._fallback ??= new InMemoryConfigStore());
     }
 
-    private async stored(sectionId: string): Promise<CliConfigStoredSection> {
+    private async stored(sectionId: string): Promise<QdConfigStoredSection> {
         await this.loading;
         const cached = this.cache.get(sectionId);
         if (cached) return cached;
@@ -322,7 +322,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return stored;
     }
 
-    private section(sectionId: string): CliConfigSectionDefinition | undefined {
+    private section(sectionId: string): QdConfigSectionDefinition | undefined {
         return this.sections.find((s) => s.id === sectionId);
     }
 
@@ -330,16 +330,16 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
      * A setting's effective value: the stored one, else its default (or the live value of a
      * read-only setting). Secrets included: for the host's own code, never for clients.
      */
-    value(sectionId: string, key: string): CliConfigValue | undefined {
+    value(sectionId: string, key: string): QdConfigValue | undefined {
         const section = this.section(sectionId);
         const setting = section?.settings.find((s) => s.key === key);
         const stored = this.cache.get(sectionId)?.values;
         if (setting) {
             if (setting.mutable === false) return setting.value ? setting.value() : (setting.default ?? null);
-            if (stored && Object.prototype.hasOwnProperty.call(stored, key)) return setting.type === 'secret' ? this.readSecret(stored[key], sectionId, key) : cloneCliConfigValue(stored[key]);
-            return cloneCliConfigValue(setting.default ?? null);
+            if (stored && Object.prototype.hasOwnProperty.call(stored, key)) return setting.type === 'secret' ? this.readSecret(stored[key], sectionId, key) : cloneQdConfigValue(stored[key]);
+            return cloneQdConfigValue(setting.default ?? null);
         }
-        if (section?.allowCustomKeys && stored && Object.prototype.hasOwnProperty.call(stored, key)) return cloneCliConfigValue(stored[key]);
+        if (section?.allowCustomKeys && stored && Object.prototype.hasOwnProperty.call(stored, key)) return cloneQdConfigValue(stored[key]);
         return undefined;
     }
 
@@ -347,7 +347,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
      * Who decided a setting's effective value: `setting` (stored), `code` (its default comes from the host's code or
      * environment), else `default`; undefined for an unknown key.
      */
-    origin(sectionId: string, key: string): CliConfigOrigin | undefined {
+    origin(sectionId: string, key: string): QdConfigOrigin | undefined {
         const section = this.section(sectionId);
         const setting = section?.settings.find((s) => s.key === key);
         const stored = this.cache.get(sectionId)?.values;
@@ -358,7 +358,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** The store of the sections and the version of each this copy holds (a section not loaded yet holds 0). */
-    heldVersions(): { store: ICliConfigStore; sections: Array<{ id: string; version: number }> } {
+    heldVersions(): { store: IQdConfigStore; sections: Array<{ id: string; version: number }> } {
         return { store: this.ensureStore(), sections: this.sections.map((s) => ({ id: s.id, version: this.cache.get(s.id)?.version ?? 0 })) };
     }
 
@@ -373,21 +373,21 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return this.queue.run(sectionId, () => this.reloadNow(sectionId, section));
     }
 
-    private async reloadNow(sectionId: string, section: CliConfigSectionDefinition): Promise<boolean> {
+    private async reloadNow(sectionId: string, section: QdConfigSectionDefinition): Promise<boolean> {
         await this.loading;
         const fresh = await this.ensureStore().read(this.id, sectionId);
         const old = this.cache.get(sectionId);
         // A snapshot with another version than the one this copy holds is applied, not only a greater one: a store that lost a section counts again from 1 (contract 38)
         if (old && fresh.version === old.version) return false;
-        const effective = (values: Record<string, CliConfigValue> | undefined, setting: CliConfigSettingDefinition): CliConfigValue =>
+        const effective = (values: Record<string, QdConfigValue> | undefined, setting: QdConfigSettingDefinition): QdConfigValue =>
             values && Object.prototype.hasOwnProperty.call(values, setting.key)
                 ? setting.type === 'secret'
                     ? this.readSecret(values[setting.key], section.id, setting.key)
-                    : cloneCliConfigValue(values[setting.key])
-                : cloneCliConfigValue(setting.default ?? null);
+                    : cloneQdConfigValue(values[setting.key])
+                : cloneQdConfigValue(setting.default ?? null);
         const changed = section.settings.filter((s) => s.mutable !== false && JSON.stringify(effective(old?.values, s)) !== JSON.stringify(effective(fresh.values, s)));
         const custom = section.allowCustomKeys === true && JSON.stringify(old?.values ?? {}) !== JSON.stringify(fresh.values);
-        const done: CliConfigSettingDefinition[] = [];
+        const done: QdConfigSettingDefinition[] = [];
         try {
             for (const setting of changed) {
                 setting.apply?.(effective(fresh.values, setting));
@@ -426,18 +426,18 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** False while the setting's `visibleWhen` condition on another setting of its section does not hold. */
-    private isVisible(section: CliConfigSectionDefinition, setting: CliConfigSettingDefinition): boolean {
+    private isVisible(section: QdConfigSectionDefinition, setting: QdConfigSettingDefinition): boolean {
         const when = setting.visibleWhen;
         if (!when) return true;
-        return cliConfigConditionHolds(when, (key) => this.value(section.id, key));
+        return qdConfigConditionHolds(when, (key) => this.value(section.id, key));
     }
 
-    async getSections(_context?: CliConfigContext): Promise<CliConfigSection[]> {
-        const result: CliConfigSection[] = [];
+    async getSections(_context?: QdConfigContext): Promise<QdConfigSection[]> {
+        const result: QdConfigSection[] = [];
         for (const section of this.sections) {
             const stored = await this.stored(section.id);
             const source = this.ensureStore().source;
-            const entries: CliConfigEntry[] = section.settings.map((setting) => {
+            const entries: QdConfigEntry[] = section.settings.map((setting) => {
                 const mutable = setting.mutable !== false;
                 const overridden = mutable && Object.prototype.hasOwnProperty.call(stored.values, setting.key);
                 const value = !mutable && setting.value ? setting.value() : overridden ? stored.values[setting.key] : (setting.default ?? null);
@@ -452,7 +452,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                     type: setting.type,
                     ...(sensitive
                         ? { value: null, default: null, isSet }
-                        : { value: cloneCliConfigValue(value), default: cloneCliConfigValue(setting.default ?? null) }),
+                        : { value: cloneQdConfigValue(value), default: cloneQdConfigValue(setting.default ?? null) }),
                     source: overridden ? source : (setting.source ?? 'default'),
                     origin: overridden ? ('setting' as const) : setting.source === 'code' || setting.source === 'environment' ? ('code' as const) : ('default' as const),
                     mutable,
@@ -468,7 +468,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                     ...(setting.unit !== undefined ? { unit: setting.unit } : {}),
                     ...(setting.group !== undefined ? { group: setting.group } : {}),
                     ...(setting.advanced ? { advanced: true } : {}),
-                    ...(setting.visibleWhen ? { visibleWhen: cloneCliConfigValue(setting.visibleWhen as never) } : {}),
+                    ...(setting.visibleWhen ? { visibleWhen: cloneQdConfigValue(setting.visibleWhen as never) } : {}),
                     ...(setting.items ? { items: itemsOf(setting.items) } : {}),
                 };
             });
@@ -478,8 +478,8 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                     if (known.has(key)) continue;
                     entries.push({
                         key,
-                        type: inferCliConfigEntryType(value),
-                        value: cloneCliConfigValue(value),
+                        type: inferQdConfigEntryType(value),
+                        value: cloneQdConfigValue(value),
                         default: null,
                         source,
                         origin: 'setting',
@@ -500,22 +500,22 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return result;
     }
 
-    validate(sectionId: string, changes: Record<string, CliConfigValue>, context?: CliConfigContext): CliConfigErrors {
-        const errors: CliConfigErrors = {};
+    validate(sectionId: string, changes: Record<string, QdConfigValue>, context?: QdConfigContext): QdConfigErrors {
+        const errors: QdConfigErrors = {};
         const section = this.section(sectionId);
         if (!section) return errors;
         for (const [key, value] of Object.entries(changes)) {
             const setting = section.settings.find((s) => s.key === key);
             if (!setting) {
                 if (!section.allowCustomKeys) errors[key] = 'unknown setting';
-                else if (!CLI_CONFIG_KEY.test(key)) errors[key] = 'invalid key: use letters, digits, _, - and .';
+                else if (!QD_CONFIG_KEY.test(key)) errors[key] = 'invalid key: use letters, digits, _, - and .';
                 continue;
             }
             if (setting.mutable === false) {
                 errors[key] = 'read-only';
                 continue;
             }
-            if (isCliConfigSecretRef(value)) {
+            if (isQdConfigSecretRef(value)) {
                 if (setting.type !== 'secret') errors[key] = 'must not be a secret reference';
                 else if (!this.secretResolver) errors[key] = 'the secrets vault is not available';
                 else {
@@ -532,7 +532,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return errors;
     }
 
-    update(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
+    update(sectionId: string, changes: Record<string, QdConfigValue>, expectedVersion: string | undefined): Promise<QdConfigUpdateResult> {
         const section = this.section(sectionId);
         if (!section) return Promise.reject(new Error(`unknown config section: ${this.id}.${sectionId}`));
         return this.queue.run(sectionId, () => this.updateNow(sectionId, section, changes, expectedVersion));
@@ -540,15 +540,15 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
 
     private async updateNow(
         sectionId: string,
-        section: CliConfigSectionDefinition,
-        changes: Record<string, CliConfigValue>,
+        section: QdConfigSectionDefinition,
+        changes: Record<string, QdConfigValue>,
         expectedVersion: string | undefined,
-    ): Promise<CliConfigUpdateResult> {
+    ): Promise<QdConfigUpdateResult> {
         await this.loading;
         let expected: number | undefined;
         if (expectedVersion !== undefined) {
             expected = /^\d+$/.test(expectedVersion) ? Number(expectedVersion) : -1;
-            if (expected < 0) throw new CliConfigConflictError(String((await this.stored(sectionId)).version));
+            if (expected < 0) throw new QdConfigConflictError(String((await this.stored(sectionId)).version));
         }
         // A secret goes to the vault first and the store keeps its reference; a stale version is found before the vault is touched
         const secretKeys = this.secretResolver ? Object.keys(changes).filter((k) => section.settings.find((s) => s.key === k)?.type === 'secret') : [];
@@ -556,16 +556,16 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         if (secretKeys.length > 0) {
             if (expected !== undefined) {
                 const fresh = await this.ensureStore().read(this.id, sectionId);
-                if (fresh.version !== expected) throw new CliConfigConflictError(String(fresh.version));
+                if (fresh.version !== expected) throw new QdConfigConflictError(String(fresh.version));
             }
             toStore = { ...changes };
             for (const key of secretKeys) {
                 const value = changes[key];
-                if (value !== null && typeof value !== 'string' && !isCliConfigSecretRef(value)) continue;
+                if (value !== null && typeof value !== 'string' && !isQdConfigSecretRef(value)) continue;
                 try {
-                    toStore[key] = await this.secretResolver!.store(this.id, sectionId, key, value as string | CliConfigSecretRefValue | null);
+                    toStore[key] = await this.secretResolver!.store(this.id, sectionId, key, value as string | QdConfigSecretRefValue | null);
                 } catch (err) {
-                    if ((err as { code?: string })?.code === 'invalid') throw new CliConfigValidationError({ [key]: (err as Error).message });
+                    if ((err as { code?: string })?.code === 'invalid') throw new QdConfigValidationError({ [key]: (err as Error).message });
                     throw err;
                 }
             }
@@ -585,13 +585,13 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
 }
 
 /** The data of a setting definition (its functions left out), as the API and the manifest carry it. */
-export function cliConfigSettingData(setting: CliConfigSettingDefinition): Omit<CliConfigSettingDefinition, 'value' | 'validate' | 'apply'> {
+export function qdConfigSettingData(setting: QdConfigSettingDefinition): Omit<QdConfigSettingDefinition, 'value' | 'validate' | 'apply'> {
     const { value: _value, validate: _validate, apply: _apply, ...data } = setting;
     return JSON.parse(JSON.stringify(data));
 }
 
-function itemsOf(items: CliConfigItems): CliConfigItems {
-    return { fields: items.fields.map((f) => cliConfigSettingData(f) as CliConfigSettingDefinition), ...(items.keyField ? { keyField: items.keyField } : {}) };
+function itemsOf(items: QdConfigItems): QdConfigItems {
+    return { fields: items.fields.map((f) => qdConfigSettingData(f) as QdConfigSettingDefinition), ...(items.keyField ? { keyField: items.keyField } : {}) };
 }
 
 /**
@@ -600,9 +600,9 @@ function itemsOf(items: CliConfigItems): CliConfigItems {
  * strings, numbers, booleans, string lists or JSON.
  */
 export function createCustomConfigProvider(
-    options: { id?: string; title?: string; description?: string; order?: number; store?: ICliConfigStore } = {},
-): CliStoredConfigProvider {
-    return new CliStoredConfigProvider({
+    options: { id?: string; title?: string; description?: string; order?: number; store?: IQdConfigStore } = {},
+): QdStoredConfigProvider {
+    return new QdStoredConfigProvider({
         id: options.id ?? 'custom',
         title: options.title ?? 'Custom',
         description: options.description ?? 'Free settings of the host application, kept in the config store',

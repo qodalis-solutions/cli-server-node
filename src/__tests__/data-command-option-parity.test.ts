@@ -10,8 +10,8 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { V1, protect, runCommand } from './command-test-helpers';
@@ -19,17 +19,17 @@ import { V1, protect, runCommand } from './command-test-helpers';
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
 let dir: string;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let closeUsers: () => void;
 let token: string;
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-de-options-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-de-options-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec(`CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('a'), ('b'), ('c');`);
     db.close();
-    cli = createCliServer({
+    cli = createQdServer({
         configure: (b) => {
             b.addPlugin(dataExplorerEntry, { savedQueries: 'memory' });
             b.addDataExplorerProvider(new SqlDataExplorerProvider({ type: 'sqlite', filename: file }), {

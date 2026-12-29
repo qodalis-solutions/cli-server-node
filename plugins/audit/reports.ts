@@ -1,7 +1,7 @@
 /** The report the audit plugin ships ("Actions per user and day"), added to the reports plugin when it is installed. */
-import type { ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import type { IQdAuditStore } from '@qodalis/server-abstractions';
 
-/** The part of the reports plugin's `ICliReports` used here. */
+/** The part of the reports plugin's `IQdReports` used here. */
 export interface ShippedReports {
     add(definition: Record<string, unknown>): void;
     addDataSource(id: string, handler: (params: Record<string, any>) => Promise<{ columns: string[]; rows: unknown[][] }>): void;
@@ -9,7 +9,7 @@ export interface ShippedReports {
 
 const MAX_ENTRIES = 100_000;
 
-export function registerAuditReports(reports: ShippedReports, store: Pick<ICliAuditStore, 'getEntries'>): void {
+export function registerAuditReports(reports: ShippedReports, store: Pick<IQdAuditStore, 'getEntries'>): void {
     reports.addDataSource('audit.actions-per-user', async (params) => {
         const range = params.range as { from: string; to: string } | null | undefined;
         const entries = await store.getEntries({ ...(range ? { from: new Date(range.from), to: new Date(range.to) } : {}), limit: MAX_ENTRIES });

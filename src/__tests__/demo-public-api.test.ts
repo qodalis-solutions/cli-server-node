@@ -3,8 +3,8 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer } from '../create-cli-server';
-import { CliUsersBuilder } from '../../plugins/users/index';
+import { createQdServer } from '../create-qd-server';
+import { QdUsersBuilder } from '../../plugins/users/index';
 import { addPublicApi } from '../../demo/src/public-api';
 import { ROOT_PASS, auth } from './users-test-helpers';
 
@@ -16,8 +16,8 @@ afterEach(() => {
 
 describe('demo', () => {
     it('demo serves portal, docs and api', async () => {
-        const cli = createCliServer();
-        const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
+        const cli = createQdServer();
+        const users = new QdUsersBuilder().setOptions({ defaultAdminPassword: ROOT_PASS }).build();
         await users.ready;
         cli.mountPlugin(users);
         const { portal } = addPublicApi(cli, users);
@@ -27,16 +27,16 @@ describe('demo', () => {
             cli.logSocketManager.dispose();
         });
 
-        const doc = (await request(cli.app).get('/qcli/api/openapi.json')).body;
+        const doc = (await request(cli.app).get('/qd/api/openapi.json')).body;
         expect(Object.keys(doc.paths)).toContain('/v1/demo/time');
-        const pages = (await request(cli.app).get('/qcli/docs/pages')).body as Array<{ slug: string }>;
+        const pages = (await request(cli.app).get('/qd/docs/pages')).body as Array<{ slug: string }>;
         expect(pages.map((p) => p.slug)).toContain('index');
 
         // the site is served only when one is found (the sibling Console repo or the npm package)
-        const json = await request(cli.app).get('/qcli/portal/portal.json');
+        const json = await request(cli.app).get('/qd/portal/portal.json');
         if (json.status === 200) {
-            expect(json.body.docs).toEqual({ title: 'Guides', pages: '/qcli/docs/pages' });
-            expect(json.body.api).toEqual({ title: 'API reference', openapi: '/qcli/api/openapi.json', swagger: '/qcli/api/swagger' });
+            expect(json.body.docs).toEqual({ title: 'Guides', pages: '/qd/docs/pages' });
+            expect(json.body.api).toEqual({ title: 'API reference', openapi: '/qd/api/openapi.json', swagger: '/qd/api/swagger' });
         } else {
             expect(portal.publicRoutes).toEqual([]);
         }

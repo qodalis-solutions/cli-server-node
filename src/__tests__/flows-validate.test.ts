@@ -2,8 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { checkEventTrigger, type FlowStepType } from '@qodalis/cli-server-abstractions';
-import { CliEventCatalog } from '../events/cli-event-catalog';
+import { checkEventTrigger, type FlowStepType } from '@qodalis/server-abstractions';
+import { QdEventCatalog } from '../events/qd-event-catalog';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
 import { createTaskStep } from '../../plugins/flows/tasks/step';
 import { validateDefinition, isValid } from '../../plugins/flows/validate';
@@ -81,7 +81,7 @@ describe('maxRunDays in validation', () => {
 });
 
 describe('event triggers (contract 3A.1)', () => {
-    const catalog = new CliEventCatalog();
+    const catalog = new QdEventCatalog();
     catalog.add('s', [
         { type: 'a:quiet', description: 'x', group: 'T', audience: 'authenticated', triggers: false },
         { type: 'a:secret', description: 'x', group: 'T', audience: { permission: 'secret:read' } },

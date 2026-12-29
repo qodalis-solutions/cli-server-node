@@ -1,10 +1,10 @@
 'use strict';
 // A server plugin as a package installed from the marketplace: CommonJS, the abstractions from the server.
-const abstractions = require('@qodalis/cli-server-abstractions');
+const abstractions = require('@qodalis/server-abstractions');
 const { greet } = require('./greeting');
 
-exports.abstractionsPath = require.resolve('@qodalis/cli-server-abstractions');
-exports.abstractionsIsHost = typeof abstractions.CliStoredConfigProvider === 'function' && !abstractions.DECOY;
+exports.abstractionsPath = require.resolve('@qodalis/server-abstractions');
+exports.abstractionsIsHost = typeof abstractions.QdStoredConfigProvider === 'function' && !abstractions.DECOY;
 
 exports.createPlugin = async (context) => {
     const settings = await context.settings({
@@ -17,7 +17,7 @@ exports.createPlugin = async (context) => {
     const value = (key) => settings.value('settings', key);
     exports.lastContext = context;
     return {
-        prefix: '/api/v1/qcli/hello',
+        prefix: '/api/v1/qd/hello',
         router: (req, res, next) => (req.path === '/' ? res.json({ greeting: value('greeting'), dataDir: context.dataDir }) : next()),
         module: {
             name: 'hello',

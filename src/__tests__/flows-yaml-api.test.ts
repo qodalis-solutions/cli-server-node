@@ -1,11 +1,11 @@
 /** The YAML routes of the flows API: schema, check, export, import (all or none, overwrite, code flows, enabled, escalation, size). */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 import { protect } from './command-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const F = `${V1}/flows`;
 
 const HELLO = `name: hello
@@ -30,7 +30,7 @@ ${extra}steps:
     type: end
 `;
 
-const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
+const running: Array<{ cli: QdServerResult; flows: QdFlowsPluginResult }> = [];
 afterEach(async () => {
     for (const { cli, flows } of running.splice(0)) {
         await flows.dispose();
@@ -40,9 +40,9 @@ afterEach(async () => {
 });
 
 async function start(users?: Record<string, string[]>) {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     const audits: Array<Record<string, any>> = [];
-    const flows = new CliFlowsBuilder()
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .setAudit(async (e) => void audits.push(e))

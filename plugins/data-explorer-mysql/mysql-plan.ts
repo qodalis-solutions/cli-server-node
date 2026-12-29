@@ -2,7 +2,7 @@
  * Turns the answer of MySQL's `EXPLAIN FORMAT=JSON` into a plan tree. MariaDB answers another shape; a shape this
  * reader does not know gives undefined, and the provider then shows the JSON as text.
  */
-import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerPlanNode, DataExplorerProperty } from '@qodalis/server-abstractions';
 
 type Json = Record<string, unknown>;
 

@@ -1,7 +1,7 @@
 import type { Router } from 'express';
-import type { AuditEntry, CliEventDeclaration, ICliCache, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliModule, ICliNotifications, ICliJob, CliJobOptions } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
-import { eventFields } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, QdEventDeclaration, IQdCache, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
+import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { eventFields } from '@qodalis/server-abstractions';
 import { CliContentCommandProcessor } from './commands';
 import { CONTENT_PERMISSION_ENTRIES, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, createContentController } from './controller';
 import { contentConsolePage } from './console-page';
@@ -17,9 +17,9 @@ import type { ContentStore } from './store';
 
 export { CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, CONTENT_PERMISSION_ENTRIES };
 
-/** The job scheduler the plugin registers its jobs on (the jobs plugin's `CliJobScheduler`, structurally). */
+/** The job scheduler the plugin registers its jobs on (the jobs plugin's `QdJobScheduler`, structurally). */
 export interface ContentJobScheduler {
-    register(job: ICliJob, options: CliJobOptions): string;
+    register(job: IQdJob, options: QdJobOptions): string;
     get?(id: string): unknown;
     updateOptionsAsync?(id: string, updates: { interval?: string }): Promise<void>;
     pauseAsync?(id: string): Promise<void>;
@@ -36,33 +36,33 @@ export const importJobId = (sourceId: string) => `content-import:${sourceId}`;
 
 export const CONTENT_CHANGED_EVENT = 'content:changed';
 
-export interface CliContentPluginResult {
-    /** The admin API (`/api/v1/qcli/content`). */
+export interface QdContentPluginResult {
+    /** The admin API (`/api/v1/qd/content`). */
     prefix: typeof CONTENT_PREFIX;
     router: Router;
     /** `content:read` GET and `content:write` changes; narrower paths for sources, comments and settings. */
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The public read API (`/api/qcli/content/public`), served without sign-in (comment writes need a user or `allowGuests`). */
+    /** The public read API (`/api/qd/content/public`), served without sign-in (comment writes need a user or `allowGuests`). */
     assetRoutes: Array<{ prefix: string; handler: Router }>;
-    /** `GET /api/qcli/content/public/*` is open on a protected server. */
+    /** `GET /api/qd/content/public/*` is open on a protected server. */
     publicRoutes: string[];
     /** The `content` terminal commands. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
-    installedPlugin: CliInstalledPlugin;
-    /** The Content page of the Qodalis Console (`/qcli/content`), when its build is there. */
-    consolePages: CliConsoleModulePage[];
+    installedPlugin: QdInstalledPlugin;
+    /** The Content page of the Qodalis Console (`/qd/content`), when its build is there. */
+    consolePages: QdConsoleModulePage[];
     /** The `content_*` MCP tools. */
     mcpProviders: ContentMcpToolProvider[];
     service: ContentService;
     store: ContentStore;
     /** Resolves once the store is ready, the code sources are saved and the jobs are registered; rejects when the schema fails. */
     ready: Promise<void>;
-    setEventBus(eventBus: ICliEventBus): void;
+    setEventBus(eventBus: IQdEventBus): void;
     /** Receives the server's cache (the namespace `content`): public answers are kept in it and dropped when `content:changed` arrives. */
-    setCache(cache: ICliCache): void;
+    setCache(cache: IQdCache): void;
     /** `content:changed`: published after every change, so every copy of the server drops its cached public answers. */
-    events: CliEventDeclaration[];
+    events: QdEventDeclaration[];
     /** Stops the timers (the scheduled-publish fallback). */
     dispose(): void;
 }
@@ -76,7 +76,7 @@ export interface CliContentPluginResult {
  * @example
  * ```ts
  * mountPlugin(
- *     new CliContentBuilder()
+ *     new QdContentBuilder()
  *         .useDatabase(databases, 'main')
  *         .publicBaseUrl('https://example.com/blog')
  *         .addSource({ id: 'ecb', name: 'ECB', feedUrl: 'https://...', requireApproval: true, terms: { currencies: ['EUR'] } })
@@ -84,7 +84,7 @@ export interface CliContentPluginResult {
  * );
  * ```
  */
-export class CliContentBuilder {
+export class QdContentBuilder {
     private store?: ContentStore;
     private readonly sources: ContentSourceInput[] = [];
     private serviceOptions: Partial<ContentServiceOptions> = {};
@@ -92,10 +92,10 @@ export class CliContentBuilder {
     private consoleDir?: string | false;
     private backgroundWork = true;
     private importAtStart = false;
-    private notificationsFn?: () => ICliNotifications | undefined;
+    private notificationsFn?: () => IQdNotifications | undefined;
     private commenterHook?: ContentCommenterHook;
     private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number; publicApiBaseUrl?: string } = {};
-    private migrationTargets: Array<{ add(source: CliMigrationSource): void }> = [];
+    private migrationTargets: Array<{ add(source: QdMigrationSource): void }> = [];
 
     /** Keeps the content in an in-memory store (the default; lost on a restart). */
     useMemory(): this {
@@ -104,17 +104,17 @@ export class CliContentBuilder {
     }
 
     /**
-     * Keeps the content in the tables of a database of the databases plugin (`QcliContent*`, migration source
-     * `qcli-content`, created when the plugin starts). `databases` is the plugin's result or its `CliDatabases`.
+     * Keeps the content in the tables of a database of the databases plugin (`QdContent*`, migration source
+     * `qd-content`, created when the plugin starts). `databases` is the plugin's result or its `QdDatabases`.
      */
-    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: ContentTableOptions = {}): this {
-        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: ContentTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
         // The content tables follow the database's naming unless told otherwise; the migration history is the database's own
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
         const store = new SqlContentStore({ connection: runner.connection, ...history, ...options, history });
-        // Shown in the databases plugin as the migration source qcli-content (applied already by the store)
+        // Shown in the databases plugin as the migration source qd-content (applied already by the store)
         try {
             runner.addSource(store.migrationSource);
         } catch {
@@ -125,7 +125,7 @@ export class CliContentBuilder {
     }
 
     /** Keeps the content in a database connection directly (`postgresConnection(pool)`, `sqliteConnection(db)`, ...). */
-    useConnection(connection: CliSqlConnection, options: ContentTableOptions = {}): this {
+    useConnection(connection: QdSqlConnection, options: ContentTableOptions = {}): this {
         this.store = new SqlContentStore({ connection, ...options });
         return this;
     }
@@ -225,7 +225,7 @@ export class CliContentBuilder {
     }
 
     /** The server's notifications: a comment awaiting moderation notifies the holders of `comments:moderate`. */
-    setNotifications(notifications: ICliNotifications | (() => ICliNotifications | undefined) | undefined): this {
+    setNotifications(notifications: IQdNotifications | (() => IQdNotifications | undefined) | undefined): this {
         this.notificationsFn = typeof notifications === 'function' ? notifications : () => notifications;
         return this;
     }
@@ -274,11 +274,11 @@ export class CliContentBuilder {
         return this;
     }
 
-    build(): CliContentPluginResult {
+    build(): QdContentPluginResult {
         const baseStore = this.store ?? new MemoryContentStore();
         const notifications = this.notificationsFn;
-        let bus: ICliEventBus | undefined;
-        let cache: ICliCache | undefined;
+        let bus: IQdEventBus | undefined;
+        let cache: IQdCache | undefined;
         // Cached public answers are dropped where the content changes, in the store's write path (imports and comments write no audit entry): this copy
         // drops them before the write is reported done, and the event tells the other copies (contract 22)
         const WRITES = new Set(['saveArticle', 'deleteArticle', 'saveCategory', 'deleteCategory', 'saveSource', 'deleteSource', 'saveComment', 'setCommentStatus', 'refreshCommentCount', 'addReport', 'setSettings']);

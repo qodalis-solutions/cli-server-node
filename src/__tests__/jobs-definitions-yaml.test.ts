@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
-import { needsQuotes, resolvePlain } from '@qodalis/cli-server-abstractions';
+import { needsQuotes, resolvePlain } from '@qodalis/server-abstractions';
 import { readJobYaml, writeJobYaml, validateJob, type JobFlowsPort } from '../../plugins/jobs/index';
 
 const EXAMPLES = join(__dirname, '..', '..', 'plugins', 'jobs', 'test', 'fixtures', 'jobs-examples');

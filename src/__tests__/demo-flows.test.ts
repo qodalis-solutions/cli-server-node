@@ -2,12 +2,12 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
-import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type GuardedFetchFn, type GuardedResponse } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliJobsBuilder, SYSTEM_JOBS_CALLER, type CliJobsPluginResult } from '../../plugins/jobs/index';
-import { CliMessagingBuilder, type CliMessagingPluginResult } from '../../plugins/messaging/index';
-import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
-import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
+import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type GuardedFetchFn, type GuardedResponse } from '@qodalis/server-abstractions';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdJobsBuilder, SYSTEM_JOBS_CALLER, type QdJobsPluginResult } from '../../plugins/jobs/index';
+import { QdMessagingBuilder, type QdMessagingPluginResult } from '../../plugins/messaging/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
+import { QdTasksBuilder, type QdTasksPluginResult } from '../../plugins/tasks/index';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
 import { createAccountAction, helloFromCodeFlow, rollDiceStep } from '../../demo/src/demo-flows';
 import { waitUntil } from './jobs-test-helpers';
@@ -17,11 +17,11 @@ const ROOT = resolve(__dirname, '..', '..');
 const DEMO = join(ROOT, 'demo');
 
 interface Demo {
-    messaging: CliMessagingPluginResult;
-    cli: CliServerResult;
-    jobs: CliJobsPluginResult;
-    flows: CliFlowsPluginResult;
-    tasks: CliTasksPluginResult;
+    messaging: QdMessagingPluginResult;
+    cli: QdServerResult;
+    jobs: QdJobsPluginResult;
+    flows: QdFlowsPluginResult;
+    tasks: QdTasksPluginResult;
     notes: Array<{ key: string; title: string; message: string; severity?: string; link?: string }>;
     requests: string[];
     dispose(): Promise<void>;
@@ -36,7 +36,7 @@ let skew = 0;
 async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }): Promise<Demo> {
     skew = 0;
     // The demo's own echo command, which the custom actions of the demo (greet, create_account) run
-    const cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
+    const cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
     const notes: Demo['notes'] = [];
     const requests: string[] = [];
     const notifications = { notify: (n: Demo['notes'][number]) => (notes.push(n), n as never), resolve: () => undefined, resolveMissing: () => 0, get: () => undefined } as never;
@@ -46,7 +46,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         return { ok: true, status: 200, headers: { get: () => 'application/json' }, headerValues: { 'content-type': 'application/json' }, text };
     };
     const executor = () => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE);
-    const jobs = new CliJobsBuilder()
+    const jobs = new QdJobsBuilder()
         .addJobDirectory(join(DEMO, 'jobs'), { baseDir: DEMO, id: 'demo-jobs', title: 'demo/jobs' })
         .setHttpAllowedHosts(() => ['api.open-meteo.com', 'cli.qodalis.com'])
         .setCommandExecutor(executor)
@@ -56,13 +56,13 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
     cli.builder.addPermissions([{ name: 'users:read', description: 'Read users', group: 'Users' }] as never, 'cli');
     cli.mountPlugin(jobs);
     // The capture provider keeps the messages in a fake inbox, as in the demo
-    const messaging = new CliMessagingBuilder().secret('demo-secret').setConsoleDir(false).build();
+    const messaging = new QdMessagingBuilder().secret('demo-secret').setConsoleDir(false).build();
     messaging.service.addBuiltinProvider('capture');
     cli.mountPlugin(messaging);
     // The example flow task-follow-up uses the tasks plugin's trigger and steps, as the demo mounts it
-    const tasks = new CliTasksBuilder().background(false).useMemory().build();
+    const tasks = new QdTasksBuilder().background(false).useMemory().build();
     cli.mountPlugin(tasks as never);
-    const flows = new CliFlowsBuilder()
+    const flows = new QdFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .addStep(rollDiceStep)
@@ -396,7 +396,7 @@ describe('the demo examples', () => {
     const order = (over: object = {}) => ({ id: 'A-17', customer: 'Dana', email: 'dana@example.com', lines: [{ sku: 'mug', qty: 2, price: 8 }, { sku: 'pen', qty: 4, price: 1.5 }], ...over });
     const hook = async (d: Demo, body: object) => {
         const flow = await d.flows.service.get(SYSTEM_CALLER, 'order-fulfilment');
-        const { path } = (await request(d.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const { path } = (await request(d.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         const res = await request(d.cli.app).post(path).send(body);
         expect(res.status).toBe(202);
         return res.body.runId as string;

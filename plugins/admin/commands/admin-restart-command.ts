@@ -1,16 +1,16 @@
 import {
-    CLI_SERVER_RESTART_PERMISSION,
+    QD_SERVER_RESTART_PERMISSION,
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
-    CliServerRestartStatus,
-    getCliCaller,
-    hasCliPermission,
+    QdServerRestartStatus,
+    getQdCaller,
+    hasQdPermission,
     col,
     ICliCommandProcessor,
     ICliOutput,
-    ICliServerRestart,
-} from '@qodalis/cli-server-abstractions';
+    IQdServerRestart,
+} from '@qodalis/server-abstractions';
 
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
 
@@ -18,7 +18,7 @@ const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as
  * The pending changes: a table Change, Source, Since (datetime) under a heading with their count, or a text when there
  * are none.
  */
-function writePending(status: CliServerRestartStatus, out: ICliOutput): void {
+function writePending(status: QdServerRestartStatus, out: ICliOutput): void {
     if (status.pending.length === 0) return out.text('No changes are waiting for a restart.');
     out.heading(`${status.pending.length} change(s) take effect after a restart`, { level: 2, icon: 'refresh' });
     out.table(
@@ -28,7 +28,7 @@ function writePending(status: CliServerRestartStatus, out: ICliOutput): void {
 }
 
 /** How the server restarts. */
-function modeText(status: CliServerRestartStatus): string {
+function modeText(status: QdServerRestartStatus): string {
     if (!status.supported) return `not supported (${status.reason ?? 'no mode'})`;
     const how =
         status.mode === 'exit'
@@ -44,7 +44,7 @@ class AdminRestartStatusProcessor extends CliCommandProcessor {
     description = 'Whether the server can restart itself, how, since when it runs, and the changes waiting for a restart';
     parameters = [jsonParam];
 
-    constructor(private readonly restart: ICliServerRestart) {
+    constructor(private readonly restart: IQdServerRestart) {
         super();
     }
 
@@ -80,7 +80,7 @@ export class AdminRestartProcessor extends CliCommandProcessor {
     ];
     processors: ICliCommandProcessor[];
 
-    constructor(private readonly restart: ICliServerRestart) {
+    constructor(private readonly restart: IQdServerRestart) {
         super();
         this.processors = [new AdminRestartStatusProcessor(restart)];
     }
@@ -91,10 +91,10 @@ export class AdminRestartProcessor extends CliCommandProcessor {
      */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const status = this.restart.status();
-        const caller = getCliCaller();
+        const caller = getQdCaller();
         // Checked here, not as requiredPermissions: `admin restart status` needs only admin:access
-        if (caller && !hasCliPermission(caller.permissions, CLI_SERVER_RESTART_PERMISSION)) {
-            out.error(`Error: forbidden: missing permission ${CLI_SERVER_RESTART_PERMISSION}`);
+        if (caller && !hasQdPermission(caller.permissions, QD_SERVER_RESTART_PERMISSION)) {
+            out.error(`Error: forbidden: missing permission ${QD_SERVER_RESTART_PERMISSION}`);
             return 1;
         }
         if (!status.supported) {

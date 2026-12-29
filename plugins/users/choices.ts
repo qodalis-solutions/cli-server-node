@@ -1,12 +1,12 @@
-import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
-import type { ICliApiTokenStore, ICliGroupStore, ICliUserStore } from './stores/interfaces';
+import type { QdChoiceRegistration } from '@qodalis/server-abstractions';
+import type { IQdApiTokenStore, IQdGroupStore, IQdUserStore } from './stores/interfaces';
 
 /**
  * The lists forms and filters pick from: `groups` (a setting such as the identity sign-up groups, the flow step `users.notify`) and `users` (the
  * accounts, by id). `users:read` sees them; `config:read` also sees the groups (to fill in a setting that names groups).
  */
-export function createUsersChoices(userStore: ICliUserStore, groupStore: ICliGroupStore, tokenStore?: ICliApiTokenStore): CliChoiceRegistration[] {
-    const tokens: CliChoiceRegistration[] = tokenStore
+export function createUsersChoices(userStore: IQdUserStore, groupStore: IQdGroupStore, tokenStore?: IQdApiTokenStore): QdChoiceRegistration[] {
+    const tokens: QdChoiceRegistration[] = tokenStore
         ? [
               {
                   // The API tokens a person may name in a rule: all of them for `users:read`, else their own. Never the token itself.

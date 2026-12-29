@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SecretFieldsError, type CliNotificationInput } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
+import { SecretFieldsError, type QdNotificationInput } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
 import { loadSecretKeys } from '../secrets/secret-key';
 import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { secretStatusOf } from '../secrets/secret-expiry';
@@ -17,15 +17,15 @@ const DAY = 86_400_000;
 let dir: string;
 let clock: number;
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-exp-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-exp-'));
     clock = Date.parse('2026-12-28T12:00:00.000Z');
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 const iso = (ms: number): string => new Date(ms).toISOString();
 const make = () =>
-    new CliSecrets({
+    new QdSecrets({
         store: new JsonFileSecretStore(path.join(dir, 'secrets.json')),
-        keys: loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
+        keys: loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, 1).toString('hex') }, dataDir: dir, allowGenerated: false }),
         logger,
         now: () => clock,
         dueSoonDays: () => 14,
@@ -164,14 +164,14 @@ describe('rotate', () => {
 });
 
 describe('the hourly check', () => {
-    function rig(secrets: CliSecrets, startState: Map<string, any> = new Map()) {
-        const notes = new Map<string, CliNotificationInput & { data?: Record<string, unknown> }>(startState);
+    function rig(secrets: QdSecrets, startState: Map<string, any> = new Map()) {
+        const notes = new Map<string, QdNotificationInput & { data?: Record<string, unknown> }>(startState);
         const events: Array<{ name: string; status: string; at: string }> = [];
         const health: Array<[string, string | undefined]> = [];
         const monitor = new SecretExpiryMonitor({
             secrets,
             notifications: {
-                notify: (n: CliNotificationInput) => (notes.set(n.key, n), n as never),
+                notify: (n: QdNotificationInput) => (notes.set(n.key, n), n as never),
                 resolve: (key: string) => notes.delete(key),
                 resolveMissing: (prefix: string, keep: Iterable<string>) => {
                     const k = new Set(keep);

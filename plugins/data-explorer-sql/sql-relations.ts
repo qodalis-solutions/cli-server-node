@@ -4,7 +4,7 @@
  */
 import { accessSync, constants, existsSync } from 'fs';
 import type Database from 'better-sqlite3';
-import type { DataExplorerRelation, DataExplorerRelationField, DataExplorerRelationsResult } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerRelation, DataExplorerRelationField, DataExplorerRelationsResult } from '@qodalis/server-abstractions';
 
 /** The rows of the three relations queries. */
 export interface SqliteRelationRows {

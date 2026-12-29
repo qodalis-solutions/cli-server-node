@@ -20,8 +20,8 @@ import {
     bindNamedParameters,
     declaredNames,
     hasParameters,
-} from '@qodalis/cli-server-abstractions';
-import { CLI_INSTALLED_PLUGIN, dataExplorerSqlInstalledPlugin } from './package-info';
+} from '@qodalis/server-abstractions';
+import { QD_INSTALLED_PLUGIN, dataExplorerSqlInstalledPlugin } from './package-info';
 import { EngineRequest, EngineSet, EngineStatement, EngineTarget, quoteIdent } from './sql-engine';
 import { SqlQueryRunner } from './sql-query-runner';
 import { relationsOf, SqliteAccessFacts, SqliteRelationRows } from './sql-relations';
@@ -48,7 +48,7 @@ const NO_LIMIT = 0;
  */
 export class SqlDataExplorerProvider implements IDataExplorerProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = dataExplorerSqlInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = dataExplorerSqlInstalledPlugin;
 
     /**
      * Browse by page and sort, named parameters. Cancel is `request`: better-sqlite3 cannot interrupt a running

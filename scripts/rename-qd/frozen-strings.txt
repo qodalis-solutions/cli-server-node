@@ -1,0 +1,8 @@
+# Strings whose bytes must never change: they feed a key derivation, an AAD or a hash of STORED data (spec, "What the rename must not touch").
+# One per line: <path or * for every file><TAB><exact text>. The codemod protects them; the check script allow-lists the files.
+*	qcli-secret-key:
+*	qcli-secret:
+plugins/messaging/service.ts	'qcli-messaging'
+plugins/content/service.ts	`qcli-content:${ip}`
+# The never-published first version's tables, adopted by the users-postgres migration 1 (old bytes: they are what the migration looks for)
+re:^(plugins/users-postgres/postgres-users-stores\.ts|src/__tests__/users-postgres[^/]*)$	rx:qcli_(users|groups|credentials|sessions|api_tokens|audit|schema_migrations)[a-z_]*

@@ -13,52 +13,52 @@ import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import {
-    CliStoredConfigProvider,
+    QdStoredConfigProvider,
     InMemoryConfigStore,
     JsonFileConfigStore,
-    cliConfigContext,
+    qdConfigContext,
     createCustomConfigProvider,
     type AuditEntry,
-    type CliConfigStoreDescription,
-    type CliConfigStoredSection,
-    type CliConfigValue,
-    type CliEvent,
-    type ICliConfigProvider,
-    type ICliConfigStore,
-} from '@qodalis/cli-server-abstractions';
-import { CliDatabaseConfigStore, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
-import { CliConfigRegistry } from '../config/cli-config-registry';
-import { CliConfigService } from '../config/cli-config-service';
-import { CliEventBus } from '../services/cli-event-bus';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
-import { CliUsersBuilder } from '../../plugins/users/index';
-import { CliPortalBuilder } from '@qodalis/cli-server-plugin-portal';
+    type QdConfigStoreDescription,
+    type QdConfigStoredSection,
+    type QdConfigValue,
+    type QdEvent,
+    type IQdConfigProvider,
+    type IQdConfigStore,
+} from '@qodalis/server-abstractions';
+import { QdDatabaseConfigStore, sqliteConnection } from '@qodalis/server-plugin-databases';
+import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
+import { QdConfigRegistry } from '../config/qd-config-registry';
+import { QdConfigService } from '../config/qd-config-service';
+import { QdEventBus } from '../services/qd-event-bus';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
+import { QdUsersBuilder } from '../../plugins/users/index';
+import { QdPortalBuilder } from '@qodalis/server-plugin-portal';
 
-const V1 = '/api/v1/qcli';
-const all = cliConfigContext(undefined, 'api');
+const V1 = '/api/v1/qd';
+const all = qdConfigContext(undefined, 'api');
 
 /** A store recording its writes, described as `name`. */
 class NamedStore extends InMemoryConfigStore {
     readonly writes: string[] = [];
     constructor(
         readonly name: string,
-        private readonly kind: CliConfigStoreDescription['kind'] = 'custom',
+        private readonly kind: QdConfigStoreDescription['kind'] = 'custom',
     ) {
         super();
     }
-    describe(): CliConfigStoreDescription {
+    describe(): QdConfigStoreDescription {
         return { kind: this.kind, title: this.name, detail: `${this.name}-detail`, persistent: this.kind !== 'memory' };
     }
-    async write(provider: string, section: string, changes: Record<string, CliConfigValue | null>, expected?: number): Promise<CliConfigStoredSection> {
+    async write(provider: string, section: string, changes: Record<string, QdConfigValue | null>, expected?: number): Promise<QdConfigStoredSection> {
         this.writes.push(`${provider}.${section}`);
         return super.write(provider, section, changes, expected);
     }
 }
 
-function provider(id: string, store?: ICliConfigStore, applied?: Record<string, unknown>) {
-    return new CliStoredConfigProvider({
+function provider(id: string, store?: IQdConfigStore, applied?: Record<string, unknown>) {
+    return new QdStoredConfigProvider({
         id,
         title: id[0].toUpperCase() + id.slice(1),
         ...(store ? { store } : {}),
@@ -74,20 +74,20 @@ function provider(id: string, store?: ICliConfigStore, applied?: Record<string, 
     });
 }
 
-function readOnly(id: string): ICliConfigProvider {
+function readOnly(id: string): IQdConfigProvider {
     return { id, title: id, getSections: () => [{ id: 'main', entries: [{ key: 'k', type: 'string', value: 'v' }] }] };
 }
 
 // ------------------------------------------------------------------ resolution
 
-describe('CliConfigRegistry: which store a provider gets', () => {
+describe('QdConfigRegistry: which store a provider gets', () => {
     it('the host store for the id, then the provider own, then the default store, then memory', () => {
         const hostStore = new NamedStore('host');
         const ownStore = new NamedStore('own');
         const otherOwn = new NamedStore('other-own');
         const defaultStore = new NamedStore('default');
 
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         const byHost = provider('byhost', ownStore);
         const byOwn = provider('byown', otherOwn);
         const byDefault = provider('bydefault');
@@ -119,7 +119,7 @@ describe('CliConfigRegistry: which store a provider gets', () => {
     });
 
     it('a provider with no store anywhere keeps its changes in memory', async () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         const p = provider('plain');
         r.add(p);
         r.start();
@@ -135,7 +135,7 @@ describe('CliConfigRegistry: which store a provider gets', () => {
     });
 
     it('the provider own store can be set after construction (setStore), not once registered', () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         const own = new NamedStore('own');
         const p = provider('later').setStore(own);
         expect(p.ownStore).toBe(own);
@@ -146,7 +146,7 @@ describe('CliConfigRegistry: which store a provider gets', () => {
     });
 
     it('a store for an id may be set after the server started, until that provider is registered', () => {
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         r.start();
         const late = new NamedStore('late');
         r.setStore(late, 'plugin');
@@ -158,8 +158,8 @@ describe('CliConfigRegistry: which store a provider gets', () => {
     });
 
     it('refuses a store without read and write, and an invalid provider id', () => {
-        const r = new CliConfigRegistry();
-        expect(() => r.setStore({} as ICliConfigStore)).toThrow('invalid config store: it needs read and write');
+        const r = new QdConfigRegistry();
+        expect(() => r.setStore({} as IQdConfigStore)).toThrow('invalid config store: it needs read and write');
         expect(() => r.setStore(new NamedStore('x'), 'Bad Id')).toThrow('invalid config provider id: Bad Id');
     });
 
@@ -172,7 +172,7 @@ describe('CliConfigRegistry: which store a provider gets', () => {
         await b.write('first', 'main', { limit: 99 });
         const appliedFirst: Record<string, unknown> = {};
         const appliedSecond: Record<string, unknown> = {};
-        const r = new CliConfigRegistry();
+        const r = new QdConfigRegistry();
         r.setStore(a, 'first');
         r.add(provider('first', undefined, appliedFirst));
         r.add(provider('second', b, appliedSecond));
@@ -183,8 +183,8 @@ describe('CliConfigRegistry: which store a provider gets', () => {
     });
 });
 
-function describeOf(r: CliConfigRegistry, id: string) {
-    return new CliConfigService(r).describeProviderStore(id);
+function describeOf(r: QdConfigRegistry, id: string) {
+    return new QdConfigService(r).describeProviderStore(id);
 }
 
 // ------------------------------------------------------------------ providers in different stores, a shared store
@@ -192,28 +192,28 @@ function describeOf(r: CliConfigRegistry, id: string) {
 describe('providers in different stores', () => {
     let fileDir: string;
     beforeEach(() => {
-        fileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-multi-store-'));
+        fileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-multi-store-'));
     });
     afterEach(() => fs.rmSync(fileDir, { recursive: true, force: true }));
 
-    function setup(stores: { default?: ICliConfigStore; byId?: Record<string, ICliConfigStore> }, providers: ICliConfigProvider[]) {
-        const registry = new CliConfigRegistry();
+    function setup(stores: { default?: IQdConfigStore; byId?: Record<string, IQdConfigStore> }, providers: IQdConfigProvider[]) {
+        const registry = new QdConfigRegistry();
         if (stores.default) registry.setStore(stores.default);
         for (const [id, store] of Object.entries(stores.byId ?? {})) registry.setStore(store, id);
         for (const p of providers) registry.add(p);
         registry.start();
         const audits: AuditEntry[] = [];
-        const bus = new CliEventBus();
-        const events: CliEvent[] = [];
+        const bus = new QdEventBus();
+        const events: QdEvent[] = [];
         bus.subscribe('config:*', (e) => void events.push(e));
-        const service = new CliConfigService(registry, { audit: () => async (e) => void audits.push(e), eventBus: () => bus });
+        const service = new QdConfigService(registry, { audit: () => async (e) => void audits.push(e), eventBus: () => bus });
         return { registry, service, audits, events };
     }
 
     it('two providers in two stores each write and read their own (a JSON file and a database)', async () => {
         const file = new JsonFileConfigStore(path.join(fileDir, 'settings.json'));
         const db = new Database(':memory:');
-        const database = new CliDatabaseConfigStore({ connection: sqliteConnection(db) });
+        const database = new QdDatabaseConfigStore({ connection: sqliteConnection(db) });
         const { service } = setup({ byId: { jobs: database } }, [provider('jobs'), provider('users', file)]);
         await service.ready();
 
@@ -225,7 +225,7 @@ describe('providers in different stores', () => {
         expect(await database.read('jobs', 'main')).toEqual({ values: { limit: 7, name: 'j' }, version: 2 });
         expect(await database.read('users', 'main')).toEqual({ values: {}, version: 0 });
         expect(JSON.parse(fs.readFileSync(path.join(fileDir, 'settings.json'), 'utf8'))).toEqual({ users: { main: { values: { limit: 3, name: 'u' }, version: 1 } } });
-        const rows = db.prepare('SELECT "Provider", "Section", "Version" FROM "QcliConfig"').all();
+        const rows = db.prepare('SELECT "Provider", "Section", "Version" FROM "QdConfig"').all();
         expect(rows).toEqual([{ Provider: 'jobs', Section: 'main', Version: 2 }]);
 
         // And each reads back its own values and version
@@ -241,7 +241,7 @@ describe('providers in different stores', () => {
             ['name', 'u', 'file'],
         ]);
         expect(users.sections[0].version).toBe('1');
-        expect(jobs.store).toEqual({ kind: 'database', title: 'Database', detail: 'SQLite, table QcliConfig', persistent: true });
+        expect(jobs.store).toEqual({ kind: 'database', title: 'Database', detail: 'SQLite, table QdConfig', persistent: true });
         expect(users.store).toEqual({ kind: 'file', title: 'JSON file', detail: 'settings.json', persistent: true });
         db.close();
     });
@@ -300,7 +300,7 @@ describe('providers in different stores', () => {
     });
 
     it('a writer that saves itself (no store) is audited without a store', async () => {
-        const selfSaving: ICliConfigProvider & { validate: () => object; update: () => Promise<any> } = {
+        const selfSaving: IQdConfigProvider & { validate: () => object; update: () => Promise<any> } = {
             id: 'self',
             title: 'Self',
             getSections: () => [{ id: 'main', version: '1', entries: [{ key: 'k', type: 'string', value: 'v', mutable: true }] }],
@@ -327,7 +327,7 @@ describe('config.ready() over every store', () => {
                 functionReadyCalled = true;
             },
         });
-        const cli = createCliServer({ config: { store: slow, stores: { fn: withFn } }, configure: (b) => b.addConfigProvider(provider('fn')) });
+        const cli = createQdServer({ config: { store: slow, stores: { fn: withFn } }, configure: (b) => b.addConfigProvider(provider('fn')) });
         let done = false;
         const ready = cli.config.ready().then(() => (done = true));
         await new Promise((r) => setTimeout(r, 10));
@@ -339,12 +339,12 @@ describe('config.ready() over every store', () => {
     });
 
     it('rejects when one of the stores fails, even one only a single provider uses', async () => {
-        const failing: ICliConfigStore = {
+        const failing: IQdConfigStore = {
             source: 'database',
             read: () => Promise.reject(new Error('redis down')),
             write: () => Promise.reject(new Error('redis down')),
         };
-        const cli = createCliServer({ config: { stores: { jobs: failing } }, configure: (b) => b.addConfigProvider(provider('jobs')) });
+        const cli = createQdServer({ config: { stores: { jobs: failing } }, configure: (b) => b.addConfigProvider(provider('jobs')) });
         await expect(cli.config.ready()).rejects.toThrow('redis down');
     });
 });
@@ -352,8 +352,8 @@ describe('config.ready() over every store', () => {
 // ------------------------------------------------------------------ the server: options, builders, API, MCP, terminal
 
 describe('a server with providers in several stores', () => {
-    let cli: CliServerResult;
-    let admin: CliAdminPluginResult;
+    let cli: QdServerResult;
+    let admin: QdAdminPluginResult;
     let app: express.Express;
     let token: string;
     let dir: string;
@@ -363,26 +363,26 @@ describe('a server with providers in several stores', () => {
     const redisLike = new NamedStore('Redis', 'redis');
 
     beforeAll(async () => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-multi-server-'));
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-multi-server-'));
         fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ app: { name: 'demo' } }, null, 2));
         db = new Database(':memory:');
-        const database = new CliDatabaseConfigStore({ connection: sqliteConnection(db), database: 'qcli-demo.sqlite' });
-        cli = createCliServer({
+        const database = new QdDatabaseConfigStore({ connection: sqliteConnection(db), database: 'qd-demo.sqlite' });
+        cli = createQdServer({
             mcp: true,
             config: {
-                store: new JsonFileConfigStore(path.join(dir, 'app.json'), { section: 'qcli' }),
+                store: new JsonFileConfigStore(path.join(dir, 'app.json'), { section: 'qd' }),
                 // jobs: the host's store wins over the one the jobs builder sets
                 stores: { jobs: database, custom: redisLike },
             },
             configure: (b) => b.addConfigProvider(provider('billing')).setConfigStore(redisLike, 'billing'),
         });
-        admin = new CliAdminBuilder()
+        admin = new QdAdminBuilder()
             .setCredentials('admin', 'adminpass')
             .setJwtSecret('jwt-secret-for-tests')
             .setConfigStore(logsStore)
             .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
         admin.logBuffer.restoreConsole();
-        cli.mountPlugin(new CliJobsBuilder().setConfigStore(jobsOwn).build());
+        cli.mountPlugin(new QdJobsBuilder().setConfigStore(jobsOwn).build());
         cli.mountPlugin(admin);
         app = cli.app;
         await cli.config.ready();
@@ -397,20 +397,20 @@ describe('a server with providers in several stores', () => {
     it('GET /config: defaultStore, and a store on every stored provider (none on read-only ones)', async () => {
         const res = await request(app).get(`${V1}/config`).set({ Authorization: `Bearer ${token}` }).expect(200);
         expect(Object.keys(res.body).sort()).toEqual(['defaultStore', 'providers']);
-        expect(res.body.defaultStore).toEqual({ kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true });
+        expect(res.body.defaultStore).toEqual({ kind: 'file', title: 'JSON file', detail: 'app.json, section qd', persistent: true });
         const stores = Object.fromEntries(res.body.providers.map((p: any) => [p.id, p.store ?? null]));
         expect(stores).toEqual({
             server: null,
             auth: null,
             host: null,
-            cors: { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
-            secrets: { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
-            mcp: { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
+            cors: { kind: 'file', title: 'JSON file', detail: 'app.json, section qd', persistent: true },
+            secrets: { kind: 'file', title: 'JSON file', detail: 'app.json, section qd', persistent: true },
+            mcp: { kind: 'file', title: 'JSON file', detail: 'app.json, section qd', persistent: true },
             logs: { kind: 'custom', title: 'logs-store', detail: 'logs-store-detail', persistent: true },
             console: { kind: 'custom', title: 'logs-store', detail: 'logs-store-detail', persistent: true },
             // the Console plugins' settings: no store of their own, the default one
-            'console-plugins': { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
-            jobs: { kind: 'database', title: 'Database', detail: 'SQLite database qcli-demo.sqlite, table QcliConfig', persistent: true },
+            'console-plugins': { kind: 'file', title: 'JSON file', detail: 'app.json, section qd', persistent: true },
+            jobs: { kind: 'database', title: 'Database', detail: 'SQLite database qd-demo.sqlite, table QdConfig', persistent: true },
             billing: { kind: 'redis', title: 'Redis', detail: 'Redis-detail', persistent: true },
             custom: { kind: 'redis', title: 'Redis', detail: 'Redis-detail', persistent: true },
         });
@@ -448,21 +448,21 @@ describe('a server with providers in several stores', () => {
             .set({ Authorization: `Bearer ${token}` })
             .send({ changes: { allowedOrigins: ['https://a.example'] } })
             .expect(200);
-        const rows = db.prepare('SELECT "Provider", "Section", "Data" FROM "QcliConfig"').all();
+        const rows = db.prepare('SELECT "Provider", "Section", "Data" FROM "QdConfig"').all();
         expect(rows).toEqual([{ Provider: 'jobs', Section: 'history', Data: JSON.stringify({ maxRunsPerJob: 25 }) }]);
         expect(jobsOwn.writes).toEqual([]);
         expect(logsStore.writes).toEqual(['logs.buffer']);
         expect(redisLike.writes).toEqual(['custom.custom']);
         const file = JSON.parse(fs.readFileSync(path.join(dir, 'app.json'), 'utf8'));
         expect(file.app).toEqual({ name: 'demo' });
-        expect(Object.keys(file.qcli)).toEqual(['cors']);
+        expect(Object.keys(file.qd)).toEqual(['cors']);
     });
 
     it('MCP config_list and config_get carry each provider store', async () => {
         const rpc = async (name: string, args: Record<string, unknown> = {}) =>
-            (await request(app).post('/api/qcli/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).body.result;
+            (await request(app).post('/api/qd/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).body.result;
         const list = (await rpc('config_list')).structuredContent;
-        expect(list.defaultStore.detail).toBe('app.json, section qcli');
+        expect(list.defaultStore.detail).toBe('app.json, section qd');
         expect(list.store).toBeUndefined();
         expect(list.providers.find((p: any) => p.id === 'jobs').store.kind).toBe('database');
         expect(list.providers.find((p: any) => p.id === 'server').store).toBeUndefined();
@@ -476,7 +476,7 @@ describe('a server with providers in several stores', () => {
             .set({ Authorization: `Bearer ${token}` })
             .send({ command: 'config', chainCommands: ['list'], rawCommand: 'config list' });
         const [kv, table] = res.body.outputs;
-        expect(kv).toEqual({ type: 'key-value', entries: [{ key: 'Default store', value: 'JSON file (app.json, section qcli), kept across restarts' }] });
+        expect(kv).toEqual({ type: 'key-value', entries: [{ key: 'Default store', value: 'JSON file (app.json, section qd), kept across restarts' }] });
         // One row per section: provider, store; the first row of each provider
         const stores = new Map<string, string>();
         for (const row of table.rows) if (!stores.has(row[0])) stores.set(row[0], row[6]);
@@ -484,25 +484,25 @@ describe('a server with providers in several stores', () => {
             ['server', ''],
             ['auth', ''],
             ['host', ''],
-            ['cors', 'JSON file (app.json, section qcli)'],
-            ['secrets', 'JSON file (app.json, section qcli)'],
-            ['mcp', 'JSON file (app.json, section qcli)'],
-            ['jobs', 'Database (SQLite database qcli-demo.sqlite, table QcliConfig)'],
+            ['cors', 'JSON file (app.json, section qd)'],
+            ['secrets', 'JSON file (app.json, section qd)'],
+            ['mcp', 'JSON file (app.json, section qd)'],
+            ['jobs', 'Database (SQLite database qd-demo.sqlite, table QdConfig)'],
             ['logs', 'logs-store (logs-store-detail)'],
             ['console', 'logs-store (logs-store-detail)'],
-            ['console-plugins', 'JSON file (app.json, section qcli)'],
+            ['console-plugins', 'JSON file (app.json, section qd)'],
             ['billing', 'Redis (Redis-detail)'],
             ['custom', 'Redis (Redis-detail)'],
         ]);
     });
 });
 
-describe('createCliServer config.stores and builder.setConfigStore(store, id) are the same', () => {
+describe('createQdServer config.stores and builder.setConfigStore(store, id) are the same', () => {
     it('both set the store of one provider; createCustomConfigProvider takes a store', async () => {
         const a = new NamedStore('a');
         const b = new NamedStore('b');
-        const viaOptions = createCliServer({ config: { stores: { billing: a } }, configure: (x) => x.addConfigProvider(provider('billing')) });
-        const viaBuilder = createCliServer({ configure: (x) => x.setConfigStore(b, 'billing').addConfigProvider(provider('billing')) });
+        const viaOptions = createQdServer({ config: { stores: { billing: a } }, configure: (x) => x.addConfigProvider(provider('billing')) });
+        const viaBuilder = createQdServer({ configure: (x) => x.setConfigStore(b, 'billing').addConfigProvider(provider('billing')) });
         expect(viaOptions.config.describeProviderStore('billing')!.title).toBe('a');
         expect(viaBuilder.config.describeProviderStore('billing')!.title).toBe('b');
         const own = new NamedStore('own');
@@ -514,18 +514,18 @@ describe('createCliServer config.stores and builder.setConfigStore(store, id) ar
 describe('the plugin builders give their provider its own store', () => {
     it('jobs, users, portal and admin (logs): setConfigStore sets the provider own store; none by default', () => {
         const store = new NamedStore('plugin');
-        const jobs = new CliJobsBuilder().setConfigStore(store).build();
-        const users = new CliUsersBuilder().setDefaultAdminPassword('rootpass1').setConfigStore(store).build();
-        const portal = new CliPortalBuilder().setConfigStore(store).build();
-        const own = (providers: ICliConfigProvider[] | undefined, id: string) => (providers ?? []).find((p) => p.id === id) as CliStoredConfigProvider;
+        const jobs = new QdJobsBuilder().setConfigStore(store).build();
+        const users = new QdUsersBuilder().setDefaultAdminPassword('rootpass1').setConfigStore(store).build();
+        const portal = new QdPortalBuilder().setConfigStore(store).build();
+        const own = (providers: IQdConfigProvider[] | undefined, id: string) => (providers ?? []).find((p) => p.id === id) as QdStoredConfigProvider;
         expect(own(jobs.configProviders, 'jobs').ownStore).toBe(store);
         expect(own(users.configProviders, 'users').ownStore).toBe(store);
         expect(own(portal.configProviders, 'portal').ownStore).toBe(store);
         users.dispose();
-        expect(own(new CliJobsBuilder().build().configProviders, 'jobs').ownStore).toBeUndefined();
+        expect(own(new QdJobsBuilder().build().configProviders, 'jobs').ownStore).toBeUndefined();
 
-        const cli = createCliServer({});
-        const admin = new CliAdminBuilder()
+        const cli = createQdServer({});
+        const admin = new QdAdminBuilder()
             .setCredentials('admin', 'adminpass')
             .setJwtSecret('jwt-secret-for-tests')
             .setConfigStore(store)

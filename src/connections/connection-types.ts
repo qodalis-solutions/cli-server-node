@@ -1,10 +1,10 @@
 import * as path from 'node:path';
-import type { CliConfigSettingDefinition, CliConfigValue, CliConnectionTypeDescriptor } from '@qodalis/cli-server-abstractions';
+import type { QdConfigSettingDefinition, QdConfigValue, QdConnectionTypeDescriptor } from '@qodalis/server-abstractions';
 
-const field = (key: string, label: string, type: CliConfigSettingDefinition['type'], extra: Partial<CliConfigSettingDefinition> = {}): CliConfigSettingDefinition => ({ key, label, type, ...extra });
+const field = (key: string, label: string, type: QdConfigSettingDefinition['type'], extra: Partial<QdConfigSettingDefinition> = {}): QdConfigSettingDefinition => ({ key, label, type, ...extra });
 const required = { required: true };
-const port = (value: number): CliConfigSettingDefinition => field('port', 'Port', 'number', { default: value, endpoint: true, validation: { min: 1, max: 65535 } });
-const override = (placeholder: string): CliConfigSettingDefinition =>
+const port = (value: number): QdConfigSettingDefinition => field('port', 'Port', 'number', { default: value, endpoint: true, validation: { min: 1, max: 65535 } });
+const override = (placeholder: string): QdConfigSettingDefinition =>
     field('connectionString', 'Connection string', 'secret', {
         description: 'Overrides the other fields: handed to the driver as written. For options the form does not cover.',
         placeholder,
@@ -39,10 +39,10 @@ export function splitUrlCredentials(url: string): { url: string; username?: stri
     return { url: `${match[1]}${match[2].slice(at + 1)}${match[3]}`, ...(username ? { username } : {}), ...(password ? { password } : {}) };
 }
 
-const hostPort = (s: Record<string, CliConfigValue>): string => `${urlHost(text(s.host))}:${text(s.port)}`;
+const hostPort = (s: Record<string, QdConfigValue>): string => `${urlHost(text(s.host))}:${text(s.port)}`;
 
 /** The built-in types: the form of each and how its connection string is composed for Node's drivers. */
-export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
+export const BUILTIN_CONNECTION_TYPES: QdConnectionTypeDescriptor[] = [
     {
         id: 'postgres',
         title: 'PostgreSQL',
@@ -56,7 +56,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
             field('username', 'User name', 'string'),
             field('password', 'Password', 'secret'),
             field('ssl', 'SSL', 'enum', { default: 'off', endpoint: true, validation: { options: ['off', 'require', 'verify-full'] } }),
-            override('postgres://user:password@host:5432/database?application_name=qcli'),
+            override('postgres://user:password@host:5432/database?application_name=qd'),
         ],
         compose: (s) => `postgres://${userInfo(text(s.username), text(s.password))}${hostPort(s)}/${enc(text(s.database))}${s.ssl === 'require' || s.ssl === 'verify-full' ? `?sslmode=${s.ssl}` : ''}`,
     },
@@ -154,7 +154,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
             if (typeof node !== 'string') return patch;
             const split = splitUrlCredentials(node);
             if (split.url === node) return patch;
-            const out: Record<string, CliConfigValue | { secretRef: string }> = { ...patch, node: split.url };
+            const out: Record<string, QdConfigValue | { secretRef: string }> = { ...patch, node: split.url };
             if (split.username !== undefined && (patch.username === undefined || patch.username === '' || patch.username === null)) out.username = split.username;
             if (split.password !== undefined && (patch.password === undefined || patch.password === '' || patch.password === null)) out.password = split.password;
             return out;
@@ -181,9 +181,9 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
 const isUnset = (value: unknown): boolean => value === undefined || value === null;
 
 /** The settings with the type's defaults filled in for the fields left out (or null). */
-export function withFieldDefaults(descriptor: CliConnectionTypeDescriptor, settings: Record<string, CliConfigValue>): Record<string, CliConfigValue> {
-    const out: Record<string, CliConfigValue> = {};
-    for (const f of descriptor.fields) if (!isUnset(f.default)) out[f.key] = f.default as CliConfigValue;
+export function withFieldDefaults(descriptor: QdConnectionTypeDescriptor, settings: Record<string, QdConfigValue>): Record<string, QdConfigValue> {
+    const out: Record<string, QdConfigValue> = {};
+    for (const f of descriptor.fields) if (!isUnset(f.default)) out[f.key] = f.default as QdConfigValue;
     for (const [key, value] of Object.entries(settings)) if (!isUnset(value)) out[key] = value;
     return out;
 }
@@ -192,7 +192,7 @@ export function withFieldDefaults(descriptor: CliConnectionTypeDescriptor, setti
  * The connection string for the server's own drivers: the `connectionString` field when the type has one and it is set (it is
  * handed over as written), else the type's composition from the settings (defaults and secrets resolved). Undefined when none can be built.
  */
-export function composeConnectionString(descriptor: CliConnectionTypeDescriptor, settings: Record<string, CliConfigValue>, context: { dataDir?: string } = {}): string | undefined {
+export function composeConnectionString(descriptor: QdConnectionTypeDescriptor, settings: Record<string, QdConfigValue>, context: { dataDir?: string } = {}): string | undefined {
     const given = text(settings.connectionString);
     if (given && descriptor.fields.some((f) => f.key === 'connectionString')) return given;
     return descriptor.compose?.(settings, context);

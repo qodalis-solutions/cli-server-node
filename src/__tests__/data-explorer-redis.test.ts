@@ -27,8 +27,8 @@ vi.mock('ioredis', () => ({
     default: MockRedis,
 }));
 
-import { RedisDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-redis';
-import type { DataExplorerExecutionContext } from '@qodalis/cli-server-abstractions';
+import { RedisDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-redis';
+import type { DataExplorerExecutionContext } from '@qodalis/server-abstractions';
 
 // ---------------------------------------------------------------------------
 // Helpers

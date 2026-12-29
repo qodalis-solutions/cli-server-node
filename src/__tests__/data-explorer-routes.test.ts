@@ -1,6 +1,6 @@
 /**
  * The data explorer workbench routes (objects, describe, browse, count, execute, explain, cancel, export) and MCP
- * tools, over `createCliServer` with the users plugin: a fake provider that implements every optional method and
+ * tools, over `createQdServer` with the users plugin: a fake provider that implements every optional method and
  * the real SQLite provider on a temp file (spec: web-cli
  * docs/superpowers/specs/2026-12-26-data-explorer-workbench-design.md).
  */
@@ -21,16 +21,16 @@ import {
     DataExplorerObject,
     DataExplorerResult,
     IDataExplorerProvider,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { writeExport } from '../../plugins/data-explorer/data-explorer-export';
 
 const L = DataExplorerLanguage;
-const V1 = '/api/v1/qcli';
-const DE = '/api/qcli/data-explorer';
-const MCP = '/api/qcli/mcp';
+const V1 = '/api/v1/qd';
+const DE = '/api/qd/data-explorer';
+const MCP = '/api/qd/mcp';
 const ROOT_PASS = 'rootpass1';
 
 function opts(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerProviderOptions {
@@ -161,7 +161,7 @@ function fakeProvider(): IDataExplorerProvider {
 
 let dir: string;
 let sqlite: IDataExplorerProvider;
-let cli: CliServerResult;
+let cli: QdServerResult;
 let users: UsersPluginResult;
 let server: http.Server;
 let app: express.Express;
@@ -183,7 +183,7 @@ async function createUser(name: string, groups: string[]): Promise<void> {
 }
 
 beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-dx-routes-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-dx-routes-'));
     const file = path.join(dir, 'data.db');
     const db = new Database(file);
     db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, note TEXT);
@@ -192,7 +192,7 @@ beforeAll(async () => {
     db.close();
     sqlite = new SqlDataExplorerProvider({ type: 'sqlite', filename: file });
 
-    cli = createCliServer({
+    cli = createQdServer({
         mcp: true,
         configure: (b) => {
             b.addDataExplorerProvider(fakeProvider(), opts({ name: 'full', exportPermissions: ['data:export'] }));
@@ -204,7 +204,7 @@ beforeAll(async () => {
             b.addDataExplorerProvider(sqlite, opts({ name: 'lite', description: 'SQLite' }));
         },
     });
-    users = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
+    users = new QdUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setProtectServer(true).build(() => {});
     await users.ready;
     cli.mountPlugin(users);
     app = cli.app;
@@ -655,7 +655,7 @@ describe('POST /export', () => {
         const csv = await download({ source: 'full', query: 'SELECT 1', format: 'csv' }).expect(200);
         expect(csv.headers['content-type']).toBe('text/csv; charset=utf-8');
         expect(csv.headers['content-disposition']).toMatch(/^attachment; filename="full-\d{8}-\d{6}\.csv"$/);
-        expect(csv.headers['x-qcli-export-max-rows']).toBe('100000');
+        expect(csv.headers['x-qd-export-max-rows']).toBe('100000');
         expect(csv.headers['cache-control']).toBe('no-store');
         const json = await download({ source: 'full', query: 'SELECT 1', format: 'json' }).expect(200);
         expect(json.headers['content-type']).toMatch(/^application\/json/);
@@ -664,7 +664,7 @@ describe('POST /export', () => {
         expect(nd.headers['content-type']).toBe('application/x-ndjson');
         expect(nd.headers['content-disposition']).toMatch(/\.ndjson"$/);
         const capped = await download({ source: 'capped', query: 'SELECT 1', format: 'csv' }).expect(200);
-        expect(capped.headers['x-qcli-export-max-rows']).toBe('5');
+        expect(capped.headers['x-qd-export-max-rows']).toBe('5');
         const odd = await download({ source: 'we ird;x', query: 'SELECT 1', format: 'csv' }).expect(200);
         expect(odd.headers['content-disposition']).toMatch(/^attachment; filename="weirdx-\d{8}-\d{6}\.csv"$/);
     });

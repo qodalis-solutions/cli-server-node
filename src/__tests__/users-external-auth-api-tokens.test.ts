@@ -6,9 +6,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 const plugins: UsersPluginResult[] = [];
 
@@ -19,7 +19,7 @@ afterEach(() => {
 /** A host whose adapter signs in the store's user named in `X-User`. */
 async function start(allowApiTokens: boolean): Promise<{ app: express.Express; plugin: UsersPluginResult }> {
     let plugin: UsersPluginResult | undefined;
-    const builder = new CliUsersBuilder().setAuthAdapter(async (req) => {
+    const builder = new QdUsersBuilder().setAuthAdapter(async (req) => {
         const name = req.headers['x-user'];
         const user = typeof name === 'string' && name ? await plugin!.userStore.getUser(name) : undefined;
         return user ? { user } : null;
@@ -56,7 +56,7 @@ describe('API tokens with an external auth adapter', () => {
         const token: string = created.body.token;
         const listed = await withToken(app, 'tokens', token);
 
-        expect(token.startsWith('qcli_pat_')).toBe(true);
+        expect(token.startsWith('qd_pat_')).toBe(true);
         expect(listed.status).toBe(200);
         expect(listed.body.map((t: { name: string }) => t.name)).toEqual(['ci']);
         expect(created.body.apiToken.userId).toBe(userId);
@@ -93,6 +93,6 @@ describe('API tokens with an external auth adapter', () => {
         await addUser(plugin, 'dan');
 
         expect((await asUser(app, 'post', 'tokens', 'dan').send({ name: 'ci' })).status).toBe(501);
-        expect((await withToken(app, 'tokens', 'qcli_pat_not-a-real-token')).status).toBe(401);
+        expect((await withToken(app, 'tokens', 'qd_pat_not-a-real-token')).status).toBe(401);
     });
 });

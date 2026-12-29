@@ -1,4 +1,4 @@
-import type { DataExplorerCaller, DataExplorerExecuteRequest, DataExplorerResult } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerCaller, DataExplorerExecuteRequest, DataExplorerResult } from '@qodalis/server-abstractions';
 
 /** Anything with the executor's `executeAsync`. */
 interface Runner {

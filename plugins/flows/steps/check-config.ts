@@ -1,4 +1,4 @@
-import type { FlowJsonSchema } from '@qodalis/cli-server-abstractions';
+import type { FlowJsonSchema } from '@qodalis/server-abstractions';
 import { checkExpression, checkTemplate, FlowExpressionError } from '../expression';
 import { parseDuration, type FlowIssue } from '../model';
 

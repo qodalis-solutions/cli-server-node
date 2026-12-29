@@ -1,1 +1,1 @@
-export { CliProcessCommand } from '@qodalis/cli-server-abstractions';
+export { CliProcessCommand } from '@qodalis/server-abstractions';

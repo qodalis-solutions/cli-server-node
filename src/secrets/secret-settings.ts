@@ -1,22 +1,22 @@
 import {
-    CliConfigValidationError,
-    CliSecretError,
-    isCliConfigWriter,
+    QdConfigValidationError,
+    QdSecretError,
+    isQdConfigWriter,
     isSecretReference,
     secretReference,
     secretReferenceName,
-    type CliConfigSecretRefValue,
-    type CliConfigContext,
-    type CliConfigSecretResolver,
-    type ICliConfigProvider,
-} from '@qodalis/cli-server-abstractions';
-import type { CliConfigRegistry } from '../config/cli-config-registry';
+    type QdConfigSecretRefValue,
+    type QdConfigContext,
+    type QdConfigSecretResolver,
+    type IQdConfigProvider,
+} from '@qodalis/server-abstractions';
+import type { QdConfigRegistry } from '../config/qd-config-registry';
 import type { SecretPerson } from './secret-access';
 import { referenceProblem } from './secret-references';
-import type { CliPlainTextSetting, CliSecretUse, CliSecrets, SecretRenameRewriter } from './cli-secrets';
+import type { QdPlainTextSetting, QdSecretUse, QdSecrets, SecretRenameRewriter } from './qd-secrets';
 
-/** A secret setting as a stored provider reports it (`CliStoredConfigProvider.storedSecrets`). */
-interface StoredSecretProvider extends ICliConfigProvider {
+/** A secret setting as a stored provider reports it (`QdStoredConfigProvider.storedSecrets`). */
+interface StoredSecretProvider extends IQdConfigProvider {
     storedSecrets(): Array<{ section: string; key: string; stored: string }>;
     ready?(): Promise<void>;
 }
@@ -26,7 +26,7 @@ function isStoredSecretProvider(provider: unknown): provider is StoredSecretProv
 }
 
 /** The person who saves a setting, as the rules of the vault judge them (an administrator when they hold `secrets:admin`). */
-function personOfConfigContext(context: CliConfigContext): SecretPerson {
+function personOfConfigContext(context: QdConfigContext): SecretPerson {
     const c = context.caller;
     return {
         kind: 'person',
@@ -48,7 +48,7 @@ export function managedSettingSecretName(provider: string, section: string, key:
  * reference; `{ secretRef }` points at a shared secret. Settings resolve through the unscoped service. Where the vault cannot take a
  * value (a shared settings store without a master key) the literal is stored as it always was.
  */
-export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecretResolver {
+export function createConfigSecretResolver(secrets: QdSecrets): QdConfigSecretResolver {
     // A setting's read of a secret is counted as the consumer `setting:<provider>/<section>/<key>` (a caller that does not say which setting: `setting`)
     return {
         resolve: (stored, setting) => {
@@ -68,7 +68,7 @@ export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecret
                 return undefined;
             });
         },
-        async store(provider, section, key, value: string | CliConfigSecretRefValue | null) {
+        async store(provider, section, key, value: string | QdConfigSecretRefValue | null) {
             const managed = managedSettingSecretName(provider, section, key);
             const dropManaged = async (): Promise<void> => {
                 if (secrets.describeSync(managed)) await secrets.delete(managed);
@@ -85,7 +85,7 @@ export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecret
             try {
                 await secrets.set(managed, value, { owner: null, managed: true, description: `Setting ${provider}.${section}.${key}` });
             } catch (err) {
-                if (err instanceof CliSecretError && err.code === 'invalid') throw new CliConfigValidationError({ [key]: err.message });
+                if (err instanceof QdSecretError && err.code === 'invalid') throw new QdConfigValidationError({ [key]: err.message });
                 throw err;
             }
             return secretReference(managed);
@@ -94,7 +94,7 @@ export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecret
 }
 
 /** What the config store holds for each secret setting of every stored provider. */
-function stored(registry: CliConfigRegistry): Array<{ provider: StoredSecretProvider; section: string; key: string; stored: string }> {
+function stored(registry: QdConfigRegistry): Array<{ provider: StoredSecretProvider; section: string; key: string; stored: string }> {
     const all: Array<{ provider: StoredSecretProvider; section: string; key: string; stored: string }> = [];
     for (const provider of registry.providers) {
         if (!isStoredSecretProvider(provider)) continue;
@@ -104,19 +104,19 @@ function stored(registry: CliConfigRegistry): Array<{ provider: StoredSecretProv
 }
 
 /** The settings whose store holds a reference to the secret. */
-export function settingsUsing(registry: CliConfigRegistry, name: string): CliSecretUse[] {
+export function settingsUsing(registry: QdConfigRegistry, name: string): QdSecretUse[] {
     return stored(registry)
         .filter((s) => isSecretReference(s.stored) && secretReferenceName(s.stored) === name)
         .map((s) => ({ kind: 'setting' as const, provider: s.provider.id, section: s.section, key: s.key }));
 }
 
 /** Points the settings that refer to a renamed shared secret (`name` or `name#field`) at its new name; `undo` puts the old references back. */
-export function settingsRenameRewriter(registry: CliConfigRegistry): SecretRenameRewriter {
+export function settingsRenameRewriter(registry: QdConfigRegistry): SecretRenameRewriter {
     return async (renames) => {
         await registry.ready().catch(() => undefined);
         const done: Array<{ provider: StoredSecretProvider; section: string; key: string; before: string }> = [];
         const write = async (provider: StoredSecretProvider, section: string, key: string, reference: string): Promise<void> => {
-            if (!isCliConfigWriter(provider)) throw new Error(`${provider.id} cannot be changed`);
+            if (!isQdConfigWriter(provider)) throw new Error(`${provider.id} cannot be changed`);
             await provider.update(section, { [key]: { secretRef: reference } } as never, undefined, { hasPermission: () => true });
         };
         const undo = async (): Promise<void> => {
@@ -142,7 +142,7 @@ export function settingsRenameRewriter(registry: CliConfigRegistry): SecretRenam
 }
 
 /** The secret settings that hold a literal (not a reference) in their store. */
-export async function findPlainTextSettings(registry: CliConfigRegistry): Promise<CliPlainTextSetting[]> {
+export async function findPlainTextSettings(registry: QdConfigRegistry): Promise<QdPlainTextSetting[]> {
     await registry.ready().catch(() => undefined);
     return stored(registry)
         .filter((s) => !isSecretReference(s.stored))
@@ -150,7 +150,7 @@ export async function findPlainTextSettings(registry: CliConfigRegistry): Promis
 }
 
 /** Writes each plain-text secret setting again, which moves it into the vault (the rule of a new write); one that fails is counted and left as it is. */
-export async function migratePlainTextSettings(registry: CliConfigRegistry, secrets: CliSecrets): Promise<{ moved: number; failed: number }> {
+export async function migratePlainTextSettings(registry: QdConfigRegistry, secrets: QdSecrets): Promise<{ moved: number; failed: number }> {
     await registry.ready().catch(() => undefined);
     const plain = stored(registry).filter((s) => !isSecretReference(s.stored));
     if (plain.length === 0) return { moved: 0, failed: 0 };
@@ -159,7 +159,7 @@ export async function migratePlainTextSettings(registry: CliConfigRegistry, secr
     let failed = 0;
     for (const s of plain) {
         try {
-            if (!isCliConfigWriter(s.provider)) throw new Error('read-only');
+            if (!isQdConfigWriter(s.provider)) throw new Error('read-only');
             await s.provider.update(s.section, { [s.key]: s.stored }, undefined, { hasPermission: () => true });
             moved++;
         } catch {

@@ -2,38 +2,38 @@
  * The update checker: Console and server plugins installed from the marketplace with a newer version (Update),
  * plugins added in code (Update in code, with the install commands), the server package (npm), the notifications it
  * publishes and resolves, its schedule (a job of the jobs plugin, else a timer), its persisted result, and
- * `/api/v1/qcli/updates` with its permissions.
+ * `/api/v1/qd/updates` with its permissions.
  */
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CliNotificationService } from '../notifications';
+import { QdNotificationService } from '../notifications';
 import { UpdateChecker, updateNotificationKey, type UpdateCheckerDeps } from '../../plugins/admin/index';
 import { BASE, FakeNet, JOBS, TICKETS, auth, cleanupMarketplaceHosts, response, start, startProtected } from './console-marketplace-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const UPDATES = `${V1}/updates`;
 const REGISTRY = 'https://registry.test';
-const CORE = '@qodalis/cli-server-node';
+const CORE = '@qodalis/server-node';
 const viewer = { userId: 'u', can: () => true };
 
 const dirs: string[] = [];
-// The marketplace helpers' servers keep their data (updates.json, notifications.json) in QCLI_DATA_DIR
-const savedDataDir = process.env.QCLI_DATA_DIR;
+// The marketplace helpers' servers keep their data (updates.json, notifications.json) in QD_DATA_DIR
+const savedDataDir = process.env.QD_DATA_DIR;
 beforeEach(() => {
-    process.env.QCLI_DATA_DIR = temp();
+    process.env.QD_DATA_DIR = temp();
 });
 afterEach(() => {
-    if (savedDataDir === undefined) delete process.env.QCLI_DATA_DIR;
-    else process.env.QCLI_DATA_DIR = savedDataDir;
+    if (savedDataDir === undefined) delete process.env.QD_DATA_DIR;
+    else process.env.QD_DATA_DIR = savedDataDir;
     cleanupMarketplaceHosts();
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
     vi.useRealTimers();
 });
 const temp = () => {
-    const d = mkdtempSync(join(tmpdir(), 'qcli-updates-'));
+    const d = mkdtempSync(join(tmpdir(), 'qd-updates-'));
     dirs.push(d);
     return d;
 };
@@ -58,7 +58,7 @@ function npm(versions: Record<string, string | null>, down = false) {
     });
 }
 
-function checker(deps: Partial<UpdateCheckerDeps> & { server?: unknown }, notifications = new CliNotificationService()) {
+function checker(deps: Partial<UpdateCheckerDeps> & { server?: unknown }, notifications = new QdNotificationService()) {
     const c = new UpdateChecker({
         serverVersion: () => '1.0.0-beta.33',
         npmRegistry: REGISTRY,
@@ -74,11 +74,11 @@ const weatherItem = (installed: { version: string; source: 'marketplace' | 'code
     title: 'Weather',
     icon: '🌤️',
     platforms: {
-        node: { package: '@qodalis/cli-server-plugin-weather', latest },
-        python: { package: 'qodalis-cli-server-plugin-weather', latest: '1.2.0b1' },
-        dotnet: { package: 'Qodalis.Cli.Plugin.Weather', latest: '1.2.0', install: 'dotnet add package Qodalis.Cli.Plugin.Weather --version 1.2.0' },
+        node: { package: '@qodalis/server-plugin-weather', latest },
+        python: { package: 'qodalis-server-plugin-weather', latest: '1.2.0b1' },
+        dotnet: { package: 'Qodalis.Server.Plugin.Weather', latest: '1.2.0', install: 'dotnet add package Qodalis.Server.Plugin.Weather --version 1.2.0' },
     },
-    platform: { package: '@qodalis/cli-server-plugin-weather', latest, installed: installed?.version ?? null, compatible: true },
+    platform: { package: '@qodalis/server-plugin-weather', latest, installed: installed?.version ?? null, compatible: true },
     installed,
     updateAvailable: !!installed,
     allowed: true,
@@ -89,7 +89,7 @@ describe('UpdateChecker', () => {
     it('server plugins: marketplace installs can update here, code-added ones in code with the install command per platform', async () => {
         const server = fakeServerMarketplace([
             weatherItem({ version: '1.0.0', source: 'marketplace' }),
-            { ...weatherItem({ version: '0.9.0', source: 'code' }), name: 'jobs', title: 'Jobs', platform: { package: '@qodalis/cli-server-plugin-jobs', latest: '1.2.0', installed: null, compatible: true }, platforms: { node: { package: '@qodalis/cli-server-plugin-jobs' }, python: { package: 'qodalis-cli-server-plugin-jobs', latest: '1.2.0b1' } } },
+            { ...weatherItem({ version: '0.9.0', source: 'code' }), name: 'jobs', title: 'Jobs', platform: { package: '@qodalis/server-plugin-jobs', latest: '1.2.0', installed: null, compatible: true }, platforms: { node: { package: '@qodalis/server-plugin-jobs' }, python: { package: 'qodalis-server-plugin-jobs', latest: '1.2.0b1' } } },
             { ...weatherItem(null), name: 'other' },
             { ...weatherItem({ version: '1.0.0', source: 'marketplace' }, '1.1.0', { allowed: false, blockedReason: 'unverified publisher' }), name: 'shady' },
         ]);
@@ -100,7 +100,7 @@ describe('UpdateChecker', () => {
             {
                 kind: 'server',
                 name: 'weather',
-                package: '@qodalis/cli-server-plugin-weather',
+                package: '@qodalis/server-plugin-weather',
                 title: 'Weather',
                 icon: '🌤️',
                 current: '1.0.0',
@@ -120,7 +120,7 @@ describe('UpdateChecker', () => {
                 latest: '1.2.0',
                 canUpdate: false,
                 reason: 'update in code',
-                install: { node: 'npm install @qodalis/cli-server-plugin-jobs@1.2.0', python: 'pip install --upgrade qodalis-cli-server-plugin-jobs==1.2.0b1' },
+                install: { node: 'npm install @qodalis/server-plugin-jobs@1.2.0', python: 'pip install --upgrade qodalis-server-plugin-jobs==1.2.0b1' },
             }),
         ]);
         expect(result.count).toBe(3);
@@ -129,7 +129,7 @@ describe('UpdateChecker', () => {
         expect(result.error).toBeUndefined();
 
         const keys = notifications.list(viewer).items.map((n) => n.key).sort();
-        expect(keys).toEqual(['update:code:server:@qodalis/cli-server-plugin-jobs', 'update:server:shady', 'update:server:weather']);
+        expect(keys).toEqual(['update:code:server:@qodalis/server-plugin-jobs', 'update:server:shady', 'update:server:weather']);
         expect(notifications.get('update:server:weather')).toMatchObject({
             kind: 'update',
             severity: 'info',
@@ -137,7 +137,7 @@ describe('UpdateChecker', () => {
             link: '/plugins?tab=updates',
             requiredPermission: 'updates:read',
         });
-        expect(notifications.get('update:code:server:@qodalis/cli-server-plugin-jobs')?.title).toBe('Update in code: Jobs 1.2.0');
+        expect(notifications.get('update:code:server:@qodalis/server-plugin-jobs')?.title).toBe('Update in code: Jobs 1.2.0');
     });
 
     it('the server package: newer on npm is an update (and a notification)', async () => {
@@ -148,7 +148,7 @@ describe('UpdateChecker', () => {
             latest: '1.0.0-beta.40',
             updateAvailable: true,
             canUpdate: false,
-            install: { node: 'npm install @qodalis/cli-server-node@1.0.0-beta.40' },
+            install: { node: 'npm install @qodalis/server-node@1.0.0-beta.40' },
         });
         expect(result.count).toBe(1);
         expect(notifications.get(`update:core:${CORE}`)).toMatchObject({ title: 'Server update available: 1.0.0-beta.40' });
@@ -235,7 +235,7 @@ describe('UpdateChecker', () => {
         expect(server.search).toHaveBeenCalledTimes(2);
         c.stop();
 
-        const timed = checker({ server: fakeServerMarketplace([]) as never }, new CliNotificationService());
+        const timed = checker({ server: fakeServerMarketplace([]) as never }, new QdNotificationService());
         const s2 = (timed.c as unknown as { deps: { server: { search: ReturnType<typeof vi.fn> } } }).deps.server;
         timed.c.start();
         await vi.advanceTimersByTimeAsync(60_000);
@@ -259,14 +259,14 @@ describe('UpdateChecker', () => {
     });
 });
 
-describe('GET /api/v1/qcli/updates with the Console marketplace', () => {
+describe('GET /api/v1/qd/updates with the Console marketplace', () => {
     it('finds a newer version of an installed Console plugin and of a page added in code; Update clears it', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         net.publish(JOBS, { title: 'Jobs', versions: [{ version: '1.0.0' }, { version: '1.3.0' }] });
         const h = await start({
             net,
-            configure: (cli) => cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qcli/modules/jobs/extension.js', package: JOBS, version: '1.0.0' }),
+            configure: (cli) => cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qd/modules/jobs/extension.js', package: JOBS, version: '1.0.0' }),
         });
         await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS }).expect(201);
 
@@ -313,10 +313,10 @@ describe('GET /api/v1/qcli/updates with the Console marketplace', () => {
 
 describe('jobs scheduler: a job registered after start', () => {
     it('is scheduled at once (the update check registers itself once the server runs)', async () => {
-        const { CliJobScheduler } = await import('../../plugins/jobs/cli-job-scheduler');
+        const { QdJobScheduler } = await import('../../plugins/jobs/qd-job-scheduler');
         const { InMemoryJobStorageProvider } = await import('../../plugins/jobs/in-memory-job-storage-provider');
         vi.useFakeTimers();
-        const scheduler = new CliJobScheduler(new InMemoryJobStorageProvider());
+        const scheduler = new QdJobScheduler(new InMemoryJobStorageProvider());
         await scheduler.start();
         const run = vi.fn(async () => {});
         scheduler.register({ executeAsync: run }, { id: 'late', name: 'late', interval: '1s' });

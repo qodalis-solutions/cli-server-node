@@ -1,18 +1,18 @@
 /**
  * One call per cached step (contract 40): concurrent first runs of one key make one upstream call and the others read the stored result, through
  * `getOrCreate` with the store's lock; a failed call is not stored and the next waiter calls; the wait is bounded by the step's timeout; with the
- * store unavailable the step calls without the lock. Memory store here; the real Redis across two servers (QCLI_TEST_REDIS) below.
+ * store unavailable the step calls without the lock. Memory store here; the real Redis across two servers (QD_TEST_REDIS) below.
  */
 import http from 'http';
 import { AddressInfo } from 'net';
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import Redis from 'ioredis';
-import { FlowStepError, guardedFetch, MemoryCacheStore, type FlowStepContext, type FlowStepResult, type GuardedFetchFn, type ICliCache, type ICliCacheStore } from '@qodalis/cli-server-abstractions';
-import { RedisCacheStore } from '@qodalis/cli-server-plugin-cache-redis';
-import { createCliServer } from '../create-cli-server';
-import { CliFlowsBuilder } from '../../plugins/flows/index';
-import { CliCache, CliCachePluginService } from '../cache/cli-cache';
+import { FlowStepError, guardedFetch, MemoryCacheStore, type FlowStepContext, type FlowStepResult, type GuardedFetchFn, type IQdCache, type IQdCacheStore } from '@qodalis/server-abstractions';
+import { RedisCacheStore } from '@qodalis/server-plugin-cache-redis';
+import { createQdServer } from '../create-qd-server';
+import { QdFlowsBuilder } from '../../plugins/flows/index';
+import { QdCache, QdCachePluginService } from '../cache/qd-cache';
 import { StepCacheKey } from '../../plugins/flows/steps/step-cache-key';
 import { withStepCache } from '../../plugins/flows/steps/step-cache';
 import { V1 } from './command-test-helpers';
@@ -24,7 +24,7 @@ afterEach(async () => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A server with a flow whose `action.http` step has the cache option, over an upstream that answers after `delayMs` (and fails the first `failFirst` calls). */
-async function rig(options: { delayMs?: number; failFirst?: number; timeout?: string; store?: ICliCacheStore } = {}) {
+async function rig(options: { delayMs?: number; failFirst?: number; timeout?: string; store?: IQdCacheStore } = {}) {
     let calls = 0;
     const server = http.createServer((req, res) => {
         const n = ++calls;
@@ -38,9 +38,9 @@ async function rig(options: { delayMs?: number; failFirst?: number; timeout?: st
     closers.push(() => void server.close());
     const port = (server.address() as AddressInfo).port;
     const local: GuardedFetchFn = (url, o) => guardedFetch(url, { ...o, allowPrivate: true });
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createQdServer({ allowAnonymousAdmin: true });
     if (options.store) cli.builder.setCacheStore(options.store);
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setHttpClient(local).setSettings(() => ({ cacheNamespaces: [] })).build();
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setHttpClient(local).setSettings(() => ({ cacheNamespaces: [] })).build();
     cli.mountPlugin(flows);
     closers.push(async () => {
         await flows.dispose();
@@ -137,7 +137,7 @@ describe('the lock wait and an unavailable store', () => {
     });
 
     it('with the store unavailable the step calls without the lock, once per run, and the runs complete', async () => {
-        const down: ICliCacheStore = Object.assign(Object.create(new MemoryCacheStore()), {
+        const down: IQdCacheStore = Object.assign(Object.create(new MemoryCacheStore()), {
             name: 'down',
             shared: true,
             get: async () => { throw new Error('Command timed out'); },
@@ -179,12 +179,12 @@ const stepCtx = (timeoutMs = 5000, debug = false): FlowStepContext =>
         ...(debug ? { debug: true } : {}),
     }) as unknown as FlowStepContext;
 
-function wrapperRig(store: ICliCacheStore) {
-    const cache = new CliCache({ store, health: { ok() {}, failing() {} } });
-    const service = new CliCachePluginService(cache);
+function wrapperRig(store: IQdCacheStore) {
+    const cache = new QdCache({ store, health: { ok() {}, failing() {} } });
+    const service = new QdCachePluginService(cache);
     const steps = service.namespace('flows.steps');
     const stepKey = new StepCacheKey(() => service.namespace('flows.steps-key', { private: true }));
-    return { cache, deps: { cache: () => steps as ICliCache | undefined, key: () => stepKey.get() } };
+    return { cache, deps: { cache: () => steps as IQdCache | undefined, key: () => stepKey.get() } };
 }
 
 describe('withStepCache: what is stored and what is returned', () => {
@@ -211,10 +211,10 @@ describe('withStepCache: what is stored and what is returned', () => {
 
 // ------------------------------------------------------------------ two servers on one Redis
 
-const REDIS = process.env.QCLI_TEST_REDIS;
+const REDIS = process.env.QD_TEST_REDIS;
 describe.skipIf(!REDIS)('two servers on one real Redis make one call per key', () => {
     it('15 concurrent first runs on each of two caches over one Redis call upstream once; a call that fails is not stored and the next waiter calls', async () => {
-        const prefix = `qcli:test:onecall:${Math.random().toString(36).slice(2, 10)}:`;
+        const prefix = `qd:test:onecall:${Math.random().toString(36).slice(2, 10)}:`;
         const copy = () => {
             const store = new RedisCacheStore({ url: REDIS, keyPrefix: prefix });
             closers.push(() => store.stop());

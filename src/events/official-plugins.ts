@@ -50,7 +50,7 @@ export const OFFICIAL_PLUGIN_IDS: readonly string[] = [
     'weather',
 ];
 
-const PACKAGE_PREFIX = '@qodalis/cli-server-plugin-';
+const PACKAGE_PREFIX = '@qodalis/server-plugin-';
 const OFFICIAL_SOURCES: ReadonlySet<string> = new Set(OFFICIAL_PLUGIN_IDS.map((id) => PACKAGE_PREFIX + id));
 
 /** Whether a source (`core` or a plugin's package name) may claim `system`. */

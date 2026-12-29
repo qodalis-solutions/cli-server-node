@@ -1,14 +1,14 @@
-export { ICliJob } from './cli-job';
-export { ICliJobExecutionContext } from './cli-job-execution-context';
-export { ICliJobLogger } from './cli-job-logger';
-export { CliJobOptions, JobOverlapPolicy } from './cli-job-options';
+export { IQdJob } from './qd-job';
+export { IQdJobExecutionContext } from './qd-job-execution-context';
+export { IQdJobLogger } from './qd-job-logger';
+export { QdJobOptions, JobOverlapPolicy } from './qd-job-options';
 export {
-    ICliJobStorageProvider,
+    IQdJobStorageProvider,
     queryJobExecutions,
     summarizeJobExecutions,
     pruneJobExecutions,
     deleteJobExecution,
-} from './cli-job-storage-provider';
+} from './qd-job-storage-provider';
 export { JobExecution, JobExecutionStatus } from './job-execution';
 export {
     JobExecutionQuery,
@@ -22,8 +22,8 @@ export { JobLogEntry, JobLogLevel } from './log-entry';
 export {
     JobDuration,
     JobHistoryLimits,
-    CliJobsHistoryOptions,
-    CliJobHistoryOptions,
+    QdJobsHistoryOptions,
+    QdJobHistoryOptions,
     JobHistoryRule,
     JobHistoryRetention,
     jobHistoryRuleFor,

@@ -3,9 +3,9 @@
  * a search response into rows, and reading an error answer. Nothing here talks to a cluster.
  */
 import { randomBytes } from 'crypto';
-import type { DataExplorerAccessObject, DataExplorerAccessResult } from '@qodalis/cli-server-abstractions';
-import { accessLevelsOf, scrubSecrets } from '@qodalis/cli-server-abstractions';
-import { DataExplorerField } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerAccessObject, DataExplorerAccessResult } from '@qodalis/server-abstractions';
+import { accessLevelsOf, scrubSecrets } from '@qodalis/server-abstractions';
+import { DataExplorerField } from '@qodalis/server-abstractions';
 
 /** The most documents a `from`/`size` search reaches (`index.max_result_window`). */
 export const MAX_RESULT_WINDOW = 10000;

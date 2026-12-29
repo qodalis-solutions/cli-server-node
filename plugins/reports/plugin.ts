@@ -9,18 +9,18 @@
 import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
-import { DATA_EXPLORER_SERVICE, addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
-import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
-import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
+import { DATA_EXPLORER_SERVICE, addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult, type IQdDataExplorerService } from '@qodalis/server-abstractions';
+import type { QdDatabases } from '@qodalis/server-plugin-databases';
+import { QdReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
 import { definitionDirectory, definitionFiles, definitionUrl, sanitizeSourceId } from './definition-sources';
-import type { ICliReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDefinitionMode } from './model';
-import type { ICliReportDelivery } from './records';
+import type { IQdReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDefinitionMode } from './model';
+import type { IQdReportDelivery } from './records';
 import { DEFAULT_SETTINGS, type ReportsJobScheduler, type ReportsMessaging, type SettingsSources } from './service';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = {
+export const plugin: QdPluginEntryInfo = {
     id: 'reports',
-    package: '@qodalis/cli-server-plugin-reports',
+    package: '@qodalis/server-plugin-reports',
     title: 'Reports',
     icon: '📊',
     optional: { jobs: '*', messaging: '*', 'data-explorer': '*' },
@@ -31,7 +31,7 @@ export const plugin: CliPluginEntryInfo = {
 export const order = 70;
 
 /** Its settings (code options of the same keys are their defaults). */
-export const settings: CliConfigSettingDefinition[] = [
+export const settings: QdConfigSettingDefinition[] = [
     {
         key: 'database',
         label: 'Database',
@@ -70,7 +70,7 @@ addConfigHints(settings, {
     linkSecret: { group: 'Links' },
 });
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
-export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
 /** The HMAC key kept in the plugin's own data directory (generated once). */
 function storedSecret(dir: string): string {
@@ -89,7 +89,7 @@ function storedSecret(dir: string): string {
     }
 }
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     // A change of a definition setting rebuilds the sources (set once the service exists)
     let onDefinitionSettings: (() => void) | undefined;
     const apply = () => onDefinitionSettings?.();
@@ -129,11 +129,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         }
         return { signature: JSON.stringify([files, dir, urls, token, mode]), sources };
     };
-    const builder = new CliReportsBuilder().stateDir(context.dataDir).useSettingsSources(settingsSources);
+    const builder = new QdReportsBuilder().stateDir(context.dataDir).useSettingsSources(settingsSources);
     // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
     const named = text('database');
     const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
-    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    const databases = chosen ? context.services.get<QdDatabases>('databases') : undefined;
     if (chosen && !databases) {
         if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before reports, or empty the database setting');
         context.logger.warn('reports: the databases plugin is not loaded: reports stay in memory');
@@ -149,7 +149,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     builder
         .useSettings(() => ({ maxRows: number('maxRows', DEFAULT_SETTINGS.maxRows), timeoutSeconds: number('timeoutSeconds', DEFAULT_SETTINGS.timeoutSeconds), runRetentionDays: number('runRetentionDays', DEFAULT_SETTINGS.runRetentionDays) }))
         .filesDir(text('filesDir') || join(context.serverDataDir, 'reports', 'files'))
-        .useDataExplorer(() => context.services.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
+        .useDataExplorer(() => context.services.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE))
         .useMessaging(() => context.services.get<ReportsMessaging>('messaging'))
         .useFileReader(() => {
             const storage = context.builder.fileStorageProvider as { readFile(path: string): Promise<string> } | undefined;
@@ -161,29 +161,29 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setLogger(context.logger);
     if (typeof context.options.publicBaseUrl === 'string') builder.publicBaseUrl(context.options.publicBaseUrl);
     if (context.options.background === false) builder.background(false);
-    if (context.options.delivery) builder.useDelivery(context.options.delivery as ICliReportDelivery);
+    if (context.options.delivery) builder.useDelivery(context.options.delivery as IQdReportDelivery);
     for (const [id, handler] of Object.entries((context.options.dataSources as Record<string, ReportDataSourceHandler> | undefined) ?? {})) builder.addDataSource(id, handler);
     for (const exporter of (context.options.exporters as IReportExporter[] | undefined) ?? []) builder.addExporter(exporter);
-    for (const report of (context.options.reports as Array<Parameters<ICliReports['add']>[0]> | undefined) ?? []) builder.addReport(report);
+    for (const report of (context.options.reports as Array<Parameters<IQdReports['add']>[0]> | undefined) ?? []) builder.addReport(report);
     // Plugins that loaded before reports share a registration function; the ones after it use the shared service
     // (`names` lists what is shared under a prefix; a services object without it only has the plugins this package ships)
     const shared = (prefix: string, known: string[]): string[] => [...new Set([...known.map((id) => `${prefix}${id}`), ...((context.services as { names?(prefix: string): string[] }).names?.(prefix) ?? [])])];
     for (const name of shared(REPORTS_DEFINITIONS_PREFIX, ['jobs', 'audit', 'users'])) {
-        const register = context.services.get<(reports: ICliReports) => void>(name);
+        const register = context.services.get<(reports: IQdReports) => void>(name);
         if (typeof register === 'function') builder.onStart((reports) => register(reports));
     }
-    // Data providers other plugins share as `reports.providers:<providerId>`: the provider, or a function taking `ICliReports` that returns it
+    // Data providers other plugins share as `reports.providers:<providerId>`: the provider, or a function taking `IQdReports` that returns it
     for (const name of shared(REPORTS_PROVIDERS_PREFIX, [])) {
-        const value = context.services.get<IReportDataProvider | ((reports: ICliReports) => IReportDataProvider | void)>(name);
+        const value = context.services.get<IReportDataProvider | ((reports: IQdReports) => IReportDataProvider | void)>(name);
         if (typeof value === 'function') builder.onStart((reports) => {
             const provider = value(reports);
             if (provider) reports.addDataProvider(provider);
         });
         else if (value && typeof value === 'object') builder.onStart((reports) => reports.addDataProvider(value));
     }
-    // Definition sources other plugins share as `reports.definitionSources:<sourceId>`: the source, or a function taking `ICliReports` that returns it
+    // Definition sources other plugins share as `reports.definitionSources:<sourceId>`: the source, or a function taking `IQdReports` that returns it
     for (const name of shared(REPORTS_DEFINITION_SOURCES_PREFIX, [])) {
-        const value = context.services.get<IReportDefinitionSource | ((reports: ICliReports) => IReportDefinitionSource | void)>(name);
+        const value = context.services.get<IReportDefinitionSource | ((reports: IQdReports) => IReportDefinitionSource | void)>(name);
         if (typeof value === 'function') builder.onStart((reports) => {
             const source = value(reports);
             if (source) reports.addDefinitionSource(source);
@@ -192,7 +192,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     for (const source of (context.options.definitionSources as IReportDefinitionSource[] | undefined) ?? []) builder.addDefinitionSource(source);
     for (const provider of (context.options.dataProviders as IReportDataProvider[] | undefined) ?? []) builder.addDataProvider(provider);
-    const configure = context.options.configure as ((builder: CliReportsBuilder) => void) | undefined;
+    const configure = context.options.configure as ((builder: QdReportsBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;

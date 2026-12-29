@@ -1,6 +1,6 @@
 /**
  * The marketplace's plugins folders: Console plugins default to `<dataDir>/console-plugins` (dataDir from the
- * option, else QCLI_DATA_DIR), a file system failure while installing, updating or removing a Console or server
+ * option, else QD_DATA_DIR), a file system failure while installing, updating or removing a Console or server
  * plugin answers 500 naming the folder and what to set (the commands print it), and a startup WARNING names a folder
  * that cannot be created or written.
  */
@@ -9,8 +9,8 @@ import request from 'supertest';
 import { chmodSync, existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
-import { createCliServer } from '../create-cli-server';
-import { CliAdminBuilder } from '../../plugins/admin/index';
+import { createQdServer } from '../create-qd-server';
+import { QdAdminBuilder } from '../../plugins/admin/index';
 import { pluginsFolderError, unwritableFolderCode, unwritableFoldersWarning } from '../../plugins/admin/services/plugins-folder';
 import { runCommand, V1 } from './command-test-helpers';
 import { BASE, FakeNet, MARKET, TICKETS, auth, cleanupMarketplaceHosts, start, trackHost } from './console-marketplace-test-helpers';
@@ -20,7 +20,7 @@ const locked: string[] = [];
 const temps: string[] = [];
 
 function temp(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-folder-errors-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qd-folder-errors-'));
     temps.push(dir);
     return dir;
 }
@@ -38,17 +38,17 @@ afterEach(() => {
     cleanupMarketplaceHosts();
     cleanupServerHosts();
     for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true });
-    delete process.env.QCLI_DATA_DIR;
+    delete process.env.QD_DATA_DIR;
     vi.restoreAllMocks();
 });
 
-const DATA_HINT = 'Set dataDir (or QCLI_DATA_DIR) to a writable folder';
+const DATA_HINT = 'Set dataDir (or QD_DATA_DIR) to a writable folder';
 
 /** A server whose admin plugin keeps Console plugins in its data directory (no `dir`). */
 async function startInDataDir(net: FakeNet, dataDir?: string) {
     // Notifications in memory: the security warning would create the data directory these tests lock
-    const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...(dataDir ? { dataDir } : {}) });
-    const admin = new CliAdminBuilder()
+    const cli = createQdServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...(dataDir ? { dataDir } : {}) });
+    const admin = new QdAdminBuilder()
         .setCredentials('admin', 'pass')
         .setJwtSecret('folder-test')
         .setMarketplace({ url: MARKET, fetch: net.fetch })
@@ -63,10 +63,10 @@ async function startInDataDir(net: FakeNet, dataDir?: string) {
 
 describe('plugins folder: helpers', () => {
     it('names the folder, the reason and the hint only for file system errors on the folder or its parents', () => {
-        const folder = resolve('/srv/app/qcli-data/console-plugins');
+        const folder = resolve('/srv/app/qd-data/console-plugins');
         const fsError = (path: string, code = 'EACCES', syscall = 'mkdir') => Object.assign(new Error(`${code}: secret text, ${syscall} '${path}'`), { code, syscall, path });
         const message = `cannot write the plugins folder ${folder}: permission denied (EACCES). ${DATA_HINT}`;
-        expect(pluginsFolderError(fsError('/srv/app/qcli-data'), folder, DATA_HINT)).toBe(message);
+        expect(pluginsFolderError(fsError('/srv/app/qd-data'), folder, DATA_HINT)).toBe(message);
         expect(pluginsFolderError(fsError(join(folder, 'installed.json.tmp'), 'EACCES', 'open'), folder, DATA_HINT)).toBe(message);
         expect(pluginsFolderError(fsError(folder, 'EROFS'), folder, DATA_HINT)).toBe(`cannot write the plugins folder ${folder}: read-only file system (EROFS). ${DATA_HINT}`);
         expect(pluginsFolderError(fsError(folder, 'ENOSPC', 'write'), folder, DATA_HINT)).toContain('no space left on device (ENOSPC)');
@@ -85,7 +85,7 @@ describe('plugins folder: helpers', () => {
         expect(unwritableFolderCode(join(dir, 'a', 'b'))).toBe('EACCES');
         expect(unwritableFolderCode(dir)).toBe('EACCES');
         expect(unwritableFoldersWarning([{ dir: join(dir, 'x'), hint: DATA_HINT }])).toBe(
-            `[qcli-admin] WARNING: the plugin store cannot write the plugins folder ${join(dir, 'x')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
+            `[qd-admin] WARNING: the plugin store cannot write the plugins folder ${join(dir, 'x')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
         );
         expect(unwritableFoldersWarning([])).toBeUndefined();
     });
@@ -101,9 +101,9 @@ describe('plugins folder: the data directory', () => {
         expect(existsSync(join(dataDir, 'console-plugins', 'installed.json'))).toBe(true);
     });
 
-    it('reads QCLI_DATA_DIR when dataDir is not given; dataDir and an explicit dir win', async () => {
+    it('reads QD_DATA_DIR when dataDir is not given; dataDir and an explicit dir win', async () => {
         const fromEnv = temp();
-        process.env.QCLI_DATA_DIR = fromEnv;
+        process.env.QD_DATA_DIR = fromEnv;
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         const h = await startInDataDir(net);
@@ -113,7 +113,7 @@ describe('plugins folder: the data directory', () => {
         expect(existsSync(join(fromEnv, 'console-plugins', 'installed.json'))).toBe(true);
 
         const own = temp();
-        expect(createCliServer({ dataDir: own }).builder.serverPlugins.dataDir).toBe(resolve(own));
+        expect(createQdServer({ dataDir: own }).builder.serverPlugins.dataDir).toBe(resolve(own));
         const explicit = join(temp(), 'mine');
         const e = await start({ net, dir: explicit });
         expect((await request(e.cli.app).post(`${BASE}/installed`).set(auth(e.token)).send({ name: TICKETS })).status).toBe(201);
@@ -126,7 +126,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         const parent = temp();
-        const dataDir = join(parent, 'qcli-data');
+        const dataDir = join(parent, 'qd-data');
         const h = await startInDataDir(net, dataDir);
         const folder = join(dataDir, 'console-plugins');
         const expected = { error: `cannot write the plugins folder ${folder}: permission denied (EACCES). ${DATA_HINT}` };
@@ -177,14 +177,14 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
     it('logs one WARNING at startup when a plugin store folder cannot be written, none when it can', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const parent = temp();
-        await startInDataDir(new FakeNet(), join(parent, 'qcli-data'));
+        await startInDataDir(new FakeNet(), join(parent, 'qd-data'));
         expect(warn.mock.calls.filter(([m]) => String(m).includes('plugins folder'))).toEqual([]);
 
         lock(parent);
-        await startInDataDir(new FakeNet(), join(parent, 'qcli-data'));
+        await startInDataDir(new FakeNet(), join(parent, 'qd-data'));
         const lines = warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('plugins folder'));
         expect(lines).toEqual([
-            `[qcli-admin] WARNING: the plugin store cannot write the plugins folders ${join(parent, 'qcli-data', 'console-plugins')}: permission denied (EACCES); ${join(parent, 'qcli-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
+            `[qd-admin] WARNING: the plugin store cannot write the plugins folders ${join(parent, 'qd-data', 'console-plugins')}: permission denied (EACCES); ${join(parent, 'qd-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
         ]);
     });
 });

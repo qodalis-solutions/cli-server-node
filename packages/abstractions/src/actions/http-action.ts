@@ -1,4 +1,4 @@
-import { CliActionError } from './action-error';
+import { QdActionError } from './action-error';
 import { GuardedBlockedError, guardedFetch, type GuardedFetchFn } from '../http/guarded-fetch';
 
 /** The most answer bytes read; a longer body is cut and marked `truncated`. */
@@ -55,7 +55,7 @@ function statusExpected(status: number, expected: ReadonlyArray<string | number>
 
 /**
  * One HTTP call through the SSRF-guarded client: http and https only, every resolved address checked, no redirects
- * (a 3xx is the answer), at most 256 KB of the answer read. Errors are {@link CliActionError}: `http_blocked` (scheme,
+ * (a 3xx is the answer), at most 256 KB of the answer read. Errors are {@link QdActionError}: `http_blocked` (scheme,
  * address or host refused), `http_status` (a status outside `expectStatus`; the answer is the error's `output`) and
  * `http_error` (network failure or timeout).
  */
@@ -65,11 +65,11 @@ export async function runHttpAction(deps: HttpActionDeps, input: HttpActionInput
     try {
         url = new URL(input.url);
     } catch {
-        throw new CliActionError('http_blocked', 'the URL is not valid');
+        throw new QdActionError('http_blocked', 'the URL is not valid');
     }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new CliActionError('http_blocked', 'the URL must be http or https');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new QdActionError('http_blocked', 'the URL must be http or https');
     if (input.allowedHosts?.length && !hostAllowed(url.hostname, input.allowedHosts)) {
-        throw new CliActionError('http_blocked', `the host ${url.hostname} is not allowed`);
+        throw new QdActionError('http_blocked', `the host ${url.hostname} is not allowed`);
     }
 
     const headers: Record<string, string> = { ...(input.headers ?? {}) };
@@ -90,11 +90,11 @@ export async function runHttpAction(deps: HttpActionDeps, input: HttpActionInput
     try {
         answer = await doFetch(input.url, { method: (input.method ?? 'GET').toUpperCase(), headers, body, signal: combined, maxBodyBytes: HTTP_ACTION_MAX_BODY_BYTES });
     } catch (err) {
-        if (err instanceof GuardedBlockedError) throw new CliActionError('http_blocked', err.message);
+        if (err instanceof GuardedBlockedError) throw new QdActionError('http_blocked', err.message);
         const cause = err as { name?: string; message?: string };
-        if (timeout.signal.aborted) throw new CliActionError('http_error', 'the request timed out');
-        if (signal?.aborted || cause.name === 'AbortError') throw new CliActionError('http_error', 'the request was cancelled');
-        throw new CliActionError('http_error', cause.message || 'the request failed');
+        if (timeout.signal.aborted) throw new QdActionError('http_error', 'the request timed out');
+        if (signal?.aborted || cause.name === 'AbortError') throw new QdActionError('http_error', 'the request was cancelled');
+        throw new QdActionError('http_error', cause.message || 'the request failed');
     } finally {
         clearTimeout(timer);
     }
@@ -111,7 +111,7 @@ export async function runHttpAction(deps: HttpActionDeps, input: HttpActionInput
     }
     const result: HttpActionResult = { status: answer.status, headers: answer.headerValues ?? {}, body: parsed, ...(answer.truncated ? { truncated: true } : {}) };
     if (!statusExpected(answer.status, input.expectStatus?.length ? input.expectStatus : ['2xx'])) {
-        throw new CliActionError('http_status', `HTTP ${answer.status}`, result);
+        throw new QdActionError('http_status', `HTTP ${answer.status}`, result);
     }
     return result;
 }

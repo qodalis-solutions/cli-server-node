@@ -9,22 +9,22 @@ import Database from 'better-sqlite3';
 import { mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { join, resolve } from 'path';
 import {
-    CliPluginContext,
+    QdPluginContext,
     DataExplorerAuditEntry,
     DataExplorerLanguage,
     DataExplorerOutputFormat,
     DATA_EXPLORER_SERVICE,
-    ICliDataExplorerService,
-} from '@qodalis/cli-server-abstractions';
-import { DataExplorerExecutor, DataExplorerRegistry, DataExplorerService } from '@qodalis/cli-server-plugin-data-explorer';
-import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
+    IQdDataExplorerService,
+} from '@qodalis/server-abstractions';
+import { DataExplorerExecutor, DataExplorerRegistry, DataExplorerService } from '@qodalis/server-plugin-data-explorer';
+import { SqlDataExplorerProvider } from '@qodalis/server-plugin-data-explorer-sql';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import * as sqlEntry from '../../plugins/data-explorer-sql/plugin';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 
 const ROOT = resolve(__dirname, '..', '..');
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -36,7 +36,7 @@ afterEach(() => {
 function tempDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-de-service-'));
+    const dir = mkdtempSync(join(base, 'qd-de-service-'));
     dirs.push(dir);
     return dir;
 }
@@ -56,18 +56,18 @@ describe('the data-explorer service in the server', () => {
     it('is there for a plugin of default order, before the sources are added, and sees them later with their dialect', async () => {
         const dir = tempDir();
         const file = seed(dir);
-        let seenAtLoad: ICliDataExplorerService | undefined;
+        let seenAtLoad: IQdDataExplorerService | undefined;
         let sourcesAtLoad: unknown[] = [];
         const probe = {
             order: 50,
             plugin: { id: 'probe', package: 'probe' },
-            createPlugin(context: CliPluginContext) {
-                seenAtLoad = context.services.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE);
+            createPlugin(context: QdPluginContext) {
+                seenAtLoad = context.services.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE);
                 sourcesAtLoad = seenAtLoad?.sources() ?? [];
                 return undefined;
             },
         };
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -89,7 +89,7 @@ describe('the data-explorer service in the server', () => {
         ]);
 
         // The API lists the dialect too
-        const listed = (await request(cli.app).get('/api/qcli/data-explorer/sources')).body;
+        const listed = (await request(cli.app).get('/api/qd/data-explorer/sources')).body;
         expect(listed).toEqual([expect.objectContaining({ name: 'shop', dialect: 'sqlite' })]);
 
         // A parameterized query (array expanded, named values), through the same executor as the API
@@ -111,7 +111,7 @@ describe('the data-explorer service in the server', () => {
     it('refuses writes even when the source allows them, and an injection attempt stays a value', async () => {
         const dir = tempDir();
         const file = seed(dir);
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -121,7 +121,7 @@ describe('the data-explorer service in the server', () => {
         });
         servers.push(cli);
         await cli.serverPlugins.ready();
-        const service = cli.builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE)!;
+        const service = cli.builder.pluginServices.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE)!;
 
         const write = await service.execute({ source: 'shop', query: "INSERT INTO sales (region, amount) VALUES ('x', 1)" });
         expect(write.success).toBe(false);
@@ -136,21 +136,21 @@ describe('the data-explorer service in the server', () => {
         check.close();
 
         // The API still writes on that source (the service's read-only is its own)
-        const viaApi = await request(cli.app).post('/api/qcli/data-explorer/execute').send({ source: 'shop', query: "INSERT INTO sales (region, amount) VALUES ('x', 1)" });
+        const viaApi = await request(cli.app).post('/api/qd/data-explorer/execute').send({ source: 'shop', query: "INSERT INTO sales (region, amount) VALUES ('x', 1)" });
         expect(viaApi.status).toBe(200);
     });
 
     it('answers missing_parameter and unknown sources in the result', async () => {
         const dir = tempDir();
         const file = seed(dir);
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dir,
             allowAnonymousAdmin: true,
             configure: (b) => b.addPlugin(sqlEntry, { name: 'shop', type: 'sqlite', filename: file }),
         });
         servers.push(cli);
         await cli.serverPlugins.ready();
-        const service = cli.builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE)!;
+        const service = cli.builder.pluginServices.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE)!;
         const missing = await service.execute({ source: 'shop', query: 'SELECT @a, @b', parameters: { a: 1 } });
         expect(missing).toMatchObject({ success: false, errorCode: 'missing_parameter' });
         expect(missing.error).toContain('@b');
@@ -158,10 +158,10 @@ describe('the data-explorer service in the server', () => {
     });
 
     it('exists on a server with no data explorer source at all', async () => {
-        const cli = createCliServer({ dataDir: tempDir(), allowAnonymousAdmin: true });
+        const cli = createQdServer({ dataDir: tempDir(), allowAnonymousAdmin: true });
         servers.push(cli);
         await cli.serverPlugins.ready();
-        const service = cli.builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE)!;
+        const service = cli.builder.pluginServices.get<IQdDataExplorerService>(DATA_EXPLORER_SERVICE)!;
         expect(service.sources()).toEqual([]);
         expect(await service.execute({ source: 'x', query: 'SELECT 1' })).toMatchObject({ success: false, errorCode: 'unknown_source' });
         expect(service.canQuery({}, 'x')).toBe(false);

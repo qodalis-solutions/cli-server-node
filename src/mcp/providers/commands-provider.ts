@@ -1,10 +1,10 @@
 import { CliProcessCommand, ICliCommandProcessor, quoteShellWord as quote } from '../../abstractions';
-import { CliServerPermissions as P } from '../../auth/cli-server-auth';
+import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { ICliCommandRegistry } from '../../services/cli-command-registry';
 import { ICliCommandExecutorService } from '../../services/cli-command-executor-service';
 import { publishCommandExecuted } from '../../services/cli-command-events';
-import { CliServerResponse } from '../../models';
-import type { ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { QdServerResponse } from '../../models';
+import type { IQdEventBus } from '@qodalis/server-abstractions';
 import { commandResult } from '../mcp-render';
 import { McpInputSchema, McpPropertySchema, McpTool, McpToolProvider, mcpObjectSchema } from '../mcp-types';
 
@@ -104,7 +104,7 @@ export class CommandsMcpToolProvider implements McpToolProvider {
     constructor(
         private readonly registry: ICliCommandRegistry,
         private readonly executor: ICliCommandExecutorService,
-        private readonly eventBus?: ICliEventBus,
+        private readonly eventBus?: IQdEventBus,
         /** Root commands left out (served by dedicated tools, e.g. `config` by `config_*`). */
         private readonly skip?: (root: ICliCommandProcessor) => boolean,
     ) {}
@@ -137,7 +137,7 @@ export class CommandsMcpToolProvider implements McpToolProvider {
             requiredPermissions: [P.CommandsExecute, ...permissions],
             call: async (args, context) => {
                 const started = Date.now();
-                let response: CliServerResponse | undefined;
+                let response: QdServerResponse | undefined;
                 try {
                     response = await this.executor.executeAsync(buildCliCommand(path, positional, args), context.signal);
                 } finally {

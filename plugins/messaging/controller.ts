@@ -1,19 +1,19 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { MessagingError, MessagingPermissions } from './model';
 import { SYSTEM_CALLER, type MessagingCaller, type MessagingService } from './service';
 
-export const MESSAGING_PREFIX = '/api/v1/qcli/messaging';
+export const MESSAGING_PREFIX = '/api/v1/qd/messaging';
 /** Where the anonymous endpoints are: provider webhooks and the unsubscribe link. */
-export const MESSAGING_PUBLIC_PREFIX = '/api/qcli/messaging';
+export const MESSAGING_PUBLIC_PREFIX = '/api/qd/messaging';
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system. */
 export function callerOf(req: Request): MessagingCaller {
-    const auth = (req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth;
+    const auth = (req as Request & { qdServerAuth?: AuthLike }).qdServerAuth;
     if (!auth) return SYSTEM_CALLER;
-    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (permission) => hasCliPermission(auth.permissions, permission) };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (permission) => hasQdPermission(auth.permissions, permission) };
 }
 
 /** Answers a {@link MessagingError} as `{ error, field?, position? }`; a bad JSON body as 400. */
@@ -39,7 +39,7 @@ export const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req
 };
 
 /**
- * The admin API (`/api/v1/qcli/messaging`): send, the delivery log, templates, providers, suppressions, the capture inbox
+ * The admin API (`/api/v1/qd/messaging`): send, the delivery log, templates, providers, suppressions, the capture inbox
  * and stats. Permissions: `messaging:send` send, `messaging:read` the log, stats and capture, `messaging:manage` templates,
  * retry and cancel (and un-masked addresses and bodies), `messaging:admin` providers and suppressions.
  */

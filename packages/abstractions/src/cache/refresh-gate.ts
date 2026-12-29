@@ -2,7 +2,7 @@
  * Allows a `refresh=1` (a read that bypasses and replaces a kept answer) at most once per interval for each entry (contract 20.3): in between the
  * kept answer is served, so a reader with plain read access cannot drive an external store or a database at request rate.
  */
-export class CliRefreshGate {
+export class QdRefreshGate {
     private readonly last = new Map<string, number>();
 
     constructor(

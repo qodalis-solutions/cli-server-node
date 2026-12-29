@@ -9,8 +9,8 @@ import {
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
-} from '@qodalis/cli-server-plugin-filesystem';
-import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-plugin-filesystem';
+} from '@qodalis/server-plugin-filesystem';
+import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemJsonInstalledPlugin } from './package-info';
 
 /** Configuration for the JSON-backed file storage provider. */
@@ -62,7 +62,7 @@ function createFileNode(name: string, content: string): FileNode {
  */
 export class JsonFileStorageProvider implements IFileStorageProvider {
     /** The package this class belongs to, listed among the server's installed plugins. */
-    static readonly [CLI_INSTALLED_PLUGIN] = filesystemJsonInstalledPlugin;
+    static readonly [QD_INSTALLED_PLUGIN] = filesystemJsonInstalledPlugin;
 
     readonly name = 'json-file';
 

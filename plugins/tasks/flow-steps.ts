@@ -4,7 +4,7 @@
  * was granted (without `tasks:use` it fails with `forbidden`), in the projects the flow is a member of. Neither plugin imports the other: the flows
  * plugin gives the steps their context (`FlowStepContext`), and this file reads only the contract types of the abstractions.
  */
-import { FlowStepError, hasCliPermission, type CliEvent, type FlowParkedWait, type FlowSignalResult, type FlowStepContext, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type QdEvent, type FlowParkedWait, type FlowSignalResult, type FlowStepContext, type FlowStepType } from '@qodalis/server-abstractions';
 import { TasksActions } from './actions';
 import { TasksError } from './errors';
 import {
@@ -34,7 +34,7 @@ const hasTemplate = (v: unknown): boolean => typeof v === 'string' && v.includes
 /** The caller a step of a run is: the flow, with the permissions it was granted and where the run is in a chain of flows. */
 export function flowCaller(flow: { id: string; name: string }, permissions: readonly string[], run: { runId?: string; hops?: number; correlationId?: string; key?: string } = {}): TasksCaller {
     const held = [...permissions];
-    return { userName: `flow:${flow.name}`, permissions: held, can: (p) => hasCliPermission(held, p), flow: { id: flow.id, name: flow.name, ...run } };
+    return { userName: `flow:${flow.name}`, permissions: held, can: (p) => hasQdPermission(held, p), flow: { id: flow.id, name: flow.name, ...run } };
 }
 
 const callerOf = (ctx: FlowStepContext): TasksCaller => flowCaller(ctx.flow, ctx.caller.permissions ?? [], { runId: ctx.runId, hops: ctx.context.run.hops ?? 0, correlationId: ctx.context.run.correlationId, key: ctx.idempotencyKey });
@@ -325,7 +325,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
             }
             return { wait: { signal: true, until, note: { event: 'task:moved', match: { ref: task.ref }, ...(target.status ? { until: { status: target.status } } : { until: { category: target.category } }) } } };
         },
-        async resolveWait(event: CliEvent, parked: FlowParkedWait): Promise<FlowSignalResult | undefined> {
+        async resolveWait(event: QdEvent, parked: FlowParkedWait): Promise<FlowSignalResult | undefined> {
             const data = (isObject(parked.data) ? parked.data : {}) as { taskId?: string; ref?: string; target?: WaitTarget };
             if (!data.taskId || !data.target) return undefined;
             const caller = flowCaller(parked.flow, parked.permissions);
@@ -406,7 +406,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
                 const caller = flowCaller(flow, flow.permissions);
                 // The flow acts only where it is a member (a project it cannot see, or only sees, starts nothing); a flow without tasks:use is a member of nothing.
                 // What its owner must fix is answered as a refusal, shown on the flow
-                const grantsUse = hasCliPermission(flow.permissions, PERMISSION) || hasCliPermission(flow.permissions, 'tasks:admin');
+                const grantsUse = hasQdPermission(flow.permissions, PERMISSION) || hasQdPermission(flow.permissions, 'tasks:admin');
                 let member = false;
                 if (grantsUse) {
                     try {

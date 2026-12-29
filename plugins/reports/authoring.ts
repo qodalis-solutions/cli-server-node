@@ -2,7 +2,7 @@
  * Pure helpers of the terminal authoring commands (contract section 12): the flag scanner and its groups, the text forms
  * of parameters, columns, conditions and orders, the builder model of a dataset and the blocks suggested from datasets.
  */
-import { splitShellWords, type CliProcessCommand } from '@qodalis/cli-server-abstractions';
+import { splitShellWords, type CliProcessCommand } from '@qodalis/server-abstractions';
 import { outputName } from './query-builder';
 import {
     BUCKETS,

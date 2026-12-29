@@ -1,6 +1,6 @@
 /**
  * The reports plugin installed from its entry point (`builder.addPlugin`) next to the databases and jobs plugins, and as a
- * package installed at runtime (the store): the tables in the database of the databases plugin (`qcli-reports`), the schedule
+ * package installed at runtime (the store): the tables in the database of the databases plugin (`qd-reports`), the schedule
  * jobs, the shared `reports` service, the capabilities, reports shipped by other plugins, the link secret kept across a
  * restart, and the routes, commands and Console page of an installed copy.
  */
@@ -8,21 +8,21 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
-import type { CliPluginEntry, CliServerPluginRecord } from '@qodalis/cli-server-abstractions';
+import type { QdPluginEntry, QdServerPluginRecord } from '@qodalis/server-abstractions';
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as reportsEntry from '../../plugins/reports/plugin';
 import * as auditEntry from '../../plugins/audit/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
-import { REPORTS_DEFINITIONS_PREFIX, type ICliReports } from '../../plugins/reports/index';
-import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
+import { REPORTS_DEFINITIONS_PREFIX, type IQdReports } from '../../plugins/reports/index';
+import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { runCommand } from './command-test-helpers';
 import { sampleReport } from './reports/reports-test-helpers';
 
 const ROOT = resolve(__dirname, '..', '..');
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 afterEach(() => {
     for (const s of servers.splice(0)) {
         s.eventSocketManager.dispose();
@@ -34,13 +34,13 @@ afterEach(() => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-reports-entry-'));
+    const dir = mkdtempSync(join(base, 'qd-reports-entry-'));
     dirs.push(dir);
     return dir;
 }
 
-async function start(dir: string, configure: (b: any) => void, options: CliServerOptions = {}): Promise<CliServerResult> {
-    const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, configure, ...options });
+async function start(dir: string, configure: (b: any) => void, options: QdServerOptions = {}): Promise<QdServerResult> {
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure, ...options });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;
@@ -56,14 +56,14 @@ describe('reports plugin entry', () => {
     it('loads after databases and jobs: SQLite tables, the shared service, capabilities, a schedule as a job after a restart, the link secret kept', async () => {
         const dir = dataDir();
         const handler = async () => ({ columns: ['plan', 'n'], rows: [['free', 3]] });
-        const options = { dataSources: { 'app.h': handler }, publicBaseUrl: 'https://qcli.test' };
+        const options = { dataSources: { 'app.h': handler }, publicBaseUrl: 'https://qd.test' };
         const first = await start(dir, full(options));
         expect(first.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['databases', 'loaded'], ['jobs', 'loaded'], ['reports', 'loaded']]);
-        expect(first.serverPlugins.states().find((s) => s.name === 'reports')).toMatchObject({ package: '@qodalis/cli-server-plugin-reports', source: 'code' });
+        expect(first.serverPlugins.states().find((s) => s.name === 'reports')).toMatchObject({ package: '@qodalis/server-plugin-reports', source: 'code' });
         expect(first.builder.pluginServices.has('reports')).toBe(true);
         const migrations = (await request(first.app).get(`${V1}/databases/local/migrations`)).body;
-        expect(migrations.sources).toContain('qcli-reports');
-        expect(migrations.migrations.find((m: any) => m.source === 'qcli-reports')).toMatchObject({ id: '1', status: 'applied' });
+        expect(migrations.sources).toContain('qd-reports');
+        expect(migrations.migrations.find((m: any) => m.source === 'qd-reports')).toMatchObject({ id: '1', status: 'applied' });
         const caps = (await request(first.app).get(`${V1}/capabilities`)).body;
         expect(caps.reports).toMatchObject({ schedules: true, builder: true });
         expect(caps.jobs.filters).toHaveLength(6);
@@ -77,7 +77,7 @@ describe('reports plugin entry', () => {
         await request(first.app).get(`${V1}/reports/plans/export?format=json`);
         const runId = (await request(first.app).get(`${V1}/reports/plans/runs`)).body.items[0].id;
         const link = (await request(first.app).post(`${V1}/reports/plans/runs/${runId}/link`).send({ format: 'json' })).body;
-        expect((await request(first.app).get(link.url.replace('https://qcli.test', ''))).status).toBe(200);
+        expect((await request(first.app).get(link.url.replace('https://qd.test', ''))).status).toBe(200);
         // with a database the secret is in the store (shared by an API and its workers), not in a file; the restart below checks it is kept
         expect(existsSync(join(dir, 'plugin-data', 'reports', 'link-secret'))).toBe(false);
         expect(existsSync(join(dir, 'reports', 'files', runId))).toBe(true);
@@ -88,7 +88,7 @@ describe('reports plugin entry', () => {
         expect((await request(second.app).get(`${V1}/reports/plans`)).body).toMatchObject({ id: 'plans', origin: 'ui' });
         expect((await request(second.app).get(`${V1}/reports/plans/runs`)).body.total).toBe(1);
         expect((await request(second.app).get(`${V1}/jobs`)).body.map((j: any) => j.id)).toContain(`reports:schedule:${schedule.id}`);
-        expect((await request(second.app).get(link.url.replace('https://qcli.test', ''))).status).toBe(200);
+        expect((await request(second.app).get(link.url.replace('https://qd.test', ''))).status).toBe(200);
         const ran = await request(second.app).post(`${V1}/reports/plans/run`).send({});
         expect(ran.body.datasets.d.rows).toEqual([['free', 3]]);
     });
@@ -110,21 +110,21 @@ describe('reports plugin entry', () => {
 
     it('plugins that load before reports share reports.definitions:<id>; later ones get the shared service', async () => {
         const dir = dataDir();
-        const shipper: CliPluginEntry = {
+        const shipper: QdPluginEntry = {
             plugin: { id: 'jobs-like', package: '@acme/jobs-like' },
             order: 10,
             createPlugin: async (context) => {
-                context.services.set(`${REPORTS_DEFINITIONS_PREFIX}jobs`, (reports: ICliReports) => {
+                context.services.set(`${REPORTS_DEFINITIONS_PREFIX}jobs`, (reports: IQdReports) => {
                     reports.addDataSource('jobs.runs', async () => ({ columns: ['n'], rows: [[1]] }));
                     reports.add({ id: 'jobs.runs', title: 'Runs', parameters: [], datasets: [{ id: 'd', source: { provider: 'code', source: 'jobs.runs' } }], blocks: [] });
                 });
             },
         };
-        const late: CliPluginEntry = {
+        const late: QdPluginEntry = {
             plugin: { id: 'late', package: '@acme/late' },
             order: 90,
             createPlugin: async (context) => {
-                const reports = context.services.get<ICliReports>('reports');
+                const reports = context.services.get<IQdReports>('reports');
                 reports?.add({ id: 'late.report', title: 'Late', parameters: [], datasets: [], blocks: [] });
             },
         };
@@ -179,22 +179,22 @@ describe('reports plugin entry', () => {
         const dir = dataDir();
         const pkgDir = join(ROOT, 'plugins', 'reports');
         const version = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).version;
-        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-reports');
+        const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'server-plugin-reports');
         mkdirSync(target, { recursive: true });
         for (const f of ['package.json', 'dist']) cpSync(join(pkgDir, f), join(target, f), { recursive: true });
         // the Console build the package ships (copied by copy-console at publish)
         mkdirSync(join(target, 'console'), { recursive: true });
         writeFileSync(join(target, 'console', 'extension.js'), '/*! @qodalis/console-module-reports 1.0.0 */\nexport default {};\n');
-        const record: CliServerPluginRecord = { name: 'reports', package: '@qodalis/cli-server-plugin-reports', version, integrity: 'sha512-test', installedAt: '2026-12-19T10:00:00.000Z', installedBy: 'admin' };
+        const record: QdServerPluginRecord = { name: 'reports', package: '@qodalis/server-plugin-reports', version, integrity: 'sha512-test', installedAt: '2026-12-19T10:00:00.000Z', installedBy: 'admin' };
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: [record] }));
         const cli = await start(dir, () => undefined);
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'reports', status: 'loaded', source: 'marketplace' });
         expect((await request(cli.app).get(`${V1}/reports`)).body).toEqual({ items: [], total: 0 });
         await request(cli.app).post(`${V1}/reports`).send(sampleReport({ datasets: [], blocks: [] }));
         expect((await runCommand(cli, 'reports list')).plain).toContain('sales');
-        const page = await request(cli.app).get('/qcli/reports/extension.js');
+        const page = await request(cli.app).get('/qd/reports/extension.js');
         expect(page.status).toBe(200);
         expect(page.text).toContain('export default');
-        expect(cli.builder.consoleExtensions.find((e) => e.id === 'reports')).toMatchObject({ group: 'insights', permission: 'reports:read', widgets: ['overview'], entry: expect.stringMatching(/^\/qcli\/reports\/extension\.js/) });
+        expect(cli.builder.consoleExtensions.find((e) => e.id === 'reports')).toMatchObject({ group: 'insights', permission: 'reports:read', widgets: ['overview'], entry: expect.stringMatching(/^\/qd\/reports\/extension\.js/) });
     });
 });

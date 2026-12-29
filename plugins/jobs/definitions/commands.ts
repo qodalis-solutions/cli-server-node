@@ -1,23 +1,23 @@
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
-    CliPaging,
+    QdPaging,
     col,
-    getCliCaller,
+    getQdCaller,
     getPositionals,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
-} from '@qodalis/cli-server-abstractions';
-import { JobError, type CliJobScheduler } from '../cli-job-scheduler';
+} from '@qodalis/server-abstractions';
+import { JobError, type QdJobScheduler } from '../qd-job-scheduler';
 import { jobsCallerFromAuth } from './controller';
 import { JobDefinitionError } from './errors';
 import { JobsPermissions, type JobDefinitionsService, type JobsCaller } from './service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
 export function terminalJobsCaller(): JobsCaller {
-    return jobsCallerFromAuth(getCliCaller());
+    return jobsCallerFromAuth(getQdCaller());
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -67,11 +67,11 @@ class ListProcessor extends DefinitionsProcessor {
     command = 'list';
     description = 'Lists the jobs defined at runtime: name, kind, origin and state';
     requiredPermissions = [JobsPermissions.read];
-    parameters = [new CliCommandParameterDescriptor('q', 'Text in the name, title or description', false, 'string'), jsonParam, ...CliPaging.parameters()];
+    parameters = [new CliCommandParameterDescriptor('q', 'Text in the name, title or description', false, 'string'), jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const size = Math.min(Math.max(page.take, 1), 100);
             const result = await this.service.list(terminalJobsCaller(), { q: arg(command, 'q'), page: Math.floor(page.skip / size) + 1, size });
             if (command.args?.json) {
@@ -226,11 +226,11 @@ class VersionsProcessor extends DefinitionsProcessor {
     description = 'The saved versions of a job, newest first';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.read];
-    parameters = [jsonParam, ...CliPaging.parameters()];
+    parameters = [jsonParam, ...QdPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const page = CliPaging.from(command);
+            const page = QdPaging.from(command);
             const size = Math.min(Math.max(page.take, 1), 100);
             const result = await this.service.versions(terminalJobsCaller(), nameOf(command, 'jobs definitions versions <name>'), { page: Math.floor(page.skip / size) + 1, size });
             if (command.args?.json) json(out, result);
@@ -353,7 +353,7 @@ class JobsTriggerProcessor extends CliCommandProcessor {
     requiredPermissions = [JobsPermissions.manage];
     parameters = [paramsParam, jsonParam];
 
-    constructor(private readonly scheduler: CliJobScheduler) {
+    constructor(private readonly scheduler: QdJobScheduler) {
         super();
     }
 
@@ -384,7 +384,7 @@ class JobsListProcessor extends CliCommandProcessor {
     requiredPermissions = [JobsPermissions.read];
     parameters = [jsonParam];
 
-    constructor(private readonly scheduler: CliJobScheduler) {
+    constructor(private readonly scheduler: QdJobScheduler) {
         super();
     }
 
@@ -415,7 +415,7 @@ export class CliJobsCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: JobsListProcessor;
 
-    constructor(scheduler: CliJobScheduler, service: JobDefinitionsService) {
+    constructor(scheduler: QdJobScheduler, service: JobDefinitionsService) {
         super();
         this.list = new JobsListProcessor(scheduler);
         this.processors = [this.list, new JobsTriggerProcessor(scheduler), new DefinitionsRootProcessor(service)];

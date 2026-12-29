@@ -11,10 +11,10 @@ import { join, resolve } from 'path';
 import * as usersEntry from '../../plugins/users/plugin';
 import * as identityEntry from '../../plugins/identity/plugin';
 import * as githubEntry from '../../plugins/identity-github/plugin';
-import { CliUsersBuilder } from '../../plugins/users/index';
-import { CliIdentityBuilder, InMemoryIdentityStore } from '../../plugins/identity/index';
+import { QdUsersBuilder } from '../../plugins/users/index';
+import { QdIdentityBuilder, InMemoryIdentityStore } from '../../plugins/identity/index';
 import { gitHubIdentityProvider } from '../../plugins/identity-github/index';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
 import { runCommand } from './command-test-helpers';
 import { IDENTITY, ROOT_PASS, FakeGitHub, addUser, identityStoreContract, loginAs, startHarness, stubProvider, type FakeProfile, type Harness } from './identity-test-helpers';
@@ -22,7 +22,7 @@ import { IDENTITY, ROOT_PASS, FakeGitHub, addUser, identityStoreContract, loginA
 const ROOT = resolve(__dirname, '..', '..');
 const octocat: FakeProfile = { id: 583231, login: 'octocat', emails: [{ email: 'octo@example.com', primary: true, verified: true }] };
 const dirs: string[] = [];
-const servers: CliServerResult[] = [];
+const servers: QdServerResult[] = [];
 const fakes: FakeGitHub[] = [];
 let h: Harness | undefined;
 afterEach(async () => {
@@ -40,7 +40,7 @@ afterEach(async () => {
 function dataDir(): string {
     const base = join(ROOT, 'node_modules', '.cache');
     mkdirSync(base, { recursive: true });
-    const dir = mkdtempSync(join(base, 'qcli-identity-entry-'));
+    const dir = mkdtempSync(join(base, 'qd-identity-entry-'));
     dirs.push(dir);
     return dir;
 }
@@ -49,7 +49,7 @@ describe('identity plugin entries', () => {
     it('users, identity and identity-github load in that order; the provider’s routes are public on the protected server', async () => {
         const fake = await new FakeGitHub().start();
         fakes.push(fake);
-        const cli = createCliServer({
+        const cli = createQdServer({
             dataDir: dataDir(),
             allowAnonymousAdmin: true,
             configure: (b) => {
@@ -77,7 +77,7 @@ describe('identity plugin entries', () => {
     });
 
     it('identity without the users plugin does not load (it requires it)', async () => {
-        const cli = createCliServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(identityEntry) });
+        const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(identityEntry) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states().find((s) => s.name === 'identity')!.status).not.toBe('loaded');
@@ -103,8 +103,8 @@ describe('identity: a provider added after the plugin was mounted', () => {
     });
 
     it('refuses an invalid provider id and a second provider with the same id', () => {
-        const users = new CliUsersBuilder().build();
-        const identity = new CliIdentityBuilder().build(users);
+        const users = new QdUsersBuilder().build();
+        const identity = new QdIdentityBuilder().build(users);
         expect(() => identity.addProvider({ ...stubProvider('Bad Id') })).toThrow(/invalid provider id/);
         identity.addProvider(stubProvider('acme'));
         expect(() => identity.addProvider(stubProvider('acme'))).toThrow(/already registered/);
@@ -115,14 +115,14 @@ describe('identity: a provider added after the plugin was mounted', () => {
 
 describe('identity: modes where the host owns sign-in', () => {
     it.each([
-        ['guard-only', (b: CliUsersBuilder) => b.setGuardOnly()],
-        ['external-auth', (b: CliUsersBuilder) => b.setAuthAdapter(async () => undefined)],
+        ['guard-only', (b: QdUsersBuilder) => b.setGuardOnly()],
+        ['external-auth', (b: QdUsersBuilder) => b.setAuthAdapter(async () => undefined)],
     ])('%s: no routes, no command, one warning', async (_name, configure) => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const builder = new CliUsersBuilder();
+        const builder = new QdUsersBuilder();
         configure(builder);
         const users = builder.build();
-        const identity = new CliIdentityBuilder().addProvider(stubProvider('acme')).build(users);
+        const identity = new QdIdentityBuilder().addProvider(stubProvider('acme')).build(users);
         expect(identity.active).toBe(false);
         expect(identity.publicRoutes).toEqual([]);
         expect(identity.module).toBeUndefined();

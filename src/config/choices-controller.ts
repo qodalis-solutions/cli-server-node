@@ -1,19 +1,19 @@
 import { Router, type Request, type Response } from 'express';
-import { type CliConfigContext } from '@qodalis/cli-server-abstractions';
-import type { CliConfigChoices } from './cli-config-choices';
+import { type QdConfigContext } from '@qodalis/server-abstractions';
+import type { QdConfigChoices } from './qd-config-choices';
 
-export interface CliChoicesRouterOptions {
-    choices: () => CliConfigChoices;
+export interface QdChoicesRouterOptions {
+    choices: () => QdConfigChoices;
     /** Who asks: `hasPermission` answers for the caller (every permission on a server that does not protect itself). */
-    caller: (req: Request) => CliConfigContext;
+    caller: (req: Request) => QdConfigContext;
 }
 
 /**
- * `GET /api/v1/qcli/choices/{provider}?q=&<params>` → `{ items, total }` (at most 50 items): the options of a choice provider for the caller. Any signed-in
+ * `GET /api/v1/qd/choices/{provider}?q=&<params>` → `{ items, total }` (at most 50 items): the options of a choice provider for the caller. Any signed-in
  * caller (and an unprotected server) may ask; a provider that needs a permission answers an empty list without it. 404 `unknown_choice_provider`.
- * `/api/v1/qcli/config/choices/{provider}` (the admin plugin, `config:read`) answers through the same registry.
+ * `/api/v1/qd/config/choices/{provider}` (the admin plugin, `config:read`) answers through the same registry.
  */
-export function createChoicesRouter(options: CliChoicesRouterOptions): Router {
+export function createChoicesRouter(options: QdChoicesRouterOptions): Router {
     const router = Router();
     router.get('/:provider', async (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
@@ -34,7 +34,7 @@ export function createChoicesRouter(options: CliChoicesRouterOptions): Router {
         try {
             res.json(await choices.list(id, { ...(q ? { q } : {}), params, caller: options.caller(req) }));
         } catch (err) {
-            console.error('[qcli] choices request failed:', (err as Error)?.message ?? err);
+            console.error('[qd] choices request failed:', (err as Error)?.message ?? err);
             res.status(500).json({ error: 'internal server error' });
         }
     });

@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { MongoClient, ObjectId, Long, Decimal128, Binary, Timestamp, MinKey, MaxKey, UUID, Int32, Double } from 'mongodb';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { MongoDataExplorerProvider } from '../../../plugins/data-explorer-mongo/mongo-data-explorer-provider';
 import { startRealServer, startServerWith, RealServer, firstSet, rid, sleep, textOf, confirmingRun } from './dx-real-helpers';
 
@@ -369,7 +369,7 @@ describe.skipIf(!URL_)('data explorer against a real MongoDB', () => {
             const body = { source: 'ro', query: 'db.it_big.find({}, {_id: 0, n: 1, label: 1}).sort({n: 1})' };
             const csv = await s.download({ ...body, format: 'csv' }).expect(200);
             expect(csv.headers['content-type']).toMatch(/csv/);
-            expect(csv.headers['x-qcli-export-max-rows']).toBe('100000');
+            expect(csv.headers['x-qd-export-max-rows']).toBe('100000');
             const lines = textOf(csv).replace(/^﻿/, '').trim().split('\r\n');
             expect(lines[0]).toBe('n,label');
             expect(lines).toHaveLength(3501);
@@ -401,7 +401,7 @@ describe.skipIf(!URL_)('data explorer against a real MongoDB', () => {
             });
             try {
                 const res = await capped.download({ source: 'ro', query: 'db.it_big.find({}).sort({n: 1})', format: 'ndjson' }).expect(200);
-                expect(res.headers['x-qcli-export-max-rows']).toBe('1200');
+                expect(res.headers['x-qd-export-max-rows']).toBe('1200');
                 expect(textOf(res).trim().split('\n')).toHaveLength(1200);
             } finally {
                 capped.dispose();

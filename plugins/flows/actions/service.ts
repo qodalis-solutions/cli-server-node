@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { FlowStepError, PagingError, hasCliPermission, pagingOf, cliEventBusWithSource, type AuditEntry, type CliPluginLogger, type FlowStepContext, type ICliEventBus, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, PagingError, hasQdPermission, pagingOf, qdEventBusWithSource, type AuditEntry, type QdPluginLogger, type FlowStepContext, type IQdEventBus, type PageRequest } from '@qodalis/server-abstractions';
 import { FlowsError } from '../errors';
 import type { FlowIssue } from '../model';
 import { SecretMasker, type FlowSecretResolver } from '../secrets';
@@ -39,11 +39,11 @@ export interface FlowActionView {
 export interface FlowActionsServiceOptions {
     store: FlowsStore;
     registry: FlowStepRegistry;
-    eventBus: ICliEventBus;
+    eventBus: IQdEventBus;
     steps: ActionStepDeps;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     secrets?: FlowSecretResolver;
-    logger?: CliPluginLogger;
+    logger?: QdPluginLogger;
     clock?: () => Date;
     /** Whether the saver may start a flow by hand (the flows service's `mayRun`); a custom action that starts a flow is checked when it is saved. */
     mayRun?(caller: ActionsCaller, flow: string): Promise<boolean | undefined>;
@@ -59,7 +59,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export class FlowActionsService {
     private readonly store: FlowsStore;
     private readonly registry: FlowStepRegistry;
-    private readonly bus: ICliEventBus;
+    private readonly bus: IQdEventBus;
     private readonly code = new Map<string, ActionDefinition>();
     /** The actions of the store as the registry holds them, by name, with their revision. */
     private readonly loaded = new Map<string, number>();
@@ -69,7 +69,7 @@ export class FlowActionsService {
     constructor(private readonly options: FlowActionsServiceOptions) {
         this.store = options.store;
         this.registry = options.registry;
-        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+        this.bus = qdEventBusWithSource(options.eventBus, 'flows');
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -381,4 +381,4 @@ export class FlowActionsService {
 }
 
 export { ACTION_PREFIX };
-export const actionPermissionsOk = (caller: { permissions?: string[] }, def: ActionDefinition): boolean => requiredPermissionsOf(def).every((p) => hasCliPermission(caller.permissions, p));
+export const actionPermissionsOk = (caller: { permissions?: string[] }, def: ActionDefinition): boolean => requiredPermissionsOf(def).every((p) => hasQdPermission(caller.permissions, p));

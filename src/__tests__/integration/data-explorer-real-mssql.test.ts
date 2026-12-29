@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as mssql from 'mssql';
-import { DataExplorerLanguage } from '@qodalis/cli-server-abstractions';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import { MssqlDataExplorerProvider } from '../../../plugins/data-explorer-mssql/mssql-data-explorer-provider';
 import { startRealServer, startServerWith, RealServer, firstSet, rid, sleep, textOf, confirmingRun } from './dx-real-helpers';
 
@@ -510,7 +510,7 @@ describe.skipIf(!URL_)('data explorer against a real SQL Server', () => {
             });
             try {
                 const res = await capped.download({ source: 'ro', query: 'SELECT id FROM it_s_big ORDER BY id', format: 'ndjson' }).expect(200);
-                expect(res.headers['x-qcli-export-max-rows']).toBe('1200');
+                expect(res.headers['x-qd-export-max-rows']).toBe('1200');
                 expect(textOf(res).trim().split('\n')).toHaveLength(1200);
             } finally {
                 capped.dispose();

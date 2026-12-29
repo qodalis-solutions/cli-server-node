@@ -13,8 +13,8 @@ import {
     DataExplorerOperationContext,
     DataExplorerOutputFormat,
     DataExplorerProviderOptions,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { ElasticsearchDataExplorerProvider } from '../../plugins/data-explorer-elasticsearch/elasticsearch-data-explorer-provider';
 
 interface Sent {
@@ -748,11 +748,11 @@ describe('exportRowsAsync', () => {
 // ── through the routes ──────────────────────────────────────────────
 
 describe('through the data explorer routes', () => {
-    let cli: CliServerResult;
-    const DE = '/api/qcli/data-explorer';
+    let cli: QdServerResult;
+    const DE = '/api/qd/data-explorer';
 
     beforeAll(() => {
-        cli = createCliServer({
+        cli = createQdServer({
             configure: (b) => {
                 b.addDataExplorerProvider(provider(), { ...OPTIONS, name: 'es' });
             },

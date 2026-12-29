@@ -1,1 +1,1 @@
-export { ICliCommandProcessor, CliCommandProcessor } from '@qodalis/cli-server-abstractions';
+export { ICliCommandProcessor, CliCommandProcessor } from '@qodalis/server-abstractions';

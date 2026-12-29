@@ -1,4 +1,4 @@
-import { FlowStepError, hasCliPermission, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, hasQdPermission, type FlowStepType } from '@qodalis/server-abstractions';
 import { CHANNELS, MessagingError } from './model';
 import type { MessagingCaller, MessagingService, SendInput } from './service';
 
@@ -37,7 +37,7 @@ export function createMessagingFlowSteps(service: Pick<MessagingService, 'send'>
                     name: ctx.caller.userName,
                     userId: ctx.caller.userId,
                     signedIn: true,
-                    can: (permission) => hasCliPermission(ctx.caller.permissions, permission),
+                    can: (permission) => hasQdPermission(ctx.caller.permissions, permission),
                 };
                 const input: SendInput = {
                     channel: String(c.channel ?? '') as SendInput['channel'],

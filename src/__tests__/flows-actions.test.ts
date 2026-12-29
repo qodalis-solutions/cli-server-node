@@ -5,9 +5,9 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { counting } from '../../scripts/flows-harness';
-import { CliFlowsBuilder, SYSTEM_CALLER, validateAction } from '../../plugins/flows/index';
+import { QdFlowsBuilder, SYSTEM_CALLER, validateAction } from '../../plugins/flows/index';
 import { effectivePermissions } from '../../plugins/flows/actions/step';
 import { F, SECRET, flowWith, publish, run, startActionsRig, type ActionsRig } from './flows-actions-helpers';
 
@@ -299,7 +299,7 @@ describe('code actions', () => {
     });
 
     it('a wrong code action fails the build with its first problem', () => {
-        expect(() => new CliFlowsBuilder().useMemory().addAction({ name: 'Bad Name', run: { type: 'command', commands: ['echo'] } }).build()).toThrow(/the action Bad Name is not valid: name:/);
+        expect(() => new QdFlowsBuilder().useMemory().addAction({ name: 'Bad Name', run: { type: 'command', commands: ['echo'] } }).build()).toThrow(/the action Bad Name is not valid: name:/);
     });
 });
 
@@ -363,8 +363,8 @@ describe('jobs', () => {
     it('a runtime job of kind custom.<name> runs the action (the jobs kinds list it)', async () => {
         const rig = await start();
         await make(rig, greet);
-        const { CliJobsBuilder, SYSTEM_JOBS_CALLER } = await import('../../plugins/jobs/index');
-        const jobs = new CliJobsBuilder().setCommandExecutor(() => rig.cli.builder.pluginServices.get('commands.executor') as never).build(rig.cli.eventBus);
+        const { QdJobsBuilder, SYSTEM_JOBS_CALLER } = await import('../../plugins/jobs/index');
+        const jobs = new QdJobsBuilder().setCommandExecutor(() => rig.cli.builder.pluginServices.get('commands.executor') as never).build(rig.cli.eventBus);
         rig.cli.mountPlugin(jobs);
         await jobs.ready;
         try {
@@ -387,11 +387,11 @@ describe('several instances on one database', () => {
         const dbB = new Database(join(dir, 'flows.db'));
         const recB = counting(sqliteConnection(dbB));
         const instances: Array<{ dispose(): Promise<void> | void }> = [];
-        const a = new CliFlowsBuilder().useConnection(sqliteConnection(dbA)).setConsoleDir(false).setActionRefresh(0).background(false).build();
+        const a = new QdFlowsBuilder().useConnection(sqliteConnection(dbA)).setConsoleDir(false).setActionRefresh(0).background(false).build();
         try {
             await a.ready;
             // The second instance starts once the schema exists (two first starts at once race on the migration table)
-            const b = new CliFlowsBuilder().useConnection(recB.connection).setConsoleDir(false).setActionRefresh(0).background(false).build();
+            const b = new QdFlowsBuilder().useConnection(recB.connection).setConsoleDir(false).setActionRefresh(0).background(false).build();
             instances.push(b);
             await b.ready;
             expect(b.registry.has('custom.greet')).toBe(false);
@@ -405,7 +405,7 @@ describe('several instances on one database', () => {
             recB.reset();
             expect(await b.actions.refresh()).toBe(false);
             expect(recB.statements).toHaveLength(1);
-            expect(recB.statements[0]).toMatch(/COUNT\(\*\).*MAX\("UpdatedAt"\).*QcliFlowActions/s);
+            expect(recB.statements[0]).toMatch(/COUNT\(\*\).*MAX\("UpdatedAt"\).*QdFlowActions/s);
             // A change on A: updated on B's next refresh
             await a.actions.update(SYSTEM_CALLER, 'greet', { definition: { ...greet, title: 'Greeter' }, expectedRevision: 1 });
             expect(await b.actions.refresh()).toBe(true);

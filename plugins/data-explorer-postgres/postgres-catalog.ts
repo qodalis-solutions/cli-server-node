@@ -5,7 +5,7 @@
 import {
     accessLevelsOf,
     referentialRuleOf,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 import type {
     DataExplorerAccessObject,
     DataExplorerAccessResult,
@@ -18,7 +18,7 @@ import type {
     DataExplorerProperty,
     DataExplorerReference,
     DataExplorerSchemaTable,
-} from '@qodalis/cli-server-abstractions';
+} from '@qodalis/server-abstractions';
 
 /** Tables of this schema keep their bare name; the tables of every other schema are named `schema.table`. */
 export const DEFAULT_SCHEMA = 'public';

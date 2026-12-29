@@ -7,32 +7,32 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { InMemoryConfigStore, CliConnectionError, type CliConnectionTypeDescriptor, type CliPluginLogger, type ICliConnectionStore } from '@qodalis/cli-server-abstractions';
-import { CliSecrets } from '../secrets/cli-secrets';
-import { loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
+import { InMemoryConfigStore, QdConnectionError, type QdConnectionTypeDescriptor, type QdPluginLogger, type IQdConnectionStore } from '@qodalis/server-abstractions';
+import { QdSecrets } from '../secrets/qd-secrets';
+import { loadSecretKeys, type QdSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
-import { CliConnections } from '../connections/cli-connections';
+import { QdConnections } from '../connections/qd-connections';
 import { BUILTIN_CONNECTION_TYPES, composeConnectionString, withFieldDefaults } from '../connections/connection-types';
 import { ConfigStoreConnectionStore, JsonFileConnectionStore } from '../connections/connection-stores';
 import vectors from './fixtures/2026-12-28-connections-and-secrets-vectors.json';
 
-const logger = (): CliPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
-const keysOf = (byte: number): CliSecretKeys => loadSecretKeys({ env: { QCLI_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
+const logger = (): QdPluginLogger => ({ debug() {}, info() {}, warn() {}, error() {} });
+const keysOf = (byte: number): QdSecretKeys => loadSecretKeys({ env: { QD_SECRETS_KEY: Buffer.alloc(32, byte).toString('hex') }, dataDir: os.tmpdir(), allowGenerated: false });
 
 let dir: string;
 const closers: Array<() => void> = [];
 beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-connections-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-connections-'));
 });
 afterEach(() => {
     for (const c of closers.splice(0)) c();
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function rig(options: { connStore?: ICliConnectionStore; secretStore?: ConstructorParameters<typeof CliSecrets>[0]['store']; testTimeoutMs?: number; refreshMs?: number } = {}) {
-    const secrets = new CliSecrets({ store: options.secretStore ?? new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger(), ...(options.refreshMs ? { refreshMs: options.refreshMs } : {}) });
+async function rig(options: { connStore?: IQdConnectionStore; secretStore?: ConstructorParameters<typeof QdSecrets>[0]['store']; testTimeoutMs?: number; refreshMs?: number } = {}) {
+    const secrets = new QdSecrets({ store: options.secretStore ?? new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger(), ...(options.refreshMs ? { refreshMs: options.refreshMs } : {}) });
     await secrets.start();
-    const connections = new CliConnections({
+    const connections = new QdConnections({
         store: options.connStore ?? new JsonFileConnectionStore(path.join(dir, 'connections.json')),
         secrets,
         logger: logger(),
@@ -47,15 +47,15 @@ async function rig(options: { connStore?: ICliConnectionStore; secretStore?: Con
     return { secrets, connections };
 }
 
-const descriptor = (id: string): CliConnectionTypeDescriptor => BUILTIN_CONNECTION_TYPES.find((t) => t.id === id)!;
-const errorOf = async (promise: Promise<unknown>): Promise<CliConnectionError> => {
+const descriptor = (id: string): QdConnectionTypeDescriptor => BUILTIN_CONNECTION_TYPES.find((t) => t.id === id)!;
+const errorOf = async (promise: Promise<unknown>): Promise<QdConnectionError> => {
     try {
         await promise;
     } catch (err) {
-        if (err instanceof CliConnectionError) return err;
+        if (err instanceof QdConnectionError) return err;
         throw err;
     }
-    throw new Error('expected a CliConnectionError');
+    throw new Error('expected a QdConnectionError');
 };
 
 describe('vectors: connectionStrings', () => {
@@ -195,16 +195,16 @@ describe('secrets', () => {
 
     it('a connection whose secret is unreadable resolves with that field empty', async () => {
         const secretStore = new JsonFileSecretStore(path.join(dir, 'secrets.json'));
-        const first = new CliSecrets({ store: secretStore, keys: keysOf(1), logger: logger() });
+        const first = new QdSecrets({ store: secretStore, keys: keysOf(1), logger: logger() });
         await first.start();
-        const a = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: first, logger: logger(), dataDir: dir });
+        const a = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: first, logger: logger(), dataDir: dir });
         await a.start();
         await a.create({ name: 'main', type: 'postgres', settings: { host: 'h', database: 'd', username: 'u', password: 'first-password-1' } });
         a.stop();
         // the same files, another master key
-        const second = new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(2), logger: logger() });
+        const second = new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(2), logger: logger() });
         await second.start();
-        const b = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: second, logger: logger(), dataDir: dir });
+        const b = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: second, logger: logger(), dataDir: dir });
         await b.start();
         closers.push(() => {
             b.stop();
@@ -335,7 +335,7 @@ describe('records', () => {
         await connections.markUpgraded('databases');
         await connections.markUpgraded('databases');
         expect(connections.upgraded()).toEqual(['databases']);
-        const again = new CliConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: new CliSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger() }), logger: logger(), dataDir: dir });
+        const again = new QdConnections({ store: new JsonFileConnectionStore(path.join(dir, 'connections.json')), secrets: new QdSecrets({ store: new JsonFileSecretStore(path.join(dir, 'secrets.json')), keys: keysOf(1), logger: logger() }), logger: logger(), dataDir: dir });
         await again.start();
         again.stop();
         expect(again.upgraded()).toEqual(['databases']);
@@ -429,9 +429,9 @@ describe('two copies over one shared settings store (Review Focus 4)', () => {
     it('a connection and its secret written on one are usable on the other after refresh()', async () => {
         const shared = new InMemoryConfigStore();
         const copy = async () => {
-            const secrets = new CliSecrets({ store: new ConfigStoreSecretStore(shared), keys: keysOf(1), logger: logger() });
+            const secrets = new QdSecrets({ store: new ConfigStoreSecretStore(shared), keys: keysOf(1), logger: logger() });
             await secrets.start();
-            const connections = new CliConnections({ store: new ConfigStoreConnectionStore(shared), secrets, logger: logger(), dataDir: dir });
+            const connections = new QdConnections({ store: new ConfigStoreConnectionStore(shared), secrets, logger: logger(), dataDir: dir });
             await connections.start();
             closers.push(() => {
                 connections.stop();

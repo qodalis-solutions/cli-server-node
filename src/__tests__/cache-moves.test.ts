@@ -4,19 +4,19 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
-import { CliCache } from '../cache/cli-cache';
+import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-import { CliAttentionService } from '../health/attention-service';
+import { QdAttentionService } from '../health/attention-service';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { FlowsService, type FlowsCaller } from '../../plugins/flows/service';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
 import { DOCKER, startDocker, type DockerHarness } from './docker/docker-test-helpers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 
 describe('the attention list on cache.local', () => {
-    const open: CliServerResult[] = [];
+    const open: QdServerResult[] = [];
     afterEach(() => {
         for (const cli of open.splice(0)) {
             cli.eventSocketManager.dispose();
@@ -25,7 +25,7 @@ describe('the attention list on cache.local', () => {
     });
 
     it('is computed once for the cache time, forced when asked, dropped by a registration, and shown on the stats of the local cache', async () => {
-        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const cli = createQdServer({ allowAnonymousAdmin: true });
         open.push(cli);
         let calls = 0;
         cli.attention.register({ name: 'probe', getAsync: () => (calls++, [{ id: 'p', level: 'warning', title: 'x' }]) });
@@ -47,7 +47,7 @@ describe('the attention list on cache.local', () => {
     });
 
     it('without a cache the service keeps its own result for the same time', async () => {
-        const service = new CliAttentionService();
+        const service = new QdAttentionService();
         let calls = 0;
         service.register({ name: 'probe', getAsync: () => (calls++, []) });
         await service.collectAsync();
@@ -66,7 +66,7 @@ describe('GET /flows/stats on the cache', () => {
         registerBuiltInSteps(registry);
         let clock = new Date('2026-12-26T10:00:00.000Z');
         const service = new FlowsService({ store, registry, eventBus: { publish: async () => undefined, subscribe: () => () => undefined }, clock: () => clock, permissions: { has: () => true } });
-        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const cache = new QdCache({ store: new MemoryCacheStore() });
         service.cache = cache.namespace('flows');
         return { service, cache, setClock: (d: string) => (clock = new Date(d)), store };
     }

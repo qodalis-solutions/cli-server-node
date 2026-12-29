@@ -3,31 +3,31 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CliPluginContext, CliPluginEntry, ICliSecrets } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { QdPluginContext, QdPluginEntry, IQdSecrets } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 
 const dirs: string[] = [];
 afterEach(() => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function entryOf(id: string, order: number | undefined, seen: Record<string, ICliSecrets | undefined | 'none'>): CliPluginEntry {
+function entryOf(id: string, order: number | undefined, seen: Record<string, IQdSecrets | undefined | 'none'>): QdPluginEntry {
     return {
         plugin: { id, package: `@acme/${id}` },
         ...(order !== undefined ? { order } : {}),
-        createPlugin: (context: CliPluginContext) => {
+        createPlugin: (context: QdPluginContext) => {
             seen[id] = context.secrets ?? 'none';
             return undefined;
         },
-    } as CliPluginEntry;
+    } as QdPluginEntry;
 }
 
 describe('the vault and the plugins', () => {
     it('a plugin of load order 20 or earlier gets no vault, later ones a view scoped to them, and the builder holds the unscoped service', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-wiring-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-wiring-'));
         dirs.push(dir);
-        const seen: Record<string, ICliSecrets | undefined | 'none'> = {};
-        const cli = createCliServer({
+        const seen: Record<string, IQdSecrets | undefined | 'none'> = {};
+        const cli = createQdServer({
             dataDir: dir,
             configure: (b) => {
                 b.addPlugin(entryOf('early', 20, seen), {});
@@ -39,8 +39,8 @@ describe('the vault and the plugins', () => {
         await cli.serverPlugins.ready();
         cli.builder.secrets!.stop();
         expect(seen.early).toBe('none');
-        const a = seen['late-a'] as ICliSecrets;
-        const b = seen['late-b'] as ICliSecrets;
+        const a = seen['late-a'] as IQdSecrets;
+        const b = seen['late-b'] as IQdSecrets;
         expect(typeof a.set).toBe('function');
         await a.set('a:key', 'only-for-a-1234');
         expect(await cli.builder.secrets!.describe('a:key')).toMatchObject({ owner: 'late-a' });
@@ -53,9 +53,9 @@ describe('the vault and the plugins', () => {
     });
 
     it('a server that never stores a secret creates neither secrets.json nor secrets.key', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-wiring-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-wiring-'));
         dirs.push(dir);
-        const cli = createCliServer({ dataDir: dir });
+        const cli = createQdServer({ dataDir: dir });
         await cli.serverPlugins.ready();
         cli.builder.secrets!.stop();
         expect(fs.existsSync(path.join(dir, 'secrets.json'))).toBe(false);
@@ -63,15 +63,15 @@ describe('the vault and the plugins', () => {
         expect(cli.builder.secrets!.status()).toMatchObject({ keySource: 'none', writable: true });
     });
 
-    it('QCLI_SECRETS_FILE moves the records; a host that set flows.secrets keeps it', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-wiring-'));
+    it('QD_SECRETS_FILE moves the records; a host that set flows.secrets keeps it', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-wiring-'));
         dirs.push(dir);
         const file = path.join(dir, 'elsewhere.json');
-        const saved = process.env.QCLI_SECRETS_FILE;
-        process.env.QCLI_SECRETS_FILE = file;
+        const saved = process.env.QD_SECRETS_FILE;
+        process.env.QD_SECRETS_FILE = file;
         try {
             const host = { get: () => 'host' };
-            const cli = createCliServer({ dataDir: dir, configure: (b) => b.pluginServices.set('flows.secrets', host) });
+            const cli = createQdServer({ dataDir: dir, configure: (b) => b.pluginServices.set('flows.secrets', host) });
             await cli.serverPlugins.ready();
             cli.builder.secrets!.stop();
             await cli.builder.secrets!.set('x', 'value-123456');
@@ -79,15 +79,15 @@ describe('the vault and the plugins', () => {
             expect(fs.existsSync(path.join(dir, 'secrets.json'))).toBe(false);
             expect(cli.builder.pluginServices.get('flows.secrets')).toBe(host);
         } finally {
-            if (saved === undefined) delete process.env.QCLI_SECRETS_FILE;
-            else process.env.QCLI_SECRETS_FILE = saved;
+            if (saved === undefined) delete process.env.QD_SECRETS_FILE;
+            else process.env.QD_SECRETS_FILE = saved;
         }
     });
 
     it('a write publishes secrets:changed with the name, never the value, and another copy\'s event makes this one read again', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-wiring-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-secrets-wiring-'));
         dirs.push(dir);
-        const cli = createCliServer({ dataDir: dir });
+        const cli = createQdServer({ dataDir: dir });
         await cli.serverPlugins.ready();
         cli.builder.secrets!.stop();
         const events: Array<Record<string, unknown>> = [];

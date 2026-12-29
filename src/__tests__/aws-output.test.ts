@@ -8,15 +8,15 @@ import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } 
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AwsCommandProcessor, AwsCredentialManager, AwsModule } from '@qodalis/cli-server-plugin-aws';
+import { AwsCommandProcessor, AwsCredentialManager, AwsModule } from '@qodalis/server-plugin-aws';
 import {
     CliStreamingOutput,
     renderOutputText,
     runCliOutputMethod,
     type CliProcessCommand,
     type ICliCommandProcessor,
-} from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
+} from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
 import { runCommand } from './command-test-helpers';
 
 /** SDK command name -> answer (or a throw). */
@@ -25,7 +25,7 @@ let handlers: Record<string, (input: any) => any> = {};
 let sent: Array<{ name: string; input: any }> = [];
 
 const disposables: Array<() => void> = [];
-let cli: CliServerResult;
+let cli: QdServerResult;
 
 beforeEach(() => {
     handlers = {};
@@ -41,7 +41,7 @@ beforeEach(() => {
         };
         return client;
     } as any);
-    cli = createCliServer({ configure: (b) => b.addModule(new AwsModule()) });
+    cli = createQdServer({ configure: (b) => b.addModule(new AwsModule()) });
     disposables.push(() => {
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();

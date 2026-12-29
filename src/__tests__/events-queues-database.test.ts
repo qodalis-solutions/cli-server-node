@@ -1,35 +1,35 @@
 /**
  * Groups as queues on the database transport (contract 28): registered groups, rate, pause, purge, replay all and scheduled events, on SQLite
- * (two handles on one file) and, when QCLI_TEST_POSTGRES (or FLOWS_TEST_PG) is set, on PostgreSQL (two pools).
+ * (two handles on one file) and, when QD_TEST_POSTGRES (or FLOWS_TEST_PG) is set, on PostgreSQL (two pools).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
-import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
-import { CliEventBus } from '../services/cli-event-bus';
+import { createQdEvent, type QdEvent, type QdEventGroup, type QdEventTransportHost } from '@qodalis/server-abstractions';
+import { postgresConnection, sqliteConnection, type QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { QdEventBus } from '../services/qd-event-bus';
 import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
 
 
-const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
+const PG = process.env.QD_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
 interface Backend {
     /** Two connections to one database (two handles, two pools). */
-    open(): Promise<{ connections: [CliSqlConnection, CliSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
+    open(): Promise<{ connections: [QdSqlConnection, QdSqlConnection]; prefix: string; cleanup: () => Promise<void> }>;
 }
 
 const sqliteBackend: Backend = {
     async open() {
-        const dir = mkdtempSync(join(tmpdir(), 'qcli-events-'));
+        const dir = mkdtempSync(join(tmpdir(), 'qd-events-'));
         const file = join(dir, 'events.db');
         const first = new Database(file);
         first.pragma('journal_mode = WAL');
         const second = new Database(file);
         return {
             connections: [sqliteConnection(first), sqliteConnection(second)],
-            prefix: 'Qcli',
+            prefix: 'Qd',
             cleanup: async () => {
                 first.close();
                 second.close();
@@ -70,7 +70,7 @@ const FAST: Partial<DatabaseEventTransportOptions> = { pollMs: 25, batchWindowMs
 interface Copy {
     transport: DatabaseEventTransport;
     id: string;
-    received: CliEvent[];
+    received: QdEvent[];
     logs: string[];
     health: string[];
 }
@@ -87,10 +87,10 @@ function suite(name: string, backend: Backend): void {
         async function rig(extra: Partial<DatabaseEventTransportOptions> = {}) {
             const opened = await backend.open();
             cleanups.push(opened.cleanup);
-            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}, deliver?: CliEventTransportHost['deliverBroadcast']): Promise<Copy> => {
+            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}, deliver?: QdEventTransportHost['deliverBroadcast']): Promise<Copy> => {
                 const transport = new DatabaseEventTransport({ connection: opened.connections[index], tablePrefix: opened.prefix, ...FAST, ...extra, ...options });
                 const copy: Copy = { transport, id, received: [], logs: [], health: [] };
-                const host: CliEventTransportHost = {
+                const host: QdEventTransportHost = {
                     instanceId: id,
                     deliverBroadcast: deliver ?? (async (event) => void copy.received.push(event)),
                     log: { warn: (m) => void copy.logs.push(`warn: ${m}`), error: (m) => void copy.logs.push(`error: ${m}`) },
@@ -110,8 +110,8 @@ function suite(name: string, backend: Backend): void {
             return { make, count, query, opened };
         }
 
-        const event = (type: string, n = 0, options: { id?: string } = {}) => createCliEvent(type, { n }, {}, { source: 'test', ...options });
-        const group = (nameOfGroup: string, pattern: string, handler: CliEventGroup['handler'], maxAttempts = 5): CliEventGroup => ({ name: nameOfGroup, pattern, maxAttempts, source: 'test', handler });
+        const event = (type: string, n = 0, options: { id?: string } = {}) => createQdEvent(type, { n }, {}, { source: 'test', ...options });
+        const group = (nameOfGroup: string, pattern: string, handler: QdEventGroup['handler'], maxAttempts = 5): QdEventGroup => ({ name: nameOfGroup, pattern, maxAttempts, source: 'test', handler });
 
         it('a group registered without consuming is listed and its deliveries wait for a copy that consumes it', async () => {
             const { make, count } = await rig();
@@ -260,16 +260,16 @@ function suite(name: string, backend: Backend): void {
         });
 
         describe('scheduled events', () => {
-            const buses: CliEventBus[] = [];
+            const buses: QdEventBus[] = [];
             afterEach(async () => {
                 for (const b of buses.splice(0)) await b.stop().catch(() => undefined);
             });
             async function copyOf(r: Awaited<ReturnType<typeof rig>>, index: 0 | 1, id: string, sweepMs = 40) {
                 const transport = new DatabaseEventTransport({ connection: r.opened.connections[index], tablePrefix: r.opened.prefix, ...FAST });
-                const bus = new CliEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
-                const seen: CliEvent[] = [];
+                const bus = new QdEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
+                const seen: QdEvent[] = [];
                 bus.subscribe('t:*', (e) => void seen.push(e));
-                const grouped: CliEvent[] = [];
+                const grouped: QdEvent[] = [];
                 bus.subscribe('t:*', (e) => void grouped.push(e), { group: 'test.work' });
                 await transport.ready();
                 await bus.start();
@@ -346,4 +346,4 @@ function suite(name: string, backend: Backend): void {
 
 suite('SQLite', sqliteBackend);
 if (PG) suite('PostgreSQL', postgresBackend);
-else describe.skip('database events transport on PostgreSQL (set QCLI_TEST_POSTGRES)', () => it('needs a PostgreSQL', () => undefined));
+else describe.skip('database events transport on PostgreSQL (set QD_TEST_POSTGRES)', () => it('needs a PostgreSQL', () => undefined));

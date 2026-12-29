@@ -8,16 +8,16 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import {
     addConfigHints,
-    type CliConfigSettingDefinition,
-    type CliConfigValue,
-    type CliSecretBackendClient,
-    type CliSecretBackendContext,
-    type CliSecretBackendHealth,
-    type CliSecretBackendItem,
-    type CliSecretBackendVersion,
-    type CliSecretType,
-    type ICliSecretBackend,
-} from '@qodalis/cli-server-abstractions';
+    type QdConfigSettingDefinition,
+    type QdConfigValue,
+    type QdSecretBackendClient,
+    type QdSecretBackendContext,
+    type QdSecretBackendHealth,
+    type QdSecretBackendItem,
+    type QdSecretBackendVersion,
+    type QdSecretType,
+    type IQdSecretBackend,
+} from '@qodalis/server-abstractions';
 
 export const HASHICORP_BACKEND_ID = 'hashicorp-vault';
 
@@ -33,8 +33,8 @@ export interface HashicorpVaultOptions {
 }
 
 /** The form of a mount of this backend (key, type, default and meaning; the hints draw it). */
-export function hashicorpSettingDefinitions(): CliConfigSettingDefinition[] {
-    const settings: CliConfigSettingDefinition[] = [
+export function hashicorpSettingDefinitions(): QdConfigSettingDefinition[] {
+    const settings: QdConfigSettingDefinition[] = [
         { key: 'address', label: 'Address', description: 'The Vault server: scheme, host and port (https://vault.example.com:8200)', type: 'string', default: '', validation: { required: true, max: 500 } },
         { key: 'namespace', label: 'Namespace', description: 'A Vault Enterprise namespace (X-Vault-Namespace); empty for none', type: 'string', default: '', validation: { max: 200 } },
         { key: 'mountPath', label: 'KV mount path', description: 'Where the KV secrets engine is mounted in Vault (`secret` by default)', type: 'string', default: 'secret', validation: { required: true, max: 200 } },
@@ -88,7 +88,7 @@ const encode = (path: string): string => path.split('/').map(encodeURIComponent)
 const asText = (v: unknown): string => (typeof v === 'string' ? v : v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 
 /** The settings of a mount as a validated {@link Config}; throws a message about the setting (never its value). */
-function configOf(settings: Record<string, CliConfigValue>): Config {
+function configOf(settings: Record<string, QdConfigValue>): Config {
     const text = (key: string): string => (typeof settings[key] === 'string' ? (settings[key] as string).trim() : '');
     const address = text('address');
     if (!address) throw new Error('address is required');
@@ -131,7 +131,7 @@ function configOf(settings: Record<string, CliConfigValue>): Config {
 
 const TLS_CODES = new Set(['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_NOT_YET_VALID']);
 
-class VaultClient implements CliSecretBackendClient {
+class VaultClient implements QdSecretBackendClient {
     private token?: string;
     private tokenAt = 0;
     private lease = 0;
@@ -139,14 +139,14 @@ class VaultClient implements CliSecretBackendClient {
     private readonly secretsToHide: string[];
 
     // The optional methods are set in the constructor (a read-only mount has no put and delete; KV 1 has no versions)
-    put?: CliSecretBackendClient['put'];
-    delete?: CliSecretBackendClient['delete'];
-    versions?: CliSecretBackendClient['versions'];
-    getVersion?: CliSecretBackendClient['getVersion'];
+    put?: QdSecretBackendClient['put'];
+    delete?: QdSecretBackendClient['delete'];
+    versions?: QdSecretBackendClient['versions'];
+    getVersion?: QdSecretBackendClient['getVersion'];
 
     constructor(
         private readonly config: Config,
-        private readonly context: CliSecretBackendContext,
+        private readonly context: QdSecretBackendContext,
         private readonly now: () => number,
     ) {
         this.secretsToHide = [config.token, config.secretId].filter((v) => v.length > 0);
@@ -284,7 +284,7 @@ class VaultClient implements CliSecretBackendClient {
         return version !== undefined ? `${path}?version=${version}` : path;
     }
 
-    async health(): Promise<CliSecretBackendHealth> {
+    async health(): Promise<QdSecretBackendHealth> {
         try {
             const sys = await this.call('GET', '/v1/sys/health?standbyok=true&perfstandbyok=true', { authed: false });
             if (sys.json.sealed === true) return { ok: false, message: 'Vault is sealed: unseal it first' };
@@ -304,7 +304,7 @@ class VaultClient implements CliSecretBackendClient {
         return Array.isArray(keys) ? keys.filter((k: unknown): k is string => typeof k === 'string' && k.length > 0) : [];
     }
 
-    async list(prefix: string): Promise<CliSecretBackendItem[]> {
+    async list(prefix: string): Promise<QdSecretBackendItem[]> {
         const root = this.full(prefix);
         const leaves: string[] = [];
         const walk = async (folder: string, depth: number): Promise<void> => {
@@ -317,7 +317,7 @@ class VaultClient implements CliSecretBackendClient {
         };
         await walk(root, 0);
         const strip = this.config.prefix ? this.config.prefix.length + 1 : 0;
-        const items: Array<CliSecretBackendItem | undefined> = new Array(leaves.length);
+        const items: Array<QdSecretBackendItem | undefined> = new Array(leaves.length);
         let next = 0;
         const worker = async (): Promise<void> => {
             while (next < leaves.length) {
@@ -326,14 +326,14 @@ class VaultClient implements CliSecretBackendClient {
             }
         };
         await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, leaves.length) }, worker));
-        return items.filter((i): i is CliSecretBackendItem => i !== undefined);
+        return items.filter((i): i is QdSecretBackendItem => i !== undefined);
     }
 
-    get(name: string): Promise<CliSecretBackendItem | undefined> {
+    get(name: string): Promise<QdSecretBackendItem | undefined> {
         return this.read(name);
     }
 
-    private async read(name: string, version?: number): Promise<CliSecretBackendItem | undefined> {
+    private async read(name: string, version?: number): Promise<QdSecretBackendItem | undefined> {
         const reply = await this.call('GET', this.dataPath(name, version));
         if (reply.status === 404) return undefined;
         const data = reply.json.data;
@@ -346,9 +346,9 @@ class VaultClient implements CliSecretBackendClient {
     }
 
     /** A KV map as a typed secret: only a `value` is `text`; anything else is a `keyvalue` whose values are text. */
-    private item(name: string, map: Record<string, unknown>, meta: Record<string, unknown>): CliSecretBackendItem {
+    private item(name: string, map: Record<string, unknown>, meta: Record<string, unknown>): QdSecretBackendItem {
         const keys = Object.keys(map);
-        const base: CliSecretBackendItem = { name };
+        const base: QdSecretBackendItem = { name };
         if (typeof meta.version === 'number') base.version = meta.version;
         if (typeof meta.created_time === 'string' && meta.created_time) base.createdAt = meta.created_time;
         const custom = meta.custom_metadata as Record<string, unknown> | null | undefined;
@@ -357,7 +357,7 @@ class VaultClient implements CliSecretBackendClient {
         return { ...base, type: 'keyvalue', fields: Object.fromEntries(keys.map((k) => [k, asText(map[k])])) };
     }
 
-    private async write(name: string, item: { type: CliSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
+    private async write(name: string, item: { type: QdSecretType; value?: string; fields?: Record<string, unknown> }): Promise<void> {
         const data = item.type === 'text' || (item.fields === undefined && item.value !== undefined) ? { value: item.value ?? '' } : (item.fields ?? {});
         const reply = await this.call('POST', this.dataPath(name), { body: this.config.kv === 2 ? { data } : data });
         if (reply.status === 404) throw new Error(`Vault has no engine at ${this.config.mount}: check the KV mount path`);
@@ -370,11 +370,11 @@ class VaultClient implements CliSecretBackendClient {
         return true;
     }
 
-    private async versionList(name: string): Promise<CliSecretBackendVersion[]> {
+    private async versionList(name: string): Promise<QdSecretBackendVersion[]> {
         const reply = await this.call('GET', `/v1/${encode(this.config.mount)}/metadata/${encode(this.full(name))}`);
         if (reply.status === 404) return [];
         const data = reply.json.data as { current_version?: number; versions?: Record<string, { created_time?: string; deletion_time?: string; destroyed?: boolean }> } | undefined;
-        const out: CliSecretBackendVersion[] = [];
+        const out: QdSecretBackendVersion[] = [];
         for (const [key, v] of Object.entries(data?.versions ?? {})) {
             const version = Number(key);
             if (!Number.isInteger(version)) continue;
@@ -390,7 +390,7 @@ class VaultClient implements CliSecretBackendClient {
 }
 
 /** The backend `hashicorp-vault`. `options.now` is the clock (a test's own). */
-export function hashicorpVaultBackend(options: HashicorpVaultOptions = {}): ICliSecretBackend {
+export function hashicorpVaultBackend(options: HashicorpVaultOptions = {}): IQdSecretBackend {
     const now = options.now ?? Date.now;
     return {
         id: HASHICORP_BACKEND_ID,

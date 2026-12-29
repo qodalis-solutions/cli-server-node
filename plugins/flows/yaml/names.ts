@@ -46,8 +46,8 @@ export function isBuiltInType(full: string): boolean {
     return Object.prototype.hasOwnProperty.call(FULL_TO_SHORT, full);
 }
 
-import { camelToSnake } from '@qodalis/cli-server-abstractions';
-export { camelToSnake, snakeToCamel } from '@qodalis/cli-server-abstractions';
+import { camelToSnake } from '@qodalis/server-abstractions';
+export { camelToSnake, snakeToCamel } from '@qodalis/server-abstractions';
 
 /** The keys of a step that are not settings. */
 export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'lane', 'type', 'with', 'next', 'then', 'else', 'cases', 'default', 'retry', 'timeout', 'on_error'];

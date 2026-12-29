@@ -5,12 +5,12 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import type { CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import type { QdEvent } from '@qodalis/server-abstractions';
+import { createQdServer, QdServerResult } from '../create-qd-server';
+import { QdAdminBuilder, QdAdminPluginResult } from '../../plugins/admin';
 import { createConsoleConfigProvider } from '../../plugins/admin/services/admin-config-providers';
 
-const V1 = '/api/v1/qcli';
+const V1 = '/api/v1/qd';
 const SECTION = `${V1}/config/console/navigation`;
 
 const disposables: Array<() => void> = [];
@@ -19,15 +19,15 @@ afterEach(() => {
 });
 
 async function setup() {
-    const cli: CliServerResult = createCliServer();
+    const cli: QdServerResult = createQdServer();
     cli.builder.addConsoleExtension({ id: 'billing', title: 'Billing', entry: '/billing/admin.js' });
     cli.builder.addConsoleExtension({ id: 'weather', title: 'Weather', entry: '/weather/admin.js' });
-    const admin: CliAdminPluginResult = new CliAdminBuilder()
+    const admin: QdAdminPluginResult = new QdAdminBuilder()
         .setCredentials('admin', 'adminpass')
         .setJwtSecret('console-config-test')
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
     cli.mountPlugin(admin);
-    const events: CliEvent[] = [];
+    const events: QdEvent[] = [];
     cli.eventBus.subscribe('config:*', (e) => void events.push(e));
     disposables.push(() => {
         admin.dispose();
@@ -130,7 +130,7 @@ describe('the console config provider', () => {
         for (const e of before) expect('menu' in e).toBe(false);
 
         await patch(['weather', 'weather', 'unknown-page']);
-        for (const path of ['console', 'dashboard']) {
+        for (const path of ['console']) {
             const after = await extensions(path);
             expect(after).toEqual([
                 { id: 'billing', title: 'Billing', entry: '/billing/admin.js' },

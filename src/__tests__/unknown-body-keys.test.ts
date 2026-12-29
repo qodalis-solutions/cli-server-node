@@ -5,8 +5,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
-import { createCliServer } from '../create-cli-server';
+import type { DataExplorerSourceType } from '@qodalis/server-abstractions';
+import { createQdServer } from '../create-qd-server';
 import { SqlDataExplorerProvider } from '../../plugins/data-explorer-sql/sql-data-explorer-provider';
 import { V1, protect } from './command-test-helpers';
 
@@ -30,10 +30,10 @@ const sqliteType = (): DataExplorerSourceType => ({
 });
 
 async function rig() {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-unknown-keys-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-unknown-keys-'));
     const file = path.join(dataDir, 'app.db');
     new Database(file).exec('create table t(a integer)');
-    const cli = createCliServer({ dataDir, configure: (b) => void b.addDataExplorerSourceType(sqliteType()) } as never);
+    const cli = createQdServer({ dataDir, configure: (b) => void b.addDataExplorerSourceType(sqliteType()) } as never);
     const { plugin, tokens } = await protect(cli, {
         admin: ['secrets:read', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'connections:read', 'connections:write', 'data:admin', 'data:query', 'commands:execute'],
     });
@@ -89,7 +89,7 @@ describe('mounts', () => {
 describe('data sources', () => {
     it('create and update refuse an unknown key', async () => {
         const { call } = await rig();
-        const S = '/api/qcli/data-explorer/admin/sources';
+        const S = '/api/qd/data-explorer/admin/sources';
         // the connection name comes from a stored one
         refused(await call('post', S, { name: 's', connection: 'app', type: 'sqlite', maskingg: 'strict' }), 'maskingg');
         refused(await call('put', `${S}/s`, { expectedVersion: 1, maskingg: 'strict' }), 'maskingg');

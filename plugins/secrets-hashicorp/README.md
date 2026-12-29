@@ -1,17 +1,17 @@
-# @qodalis/cli-server-plugin-secrets-hashicorp
+# @qodalis/server-plugin-secrets-hashicorp
 
-[HashiCorp Vault](https://www.vaultproject.io/) as an external backend of the secrets vault of the [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). A **mount** attaches a KV secrets engine (version 2 or 1) to a folder of the vault: the Vault's secrets appear there, in lists, folders, the overview, choices and `secret://` references, under the same access rules, expiry and usage counting as any other secret.
+[HashiCorp Vault](https://www.vaultproject.io/) as an external backend of the secrets vault of the [Qodalis server (Node.js)](https://github.com/qodalis-solutions/server-node). A **mount** attaches a KV secrets engine (version 2 or 1) to a folder of the vault: the Vault's secrets appear there, in lists, folders, the overview, choices and `secret://` references, under the same access rules, expiry and usage counting as any other secret.
 
 The values are read through an in-memory cache (never written to `secrets.json`, an export, a log, an audit entry or an event), refreshed on the mount's interval and on demand. When Vault cannot be reached the last values are served as `stale` until the mount's maximum age.
 
 ## Install
 
 ```bash
-npm install @qodalis/cli-server-plugin-secrets-hashicorp
+npm install @qodalis/server-plugin-secrets-hashicorp
 ```
 
 ```typescript
-import { hashicorpSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-hashicorp';
+import { hashicorpSecretsPluginEntry } from '@qodalis/server-plugin-secrets-hashicorp';
 
 builder.addPlugin(hashicorpSecretsPluginEntry);   // registers the backend `hashicorp-vault`; it mounts nothing by itself
 ```
