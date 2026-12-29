@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-abstractions",
-    "version": "1.0.0-beta.59",
+    "version": "3.0.0",
     "description": "Shared interfaces and base classes for plugins and command processors of the Qodalis server for Node.js: zero framework dependencies",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

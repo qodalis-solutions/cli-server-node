@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-events-rabbitmq",
-    "version": "1.0.0-beta.59",
+    "version": "3.0.0",
     "description": "Events over RabbitMQ for the Qodalis CLI server: broadcast between copies and delivery groups with retry queues and dead letters, messages signed CloudEvents",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -32,7 +32,7 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.59",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.59 || ^3.0.0",
         "amqplib": "^2.4.5"
     },
     "devDependencies": {

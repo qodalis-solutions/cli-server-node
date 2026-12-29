@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-reports",
-    "version": "1.0.0-beta.59",
+    "version": "3.0.0",
     "description": "Reports for the Qodalis CLI server: define a report once (datasets from the data explorer or code, parameters, stats, tables and charts), view it in the Console, export it (CSV, JSON, HTML, SVG, and XLSX/PDF with the store plugins) and send it on a schedule",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -34,7 +34,7 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0",
         "cron-parser": "^5.10.7"
     },
     "peerDependencies": {

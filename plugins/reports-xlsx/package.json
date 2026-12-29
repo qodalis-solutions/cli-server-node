@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-reports-xlsx",
-    "version": "1.0.0-beta.59",
+    "version": "3.0.0",
     "description": "Excel (XLSX) export for the Qodalis CLI server reports plugin: a Summary sheet and a sheet per dataset with typed cells, number formats, a frozen header and an autofilter (exceljs)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -33,7 +33,7 @@
         "exceljs": "4.4.0"
     },
     "peerDependencies": {
-        "@qodalis/cli-server-plugin-reports": "^1.0.0-beta.50"
+        "@qodalis/cli-server-plugin-reports": "^1.0.0-beta.50 || ^3.0.0"
     },
     "devDependencies": {
         "typescript": "^5.6.0"

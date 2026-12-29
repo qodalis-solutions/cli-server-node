@@ -462,7 +462,7 @@ Declare a `qodalis` block in `package.json` and export `createPlugin` from a Com
 {
   "name": "@acme/cli-server-plugin-tickets",
   "version": "1.2.0",
-  "peerDependencies": { "@qodalis/cli-server-abstractions": "^1.0.0-beta.31" },
+  "peerDependencies": { "@qodalis/cli-server-abstractions": "^3.0.0" },
   "qodalis": {
     "kind": "server",
     "plugin": "tickets",
@@ -1877,7 +1877,7 @@ The image runs the standalone server and accepts the same environment variables.
 
 ## Versioning
 
-Every package in this repository (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions` and every `@qodalis/cli-server-plugin-*`) has the same version, and so do the .NET and Python servers' packages: `1.0.0-beta.59` today. A release bumps all of them together, even packages that did not change, so one version number describes a whole server release. Install the same version of every `@qodalis/cli-server-*` package you use.
+Every package in this repository (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions` and every `@qodalis/cli-server-plugin-*`) has the same version, and so do the .NET and Python servers' packages: `3.0.0` today. The version line follows Qodalis CLI 3 and the Qodalis Console (one major version for the servers, the Console and the CLI). A release bumps all of them together, even packages that did not change, so one version number describes a whole server release. Install the same version of every `@qodalis/cli-server-*` package you use.
 
 ## Development
 

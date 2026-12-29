@@ -57,6 +57,19 @@ describe('server marketplace: helpers', () => {
         expect(satisfiesServerRange('1.0.0', 'not a range')).toBe(false);
     });
 
+    it('a 3.0.0 host (no prerelease) against the ranges of the 1.0.0-beta line and of the 3 line', () => {
+        expect(satisfiesServerRange('3.0.0', '^3.0.0')).toBe(true);
+        expect(satisfiesServerRange('3.0.0', '^1.0.0-beta.3 || ^3.0.0')).toBe(true);
+        expect(satisfiesServerRange('1.0.0-beta.59', '^1.0.0-beta.3 || ^3.0.0')).toBe(true);
+        expect(satisfiesServerRange('3.1.4', '^1.0.0-beta.3 || ^3.0.0')).toBe(true);
+        // a plugin made for the beta line only is not compatible with a 3.0.0 host
+        expect(satisfiesServerRange('3.0.0', '^1.0.0-beta.3')).toBe(false);
+        expect(satisfiesServerRange('3.0.0', '>=1.0.0-beta.30 <2')).toBe(false);
+        expect(satisfiesServerRange('3.0.0', '>=1.0.0-beta.30')).toBe(true);
+        expect(satisfiesServerRange('1.0.0-beta.59', '^3.0.0')).toBe(false);
+        expect(satisfiesServerRange('3.0.0-beta.1', '^3.0.0')).toBe(false);
+    });
+
     it('reads a tarball: its files and package.json', () => {
         const tgz = makeTarball({ 'package/package.json': '{"name":"x","version":"1.0.0"}', 'package/lib/a.js': 'x'.repeat(700) });
         const files = readTarballFiles(tgz);
@@ -595,7 +608,7 @@ describe('server marketplace: dependencies', () => {
                 processors: [{ command: 'deps', description: 'versions', handleAsync: async () => require('left-pad').version + ' ' + require('tiny-dep').version + ' ' + require('express/package.json').version + ' ' + (require.resolve('express').includes('server-plugins') ? 'own' : 'host') }],
             });`,
         });
-    const DEPS = { 'left-pad': '^1.3.0', express: '^4.0.0', '@qodalis/cli-server-abstractions': '^1.0.0-beta.1' };
+    const DEPS = { 'left-pad': '^1.3.0', express: '^4.0.0', '@qodalis/cli-server-abstractions': '^1.0.0-beta.1 || ^3.0.0' };
     const EXPRESS: string = require('express/package.json').version;
     const post = (h: Awaited<ReturnType<typeof startServer>>, name = 'deps') => request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name });
 
