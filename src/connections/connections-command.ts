@@ -202,7 +202,7 @@ class ConnectionsAddProcessor extends ConnectionsProcessor {
         try {
             const settings = await this.patch(command, out, d, asksOf(command));
             if (!settings) return 1;
-            const record = await options.connections.create({ name, type, ...(text(command, 'description') ? { description: text(command, 'description') } : {}), settings, ...(command.args?.default === true ? { default: true } : {}) });
+            const record = await options.connections.create({ name, type, ...(text(command, 'description') ? { description: text(command, 'description') } : {}), settings, ...(command.args?.default === true ? { default: true } : {}) }, { caller: options.callerPerson?.() });
             audit(options, 'connections.create', record.name);
             out.success(`Created ${printable(record.name)}${record.isDefault ? ` (the default ${record.kind} connection)` : ''}.`);
             return 0;
@@ -229,7 +229,7 @@ class ConnectionsSetProcessor extends ConnectionsProcessor {
             if (!settings) return 1;
             const description = typeof command.args?.description === 'string' ? command.args.description : undefined;
             if (!Object.keys(settings).length && description === undefined) return fail(out, 'nothing to change: give --set key=value');
-            const { restartNeeded } = await options.connections.update(name, { ...(description !== undefined ? { description } : {}), settings }, current.version);
+            const { restartNeeded } = await options.connections.update(name, { ...(description !== undefined ? { description } : {}), settings }, current.version, options.callerPerson?.());
             audit(options, 'connections.update', name);
             out.success(`Updated ${printable(name)}.`);
             if (restartNeeded.length) out.warning(`${restartNeeded.length} setting(s) that use it need a restart to take it.`);

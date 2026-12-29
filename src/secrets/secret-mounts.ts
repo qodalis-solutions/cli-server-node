@@ -23,6 +23,7 @@ import {
 import { scrubMessage } from '../connections/connection-test';
 import type { CliSecretUse, CliSecrets, SecretMountedEntry } from './cli-secrets';
 import { buildSecretContent, type SecretContent } from './secret-types';
+import { ENDPOINT_CHANGED, secretsToEnterAgain } from './secret-references';
 
 export const MOUNT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const MOUNT_DEFAULT_REFRESH_SECONDS = 300;
@@ -644,6 +645,7 @@ export class SecretMounts {
     }
 
     private refProblem(name: string): string | undefined {
+        if (name.includes('@')) return `there is no secret ${name}`;
         const info = this.options.secrets.describeSync(name);
         if (!info) return `there is no secret ${name}`;
         if (info.managed) return `${name} is managed by the server and cannot be used by a mount`;
@@ -698,6 +700,8 @@ export class SecretMounts {
             if (problem) errors[key] = problem;
             else settings[key] = raw as CliConfigValue;
         }
+        // Credentials go where the address says: a changed address does not take the stored credentials along
+        if (existing) for (const key of secretsToEnterAgain(backend.settings, existing, settings, patch ?? {})) errors[key] = ENDPOINT_CHANGED;
         for (const f of backend.settings) {
             if (errors[f.key] || f.validation?.required !== true) continue;
             const set = f.type === 'secret' ? !!secrets[f.key] : !isEmpty(settings[f.key]) || !isEmpty(f.default);

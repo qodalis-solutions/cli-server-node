@@ -29,6 +29,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { BUILTIN_CONNECTION_TYPES, composeConnectionString, withFieldDefaults } from './connection-types';
 import { scrubMessage, testReachable } from './connection-test';
+import type { SecretPerson } from '../secrets/secret-access';
+import { ENDPOINT_CHANGED, SECRET_REFERENCE_REFUSAL, referenceProblem, secretsToEnterAgain } from '../secrets/secret-references';
 
 export interface CliConnectionsOptions {
     store: ICliConnectionStore;
@@ -533,7 +535,7 @@ export class CliConnections implements ICliConnections {
     }
 
     /** Applies a patch to the fields of a connection (nothing stored yet) and checks the result: the new settings, the new secret references and what to do in the vault. */
-    private plan(d: CliConnectionTypeDescriptor, existing: { settings: Record<string, CliConfigValue>; secrets: Record<string, { secretRef?: string }> } | undefined, patch: Record<string, SettingValue>): Plan {
+    private plan(d: CliConnectionTypeDescriptor, existing: { settings: Record<string, CliConfigValue>; secrets: Record<string, { secretRef?: string }> } | undefined, patch: Record<string, SettingValue>, caller?: SecretPerson): Plan {
         const errors: Record<string, string> = {};
         const settings: Record<string, CliConfigValue> = { ...existing?.settings };
         const secrets: Record<string, { secretRef?: string }> = { ...existing?.secrets };
@@ -556,7 +558,7 @@ export class CliConnections implements ICliConnections {
                         ops.push({ key, op: 'set', value: raw });
                     }
                 } else if (isCliConfigSecretRef(raw)) {
-                    const problem = validateCliConfigValue(f, raw) ?? this.refProblem(raw.secretRef);
+                    const problem = validateCliConfigValue(f, raw) ?? this.refProblem(raw.secretRef, caller);
                     if (problem) errors[key] = problem;
                     else {
                         secrets[key] = { secretRef: raw.secretRef };
@@ -577,6 +579,8 @@ export class CliConnections implements ICliConnections {
             if (problem) errors[key] = problem;
             else settings[key] = raw as CliConfigValue;
         }
+        // Credentials go where the address says: a changed address does not take the stored credentials along
+        if (existing) for (const key of secretsToEnterAgain(d.fields, existing, settings, (d.normalize ? d.normalize(patch ?? {}) : patch) ?? {})) errors[key] = ENDPOINT_CHANGED;
         const isSet = (f: CliConfigSettingDefinition): boolean => (f.type === 'secret' ? !!secrets[f.key] : !isEmpty(settings[f.key]) || !isEmpty(f.default));
         const connectionString = d.fields.find((f) => f.key === 'connectionString');
         const overridden = !!connectionString && connectionString.validation?.required !== true && isSet(connectionString);
@@ -589,14 +593,19 @@ export class CliConnections implements ICliConnections {
         return { settings, secrets, ops };
     }
 
-    /** Why a shared secret cannot be pointed at (it must exist, be shared and readable), or undefined. */
-    private refProblem(name: string): string | undefined {
-        const info = this.options.secrets.describeSync(name);
-        if (!info) return `there is no secret ${name}`;
-        if (info.managed) return `${name} is managed by the server and cannot be used by a connection`;
-        if (info.owner !== null) return `${name} belongs to the plugin ${info.owner}`;
-        if (!info.readable) return `${name} cannot be read with this server's keys (it needs ${info.kid})`;
-        return undefined;
+    /**
+     * Why a shared secret cannot be pointed at, or undefined. For a person (not an administrator) the answer is one message whether the secret is missing, hidden,
+     * not theirs to use or not shareable: they must be allowed to `use` it in their own view. An administrator and the server's own code get the reason.
+     */
+    private refProblem(name: string, caller?: SecretPerson): string | undefined {
+        return referenceProblem(this.options.secrets, name, caller, (n) => {
+            const info = this.options.secrets.describeSync(n);
+            if (!info) return `there is no secret ${n}`;
+            if (info.managed) return `${n} is managed by the server and cannot be used by a connection`;
+            if (info.owner !== null) return `${n} belongs to the plugin ${info.owner}`;
+            if (!info.readable) return `${n} cannot be read with this server's keys (it needs ${info.kid})`;
+            return undefined;
+        });
     }
 
     /** Runs the vault side of a plan; returns an undo for the writes it made. */
@@ -623,7 +632,7 @@ export class CliConnections implements ICliConnections {
     }
 
     /** `promote: false` (the upgrade, until `settleUpgrade` ran): the connection does not become the default of its kind, `settleUpgrade` decides that for every plugin at once. */
-    async create(input: CliConnectionInput, options: { promote?: boolean } = {}): Promise<CliConnectionRecord> {
+    async create(input: CliConnectionInput, options: { promote?: boolean; caller?: SecretPerson } = {}): Promise<CliConnectionRecord> {
         return this.write(async () => {
             const nameProblem = connectionNameProblem(input?.name);
             if (nameProblem) throw this.invalid({ name: nameProblem });
@@ -631,7 +640,7 @@ export class CliConnections implements ICliConnections {
             if (!d) throw this.invalid({ type: `unknown connection type ${text(input.type)}` });
             if (this.has(input.name)) throw new CliConnectionError('exists', `there is already a connection ${input.name}`);
             if (input.default === true && this.defaultInCode(d.kind)) throw new CliConnectionError('default_in_code', `the default ${d.kind} connection is set in code`);
-            const plan = this.plan(d, undefined, input.settings ?? {});
+            const plan = this.plan(d, undefined, input.settings ?? {}, options.caller);
             const now = this.stamp();
             const record: CliStoredConnection = {
                 name: input.name,
@@ -714,7 +723,7 @@ export class CliConnections implements ICliConnections {
         return { updated: changed.length, undo: rollback };
     }
 
-    async update(name: string, input: Pick<CliConnectionInput, 'description' | 'settings'>, expectedVersion: number): Promise<{ record: CliConnectionRecord; restartNeeded: CliConnectionUse[] }> {
+    async update(name: string, input: Pick<CliConnectionInput, 'description' | 'settings'>, expectedVersion: number, caller?: SecretPerson): Promise<{ record: CliConnectionRecord; restartNeeded: CliConnectionUse[] }> {
         return this.write(async () => {
             if (this.externals.has(name)) throw new CliConnectionError('read_only_origin', `${name} is declared in code or by a plugin and cannot be changed here`);
             const existing = this.stored.get(name);
@@ -723,7 +732,7 @@ export class CliConnections implements ICliConnections {
             const d = this.descriptor(existing.type);
             if (!d) throw this.invalid({ type: `the connection type ${existing.type} is not installed` });
             const patch = input?.settings ?? {};
-            const plan = this.plan(d, existing, patch);
+            const plan = this.plan(d, existing, patch, caller);
             const description = input?.description;
             const next: CliStoredConnection = {
                 ...existing,
@@ -826,7 +835,7 @@ export class CliConnections implements ICliConnections {
 
     // Testing
 
-    async test(target: string | { type: string; settings: CliConnectionInput['settings']; name?: string }): Promise<CliConnectionTestResult> {
+    async test(target: string | { type: string; settings: CliConnectionInput['settings']; name?: string }, caller?: SecretPerson): Promise<CliConnectionTestResult> {
         let resolved: CliResolvedConnection | undefined;
         let secretValues: string[] = [];
         const named = typeof target === 'string' ? target : undefined;
@@ -837,12 +846,17 @@ export class CliConnections implements ICliConnections {
             const d = this.descriptor(target?.type);
             if (!d) throw this.invalid({ type: `unknown connection type ${text(target?.type)}` });
             const existing = target.name ? this.stored.get(target.name) : undefined;
-            const plan = this.plan(d, existing && existing.type === d.id ? existing : undefined, target.settings ?? {});
+            const plan = this.plan(d, existing && existing.type === d.id ? existing : undefined, target.settings ?? {}, caller);
             const values: Record<string, string> = {};
             for (const key of this.secretKeys(d)) {
                 const op = [...plan.ops].reverse().find((o) => o.key === key);
                 if (op?.op === 'set') values[key] = op.value;
-                else if (op?.op === 'ref') values[key] = this.options.secrets.getSync(op.ref) ?? '';
+                else if (op?.op === 'ref') {
+                    // Read as the connection would read it, not as the vault: the rules of the vault judge the reference
+                    const value = this.options.secrets.use(`connection:${target.name || '(test)'}`, { record: false }).getSync(op.ref);
+                    if (value === undefined) throw this.invalid({ [key]: SECRET_REFERENCE_REFUSAL });
+                    values[key] = value;
+                }
                 else if (op?.op !== 'clear' && existing && existing.type === d.id && existing.secrets[key]) values[key] = this.secretValue(existing.name, key) ?? '';
             }
             resolved = this.buildResolved(target.name ?? '', d.id, d.kind, plan.settings, values);

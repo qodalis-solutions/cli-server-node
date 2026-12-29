@@ -666,6 +666,11 @@ function secretFieldOf(node: FlowExpressionNode): { name: string; field: string 
     return undefined;
 }
 
+/** The name of the secret a bare reference reads (`secrets.NAME`, `secrets["NAME"]` or one field of it), or undefined for any other expression. */
+export function secretNameRead(node: FlowExpressionNode): string | undefined {
+    return secretNameOf(node) ?? secretFieldOf(node)?.name;
+}
+
 /** Whether an expression reads the root `secrets` at all. */
 export function readsSecrets(node: FlowExpressionNode): boolean {
     return expressionRoots(node).has('secrets');

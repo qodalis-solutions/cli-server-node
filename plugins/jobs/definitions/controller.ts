@@ -7,7 +7,7 @@ import { SYSTEM_JOBS_CALLER, type JobDefinitionsService, type JobsCaller } from 
 export const DEFINITIONS_PREFIX = '/api/v1/qcli/jobs/definitions';
 const MAX_YAML_BODY_BYTES = 256 * 1024;
 
-type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
+type AuthLike = { userId?: string; userName?: string; permissions?: string[]; groups?: string[]; tokenId?: string };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system. */
 export function jobsCallerOf(req: Request): JobsCaller {
@@ -16,7 +16,7 @@ export function jobsCallerOf(req: Request): JobsCaller {
 
 export function jobsCallerFromAuth(auth: AuthLike | undefined): JobsCaller {
     if (!auth) return SYSTEM_JOBS_CALLER;
-    return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
+    return { userId: auth.userId, userName: auth.userName, ...(auth.groups ? { groups: auth.groups } : {}), ...(auth.tokenId ? { tokenId: auth.tokenId } : {}), can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 
 /** Answers a {@link JobDefinitionError} as `{ error, message, field?, ...details }`. */

@@ -6,7 +6,10 @@ import {
     PagingError,
     ParameterValuesError,
     checkParameterValues,
+    CLI_SECRET_REFERENCE_REFUSAL,
     hasCliPermission,
+    parseTemplate,
+    secretNameRead,
     cliEventPatternMatches,
     eventGroupDeclaration,
     eventTriggers,
@@ -48,6 +51,9 @@ import { readJobYaml, writeJobYaml } from './yaml';
 export interface JobsCaller {
     userId?: string;
     userName?: string;
+    /** The caller's groups and API token, when known: the rules of the vault judge a person by them. */
+    groups?: string[];
+    tokenId?: string;
     can(permission: string): boolean;
     permissions?: string[];
 }
@@ -80,6 +86,8 @@ export interface JobDefinitionsOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     logger?: CliPluginLogger;
     clock?: () => Date;
+    /** Whether the caller may use the named secret (the rules of the vault, in their own view): a job that newly reads one they may not use is refused. */
+    secretUse?(caller: JobsCaller, name: string): boolean;
 }
 
 interface Registered {
@@ -169,12 +177,44 @@ export class JobDefinitionsService {
     }
 
     /** A user may not save a job that can do more than they can (files and code are trusted). */
-    private async checkEscalation(caller: JobsCaller, definition: JobDefinition): Promise<void> {
+    private async checkEscalation(caller: JobsCaller, definition: JobDefinition, before?: JobDefinition): Promise<void> {
+        this.checkSecretUse(caller, definition, before);
         const lacking = (definition.permissions ?? []).filter((p) => !caller.can(p));
         if (lacking.length) throw JobDefinitionError.permissionEscalation(lacking);
         // A job of kind flow starts its flow without checking the flow's runners at run time: the saver must be one of them
         const flow = definition.run.type === 'flow' ? definition.run.flow : undefined;
         if (typeof flow === 'string' && flow && !flow.includes('{{') && (await this.options.deps.flows()?.mayRun?.(caller, flow)) === false) throw JobDefinitionError.runnerEscalation(flow);
+    }
+
+    /** The secrets the templates of a job's `run` read. */
+    private secretsRead(definition: JobDefinition): Set<string> {
+        const names = new Set<string>();
+        const walk = (value: unknown): void => {
+            if (typeof value === 'string') {
+                if (!value.includes('{{')) return;
+                try {
+                    for (const part of parseTemplate(value).parts) {
+                        const name = 'node' in part ? secretNameRead(part.node) : undefined;
+                        if (name !== undefined) names.add(name);
+                    }
+                } catch {
+                    // an unparseable text is reported by validation
+                }
+            } else if (Array.isArray(value)) value.forEach(walk);
+            else if (value && typeof value === 'object') Object.values(value).forEach(walk);
+        };
+        walk(definition.run);
+        return names;
+    }
+
+    /** A person who saves a job may only add a read of a secret they may use themselves (the rules of the vault); existing reads stay. One message for every refusal. */
+    private checkSecretUse(caller: JobsCaller, definition: JobDefinition, before?: JobDefinition): void {
+        const may = this.options.secretUse;
+        if (!may || caller === SYSTEM_JOBS_CALLER) return;
+        const known = before ? this.secretsRead(before) : new Set<string>();
+        for (const name of this.secretsRead(definition)) {
+            if (!known.has(name) && !may(caller, name)) throw JobDefinitionError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${name}`);
+        }
     }
 
     // ------------------------------------------------------------------ scheduler registration
@@ -479,7 +519,7 @@ export class JobDefinitionsService {
         if (definition.name !== record.name) throw JobDefinitionError.invalidField('name', 'a job cannot be renamed: duplicate it under the new name');
         if (record.revision !== body.expectedRevision) throw JobDefinitionError.conflict(record.revision);
         this.check(definition);
-        await this.checkEscalation(caller, definition);
+        await this.checkEscalation(caller, definition, record.definition);
         const saved = await this.save(caller, definition, record, null);
         await this.audit('jobs.definition.update', caller, saved.name, `Updated job ${saved.name} (version ${saved.version})`, { version: saved.version });
         await this.publish('job:updated', { jobId: view.id, name: saved.name, version: saved.version });

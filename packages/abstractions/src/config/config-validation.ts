@@ -1,4 +1,4 @@
-import { isValidSecretName } from '../secrets';
+import { CLI_SECRET_REFERENCE_REFUSAL, isValidSecretName } from '../secrets';
 import { CLI_CONNECTION_NAME_PATTERN } from './config-choices';
 import type { CliConfigEntry, CliConfigEntryType, CliConfigSecretRefValue, CliConfigValue } from './config-types';
 
@@ -92,7 +92,10 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
         case 'secret': {
             if (entry.type === 'secret' && isPlainObject(value)) {
                 if (!isCliConfigSecretRef(value)) return 'must be a string or { "secretRef": "<name>" }';
-                return isValidSecretName(value.secretRef.split('#')[0]) ? undefined : 'secretRef must be the name of a secret';
+                const named = value.secretRef.split('#')[0];
+                // `db@prod` names an environment record: refused like a secret that is not there
+                if (named.includes('@')) return CLI_SECRET_REFERENCE_REFUSAL;
+                return isValidSecretName(named) ? undefined : 'secretRef must be the name of a secret';
             }
             if (typeof value !== 'string') return 'must be a string';
             const error = lengthRules(value);

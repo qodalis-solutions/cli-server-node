@@ -312,6 +312,7 @@ export class CliJobsBuilder {
             events: () => services?.get<{ find(type: string): CliNormalizedDeclaration | undefined }>('events.catalog'),
             audit: this._audit,
             logger: this._logger,
+            secretUse: (caller, name) => services?.get<(caller: unknown, name: string) => boolean>('flows.secretUse')?.(caller, name) ?? true,
         });
         const sources = new JobFileSources({ service: definitions, notifications: notificationsGetter, eventBus: () => scheduler.eventBus, logger: this._logger, watchDebounceMs: this._sourceDebounceMs });
         for (const source of this._fileSources) sources.add(source);

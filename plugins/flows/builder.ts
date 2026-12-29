@@ -41,7 +41,7 @@ import type { ActionDefinition } from './actions/model';
 import { MemoryFlowsStore } from './memory-store';
 import { flowsInstalledPlugin } from './package-info';
 import { createSecretResolver, type FlowSecretResolver, type FlowSecretSources } from './secrets';
-import { FlowsService, SYSTEM_CALLER } from './service';
+import { FlowsService, SYSTEM_CALLER, type FlowsCaller } from './service';
 import { SqlFlowsStore, type FlowsTableOptions } from './sql-store';
 import { FlowStepRegistry, registerBuiltInSteps } from './steps/registry';
 import type { FlowsStore } from './store';
@@ -153,6 +153,7 @@ export class CliFlowsBuilder {
     private executorFn: () => CliPluginCommandExecutor | undefined = () => undefined;
     private notificationsFn: () => ICliNotifications | undefined = () => undefined;
     private catalogFn: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined = () => undefined;
+    private secretUseFn: () => ((caller: FlowsCaller, name: string) => boolean) | undefined = () => undefined;
     private secretServiceFn: () => { get(name: string, flow?: { id: string; name?: string }): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
     private pluginStepsExplicit = false;
@@ -244,6 +245,12 @@ export class CliFlowsBuilder {
 
     setEventCatalog(get: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined): this {
         this.catalogFn = get;
+        return this;
+    }
+
+    /** The check of the vault for a person who saves a flow that reads a secret (the plugin service `flows.secretUse`). */
+    setSecretUse(fn: () => ((caller: FlowsCaller, name: string) => boolean) | undefined): this {
+        this.secretUseFn = fn;
         return this;
     }
 
@@ -477,6 +484,7 @@ export class CliFlowsBuilder {
             originTitle: (source) => holderSources.current?.titleOf(source),
             ready: () => storeReady,
             guards,
+            secretUse: (caller, name) => this.secretUseFn()?.(caller, name) ?? true,
         });
         const flowsPort = {
             start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }) =>

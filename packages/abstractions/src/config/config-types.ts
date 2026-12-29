@@ -169,8 +169,11 @@ export interface CliConfigSecretResolver {
      * secret, `null` or `''` deletes the managed secret and gives `null` / `''`.
      */
     store(provider: string, section: string, key: string, value: string | CliConfigSecretRefValue | null): Promise<string | null>;
-    /** The reason a setting may not point at this secret (missing, unreadable, managed, owned by a plugin), or undefined. */
-    check(name: string): string | undefined;
+    /**
+     * The reason a setting may not point at this secret (missing, unreadable, managed, owned by a plugin), or undefined. With the context of the person who saves
+     * it, they must also be allowed to use the secret, and anyone who is not an administrator is told one message for every refusal.
+     */
+    check(name: string, context?: CliConfigContext): string | undefined;
 }
 
 /** A group of settings of a provider, changed together (one version). */

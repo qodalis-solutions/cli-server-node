@@ -18,6 +18,9 @@ export const CLI_SECRET_MAX_PATH_LENGTH = 200;
 /** One-segment names the vault does not create: they are routes of the API (`GET /secrets/status`). */
 export const CLI_SECRET_RESERVED_NAMES: readonly string[] = ['status', 'folders', 'overview', 'generate', 'migrate', 'rekey', 'import', 'export', 'restore'];
 
+/** What a reference to a secret that is missing, hidden, not for the caller, not shareable or an environment record (`name@env`) answers to anyone who is not an administrator: one message, so a reference tells nothing. */
+export const CLI_SECRET_REFERENCE_REFUSAL = 'that secret does not exist or you may not use it';
+
 /**
  * Whether a string is a secret name: a first-round name ({@link CLI_SECRET_NAME_PATTERN}, `:` allowed, no `/`) or a path of 1 to 8
  * segments of `[A-Za-z0-9._-]` (1 to 64 characters, never `-`, `.` or `..`), at most 200 characters.

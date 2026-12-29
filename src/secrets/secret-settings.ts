@@ -6,10 +6,13 @@ import {
     secretReference,
     secretReferenceName,
     type CliConfigSecretRefValue,
+    type CliConfigContext,
     type CliConfigSecretResolver,
     type ICliConfigProvider,
 } from '@qodalis/cli-server-abstractions';
 import type { CliConfigRegistry } from '../config/cli-config-registry';
+import type { SecretPerson } from './secret-access';
+import { referenceProblem } from './secret-references';
 import type { CliPlainTextSetting, CliSecretUse, CliSecrets, SecretRenameRewriter } from './cli-secrets';
 
 /** A secret setting as a stored provider reports it (`CliStoredConfigProvider.storedSecrets`). */
@@ -20,6 +23,19 @@ interface StoredSecretProvider extends ICliConfigProvider {
 
 function isStoredSecretProvider(provider: unknown): provider is StoredSecretProvider {
     return typeof (provider as Partial<StoredSecretProvider>)?.storedSecrets === 'function';
+}
+
+/** The person who saves a setting, as the rules of the vault judge them (an administrator when they hold `secrets:admin`). */
+function personOfConfigContext(context: CliConfigContext): SecretPerson {
+    const c = context.caller;
+    return {
+        kind: 'person',
+        ...(c?.userId ? { userId: c.userId } : {}),
+        ...(c?.userName ? { userName: c.userName } : {}),
+        ...(c?.groups ? { groups: [...c.groups] } : {}),
+        ...(c?.tokenId ? { tokenId: c.tokenId } : {}),
+        admin: context.hasPermission('secrets:admin'),
+    };
 }
 
 /** The managed secret that holds the value of a secret setting: `config:<provider>:<section>:<key>`. */
@@ -39,15 +55,18 @@ export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecret
             if (setting?.probe) return secrets.resolveSync(stored);
             return secrets.use(setting ? `setting:${setting.provider}/${setting.section}/${setting.key}` : 'setting').resolveSync(stored);
         },
-        check(reference) {
+        check(reference, context) {
             // A setting may point at one field of a typed secret: `prod/db#password`
             const name = reference.includes('#') ? reference.slice(0, reference.indexOf('#')) : reference;
-            const info = secrets.describeSync(name);
-            if (!info) return `there is no secret ${name}`;
-            if (info.managed) return `${name} is managed by the server and cannot be used by another setting`;
-            if (info.owner !== null) return `${name} belongs to the plugin ${info.owner}`;
-            if (!info.readable) return `${name} cannot be read with this server's keys (it needs ${info.kid})`;
-            return undefined;
+            const caller = context ? personOfConfigContext(context) : undefined;
+            return referenceProblem(secrets, name, caller, (n) => {
+                const info = secrets.describeSync(n);
+                if (!info) return `there is no secret ${n}`;
+                if (info.managed) return `${n} is managed by the server and cannot be used by another setting`;
+                if (info.owner !== null) return `${n} belongs to the plugin ${info.owner}`;
+                if (!info.readable) return `${n} cannot be read with this server's keys (it needs ${info.kid})`;
+                return undefined;
+            });
         },
         async store(provider, section, key, value: string | CliConfigSecretRefValue | null) {
             const managed = managedSettingSecretName(provider, section, key);

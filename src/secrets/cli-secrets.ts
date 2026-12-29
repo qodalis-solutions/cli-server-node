@@ -463,6 +463,8 @@ export class CliSecrets implements ICliSecrets {
     }
 
     getSync(name: string, field?: string, exact = false): string | undefined {
+        // A reference never names an environment record (`db@prod`): that is unresolved, like a secret that is not there. Only an exact read (a route that asked for the record) takes one
+        if (!exact && name.includes('@')) return undefined;
         const key = exact ? name : this.resolveKey(name);
         const sealed = this.values.get(key);
         if (sealed === undefined || this.blocked(key) || !this.served(key)) return undefined;
@@ -790,22 +792,23 @@ export class CliSecrets implements ICliSecrets {
     }
 
     /** A view for one consumer (`flow:<name>`, `setting:...`, `connection:<name>`, `plugin:<id>`): reads like the service and counts each use. */
-    use(consumer: string): { getSync(name: string, field?: string): string | undefined; resolveSync(valueOrReference: string): string | undefined } {
+    use(consumer: string, options: { record?: boolean } = {}): { getSync(name: string, field?: string): string | undefined; resolveSync(valueOrReference: string): string | undefined } {
         const subject = subjectOfConsumer(consumer);
+        const record = options.record !== false;
         return {
-            getSync: (name, field) => this.counted(name, field, consumer, subject),
+            getSync: (name, field) => this.counted(name, field, consumer, subject, record),
             resolveSync: (value) => {
                 const ref = parseSecretReference(value);
-                return ref ? this.counted(ref.name, ref.field, consumer, subject) : value;
+                return ref ? this.counted(ref.name, ref.field, consumer, subject, record) : value;
             },
         };
     }
 
     /** A read for a consumer: refused where the rules do not let the subject use the secret; counted (under the secret's name) when it succeeds. */
-    private counted(name: string, field: string | undefined, consumer: string, subject?: SecretSubject): string | undefined {
+    private counted(name: string, field: string | undefined, consumer: string, subject?: SecretSubject, record = true): string | undefined {
         if (subject && !this.permit(name, subject, 'use').allowed) return undefined;
         const value = this.getSync(name, field);
-        if (value !== undefined) this.options.usage?.record(splitSecretKey(name).name, consumer);
+        if (value !== undefined && record) this.options.usage?.record(splitSecretKey(name).name, consumer);
         return value;
     }
 
@@ -1758,6 +1761,9 @@ export class CliSecrets implements ICliSecrets {
             const name = splitSecretKey(key).name;
             const existing = this.records.get(name);
             if (existing && (existing.owner !== pluginId || existing.managed)) throw new SecretScopeError(name);
+            if (existing) return;
+            // A new name: not inside a mount (that writes to an outside backend), and not where the rules of the folders above do not let this plugin write
+            if (this.mountHost?.mountAt(name) || !this.permit(name, subject, 'write').allowed) throw new SecretScopeError(name);
         };
         return {
             get: async (name, field) => (own(name) ? this.counted(name, field, `plugin:${pluginId}`) : undefined),

@@ -158,7 +158,7 @@ describe('export and restore through the API', () => {
         expect(b.json(restored)).toMatchObject({ created: 3, updated: 1 });
         const s = b.cli.builder.secrets!;
         expect(s.getSync('api-key')).toBe('api-key-value-1');
-        expect(s.getSync('api-key@prod')).toBe('api-key-prod-1');
+        expect(s.getSync('api-key@prod', undefined, true)).toBe('api-key-prod-1');
         expect(s.getSync('prod/db', 'password')).toBe('db-password-2');
         expect(s.describeSync('prod/db')).toMatchObject({ type: 'login', description: 'Main database' });
         expect(s.describeSync('api-key')!.version).toBe(2);
@@ -201,7 +201,7 @@ describe('export and restore through the API', () => {
         // choosing only the ones that can be written works
         const some = await b.call('post', '/restore', b.tokens.admin, { file, passphrase: PASS, names: ['api-key', 'docs/notes'] });
         expect(b.json(some)).toMatchObject({ created: 3 });
-        expect(b.cli.builder.secrets!.getSync('api-key@prod')).toBe('api-key-prod-1');
+        expect(b.cli.builder.secrets!.getSync('api-key@prod', undefined, true)).toBe('api-key-prod-1');
     });
 
     it('all or nothing at the store: a write that fails half way puts everything back', async () => {
@@ -254,7 +254,7 @@ describe('export and restore through the API', () => {
         expect(b.cli.builder.secrets!.describeSync('api-key')).toBeUndefined();
         const done = JSON.parse((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file pass.txt --apply --json', b.tokens.admin)).text);
         expect(done).toMatchObject({ created: 2 });
-        expect(b.cli.builder.secrets!.getSync('api-key@prod')).toBe('api-key-prod-1');
+        expect(b.cli.builder.secrets!.getSync('api-key@prod', undefined, true)).toBe('api-key-prod-1');
         fs.writeFileSync(path.join(b.dataDir, 'secrets-input', 'bad.txt'), 'wrong passphrase 123');
         expect((await runCommand(b.cli, 'secrets restore-file --file in.qcli --passphrase-file bad.txt', b.tokens.admin)).plain).toMatch(/passphrase is wrong or the file is damaged/);
     });

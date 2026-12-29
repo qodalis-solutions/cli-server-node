@@ -61,6 +61,11 @@ export interface CliConfigSettingDefinition {
     group?: string;
     /** Shown under a collapsed "Advanced" at the end. */
     advanced?: boolean;
+    /**
+     * Names where the credentials of a connection or a secret mount are sent (an address, a host, a port, a region, an endpoint). When such a field of a saved
+     * record changes, the credentials stored with it are not reused: the request must carry them again.
+     */
+    endpoint?: boolean;
     /** Shown only while a setting of the same section has a value; a hidden setting is not required and keeps its stored value. */
     visibleWhen?: CliConfigVisibleWhen;
     /** A `json` setting edited as rows. */
@@ -514,7 +519,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 if (setting.type !== 'secret') errors[key] = 'must not be a secret reference';
                 else if (!this.secretResolver) errors[key] = 'the secrets vault is not available';
                 else {
-                    const problem = this.secretResolver.check(value.secretRef);
+                    const problem = this.secretResolver.check(value.secretRef, context);
                     if (problem) errors[key] = problem;
                 }
                 continue;
