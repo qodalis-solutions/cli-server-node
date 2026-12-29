@@ -58,6 +58,12 @@ describe('the secrets command', () => {
             'restore-file': ['secrets:admin'],
             migrate: ['secrets:admin'],
             rekey: ['secrets:admin'],
+            mounts: ['secrets:read'],
+            'mount-backends': ['secrets:read'],
+            'mount-add': ['secrets:admin'],
+            'mount-test': ['secrets:admin'],
+            'mount-refresh': ['secrets:admin'],
+            'mount-rm': ['secrets:admin'],
         });
     });
 

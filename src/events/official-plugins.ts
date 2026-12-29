@@ -41,6 +41,7 @@ export const OFFICIAL_PLUGIN_IDS: readonly string[] = [
     'reports',
     'reports-pdf',
     'reports-xlsx',
+    'secrets-hashicorp',
     'tasks',
     'users',
     'users-postgres',

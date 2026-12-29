@@ -1,5 +1,6 @@
 import type { ICliCache } from './cache/cli-cache';
 import type { ICliSecrets } from './secrets';
+import type { ICliSecretBackend } from './secret-backends';
 import type { CliConnectionTester, CliConnectionTypeDescriptor, CliPluginConnections } from './connections';
 import type { CliEventRelay } from './events/cli-event-transport';
 
@@ -215,6 +216,8 @@ export interface CliPluginBuilder {
      * `default: true` fixes the default of its kind; `opaque` ones have no fields (a live object the `databases` plugin holds).
      */
     addConnection?(name: string, options: { type: string; kind?: string; settings?: Record<string, CliConfigValue | { secretRef: string }>; description?: string; default?: boolean; opaque?: boolean }): unknown;
+    /** Registers a kind of external vault a mount can attach (HashiCorp Vault, AWS Secrets Manager, ...). Servers before backends lack the method. Throws when the id is taken. */
+    addSecretBackend?(backend: ICliSecretBackend): unknown;
     /** Adds a page to the Qodalis Console (`CliBuilder.addConsoleExtension`). */
     addConsoleExtension(extension: CliConsoleExtension): unknown;
     /** @deprecated Use `addConsoleExtension`; the same method under its old name. */

@@ -25,6 +25,7 @@ import {
     type ICliConfigProvider,
     type ICliEventBus,
     type ICliConfigStore,
+    type ICliSecretBackend,
     type ICliPluginServices,
     type CliPluginEntry,
 } from '@qodalis/cli-server-abstractions';
@@ -35,6 +36,7 @@ import { RecoveryPing } from '../health-recovery';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
 import type { CliSecrets } from '../secrets/cli-secrets';
+import type { CliSecretMountInput, SecretMounts } from '../secrets/secret-mounts';
 import type { CliConnections } from '../connections/cli-connections';
 import { createLogger } from '../utils/logger';
 import { CliServiceHealth } from '../health/service-health';
@@ -180,6 +182,48 @@ export class CliBuilder {
     /** Set by the server when the vault started. */
     setSecrets(secrets: CliSecrets): void {
         this._secrets = secrets;
+    }
+
+    /** The external secret backends plugins (or the host) registered: HashiCorp Vault, AWS Secrets Manager, ... (`addSecretBackend`). */
+    readonly secretBackends = new Map<string, ICliSecretBackend>();
+    private _mounts?: SecretMounts;
+    private pendingMounts: Array<(mounts: SecretMounts) => void> = [];
+    /** The mounts of the vault (spec 1b.8), once the settings store has settled. */
+    get secretMounts(): SecretMounts | undefined {
+        return this._mounts;
+    }
+
+    /** Set by the server when the vault's mounts service started; applies the mounts declared before. */
+    setSecretMounts(mounts: SecretMounts): void {
+        this._mounts = mounts;
+        for (const apply of this.pendingMounts.splice(0)) {
+            try {
+                apply(mounts);
+            } catch (err) {
+                createLogger('Secrets').warn(`a mount declaration was refused: ${(err as Error).message}`);
+            }
+        }
+    }
+
+    /**
+     * Registers a kind of external vault a mount can attach (`id` is what a mount names as its `backend`); mounts that waited for it read now.
+     * Throws when the id is taken.
+     */
+    addSecretBackend(backend: ICliSecretBackend): CliBuilder {
+        if (!backend?.id || typeof backend.connect !== 'function') throw new Error('a secret backend needs an id and a connect function');
+        if (this.secretBackends.has(backend.id)) throw new Error(`secret backend already registered: ${backend.id}`);
+        this.secretBackends.set(backend.id, backend);
+        if (this._mounts) void this._mounts.backendsChanged().catch(() => undefined);
+        return this;
+    }
+
+    /** Declares a mount in code (or, with `origin: 'plugin'`, for a plugin): listed read-only, kept in memory, never stored. Its credentials are text or `{ secretRef }`. */
+    addSecretMount(id: string, options: Omit<CliSecretMountInput, 'id' | 'deferFirstRefresh'> & { origin?: 'code' | 'plugin' }): CliBuilder {
+        const { origin, ...rest } = options;
+        const apply = (mounts: SecretMounts): void => mounts.registerExternal({ id, origin: origin ?? 'code', ...(rest as Record<string, unknown>) } as never);
+        if (this._mounts) apply(this._mounts);
+        else this.pendingMounts.push(apply);
+        return this;
     }
 
     private _connections?: CliConnections;

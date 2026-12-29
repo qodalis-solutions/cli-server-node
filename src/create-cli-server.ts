@@ -13,7 +13,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
-import { CliSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, parseKnownEnvironments, resolveSecretEnvironment, settingsRenameRewriter, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
+import { ConfigStoreSecretMountStore, JsonFileSecretMountStore, SecretMounts, CliSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, parseKnownEnvironments, resolveSecretEnvironment, settingsRenameRewriter, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -122,7 +122,7 @@ import { describeEventTransport, describeCacheStore } from './health/start-descr
 import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
 import { CLI_CONNECTIONS_CHANGED_EVENT, CLI_CONNECTIONS_SERVICE, type ICliConnectionStore } from '@qodalis/cli-server-abstractions';
 import { CliConnections, CliConnectionsCommandProcessor, ConfigStoreConnectionStore, JsonFileConnectionStore, createConnectionHook, createConnectionsRouter, settingsUsingConnection, type CliConnectionsApiOptions } from './connections';
-import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type AuditEntry, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
+import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, CLI_SECRET_MOUNTS_SERVICE, registerSecretRedaction, type AuditEntry, type ICliSecretStore, type ICliSecretMountStore } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -422,7 +422,7 @@ export interface CliServerOptions {
      * A secret can have a value of its own per environment; this server reads its own environment's value, else the base value.
      */
     environment?: string;
-    secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string; revealRateLimit?: { max: number; windowMs: number } };
+    secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string; revealRateLimit?: { max: number; windowMs: number }; mountStore?: ICliSecretMountStore; mountTimeoutMs?: number; mountTestRateLimit?: { max: number; windowMs: number } };
     /**
      * Connections (named, typed ways to reach a database, Redis, a broker; one default per kind). Records go to `file` (`QCLI_CONNECTIONS_FILE`, default
      * `<dataDir>/connections.json`) or, when the default settings store is a shared one, into it; `store` is a host's own. Secret fields live in the vault.
@@ -1791,14 +1791,17 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 ...(secretEnvironment ? { environment: secretEnvironment } : {}),
                 environments: () => parseKnownEnvironments(secretSettings.environments),
                 usage,
-                publish: (name, change) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name, change, origin: instanceId })).catch(() => undefined),
+                publish: (name, change, kind) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name, change, ...(kind ? { kind } : {}), origin: instanceId })).catch(() => undefined),
             });
             await secrets.start();
             // Another copy changed a secret: read the store again (a lost event is caught by the periodic refresh of a shared store)
             secretsBus.subscribe(
                 CLI_SECRETS_CHANGED_EVENT,
                 (event) => {
-                    if (event.data.origin !== instanceId) void secrets.refresh().catch(() => undefined);
+                    if (event.data.origin === instanceId) return;
+                    // A mount was created, changed or removed by another copy: read the mounts again; else the vault
+                    if (event.data.kind === 'mount' && builder.secretMounts) void builder.secretMounts.reload().catch(() => undefined);
+                    else void secrets.refresh().catch(() => undefined);
                 },
                 { title: 'Reads the secrets vault again after another copy changed it', system: true },
             );
@@ -1837,8 +1840,47 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
             secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
             secrets.addRenameRewriter(settingsRenameRewriter(builder.configRegistry));
+            // External backends: mounts attach them to folders of the vault; what they hold is in memory only
+            const mountStore = options.secrets?.mountStore ?? (sharedStore ? new ConfigStoreSecretMountStore(builder.config.registry.defaultStore) : new JsonFileSecretMountStore(join(dataDir, 'secret-mounts.json'), createLogger('Secrets')));
+            const mounts = new SecretMounts({
+                secrets,
+                store: mountStore,
+                backends: () => [...builder.secretBackends.values()],
+                logger: createLogger('Secrets'),
+                ...(options.secrets?.mountTimeoutMs ? { timeoutMs: options.secrets.mountTimeoutMs } : {}),
+                publish: (id, change) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name: id, change: change === 'deleted' ? 'deleted' : 'set', kind: 'mount', origin: instanceId })).catch(() => undefined),
+                onState: (info, previous) => {
+                    const healthId = `secrets-mount:${info.id}`;
+                    const key = `secret.mount:${info.id}`;
+                    if (info.state === 'ok' || info.state === 'pending') {
+                        builder.serviceHealth.unregister(healthId);
+                        builder.notifications.resolve(key);
+                        return;
+                    }
+                    builder.serviceHealth.register(healthId, `Secrets mount ${info.id}`);
+                    builder.serviceHealth.reportFailure(healthId, info.state === 'stale' ? `the backend cannot be reached: serving the last values read${info.lastError ? ` (${info.lastError})` : ''}` : (info.lastError ?? 'the backend cannot be reached'));
+                    if (previous !== info.state) {
+                        builder.notifications.notify({
+                            key,
+                            kind: 'secret',
+                            severity: info.state === 'error' ? 'error' : 'warning',
+                            title: info.state === 'error' ? 'A secrets mount cannot be read' : 'A secrets mount cannot be reached',
+                            message: info.state === 'error' ? `The mount ${info.id} (${info.path}) holds nothing: ${info.lastError ?? 'its backend did not answer'}.` : `The mount ${info.id} (${info.path}) serves the values it read last, until they are too old.`,
+                            link: '/system/secrets',
+                            requiredPermission: 'secrets:admin',
+                            data: { mount: info.id, state: info.state },
+                        });
+                    }
+                },
+            });
+            await mounts.start();
+            restart.onShutdown('secret-mounts', () => mounts.stop());
+            builder.setSecretMounts(mounts);
+            builder.pluginServices.set(CLI_SECRET_MOUNTS_SERVICE, mounts);
             secretsApi = {
                 secrets,
+                mounts,
+                ...(options.secrets?.mountTestRateLimit ? { mountTestRateLimit: options.secrets.mountTestRateLimit } : {}),
                 backend: store instanceof JsonFileSecretStore ? 'file' : store instanceof ConfigStoreSecretStore ? 'settings-store' : 'custom',
                 usedBy: (name) => secrets.usages(name),
                 plainTextSettings: () => findPlainTextSettings(builder.configRegistry),

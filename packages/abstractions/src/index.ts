@@ -337,6 +337,7 @@ export {
 } from './plugin-dependencies';
 export { PagingError, PageRequest, pagingOf, readPaging, pageOf, matchesText, sendPagingError } from './paging';
 export * from './secrets';
+export * from './secret-backends';
 export * from './connections';
 export * from './connection-errors';
 export * from './data-explorer-sources';

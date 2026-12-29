@@ -37,12 +37,12 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
     },
     {
         type: 'secrets:changed',
-        description: 'A secret was set or deleted: the other copies read the vault again (the name, never the value)',
+        description: 'A secret was set or deleted, or a mount of an external backend was created, changed or removed (kind mount): the other copies read the vault again (the name, never the value)',
         group: 'Secrets',
         audience: 'internal',
         triggers: false,
         history: false,
-        sample: { name: 'db:password', change: 'set', origin: 'instance-1' },
+        sample: { name: 'db:password', change: 'set', kind: 'value', origin: 'instance-1' },
     },
     {
         type: 'secrets:expiring',

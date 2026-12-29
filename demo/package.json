@@ -46,7 +46,8 @@
         "@qodalis/cli-server-plugin-reports-xlsx": "file:../plugins/reports-xlsx",
         "@qodalis/cli-server-plugin-reports-pdf": "file:../plugins/reports-pdf",
         "@qodalis/cli-server-plugin-identity": "file:../plugins/identity",
-        "@qodalis/cli-server-plugin-identity-github": "file:../plugins/identity-github"
+        "@qodalis/cli-server-plugin-identity-github": "file:../plugins/identity-github",
+        "@qodalis/cli-server-plugin-secrets-hashicorp": "file:../plugins/secrets-hashicorp"
     },
     "devDependencies": {
         "tsx": "^4.23.15"
