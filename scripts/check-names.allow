@@ -31,7 +31,6 @@ scripts/check-names.allow
 
 # --- test vectors written by 3.0.0 that carry the old AAD strings and comments
 src/__tests__/fixtures/2026-12-28-connections-and-secrets-vectors.json :: qcli
-src/__tests__/fixtures/dotnet-written/README.md :: (cli-server-dotnet|QCLI_|Qodalis\.Cli)
 
 # --- history: the changelog describes releases made under the old names
 CHANGELOG.md
