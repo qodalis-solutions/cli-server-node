@@ -1801,79 +1801,93 @@ export class CliSecrets implements ICliSecrets {
             };
             let references: CliSecretFolderRename['references'] = { updated: 0 };
             this.renaming = true;
+            // Released on every way out, an unexpected throw included: a stale journal is recovered by `refresh()` only while no rename of this copy is under way
             try {
-                // First on record: a restart that finds this knows what a half-done rename has to undo
-                await writeJournal('writing');
-                for (const { next } of plans) {
-                    await this.options.store.put(next, 0);
-                    done.push(next);
-                    await beat();
+                try {
+                    // First on record: a restart that finds this knows what a half-done rename has to undo
+                    await writeJournal('writing');
+                    for (const { next } of plans) {
+                        await this.options.store.put(next, 0);
+                        done.push(next);
+                        await beat();
+                    }
+                    for (const f of movingFolders) {
+                        const moved: CliSecretFolderRecord = { ...f, path: rename2(f.path, from, to) };
+                        await this.options.store.putFolder!(moved);
+                        doneFolders.push(moved.path);
+                        await beat();
+                    }
+                    // The new names are in memory beside the old ones while the references are rewritten (they are checked against the vault)
+                    for (const { record, next } of plans) {
+                        this.records.set(keyOf(next), next);
+                        this.values.set(keyOf(next), this.values.get(keyOf(record)) ?? '');
+                    }
+                    this.reindex();
+                    // Another copy may have taken the journal for a dead one and undone the rename: then the new names are gone and the old ones must stay
+                    if (journaled && !(await journalIsMine('writing'))) throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
+                    // From here on the new names are complete: a restart finishes by removing the old ones (and the references follow them)
+                    await writeJournal('deleting');
+                    // A copy that took this rename for a dead one may have undone it between the check and the write above: the old names go only when every new one is still there
+                    const present = new Set((await this.options.store.listFolders?.().catch(() => [])) ?.map((f) => f.path) ?? []);
+                    let intact = doneFolders.every((p) => present.has(p));
+                    for (const { next } of plans) intact = intact && !!(await this.options.store.get(keyOf(next)));
+                    if (!intact) {
+                        throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
+                    }
+                    // The references follow the names only now that a restart would complete the rename (and rewrite them: see pendingRenames), so no rollback or
+                    // restart leaves a reference on a name that is gone. A rewrite that fails undoes the others and the rename
+                    for (const rewriter of this.renameRewriters) {
+                        const result = await rewriter(renames);
+                        if (result.undo) undos.push(result.undo);
+                        references = { ...references, updated: references.updated + result.updated, ...(result.kind ? { [result.kind]: (references[result.kind] ?? 0) + result.updated } : {}) };
+                    }
+                } catch (err) {
+                    // The journal is no longer this copy's (another copy took the rename over): it decides what the store ends as, so this copy
+                    // touches neither the journal nor the keys and only forgets the new names in its memory
+                    if (journaled && !(await journalIsMine('writing').catch(() => false)) && !(await journalIsMine('deleting').catch(() => false))) {
+                        for (const undo of undos.reverse()) await undo().catch(() => undefined);
+                        for (const n of done) {
+                            this.records.delete(keyOf(n));
+                            this.values.delete(keyOf(n));
+                        }
+                        this.reindex();
+                        throw err;
+                    }
+                    // Back to "undo" before the new names go: a restart in the middle of this must not complete a rename that is being given up
+                    if (journaled && (await journalIsMine('deleting').catch(() => false))) await writeJournal('writing').catch(() => undefined);
+                    await rollback();
+                    throw err;
+                }
+                // Everything new is in place: the old names go
+                for (const { record } of plans) await this.options.store.delete(keyOf(record)).catch((err) => this.options.logger.warn(`secrets: could not remove ${keyOf(record)} after the rename: ${(err as Error).message}`));
+                for (const f of movingFolders) await this.options.store.deleteFolder?.(f.path).catch((err) => this.options.logger.warn(`secrets: could not remove the folder ${f.path} after the rename: ${(err as Error).message}`));
+                if (journaled) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
+                for (const { record, next } of plans) {
+                    this.records.delete(keyOf(record));
+                    this.values.delete(keyOf(record));
+                    this.fieldCache.delete(keyOf(record));
+                    if (!record.environment) this.options.usage?.rename(record.name, next.name);
+                    void next;
                 }
                 for (const f of movingFolders) {
-                    const moved: CliSecretFolderRecord = { ...f, path: rename2(f.path, from, to) };
-                    await this.options.store.putFolder!(moved);
-                    doneFolders.push(moved.path);
-                    await beat();
-                }
-                // The new names are in memory beside the old ones while the references are rewritten (they are checked against the vault)
-                for (const { record, next } of plans) {
-                    this.records.set(keyOf(next), next);
-                    this.values.set(keyOf(next), this.values.get(keyOf(record)) ?? '');
+                    this.folderRecs.delete(f.path);
+                    this.folderRecs.set(rename2(f.path, from, to), { ...f, path: rename2(f.path, from, to) });
                 }
                 this.reindex();
-                // Another copy may have taken the journal for a dead one and undone the rename: then the new names are gone and the old ones must stay
-                if (journaled && !(await journalIsMine('writing'))) throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
-                // From here on the new names are complete: a restart finishes by removing the old ones (and the references follow them)
-                await writeJournal('deleting');
-                // A copy that took this rename for a dead one may have undone it between the check and the write above: the old names go only when every new one is still there
-                const present = new Set((await this.options.store.listFolders?.().catch(() => [])) ?.map((f) => f.path) ?? []);
-                let intact = doneFolders.every((p) => present.has(p));
-                for (const { next } of plans) intact = intact && !!(await this.options.store.get(keyOf(next)));
-                if (!intact) {
-                    throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
+                for (const { record, next } of plans) {
+                    this.emit(record.name, 'deleted', record.owner, record.managed);
+                    this.emit(next.name, 'set', next.owner, next.managed);
+                    if (!record.environment) {
+                        this.options.publish?.(record.name, 'deleted', 'folder');
+                        this.options.publish?.(next.name, 'set', 'folder');
+                    }
                 }
-                // The references follow the names only now that a restart would complete the rename (and rewrite them: see pendingRenames), so no rollback or
-                // restart leaves a reference on a name that is gone. A rewrite that fails undoes the others and the rename
-                for (const rewriter of this.renameRewriters) {
-                    const result = await rewriter(renames);
-                    if (result.undo) undos.push(result.undo);
-                    references = { ...references, updated: references.updated + result.updated, ...(result.kind ? { [result.kind]: (references[result.kind] ?? 0) + result.updated } : {}) };
-                }
-            } catch (err) {
-                // Back to "undo" before the new names go: a restart in the middle of this must not complete a rename that is being given up
-                if (journaled && (await journalIsMine('deleting').catch(() => false))) await writeJournal('writing').catch(() => undefined);
-                await rollback();
+                const unrewritten: CliSecretFolderRename['unrewritten'] = [];
+                for (const scanner of this.referenceScanners) unrewritten.push(...(await scanner([...renames.keys()]).catch(() => [])));
+                return { renamed: plans.length, from, to, references, unrewritten };
+            } finally {
                 this.renaming = false;
-                throw err;
             }
-            // Everything new is in place: the old names go
-            for (const { record } of plans) await this.options.store.delete(keyOf(record)).catch((err) => this.options.logger.warn(`secrets: could not remove ${keyOf(record)} after the rename: ${(err as Error).message}`));
-            for (const f of movingFolders) await this.options.store.deleteFolder?.(f.path).catch((err) => this.options.logger.warn(`secrets: could not remove the folder ${f.path} after the rename: ${(err as Error).message}`));
-            if (journaled) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
-            for (const { record, next } of plans) {
-                this.records.delete(keyOf(record));
-                this.values.delete(keyOf(record));
-                this.fieldCache.delete(keyOf(record));
-                if (!record.environment) this.options.usage?.rename(record.name, next.name);
-                void next;
-            }
-            for (const f of movingFolders) {
-                this.folderRecs.delete(f.path);
-                this.folderRecs.set(rename2(f.path, from, to), { ...f, path: rename2(f.path, from, to) });
-            }
-            this.reindex();
-            for (const { record, next } of plans) {
-                this.emit(record.name, 'deleted', record.owner, record.managed);
-                this.emit(next.name, 'set', next.owner, next.managed);
-                if (!record.environment) {
-                    this.options.publish?.(record.name, 'deleted', 'folder');
-                    this.options.publish?.(next.name, 'set', 'folder');
-                }
-            }
-            const unrewritten: CliSecretFolderRename['unrewritten'] = [];
-            for (const scanner of this.referenceScanners) unrewritten.push(...(await scanner([...renames.keys()]).catch(() => [])));
-            this.renaming = false;
-            return { renamed: plans.length, from, to, references, unrewritten };
         });
     }
 
