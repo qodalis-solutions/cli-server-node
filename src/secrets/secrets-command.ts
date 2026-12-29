@@ -9,6 +9,7 @@ import {
     CliCommandProcessor,
     CliSecretError,
     CliSecretMountError,
+    type CliSecretMountInfo,
     CliPromptUnavailableError,
     SecretFieldsError,
     col,
@@ -221,7 +222,8 @@ class SecretsStatusProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
-        const s = options.secrets.status();
+        // What the route tells: the unreadable secrets this person may see
+        const s = view(options).status();
         const plain = await options.plainTextSettings();
         if (flag(command, 'json')) {
             out.text(JSON.stringify({ backend: options.backend ?? 'file', keySource: s.keySource, ...(s.kid ? { kid: s.kid } : {}), previousKids: s.previousKids, unreadable: s.unreadable, needsRekey: s.needsRekey, writable: s.writable, plainTextSettings: plain }));
@@ -764,9 +766,8 @@ class SecretsFolderProcessor extends SecretsProcessor {
                 }
                 return 0;
             }
-            if (options.secrets.folderRecords().some((f) => f.path === path) && !options.secrets.permitFolder(path, person, 'read').allowed) return fail(out, `no folder ${printable(path)}`);
-            const allowed = changesRules ? options.secrets.explicitlyGranted(path, person, 'admin', true) : options.secrets.permitFolder(path, person, 'write').allowed;
-            if (!allowed) return fail(out, changesRules ? 'changing the rules of a folder needs secrets:admin or the admin right on it' : `you may not change the folder ${printable(path)}`);
+            const refusal = view(options).folderChangeRefusal(path, changesRules);
+            if (refusal) return fail(out, refusal.status === 404 ? `no folder ${printable(path)}` : refusal.message.replace(path, printable(path)));
             await options.secrets.putFolder(path, {
                 ...(description !== undefined ? { description: description === 'none' ? null : description } : {}),
                 ...(rules !== undefined ? { rules } : flag(command, 'clear') ? { rules: [] } : {}),
@@ -863,7 +864,8 @@ class SecretsRulesProcessor extends SecretsProcessor {
                 await options.secrets.setRules(name, rules ?? [], flag(command, 'no-inherit') ? false : command.args?.inherit === true ? true : undefined);
                 audit(options, 'secrets.rules', `${name}: ${(rules ?? []).length} rule(s)${flag(command, 'no-inherit') ? ', not inherited' : ''}`);
             }
-            const access = options.secrets.explainAccess(name);
+            // What the route tells: only the folders this person may read
+            const access = view(options).readableAccess(name, options.secrets.explainAccess(name));
             if (flag(command, 'json')) out.text(JSON.stringify(access));
             else rulesText(out, access);
             return 0;
@@ -896,17 +898,20 @@ class SecretsAccessProcessor extends SecretsProcessor {
         const name = nameOf(command, out, 'secrets access <name> [--check <kind:id>] [--action <action>]');
         if (!name) return 1;
         try {
-            if (options.secrets.describeSync(name) && !(await view(options).describe(name))) return fail(out, `no secret ${printable(name)}`);
             const check = text(command, 'check');
             if (check !== undefined) {
                 const action = text(command, 'action') ?? 'read';
                 if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return fail(out, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`);
-                const answer = { name, action, ...options.secrets.checkSubject(name, check, action as CliSecretAction) };
+                // The route's decision: not found for a secret that is hidden or not there (an administrator may check a name that is not there yet)
+                const checked = view(options).checkAccess(name, check, action as CliSecretAction);
+                if (!checked) return fail(out, `no secret ${printable(name)}`);
+                const answer = { name, action, ...checked };
                 if (flag(command, 'json')) out.text(JSON.stringify(answer));
                 else out.info(`${check} ${answer.allowed ? 'may' : 'may not'} ${action} ${printable(name)} (${answer.reason})`);
                 return 0;
             }
-            const access = options.secrets.explainAccess(name);
+            const access = await view(options).explainAccess(name);
+            if (!access) return fail(out, `no secret ${printable(name)}`);
             if (flag(command, 'json')) out.text(JSON.stringify(access));
             else rulesText(out, access);
             return 0;
@@ -1123,7 +1128,13 @@ class SecretsMountsProcessor extends SecretsProcessor {
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const mounts = mountsOf(options, out);
         if (!mounts) return 1;
-        const result = mounts.list({});
+        // What the route tells: the mounts under folders this person may read, without their addresses and credentials
+        const shown: CliSecretMountInfo[] = [];
+        for (const info of mounts.list({}).items) {
+            const mine = await view(options).mountSeen(info);
+            if (mine) shown.push(mine);
+        }
+        const result = { items: shown, total: shown.length };
         if (flag(command, 'json')) {
             out.text(JSON.stringify(result));
             return 0;

@@ -5,12 +5,13 @@ import {
     type CliSecretAction,
     type CliSecretFilter,
     type CliSecretInfo,
+    type CliSecretMountInfo,
     type CliSecretPut,
     type CliSecretRecord,
     type CliSecretSetOptions,
     type CliSecretVersionInfo,
 } from '@qodalis/cli-server-abstractions';
-import type { CliSecretChange, CliSecretExportItem, CliSecretPutPreview, CliSecretRotate, CliSecrets } from './cli-secrets';
+import { SECRET_ROOT_FOLDER, type CliSecretChange, type CliSecretExportItem, type CliSecretPutPreview, type CliSecretRotate, type CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
 
 /**
@@ -29,14 +30,83 @@ export class CliSecretsView {
         return this.vault.permit(name, this.person, 'read').allowed;
     }
 
+    /**
+     * Who may do what with a secret, as this caller may learn it: undefined (not found) unless the secret is there and the caller may read it, and without
+     * the folders the caller may not read (their names are not theirs to learn). One decision for the routes and the commands.
+     */
+    async explainAccess(name: string) {
+        if (!(await this.describe(name))) return undefined;
+        return this.readableAccess(name, this.vault.explainAccess(name));
+    }
+
+    /**
+     * The check of one subject (`kind:id`) against a secret. Not found unless the secret is there and the caller may read it; an administrator may also
+     * check a name that is not there yet. The explanation holds only the folders the caller may read.
+     */
+    checkAccess(name: string, subject: string, action: CliSecretAction) {
+        if (!this.person.admin && (this.vault.describeSync(splitSecretKey(name).name) === undefined || !this.sees(name))) return undefined;
+        const checked = this.vault.checkSubject(name, subject, action);
+        return this.readableAccess(name, checked);
+    }
+
+    /** An explanation of access without the folders the caller may not read (an administrator sees all). */
+    readableAccess<T extends { effective: string[]; cutAt?: string; rules?: Array<{ origin: { kind: string; path: string } }> }>(name: string, access: T): T {
+        if (this.person.admin) return access;
+        const base = splitSecretKey(name).name;
+        const ok = (p: string): boolean => p === '' || p === base || p === SECRET_ROOT_FOLDER || this.vault.permitFolder(p, this.person, 'read').allowed;
+        const { cutAt, ...rest } = access;
+        return {
+            ...rest,
+            effective: access.effective.filter(ok),
+            ...(access.rules ? { rules: access.rules.filter((r) => ok(r.origin.path)) } : {}),
+            ...(cutAt !== undefined && ok(cutAt) ? { cutAt } : {}),
+        } as T;
+    }
+
+    /**
+     * Why this caller may not change a folder (a description, or its rules when `rulesChange`), or undefined when they may. A folder the caller may not read is
+     * judged like one that is not there (only the folders above it speak); the one difference left is for someone the folders let create it, who is told it is
+     * taken (accepted, see the PUT route). One decision for the route and the command.
+     */
+    folderChangeRefusal(path: string, rulesChange: boolean): { status: 403 | 404; message: string } | undefined {
+        const record = this.vault.folderRecords().some((f) => f.path === path);
+        const hidden = record && !this.vault.permitFolder(path, this.person, 'read').allowed;
+        const allowed = rulesChange ? this.vault.explicitlyGranted(path, this.person, 'admin', true, hidden) : this.vault.permitFolder(path, this.person, 'write', hidden).allowed;
+        if (hidden && allowed) return { status: 404, message: `no folder ${path}` };
+        if (!allowed) return { status: 403, message: rulesChange ? 'changing the rules of a folder needs secrets:admin or the admin right on it' : `you may not change the folder ${path}` };
+        return undefined;
+    }
+
+    /**
+     * A mount as this caller may see it: none under a folder they may not read; what they may read is counted from their own view, and the address and
+     * credential names (`settings`, `secretRef`) and the last error stay with `secrets:admin`.
+     */
+    async mountSeen(info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> {
+        if (this.person.admin) return info;
+        if (!this.vault.permitFolder(info.path, this.person, 'read').allowed) return undefined;
+        const { lastError: _error, lastTest, settings: _settings, secrets: credentials, ...rest } = info;
+        return {
+            ...rest,
+            settings: {},
+            secrets: Object.fromEntries(Object.entries(credentials).map(([key, v]) => [key, { isSet: v.isSet }])),
+            count: (await this.list({ folder: info.path, size: 1 })).total,
+            ...(lastTest ? { lastTest: { ok: lastTest.ok, at: lastTest.at } } : {}),
+        };
+    }
+
     private visible = (record: CliSecretRecord): boolean => this.vault.permit(record.name, this.person, 'read').allowed;
 
     private require(name: string, action: CliSecretAction): void {
         const base = splitSecretKey(name).name;
         const exists = this.vault.describeSync(base) !== undefined;
-        if (exists && !this.sees(base)) throw new SecretNotFoundError(`no secret ${base}`);
-        if (!this.vault.permit(base, this.person, action).allowed) {
-            if (!exists && action !== 'write') throw new SecretNotFoundError(`no secret ${base}`);
+        // A secret the caller may not read is judged like a name that is not there: only the folders above it speak. The one difference left is for someone
+        // the folders let create the name (a holder of `write` on the folder): they are told it is taken (accepted, see the PUT route)
+        const hidden = exists && !this.sees(base);
+        const known = exists && !hidden;
+        const allowed = (known ? this.vault.permit(base, this.person, action) : this.vault.permitNew(base, this.person, action)).allowed;
+        if (hidden && allowed) throw new SecretNotFoundError(`no secret ${base}`);
+        if (!allowed) {
+            if (!known && action !== 'write') throw new SecretNotFoundError(`no secret ${base}`);
             throw new SecretForbiddenError(`you may not ${action === 'write' ? 'change' : action} ${base}`);
         }
     }
@@ -113,6 +183,8 @@ export class CliSecretsView {
     async delete(name: string): Promise<boolean> {
         const base = splitSecretKey(name).name;
         if (this.vault.describeSync(base) === undefined) return false;
+        // What the caller may not read is not there for them (a name that is not there answers not found)
+        if (!this.sees(base)) throw new SecretNotFoundError(`no secret ${base}`);
         this.require(name, this.vault.explainAccess(base).rules.length ? 'admin' : 'write');
         return this.vault.delete(name);
     }
@@ -142,14 +214,11 @@ export class CliSecretsView {
         return this.vault.deleteVersion(name, version);
     }
 
-    /** What a write would do (the caller needs the right to write there; the answer holds no value). */
+    /**
+     * What a write would do: the same decision as the write itself (`require`), so a row the preview calls create or update is one the apply step writes. A secret
+     * the caller may not read is refused here and there alike; a holder of `write` on the folder above learns that the name is taken (accepted, see the PUT route).
+     */
     async previewPut(name: string, input: CliSecretPut): Promise<CliSecretPutPreview> {
-        const base = splitSecretKey(name).name;
-        // A secret the caller cannot see is judged like a name that is not there, so the preview does not tell the two apart
-        if (this.vault.describeSync(base) !== undefined && !this.sees(base)) {
-            if (!this.vault.permitNew(base, this.person, 'write').allowed) throw new SecretForbiddenError(`you may not change ${base}`);
-            return { action: 'create', type: input.type ?? 'text', fields: Object.keys(input.fields ?? {}) } as CliSecretPutPreview;
-        }
         this.require(name, 'write');
         this.requireOwnerChange(name, input);
         return this.vault.previewPut(name, input);

@@ -97,7 +97,8 @@ describe('the vault with rules', () => {
     it('without a right the view answers not found (read) or forbidden (write, reveal, delete) and changes nothing', async () => {
         const s = await seeded();
         const forBob = s.forCaller(bob);
-        await expect(forBob.put('prod/db', { value: 'changed-by-bob-1' })).rejects.toMatchObject({ code: 'not_found' });
+        // a secret that bob may not read is judged like a name that is not there: the folders above it refuse him, as they refuse a new name (re-review finding 2)
+        await expect(forBob.put('prod/db', { value: 'changed-by-bob-1' })).rejects.toMatchObject({ code: 'forbidden' });
         const forAnn = s.forCaller(ann);
         await expect(forAnn.put('prod/db', { value: 'changed-by-ann-1' })).rejects.toMatchObject({ code: 'forbidden' });
         await expect(forAnn.delete('prod/db')).rejects.toMatchObject({ code: 'forbidden' });
@@ -234,7 +235,6 @@ describe('the HTTP routes with rules', () => {
         expect((await call('get', '/folders', tokens.other)).body.map((f: { path: string }) => f.path).filter((p: string) => !p.startsWith('$'))).toEqual(['public']);
         for (const [method, url, body] of [
             ['get', '/prod/db', undefined],
-            ['put', '/prod/db', { value: 'x-value-123456' }],
             ['delete', '/prod/db', undefined],
             ['post', '/prod/db/-/reveal', { reason: 'testing' }],
             ['get', '/prod/db/-/versions', undefined],
@@ -246,6 +246,10 @@ describe('the HTTP routes with rules', () => {
             const res = await call(method, url, tokens.outsider, body as never);
             expect(res.status, `${method} ${url}`).toBe(404);
         }
+        // writing a name only the folders above can judge answers as a name that is not there does (re-review finding 2)
+        const hiddenPut = await call('put', '/prod/db', tokens.outsider, { value: 'x-value-123456' });
+        const missingPut = await call('put', '/prod/not-there', tokens.outsider, { value: 'x-value-123456' });
+        expect([hiddenPut.status, hiddenPut.body.code]).toEqual([missingPut.status, missingPut.body.code]);
         const reader = await call('get', '', tokens.reader);
         expect(reader.body.items.map((i: { name: string }) => i.name)).toEqual(['prod/api', 'prod/db', 'public/info']);
         expect((await call('get', '/prod/db', tokens.reader)).status).toBe(200);
