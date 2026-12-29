@@ -13,6 +13,7 @@ import { isAbsolute, resolve } from 'path';
 import { pluginStepsFromServices } from './plugin-steps';
 import { flowDirectory, flowFiles, pluginSourcesFromServices, type IFlowDefinitionSource } from './sources';
 import { CliFlowsBuilder, type FlowsPluginScheduler } from './builder';
+import type { FlowsCaller } from './service';
 
 export const plugin: CliPluginEntryInfo = {
     id: 'flows',
@@ -110,6 +111,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
         .setEventCatalog(() => context.services.get<{ find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))
         .setNotifications(() => context.notifications as ICliNotifications | undefined)
+        .setSecretUse(() => context.services.get<(caller: FlowsCaller, name: string) => boolean>('flows.secretUse'))
         .setSecretService(() => context.services.get<{ get(name: string, flow?: { id: string; name?: string }): string | null | undefined }>('flows.secrets'))
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))
         .setAudit((entry) => context.audit(entry))

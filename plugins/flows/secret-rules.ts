@@ -1,4 +1,4 @@
-import { isBareSecretReference, readsSecrets, SECRET_EXPRESSION_MESSAGE } from '@qodalis/cli-server-abstractions';
+import { isBareSecretReference, readsSecrets, secretNameRead, SECRET_EXPRESSION_MESSAGE } from '@qodalis/cli-server-abstractions';
 import { parseExpression, parseTemplate, type FlowExpressionNode } from './expression';
 import type { FlowIssue } from './model';
 
@@ -54,4 +54,25 @@ export function webhookSecretIssue(secret: unknown): FlowIssue | undefined {
         // falls through to the issue
     }
     return { code: 'secret_literal', field: 'secret', message: 'secret must be a reference to a server secret, exactly {{ secrets.NAME }}, never the secret itself', severity: 'error' };
+}
+
+/** The names of the secrets the settings of a step read (`secrets.NAME`, `secrets["NAME"]`, one field of it), in no particular order, without repeats. */
+export function secretNamesOf(schema: Schema, config: unknown): string[] {
+    const names = new Set<string>();
+    const walk = (value: unknown, at: Schema): void => {
+        if (typeof value === 'string') {
+            for (const node of expressionsOf(value, at)) {
+                const name = readsSecrets(node) ? secretNameRead(node) : undefined;
+                if (name !== undefined) names.add(name);
+            }
+        } else if (Array.isArray(value)) {
+            const items = isObject(at?.items) ? (at!.items as Record<string, unknown>) : undefined;
+            for (const item of value) walk(item, items);
+        } else if (isObject(value)) {
+            const properties = isObject(at?.properties) ? (at!.properties as Record<string, Record<string, unknown>>) : {};
+            for (const key of Object.keys(value)) walk(value[key], properties[key]);
+        }
+    };
+    walk(config, schema);
+    return [...names];
 }

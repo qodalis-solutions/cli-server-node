@@ -13,6 +13,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import type { CliConnections } from './cli-connections';
 import { ActorRateLimit } from './rate-limit';
+import type { SecretPerson } from '../secrets/secret-access';
 
 /** What the API and the `connections` command share. */
 export interface CliConnectionsApiOptions {
@@ -25,6 +26,10 @@ export interface CliConnectionsApiOptions {
     can?: (req: Request, permission: string) => boolean;
     /** The same rule for a caller with no request (the commands): may an anonymous caller use the permission? */
     allowAnonymous?: (permission: string) => boolean;
+    /** Who the rules of the vault judge for a request (a reference in a connection needs the right to use the secret); default: the signed-in person, an administrator when they hold `secrets:admin`. */
+    personOf?: (req: Request) => SecretPerson;
+    /** The same for a command (no request): the caller of the command as the rules of the vault judge them. Without it a command's references are not judged by the rules of people. */
+    callerPerson?: () => SecretPerson;
 }
 
 export const CONNECTIONS_READ = 'connections:read';
@@ -48,6 +53,8 @@ export function fieldData(f: CliConfigSettingDefinition): Record<string, unknown
         validation: f.validation ?? {},
         ...(f.placeholder ? { placeholder: f.placeholder } : {}),
         ...(f.advanced ? { advanced: true } : {}),
+        ...(f.group ? { group: f.group } : {}),
+        ...(f.visibleWhen ? { visibleWhen: f.visibleWhen } : {}),
     };
 }
 
@@ -80,6 +87,19 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         void options.audit?.(connectionAuditEntry(event, actorOf(req), details))?.catch?.(() => undefined);
     };
     const allowed = (req: Request, permission: string): boolean => !options.can || options.can(req, permission);
+    /** Who the rules of the vault judge: the signed-in person (or the token's owner) and whether they hold `secrets:admin`. */
+    const personOf = (req: Request): SecretPerson => {
+        if (options.personOf) return options.personOf(req);
+        const a = req.qcliServerAuth;
+        return {
+            kind: 'person',
+            ...(a?.userId ? { userId: a.userId } : {}),
+            ...(a?.userName ? { userName: a.userName } : {}),
+            ...(a?.groups ? { groups: a.groups } : {}),
+            ...(a?.tokenId ? { tokenId: a.tokenId } : {}),
+            admin: allowed(req, 'secrets:admin'),
+        };
+    };
     const need = (req: Request, res: Response, permission: string): boolean => {
         if (allowed(req, permission)) return true;
         res.status(403).json({ error: `forbidden: missing permission ${permission}`, code: 'forbidden' });
@@ -170,7 +190,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         const slot = calls.reserve(actorOf(req));
         if (slot === undefined) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429);
         try {
-            const result = await connections.test({ type: body.type, settings: (body.settings ?? {}) as never, ...(typeof body.name === 'string' ? { name: body.name } : {}) });
+            const result = await connections.test({ type: body.type, settings: (body.settings ?? {}) as never, ...(typeof body.name === 'string' ? { name: body.name } : {}) }, personOf(req));
             audit(req, 'connections.test', typeof body.name === 'string' ? body.name : `(unsaved ${body.type})`);
             res.json(result);
         } catch (err) {
@@ -203,7 +223,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
                 ...(typeof body.description === 'string' ? { description: body.description } : {}),
                 settings: (body.settings ?? {}) as never,
                 ...(body.default === true ? { default: true } : {}),
-            });
+            }, { caller: personOf(req) });
             audit(req, 'connections.create', record.name);
             res.status(201).json(record);
         } catch (err) {
@@ -239,6 +259,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
                 name,
                 { ...(typeof body.description === 'string' ? { description: body.description } : {}), settings: (body.settings ?? {}) as never },
                 typeof body.expectedVersion === 'number' ? body.expectedVersion : current.version,
+                personOf(req),
             );
             audit(req, 'connections.update', name);
             res.json({ ...record, restartNeeded });

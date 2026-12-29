@@ -440,6 +440,7 @@ export {
     isBareSecretReference,
     renderCommandTemplate,
     readsSecrets,
+    secretNameRead,
     SECRET_EXPRESSION_MESSAGE,
 } from './expressions/expression';
 export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from './expressions/expression';

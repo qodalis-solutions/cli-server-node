@@ -42,11 +42,11 @@ export function awsSettingDefinitions(): CliConfigSettingDefinition[] {
         { key: 'endpoint', label: 'Endpoint', description: 'A different endpoint (a VPC endpoint, LocalStack); empty for https://secretsmanager.<region>.amazonaws.com', type: 'string', default: '', validation: { max: 500 } },
     ];
     return addConfigHints(settings, {
-        region: { placeholder: 'eu-north-1' },
+        region: { placeholder: 'eu-north-1', endpoint: true },
         accessKeyId: { placeholder: 'AKIA…' },
         sessionToken: { advanced: true },
         namePrefix: { placeholder: 'prod/' },
-        endpoint: { advanced: true, placeholder: 'https://secretsmanager.eu-north-1.amazonaws.com' },
+        endpoint: { advanced: true, endpoint: true, placeholder: 'https://secretsmanager.eu-north-1.amazonaws.com' },
     });
 }
 

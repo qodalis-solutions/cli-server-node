@@ -49,7 +49,7 @@ export function hashicorpSettingDefinitions(): CliConfigSettingDefinition[] {
         { key: 'skipTlsVerify', label: 'Skip TLS verification', description: 'Trust any certificate. For a test Vault only: it removes the protection of the connection', type: 'boolean', default: false },
     ];
     return addConfigHints(settings, {
-        address: { placeholder: 'https://vault.example.com:8200' },
+        address: { placeholder: 'https://vault.example.com:8200', endpoint: true },
         namespace: { placeholder: 'admin/team1', advanced: true },
         mountPath: { placeholder: 'secret' },
         pathPrefix: { placeholder: 'apps/prod' },

@@ -3,7 +3,7 @@ import type { CliConfigSettingDefinition, CliConfigValue, CliConnectionTypeDescr
 
 const field = (key: string, label: string, type: CliConfigSettingDefinition['type'], extra: Partial<CliConfigSettingDefinition> = {}): CliConfigSettingDefinition => ({ key, label, type, ...extra });
 const required = { required: true };
-const port = (value: number): CliConfigSettingDefinition => field('port', 'Port', 'number', { default: value, validation: { min: 1, max: 65535 } });
+const port = (value: number): CliConfigSettingDefinition => field('port', 'Port', 'number', { default: value, endpoint: true, validation: { min: 1, max: 65535 } });
 const override = (placeholder: string): CliConfigSettingDefinition =>
     field('connectionString', 'Connection string', 'secret', {
         description: 'Overrides the other fields: handed to the driver as written. For options the form does not cover.',
@@ -50,7 +50,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         dialect: 'postgres',
         defaultPort: 5432,
         fields: [
-            field('host', 'Host', 'string', { validation: required, placeholder: 'db.example.com' }),
+            field('host', 'Host', 'string', { endpoint: true, validation: required, placeholder: 'db.example.com' }),
             port(5432),
             field('database', 'Database', 'string', { validation: required }),
             field('username', 'User name', 'string'),
@@ -67,7 +67,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         dialect: 'mysql',
         defaultPort: 3306,
         fields: [
-            field('host', 'Host', 'string', { validation: required, placeholder: 'db.example.com' }),
+            field('host', 'Host', 'string', { endpoint: true, validation: required, placeholder: 'db.example.com' }),
             port(3306),
             field('database', 'Database', 'string', { validation: required }),
             field('username', 'User name', 'string'),
@@ -84,7 +84,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         dialect: 'mssql',
         defaultPort: 1433,
         fields: [
-            field('host', 'Host', 'string', { validation: required, placeholder: 'sql.example.com' }),
+            field('host', 'Host', 'string', { endpoint: true, validation: required, placeholder: 'sql.example.com' }),
             port(1433),
             field('database', 'Database', 'string', { validation: required }),
             field('username', 'User name', 'string'),
@@ -126,7 +126,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         kind: 'redis',
         defaultPort: 6379,
         fields: [
-            field('host', 'Host', 'string', { validation: required, placeholder: 'cache.example.com' }),
+            field('host', 'Host', 'string', { endpoint: true, validation: required, placeholder: 'cache.example.com' }),
             port(6379),
             field('username', 'User name', 'string'),
             field('password', 'Password', 'secret'),
@@ -142,7 +142,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         kind: 'elasticsearch',
         defaultPort: 9200,
         fields: [
-            field('node', 'Node', 'url', { validation: required, placeholder: 'https://es.example.com:9200' }),
+            field('node', 'Node', 'url', { endpoint: true, validation: required, placeholder: 'https://es.example.com:9200' }),
             field('username', 'User name', 'string'),
             field('password', 'Password', 'secret'),
             field('apiKey', 'API key', 'secret'),
@@ -166,7 +166,7 @@ export const BUILTIN_CONNECTION_TYPES: CliConnectionTypeDescriptor[] = [
         kind: 'rabbitmq',
         defaultPort: 5672,
         fields: [
-            field('host', 'Host', 'string', { validation: required, placeholder: 'mq.example.com' }),
+            field('host', 'Host', 'string', { endpoint: true, validation: required, placeholder: 'mq.example.com' }),
             port(5672),
             field('vhost', 'Virtual host', 'string', { default: '/' }),
             field('username', 'User name', 'string'),

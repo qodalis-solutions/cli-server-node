@@ -40,11 +40,11 @@ export function azureSettingDefinitions(): CliConfigSettingDefinition[] {
         { key: 'scope', label: 'Token scope', description: 'The scope of the token (https://vault.azure.net/.default; another for sovereign clouds)', type: 'string', default: 'https://vault.azure.net/.default', validation: { max: 300 } },
     ];
     return addConfigHints(settings, {
-        vaultUrl: { placeholder: 'https://my-vault.vault.azure.net' },
+        vaultUrl: { placeholder: 'https://my-vault.vault.azure.net', endpoint: true },
         tenantId: { placeholder: '00000000-0000-0000-0000-000000000000' },
         clientId: { placeholder: '00000000-0000-0000-0000-000000000000' },
         separator: { advanced: true },
-        authorityHost: { advanced: true },
+        authorityHost: { advanced: true, endpoint: true },
         scope: { advanced: true },
     });
 }

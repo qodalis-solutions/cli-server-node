@@ -162,7 +162,7 @@ describe('secrets', () => {
         const { connections, secrets } = await rig();
         await secrets.set('shared:pw', 'shared-password-1');
         const created = await connections.create({ name: 'main', type: 'postgres', settings: { host: 'h', database: 'd', password: 'first-password-1' } });
-        let r = (await connections.update('main', { settings: { host: 'h2' } }, created.version)).record;
+        let r = (await connections.update('main', { settings: { host: 'h2', password: 'first-password-1' } }, created.version)).record;
         expect(r.settings.host).toBe('h2');
         expect(secrets.getSync('connection:main:password')).toBe('first-password-1');
         r = (await connections.update('main', { settings: { password: { secretRef: 'shared:pw' } } }, r.version)).record;
@@ -408,7 +408,7 @@ describe('testing', () => {
             seen = c.connectionString ?? '';
             return { ok: true };
         });
-        await connections.test({ type: 'postgres', name: 'main', settings: { host: 'other', database: 'd', username: 'u' } });
+        await connections.test({ type: 'postgres', name: 'main', settings: { host: 'other', database: 'd', username: 'u', password: 'first-password-1' } });
         expect(seen).toBe('postgres://u:first-password-1@other:5432/d');
         expect(connections.get('main')!.settings.host).toBe('h');
         // invalid body: an invalid result, not a throw
@@ -450,7 +450,7 @@ describe('two copies over one shared settings store (Review Focus 4)', () => {
         expect(b.connections.get('main')).toMatchObject({ name: 'main', isDefault: true });
         expect(b.connections.resolve('main')!.connectionString).toBe('postgres://u:first-password-1@h:5432/d');
         expect(changes).toEqual(['main:created', 'main:default']);
-        await a.connections.update('main', { settings: { host: 'h2' } }, 1);
+        await a.connections.update('main', { settings: { host: 'h2', password: 'first-password-1' } }, 1);
         await a.connections.delete('main');
         await b.connections.refresh();
         expect(b.connections.get('main')).toBeUndefined();

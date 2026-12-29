@@ -158,7 +158,7 @@ export interface CliConfigConnectionHook {
 
 /** The hints a form takes besides the setting itself: how it is drawn and where its choices come from (never the key, type, default or meaning). */
 export type CliConfigHints = Partial<
-    Pick<CliConfigSettingDefinition, 'label' | 'description' | 'placeholder' | 'unit' | 'group' | 'advanced' | 'visibleWhen' | 'choices' | 'items' | 'editor' | 'validate'>
+    Pick<CliConfigSettingDefinition, 'label' | 'description' | 'placeholder' | 'unit' | 'group' | 'advanced' | 'endpoint' | 'visibleWhen' | 'choices' | 'items' | 'editor' | 'validate'>
 >;
 
 /**

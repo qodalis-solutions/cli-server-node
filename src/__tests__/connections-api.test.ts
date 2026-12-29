@@ -127,7 +127,7 @@ describe('the connections API', () => {
         const { tokens, call, connections, cli } = await rig();
         await call('post', '', tokens.writer, { name: 'main', type: 'postgres', settings: settings() });
         connections.addUsageProvider(() => [{ kind: 'setting', provider: 'p', section: 's', key: 'k', requiresRestart: true }]);
-        const put = await call('put', '/main', tokens.writer, { settings: { host: 'other.example.com' }, expectedVersion: 1 });
+        const put = await call('put', '/main', tokens.writer, { settings: { host: 'other.example.com', password: PASSWORD }, expectedVersion: 1 });
         expect(put.status).toBe(200);
         expect(put.body).toMatchObject({ name: 'main', version: 2, settings: { host: 'other.example.com' }, secrets: { password: { isSet: true } }, restartNeeded: [{ kind: 'setting', provider: 'p', section: 's', key: 'k', requiresRestart: true }] });
         expect(cli.builder.secrets!.getSync('connection:main:password')).toBe(PASSWORD);
@@ -135,7 +135,8 @@ describe('the connections API', () => {
         const ref = await call('put', '/main', tokens.writer, { settings: { password: { secretRef: 'shared:pw' } }, expectedVersion: 2 });
         expect(ref.body.secrets.password).toEqual({ isSet: true, secretRef: 'shared:pw' });
         const bad = await call('put', '/main', tokens.writer, { settings: { password: { secretRef: 'missing' } }, expectedVersion: 3 });
-        expect(bad.body).toMatchObject({ code: 'invalid', fields: { password: expect.stringContaining('missing') } });
+        // a writer who is not an administrator hears the one message of every refusal
+        expect(bad.body).toMatchObject({ code: 'invalid', fields: { password: 'that secret does not exist or you may not use it' } });
         const cleared = await call('put', '/main', tokens.writer, { settings: { password: null }, expectedVersion: 3 });
         expect(cleared.body.secrets.password).toEqual({ isSet: false });
         expect((await call('put', '/ghost', tokens.writer, { settings: {} })).status).toBe(404);
@@ -202,7 +203,7 @@ describe('the connections API', () => {
         const stored = await call('post', '/main/test', tokens.writer);
         expect(stored.status).toBe(200);
         expect(stored.body).toMatchObject({ ok: true, serverVersion: '16.1', latencyMs: expect.any(Number) });
-        const unsaved = await call('post', '/test', tokens.writer, { type: 'postgres', name: 'main', settings: { host: 'down.example.com', database: 'app', username: 'app' } });
+        const unsaved = await call('post', '/test', tokens.writer, { type: 'postgres', name: 'main', settings: { host: 'down.example.com', database: 'app', username: 'app', password: PASSWORD } });
         expect(unsaved.status).toBe(200);
         expect(unsaved.body.ok).toBe(false);
         expect(seen).toContain(encodeURIComponent(PASSWORD));
@@ -241,7 +242,7 @@ describe('the connections API', () => {
         cli.builder.addConnectionTester('postgres', async () => ({ ok: true }));
         await call('post', '', tokens.writer, { name: 'main', type: 'postgres', settings: settings() });
         await call('post', '', tokens.writer, { name: 'two', type: 'postgres', settings: settings() });
-        await call('put', '/main', tokens.writer, { settings: { host: 'x.example.com' }, expectedVersion: 1 });
+        await call('put', '/main', tokens.writer, { settings: { host: 'x.example.com', password: PASSWORD }, expectedVersion: 1 });
         await call('put', '/two/default', tokens.writer);
         await call('post', '/main/test', tokens.writer);
         await call('delete', '/main', tokens.writer);
@@ -259,7 +260,7 @@ describe('the connections API', () => {
         await call('get', '/main', tokens.writer);
         await call('get', '/choices', tokens.writer);
         await call('post', '/main/test', tokens.writer);
-        await call('put', '/main', tokens.writer, { settings: { host: 'y' }, expectedVersion: 1 });
+        await call('put', '/main', tokens.writer, { settings: { host: 'y', password: PASSWORD }, expectedVersion: 1 });
         await call('post', '/test', tokens.writer, { type: 'postgres', settings: settings() });
         for (const body of bodies) {
             expect(body).not.toContain(PASSWORD);

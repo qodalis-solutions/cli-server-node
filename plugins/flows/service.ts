@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import {
+    CLI_SECRET_REFERENCE_REFUSAL,
     actorsEmpty,
     type FlowActors,
     FlowStepError,
@@ -41,6 +42,7 @@ import { readFlowYaml, type FlowYamlError } from './yaml/read';
 import { writeFlowYaml } from './yaml/write';
 import { checkConfig, checkInput, checkRenderedConfig } from './steps/check-config';
 import { SecretMasker, type FlowSecretResolver } from './secrets';
+import { secretNamesOf } from './secret-rules';
 import { checkExpression as checkExpressionText, evaluate as evaluateExpression, isTruthy } from './expression';
 import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
 import { stepCacheTag } from './steps/step-cache';
@@ -69,6 +71,9 @@ import { waitingFor, WORKER_WAIT_MS, type FlowWaitingFor } from './waiting';
 export interface FlowsCaller {
     userId?: string;
     userName?: string;
+    /** The caller's groups and API token, when known: the rules of the vault judge a person by them. */
+    groups?: string[];
+    tokenId?: string;
     can(permission: string): boolean;
     /** The caller's permission names, when known (a run's identity carries them). */
     permissions?: string[];
@@ -119,6 +124,11 @@ export interface FlowsServiceOptions {
     ready?(): Promise<void>;
     /** What other plugins guard about flows: who reads run data, who puts a version live (spec 19.1). */
     guards?: FlowGuardSet;
+    /**
+     * Whether the caller may use the named secret (the rules of the vault, in the caller's own view): saving a definition that newly reads a secret the caller
+     * may not use is refused, so a flow cannot be used to read what its author could not. Existing references keep working. Without it nothing is checked.
+     */
+    secretUse?(caller: FlowsCaller, name: string): boolean;
 }
 
 /** What the sources part of the service needs of the definition sources (set by the plugin once they exist). */
@@ -457,6 +467,27 @@ export class FlowsService {
         return canonicalize(raw as unknown as FlowDefinition, this.registry);
     }
 
+    /** The secrets a definition reads, by the settings of its steps. */
+    private secretsRead(definition: FlowDefinition): Set<string> {
+        const names = new Set<string>();
+        for (const node of definition.nodes ?? []) {
+            if (!this.registry.isAvailable(node.type)) continue;
+            const config = isObject(node.config) ? node.config : {};
+            for (const name of secretNamesOf(this.registry.get(node.type)?.configSchema, config)) names.add(name);
+        }
+        return names;
+    }
+
+    /** A person who saves a definition may only add a read of a secret they may use themselves (their own view, rules for people included); one message for every refusal. */
+    private checkSecretUse(caller: FlowsCaller, definition: FlowDefinition, before?: FlowDefinition): void {
+        const may = this.options.secretUse;
+        if (!may || caller === SYSTEM_CALLER) return;
+        const known = before ? this.secretsRead(before) : new Set<string>();
+        for (const name of this.secretsRead(definition)) {
+            if (!known.has(name) && !may(caller, name)) throw FlowsError.invalidField('definition', `${CLI_SECRET_REFERENCE_REFUSAL}: ${name}`);
+        }
+    }
+
     private static checkName(name: unknown): string {
         // These would be shadowed by the routes of the API (`GET /flows/steps`, `/runs`, ...)
         if (typeof name === 'string' && RESERVED_NAMES.has(name)) throw FlowsError.invalidField('name', `${name} is a reserved name`);
@@ -510,6 +541,7 @@ export class FlowsService {
         const title = FlowsService.checkText(body.title, 'title', 200) ?? name;
         const description = FlowsService.checkText(body.description, 'description', 2000) ?? '';
         const draft = body.definition === undefined ? MANUAL_DEFINITION() : this.definitionOf(body.definition);
+        this.checkSecretUse(caller, draft);
         const now = this.now();
         const flow: FlowRecord = {
             id: randomUUID(),
@@ -562,6 +594,7 @@ export class FlowsService {
         const flow = await this.load(idOrName);
         if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
         const draft = definition ?? flow.draft;
+        if (definition) this.checkSecretUse(caller, definition, flow.draft);
         const next: FlowRecord = {
             ...flow,
             title: title ?? flow.title,

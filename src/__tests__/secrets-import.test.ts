@@ -153,7 +153,7 @@ describe('import through the API', () => {
         await call('put', '/db', tokens.admin, { value: 'base-value-123' }).expect(201);
         const res = await call('post', '/import', tokens.writer, { format: 'env', content: 'DB=prod-value-123', env: 'prod', names: ['db'] });
         expect(res.body).toMatchObject({ created: 1 });
-        expect(cli.builder.secrets!.getSync('db@prod')).toBe('prod-value-123');
+        expect(cli.builder.secrets!.getSync('db@prod', undefined, true)).toBe('prod-value-123');
         expect(cli.builder.secrets!.getSync('db')).toBe('base-value-123');
     });
 
