@@ -10,3 +10,11 @@ packages/abstractions/src/index.ts	renameRemovedPermissions
 plugins/databases/index.ts	QdStoredNamesResult
 plugins/databases/index.ts	REMOVED_PERMISSION_NAMES
 plugins/databases/index.ts	rewriteStoredNamesFrom300
+packages/abstractions/src/index.ts	previousConfigProvider
+packages/abstractions/src/index.ts	previousEventType
+packages/abstractions/src/index.ts	previousOriginSource
+packages/abstractions/src/index.ts	previousPermission
+packages/abstractions/src/index.ts	previousSource
+packages/abstractions/src/index.ts	rewriteDocument
+packages/abstractions/src/index.ts	rewriteDocumentText
+packages/abstractions/src/index.ts	rewritePermissionListText

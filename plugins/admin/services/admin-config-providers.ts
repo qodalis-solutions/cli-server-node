@@ -113,11 +113,12 @@ export function createLogsConfigProvider(buffer: LogRingBuffer): QdStoredConfigP
 export const CONSOLE_HIDDEN_PAGES_MAX = 100;
 
 /**
- * `console`: settings of the Qodalis Console for every user. One section, `navigation`, with `hiddenPages`: the Console
+ * `console`: settings of the Qodalis Console for every user. Section `navigation`, with `hiddenPages`: the Console
  * pages (plugin ids) left out of the left menu; they stay reachable from the Plugins page and by their address.
  * At most 100 ids, each 1 to 100 characters of `[A-Za-z0-9._-]`; duplicates are removed when the value is applied.
+ * Section `address`, with `redirectRoot`: the server's root address (`/`) redirects to the Console (for a server that only serves it).
  */
-export function createConsoleConfigProvider(): QdStoredConfigProvider & { hiddenPages(): Set<string> } {
+export function createConsoleConfigProvider(): QdStoredConfigProvider & { hiddenPages(): Set<string>; redirectRoot(): boolean } {
     const provider = new QdStoredConfigProvider({
         id: 'console',
         title: 'Qodalis Console',
@@ -148,9 +149,26 @@ export function createConsoleConfigProvider(): QdStoredConfigProvider & { hidden
                     },
                 ],
             },
+            {
+                id: 'address',
+                title: 'Address',
+                settings: [
+                    {
+                        key: 'redirectRoot',
+                        label: "Open the Console at the server's address",
+                        description: 'For a server that only serves the Console: its root address (/) redirects to the Console.',
+                        type: 'boolean',
+                        default: false,
+                    },
+                ],
+            },
         ],
     });
     return Object.assign(provider, {
+        /** Whether the server's root address (`/`) redirects to the Console now (a stored setting, else the builder's default, else off). */
+        redirectRoot(): boolean {
+            return provider.value('address', 'redirectRoot') === true;
+        },
         /** The ids hidden now (duplicates removed). */
         hiddenPages(): Set<string> {
             const value = provider.value('navigation', 'hiddenPages');

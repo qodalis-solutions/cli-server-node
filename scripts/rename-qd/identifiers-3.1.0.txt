@@ -754,6 +754,11 @@ packages/abstractions/src/index.ts	pluginDependencyMessage
 packages/abstractions/src/index.ts	pluginDependencyProblems
 packages/abstractions/src/index.ts	pluginIdOfPackage
 packages/abstractions/src/index.ts	preflightConnection
+packages/abstractions/src/index.ts	previousConfigProvider
+packages/abstractions/src/index.ts	previousEventType
+packages/abstractions/src/index.ts	previousOriginSource
+packages/abstractions/src/index.ts	previousPermission
+packages/abstractions/src/index.ts	previousSource
 packages/abstractions/src/index.ts	probeDataExplorerObjects
 packages/abstractions/src/index.ts	probeDataExplorerProvider
 packages/abstractions/src/index.ts	pruneAudit
@@ -805,6 +810,9 @@ packages/abstractions/src/index.ts	resolveEventDelay
 packages/abstractions/src/index.ts	resolvePlain
 packages/abstractions/src/index.ts	resolvePluginDependencies
 packages/abstractions/src/index.ts	resolveQdEventBus
+packages/abstractions/src/index.ts	rewriteDocument
+packages/abstractions/src/index.ts	rewriteDocumentText
+packages/abstractions/src/index.ts	rewritePermissionListText
 packages/abstractions/src/index.ts	runAsQdCaller
 packages/abstractions/src/index.ts	runCliOutputMethod
 packages/abstractions/src/index.ts	runCommandAction

@@ -60,6 +60,7 @@ Credentials and JWT secret can be set via the builder or environment variables:
 | `setSignInUrl(url)` | Where the host app signs users in, for external sign-in mode (see [Sign in with the host app's session](#sign-in-with-the-host-apps-session)); `build()` throws on an invalid URL |
 | `setRegisteredJobs(count)` | Report job count in the status endpoint (`jobs` is listed in `enabledFeatures` once the jobs plugin is mounted, or with a count above 0) |
 | `setEnabledFeatures(features)` | Add custom feature flags to the status endpoint |
+| `setRedirectRoot(value)` | The default of the setting "Open the Console at the server's address" (see [Open the Console at the server's address](#open-the-console-at-the-servers-address)); a stored setting wins |
 | `setConsoleDir(dir)` | Override the path to the Console's build (the directory with its `index.html`) |
 | `setTheme(theme)` | The Console's color scheme: mode and per-scheme colors (see [Color scheme](#color-scheme)) |
 | `setBranding(branding)` | The Console's name and icon, and its terminal's name (see [Name and icon](#name-and-icon)) |
@@ -190,6 +191,12 @@ When the token expires, the next API call answers 401 and the Console shows the 
 
 The plugin bundles the Qodalis Console (the admin SPA) and serves it at the built-in prefix (`/qd/admin`). Its build is found in this order: the directory given to `setConsoleDir()`, a sibling `qodalis-console/dist` build (development), the package's bundled `console/` directory (`npm run copy-console`), and the npm package `@qodalis/console` (else its old name `@qodalis/cli-server-dashboard`) if installed separately. The same order applies whether the plugin runs compiled or from source (`tsx`).
 
+
+### Open the Console at the server's address
+
+For an app that serves only the Console, the server's root address can redirect to it. The setting is in the Console beside the other Console settings (config provider `console`, section `address`, key `redirectRoot`, a boolean, off by default; label "Open the Console at the server's address", description "For a server that only serves the Console: its root address (/) redirects to the Console."). `setRedirectRoot(true)` on the builder sets the default for the run; a value stored from the Console wins over it.
+
+While it is on, `GET` and `HEAD` of exactly `/` (with or without a query string) answer `302` with `Location: /qd/admin/`. Every other path and method is left alone, and while it is off the plugin does not handle `/` at all, so the request goes on to the host's own routes. A change applies at once, without a restart. The plugin mounts the handler at `/` when it is mounted (`mountPlugin(adminPlugin)`), ahead of routes the host registers afterwards.
 
 ## Console plugins from the plugin store
 
