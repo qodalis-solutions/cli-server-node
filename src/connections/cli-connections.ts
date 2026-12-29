@@ -79,6 +79,8 @@ const RESERVED_NAMES = new Set(['none', 'default']);
 const UPGRADE_FORMAT = 'format:2';
 /** Recorded once the defaults were chosen after the upgrade of every plugin (a start that stopped before it chooses them again). */
 const UPGRADE_SETTLED = 'settled';
+/** `era:<ISO time>`: the connections era began (the one global marker, written once). From then on a plugin without an upgrade record is new. */
+const UPGRADE_ERA = 'era:';
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 const isEmpty = (v: unknown): boolean => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
@@ -100,8 +102,11 @@ export class CliConnections implements ICliConnections {
     private defaults: Record<string, string> = {};
     private upgradedIds: string[] = [];
     private settledFlag = false;
-    /** Settled with nothing stored: not written yet (a server with no connections creates no file), the first connection or upgraded plugin writes it. */
-    private settledPending = false;
+    /** Something to record is not written yet (a server with no connections creates no file): the first connection or upgraded plugin writes it. */
+    private recordPending = false;
+    private eraSince: string | undefined;
+    private eraPersisted = false;
+    private eraDecided: boolean | undefined;
     private readonly externals = new Map<string, External>();
     private readonly codeDefaults = new Map<string, string>();
     private readonly typeMap = new Map<string, CliConnectionTypeDescriptor>();
@@ -147,8 +152,13 @@ export class CliConnections implements ICliConnections {
         this.stored = new Map(doc.items.map((r) => [r.name, r]));
         this.defaults = doc.defaults;
         const formatted = doc.upgraded.includes(UPGRADE_FORMAT);
-        this.upgradedIds = formatted ? doc.upgraded.filter((id) => id !== UPGRADE_FORMAT && id !== UPGRADE_SETTLED) : [];
+        this.upgradedIds = formatted ? doc.upgraded.filter((id) => id !== UPGRADE_FORMAT && id !== UPGRADE_SETTLED && !id.startsWith(UPGRADE_ERA)) : [];
         this.settledFlag = formatted && doc.upgraded.includes(UPGRADE_SETTLED);
+        const era = formatted ? doc.upgraded.find((id) => id.startsWith(UPGRADE_ERA)) : undefined;
+        if (era) {
+            this.eraSince = era.slice(UPGRADE_ERA.length);
+            this.eraPersisted = true;
+        }
         if (!notify) return;
         for (const [name, record] of this.stored) {
             const old = before.get(name);
@@ -436,9 +446,8 @@ export class CliConnections implements ICliConnections {
         await this.write(async () => {
             if (this.upgradedIds.includes(id)) return;
             const next = [...this.upgradedIds, id];
-            await this.options.store.putUpgraded(this.upgradedRecord(next, this.settledFlag));
+            await this.writeRecord(next);
             this.upgradedIds = next;
-            this.settledPending = false;
         });
     }
 
@@ -448,44 +457,72 @@ export class CliConnections implements ICliConnections {
     }
 
     /**
+     * Whether the plugins loading in this start predate connections, decided once for the whole server. `serverExisted` is the snapshot of the data folder
+     * taken before the start wrote anything. With the era marker recorded, a plugin without an upgrade record was installed after the feature (new).
+     * Without it: a fresh server begins its era now (the marker goes out with the first write; every plugin is new), a server that existed before the feature
+     * is in its first start with the feature: every plugin of it keeps what it used, and the marker is written after `settleUpgrade`.
+     */
+    decideEra(serverExisted: boolean): boolean {
+        if (this.eraDecided !== undefined) return this.eraDecided;
+        if (this.eraSince !== undefined) this.eraDecided = false;
+        else if (!serverExisted) {
+            this.eraSince = new Date().toISOString();
+            this.eraDecided = false;
+        } else this.eraDecided = true;
+        return this.eraDecided;
+    }
+
+    /** The time the connections era began, once recorded or decided. */
+    era(): { since: string } | undefined {
+        return this.eraSince === undefined ? undefined : { since: this.eraSince };
+    }
+
+    /**
      * The end of the upgrade of every plugin of a start: every kind that has stored connections and no default gets the first created one as its default.
      * The upgrade made its connections without promoting them (see `create`), so no plugin that was still waiting for its upgrade could resolve to one;
-     * every plugin that existed holds an explicit value by now, the default only serves plugins installed later. Recorded: it runs once.
+     * every plugin that existed holds an explicit value by now, the default only serves plugins installed later. Recorded: it runs once. On a server that
+     * existed before the feature this is also where the era marker is written.
      */
     async settleUpgrade(): Promise<void> {
         await this.write(async () => {
-            if (this.settledFlag) return;
-            if (this.stored.size === 0) {
-                // Nothing to choose a default for: a server that has no connections writes no file for it
-                this.settledFlag = true;
-                this.settledPending = true;
-                return;
-            }
-            const next = { ...this.defaults };
+            if (this.settledFlag && this.eraPersisted && !this.recordPending) return;
+            const first = !this.settledFlag;
             const promoted: string[] = [];
-            const firstOfKind = new Map<string, CliStoredConnection>();
-            for (const rec of [...this.stored.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.name < b.name ? -1 : 1))) {
-                if (!firstOfKind.has(rec.kind)) firstOfKind.set(rec.kind, rec);
+            if (first && this.stored.size > 0) {
+                const next = { ...this.defaults };
+                const firstOfKind = new Map<string, CliStoredConnection>();
+                for (const rec of [...this.stored.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.name < b.name ? -1 : 1))) {
+                    if (!firstOfKind.has(rec.kind)) firstOfKind.set(rec.kind, rec);
+                }
+                for (const [kind, rec] of firstOfKind) {
+                    if (this.defaultName(kind) || this.codeDefaults.has(kind)) continue;
+                    next[kind] = rec.name;
+                    promoted.push(rec.name);
+                }
+                if (promoted.length > 0) {
+                    await this.options.store.putDefaults(next);
+                    this.defaults = next;
+                }
             }
-            for (const [kind, rec] of firstOfKind) {
-                if (this.defaultName(kind) || this.codeDefaults.has(kind)) continue;
-                next[kind] = rec.name;
-                promoted.push(rec.name);
-            }
-            if (promoted.length > 0) {
-                await this.options.store.putDefaults(next);
-                this.defaults = next;
-            }
-            await this.options.store.putUpgraded(this.upgradedRecord(this.upgradedIds, true));
             this.settledFlag = true;
-            this.settledPending = false;
+            if (this.eraDecided === true && this.eraSince === undefined) this.eraSince = new Date().toISOString();
+            // A server with nothing to record writes no file (a data folder that does not exist stays missing), unless the server existed before
+            const mustWrite = this.eraDecided === true || this.stored.size > 0 || (this.eraSince !== undefined && !this.eraPersisted && !!this.options.dataDir && fs.existsSync(this.options.dataDir));
+            if (mustWrite) await this.writeRecord(this.upgradedIds);
+            else this.recordPending = true;
             for (const name of promoted) this.changed(name, 'default');
         });
     }
 
-    /** What the store keeps of the upgrade: the format, whether the defaults were chosen, the upgraded plugins. */
-    private upgradedRecord(ids: string[], settled: boolean): string[] {
-        return [UPGRADE_FORMAT, ...(settled ? [UPGRADE_SETTLED] : []), ...ids];
+    /** What the store keeps of the upgrade: the format, the era marker, whether the defaults were chosen, the upgraded plugins. */
+    private upgradedRecord(ids: string[]): string[] {
+        return [UPGRADE_FORMAT, ...(this.eraSince !== undefined ? [UPGRADE_ERA + this.eraSince] : []), ...(this.settledFlag ? [UPGRADE_SETTLED] : []), ...ids];
+    }
+
+    private async writeRecord(ids: string[]): Promise<void> {
+        await this.options.store.putUpgraded(this.upgradedRecord(ids));
+        this.eraPersisted = this.eraSince !== undefined;
+        this.recordPending = false;
     }
 
     // Writes
@@ -616,10 +653,7 @@ export class CliConnections implements ICliConnections {
                 throw err;
             }
             this.stored.set(record.name, record);
-            if (this.settledPending) {
-                await this.options.store.putUpgraded(this.upgradedRecord(this.upgradedIds, true));
-                this.settledPending = false;
-            }
+            if (this.recordPending) await this.writeRecord(this.upgradedIds);
             // resolving makes the folder of a relative sqlite file
             this.resolveRecord(record.name);
             const defaultChange = options.promote === false && !this.settledFlag ? false : await this.defaultAfterCreate(record, input.default === true);

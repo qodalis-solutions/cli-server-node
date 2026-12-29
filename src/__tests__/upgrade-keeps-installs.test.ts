@@ -62,6 +62,7 @@ import { CliConnections } from '../connections/cli-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { upgradePluginSettings } from '../connections/connection-upgrade';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { serverExistedBefore } from '../server-plugins/cli-server-plugins';
 
 let dir: string;
 const servers: CliServerResult[] = [];
@@ -222,6 +223,7 @@ const sqlStates = (row: SqlRow): Array<{ name: string; seed: Seed; options: Reco
     const nothing = row.old === 'main' ? 'main|main' : 'none|';
     return [
         { name: 'nothing configured', seed: { ...base, settings: { ...quiet } }, options: {}, want: nothing },
+        { name: 'in memory: no data folder, nothing stored (the server existed)', seed: { connections: dbs, settings: { ...quiet, unrelated: { x: 1 } } }, options: {}, want: nothing },
         { name: 'nothing but another setting stored', seed: { ...base, settings: { ...quiet, [row.provider]: { ...otherStored } } }, options: {}, want: nothing },
         { name: 'a stored name', seed: { ...base, settings: { ...quiet, [row.provider]: { [row.key]: 'b' } } }, options: {}, want: 'b|b' },
         { name: 'a stored none', seed: { ...base, settings: { ...quiet, [row.provider]: { [row.key]: 'none' } } }, options: {}, want: 'none|' },
@@ -543,6 +545,87 @@ describe('the upgrade record', () => {
         // settled: the same call now promotes like any create (a plugin installed later converting its old settings)
         expect(r.connections.defaultOf('sql')?.name).toBe('one');
         r.stop();
+    });
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Whether a plugin predates connections is decided for the whole server
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+describe('the server-level decision', () => {
+    it('a data folder that did not exist, is empty, or holds only what the feature writes is fresh; any other file means the server existed', () => {
+        const d = file('snap');
+        expect(serverExistedBefore(d)).toBe(false);
+        fs.mkdirSync(d);
+        expect(serverExistedBefore(d)).toBe(false);
+        for (const f of ['connections.json', 'secrets.json', 'secrets.key', 'secrets-usage.json']) fs.writeFileSync(path.join(d, f), '{}');
+        expect(serverExistedBefore(d)).toBe(false);
+        fs.writeFileSync(path.join(d, 'plugin-settings.json'), '{}');
+        expect(serverExistedBefore(d)).toBe(true);
+    });
+
+    it('a fresh server: every plugin is new (empty means the default), and nothing the feature wrote can make the next start see an existing one', async () => {
+        const start = () => boot((b) => void (b.addPlugin(databasesEntry), b.addPlugin(messagingEntry)));
+        let cli = await start();
+        await adminCreates(cli, 0);
+        for (let n = 0; n < 2; n++) {
+            cli = await restart(start);
+            expect(opened(cli), `start ${n + 2}`).toEqual(['later-sql']);
+            expect(storedSettings('messaging').database ?? '').toBe('');
+        }
+        expect(serverExistedBefore(dir)).toBe(true);
+    }, 60_000);
+
+    it('an existing server (an old file, no plugin folders): an in-memory plugin stays in memory for good; the marker is written after the settle step', async () => {
+        seed({ settings: { unrelated: { x: 1 } }, connections: [sqlite('a')] });
+        const start = () => boot((b) => void (b.addPlugin(databasesEntry), b.addPlugin(messagingEntry)));
+        const cli = await start();
+        expect(storedSettings('messaging').database).toBe('none');
+        expect(JSON.parse(fs.readFileSync(file('connections.json'), 'utf8')).upgraded.some((e: string) => e.startsWith('era:'))).toBe(true);
+        await adminCreates(cli, 0);
+        const again = await restart(start);
+        expect(opened(again)).toEqual([]);
+        expect(storedSettings('messaging').database).toBe('none');
+    }, 60_000);
+
+    it('a plugin first seen after the marker is new: empty, recorded', async () => {
+        seed({ settings: { unrelated: { x: 1 } } });
+        let cli = await boot((b) => void b.addPlugin(databasesEntry));
+        await adminCreates(cli, 0);
+        cli = await restart(() => boot((b) => void (b.addPlugin(databasesEntry), b.addPlugin(messagingEntry))));
+        expect(opened(cli)).toEqual(['later-sql']);
+        expect(storedSettings('messaging').database ?? '').toBe('');
+        expect(cli.builder.connections!.upgraded()).toContain('messaging');
+    }, 60_000);
+
+    it('a stop before the marker repeats the decision: the plugins upgraded in the stopped start do not make the server fresh, and a fresh one stays fresh', async () => {
+        // existing server: the start wrote the upgrade record of one plugin and stopped before the settle step
+        seed({ settings: { unrelated: { x: 1 } } });
+        const first = new CliConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
+        await first.start();
+        expect(first.decideEra(serverExistedBefore(dir))).toBe(true);
+        await first.markUpgraded('messaging');
+        first.stop();
+        expect(serverExistedBefore(dir)).toBe(true);
+        const second = new CliConnections({ store: new JsonFileConnectionStore(file('connections.json')), secrets: undefined as never, logger, dataDir: dir });
+        await second.start();
+        expect(second.decideEra(serverExistedBefore(dir))).toBe(true);
+        second.stop();
+        // fresh server: the first write carries the marker; what the stopped start wrote of the feature does not matter
+        const fresh = file('fresh-dir');
+        fs.mkdirSync(fresh);
+        const f1 = new CliConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
+        await f1.start();
+        expect(f1.decideEra(serverExistedBefore(fresh))).toBe(false);
+        await f1.markUpgraded('messaging');
+        f1.stop();
+        fs.writeFileSync(path.join(fresh, 'secrets.key'), 'k');
+        expect(serverExistedBefore(fresh)).toBe(false);
+        const f2 = new CliConnections({ store: new JsonFileConnectionStore(path.join(fresh, 'connections.json')), secrets: undefined as never, logger, dataDir: fresh });
+        await f2.start();
+        expect(f2.decideEra(serverExistedBefore(fresh))).toBe(false);
+        f2.stop();
     });
 });
 

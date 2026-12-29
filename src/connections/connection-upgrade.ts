@@ -136,12 +136,7 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<boole
         const raw: Record<string, Record<string, CliConfigValue>> = {};
         for (const section of sections) raw[section.id] = (await store.read(provider.id, section.id)).values;
         const olds = new Olds(raw, args.codeOptions);
-        // A data folder says the plugin ran before; so does a value stored under one of its old keys (a folder that was removed, a copy of the settings)
-        const oldKeysOfAll = new Set<string>(
-            decls.flatMap(({ legacy }) => [legacy.from, legacy.typeFrom, legacy.nameFrom, ...Object.keys(legacy.extra ?? {})]).filter((k): k is string => !!k),
-        );
-        if (args.legacySource) for (const key of [args.legacySource.nameFrom, args.legacySource.descriptionFrom, ...Object.keys(args.legacySource.options)]) if (key) oldKeysOfAll.add(key);
-        const ran = existed || Object.values(raw).some((values) => Object.entries(values).some(([key, value]) => oldKeysOfAll.has(key) && value !== '' && value !== null && value !== undefined));
+        const ran = existed;
 
         const items: Item[] = decls.map(({ section, setting, legacy }) => {
             const oldKeys = [legacy.from, legacy.typeFrom, legacy.nameFrom, ...Object.keys(legacy.extra ?? {})].filter((k): k is string => !!k);

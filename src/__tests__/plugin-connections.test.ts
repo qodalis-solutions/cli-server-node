@@ -94,12 +94,12 @@ interface Seed {
     connections?: { items: unknown[]; defaults?: Record<string, string>; upgraded?: string[] };
     /** Stored settings by settings provider id. */
     settings?: Record<string, Record<string, unknown>>;
-    /** The plugins that ran before this version: their data folders exist (an empty setting of theirs becomes an explicit value). */
+    /** The server existed before connections (no era marker yet): an empty setting of every plugin becomes an explicit value. Without it the era marker is recorded: the plugins are new. */
     existing?: string[];
 }
 
 function seed(s: Seed): void {
-    if (s.connections) fs.writeFileSync(file('connections.json'), JSON.stringify({ format: 1, items: s.connections.items, defaults: s.connections.defaults ?? {}, upgraded: s.connections.upgraded ?? [] }));
+    if (s.connections) fs.writeFileSync(file('connections.json'), JSON.stringify({ format: 1, items: s.connections.items, defaults: s.connections.defaults ?? {}, upgraded: s.connections.upgraded ?? (s.existing?.length ? [] : ['format:2', 'era:2026-12-29T00:00:00.000Z']) }));
     if (s.settings) {
         const all: Record<string, unknown> = {};
         for (const [id, values] of Object.entries(s.settings)) all[id] = { settings: { values, version: 1 } };

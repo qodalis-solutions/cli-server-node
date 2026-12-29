@@ -1,5 +1,5 @@
 import type { CliEventRelay, CliPluginOutbox, ICliCache } from '@qodalis/cli-server-abstractions';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
 import { randomBytes } from 'crypto';
 import Module, { createRequire } from 'module';
@@ -325,6 +325,21 @@ export function withCodeDefaults(sections: CliConfigSectionDefinition[], options
     }));
 }
 
+/** What the connections and secrets features write into the data folder: it does not tell that the server existed before them. */
+const FEATURE_FILES = new Set(['connections.json', 'secrets.json', 'secrets.key', 'secrets-usage.json']);
+
+/**
+ * Whether the server existed before the connections feature: its data folder holds a file or folder other than what the feature itself writes. A folder
+ * that does not exist or is empty is a fresh server. Taken before this start writes anything.
+ */
+export function serverExistedBefore(dataDir: string): boolean {
+    try {
+        return readdirSync(dataDir).some((name) => !FEATURE_FILES.has(name));
+    } catch {
+        return false;
+    }
+}
+
 /** A plugin about to load: added in code or installed from the marketplace. */
 interface Candidate {
     name: string;
@@ -365,6 +380,8 @@ export class CliServerPlugins implements ICliServerPlugins {
     private authLoaded = false;
     /** Plugins at `CONFIG_STORE` still to load: the settings of those before them wait in memory for the store. */
     private configStorePending = false;
+    /** The server's data folder held more than the feature's files before this start (see `serverExistedBefore`). */
+    private readonly serverExisted: boolean;
     /** An upgrade of a plugin's connection settings failed in this start: the next start tries again, and no default is chosen before every plugin holds its explicit value. */
     private upgradeFailed = false;
     private coreStoresPending = true;
@@ -379,6 +396,7 @@ export class CliServerPlugins implements ICliServerPlugins {
 
     constructor(dataDir: string, options: CliServerPluginsOptions | false = {}) {
         this.dataDir = resolve(dataDir);
+        this.serverExisted = serverExistedBefore(this.dataDir);
         this.enabled = options !== false;
         this.autoLoad = options === false || options.autoLoad !== false;
         this.dir = resolve(options !== false && options.dir ? options.dir : join(this.dataDir, CLI_SERVER_PLUGINS_DIR));
@@ -768,8 +786,6 @@ export class CliServerPlugins implements ICliServerPlugins {
             ...fields,
         });
         const dataDir = join(this.dataDir, 'plugin-data', candidate.name.replace(/[/@]/g, (c) => (c === '/' ? '+' : '')));
-        // A data folder that already exists says the plugin ran before this start: its upgrade keeps what it used (a plugin installed later has none)
-        const existed = existsSync(dataDir);
         mkdirSync(dataDir, { recursive: true });
         const logger = createLogger(`plugin:${candidate.name}`) as CliPluginLogger;
         let missing: string[] | undefined;
@@ -836,6 +852,8 @@ export class CliServerPlugins implements ICliServerPlugins {
                 // The per-plugin upgrade of old connection settings: only for a version that declares it, once the connections service exists
                 const connections = host.builder.connections;
                 if (connections && (options.legacySource || legacyConnectionSettings(sections).length > 0)) {
+                    // Decided once for the whole server: before the feature (every plugin of this start keeps what it used) or fresh / a plugin installed later
+                    const existed = (connections as { decideEra?: (serverExisted: boolean) => boolean }).decideEra?.(this.serverExisted) ?? true;
                     const upgraded = await upgradePluginSettings({
                         existed,
                         pluginId: candidate.name,
