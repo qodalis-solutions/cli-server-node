@@ -15,6 +15,9 @@ export interface DataExplorerSourcesRouterOptions {
     audit?: (req: Request, event: string, details: string) => void;
 }
 
+/** What a source takes (`DataExplorerSourceInput`). */
+const SOURCE_KEYS = ['name', 'description', 'type', 'connection', 'readOnly', 'timeoutMs', 'maxRows', 'masking', 'maskColumns', 'dropColumns', 'allowedObjects', 'requiredPermissions', 'exportPermissions', 'audit'] as const;
+
 const STATUS: Record<DataExplorerSourceError['code'], number> = { invalid: 400, exists: 409, read_only_origin: 409, version_conflict: 409, not_found: 404 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -54,6 +57,14 @@ export function createSourcesAdminRouter(options: DataExplorerSourcesRouterOptio
             }
         };
 
+    /** The body, a JSON object that holds no key the request does not take (an ignored key would let it look like it worked). */
+    const knownBodyOf = (req: Request, allowed: readonly string[]): Record<string, unknown> => {
+        const body = bodyOf(req);
+        const key = Object.keys(body).find((k) => !allowed.includes(k));
+        if (key !== undefined) throw new DataExplorerSourceError('invalid', `${JSON.stringify(key)} is not a field of this request: it takes ${allowed.join(', ')}`, { [key]: 'is not a field of this request' });
+        return body;
+    };
+
     const bodyOf = (req: Request): Record<string, unknown> => {
         if (!isRecord(req.body)) throw new DataExplorerSourceError('invalid', 'the request body must be a JSON object');
         return req.body;
@@ -70,7 +81,7 @@ export function createSourcesAdminRouter(options: DataExplorerSourcesRouterOptio
     router.post(
         '/test',
         route(async (req, res, manager) => {
-            const body = bodyOf(req);
+            const body = knownBodyOf(req, ['connection', 'type']);
             if (typeof body.connection !== 'string' || !body.connection.trim()) throw new DataExplorerSourceError('invalid', 'connection is required', { connection: 'name the connection to test' });
             res.json(await manager.test({ connection: body.connection, ...(typeof body.type === 'string' && body.type ? { type: body.type } : {}) }));
         }),
@@ -79,7 +90,7 @@ export function createSourcesAdminRouter(options: DataExplorerSourcesRouterOptio
     router.post(
         '/',
         route(async (req, res, manager) => {
-            const created = await manager.create(bodyOf(req) as DataExplorerSourceInput);
+            const created = await manager.create(knownBodyOf(req, SOURCE_KEYS) as DataExplorerSourceInput);
             options.audit?.(req, 'data_source_created', created.name);
             res.status(201).json(created);
         }),
@@ -97,7 +108,7 @@ export function createSourcesAdminRouter(options: DataExplorerSourcesRouterOptio
     router.put(
         '/:name',
         route(async (req, res, manager) => {
-            const { expectedVersion, ...input } = bodyOf(req);
+            const { expectedVersion, ...input } = knownBodyOf(req, [...SOURCE_KEYS, 'expectedVersion']);
             if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion)) throw new DataExplorerSourceError('invalid', 'expectedVersion is required', { expectedVersion: 'send the version the edit is based on' });
             if (typeof input.name === 'string' && input.name !== req.params.name) throw new DataExplorerSourceError('invalid', 'the name of a source cannot change', { name: 'a source keeps its name' });
             const updated = await manager.update(req.params.name, input as DataExplorerSourceInput, expectedVersion);

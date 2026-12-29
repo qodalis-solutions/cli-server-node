@@ -25,7 +25,7 @@ import {
     type CliSecretType,
 } from '@qodalis/cli-server-abstractions';
 import { ActorRateLimit } from '../connections/rate-limit';
-import { fieldData } from '../connections/connections-controller';
+import { fieldData, refuseUnknownKeys } from '../connections/connections-controller';
 import type { SecretMounts } from './secret-mounts';
 import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
 import { SECRET_ROOT_FOLDER, type CliPlainTextSetting, type CliSecretUse, type CliSecrets } from './cli-secrets';
@@ -395,6 +395,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
 
     // Import (spec 1b.7): the preview and the chosen rows; the content is read, judged and dropped, never logged or kept
     const importPlan = async (req: Request, res: Response): Promise<{ plan: TransferPlan; body: ImportBody & { names?: unknown; comment?: unknown } } | undefined> => {
+        if (refuseUnknownKeys(res, req.body, ['format', 'content', 'folder', 'env', 'type', 'name', 'keepNames', 'names', 'comment'])) return undefined;
         const body = (req.body ?? {}) as ImportBody & { names?: unknown; comment?: unknown };
         if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 200)) return void bad(res, 'comment is text of at most 200 characters', 'invalid', 400, { fields: { comment: 'at most 200 characters' } });
         if (body.names !== undefined && (!Array.isArray(body.names) || body.names.some((n) => typeof n !== 'string'))) return void bad(res, 'names is a list of names', 'invalid', 400, { fields: { names: 'must be a list of names' } });
@@ -429,6 +430,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     // Export as an encrypted file and restore from one (spec 1b.7): the passphrase is in no log, audit entry or answer
     router.post('/export', async (req, res) => {
         if (!need(req, res, SECRETS_ADMIN)) return;
+        if (refuseUnknownKeys(res, req.body, ['paths', 'passphrase', 'history'])) return;
         const body = (req.body ?? {}) as { paths?: unknown; passphrase?: unknown; history?: unknown };
         const fields: Record<string, string> = {};
         if (typeof body.passphrase !== 'string' || body.passphrase.length < SECRET_EXPORT_MIN_PASSPHRASE) fields.passphrase = `needs at least ${SECRET_EXPORT_MIN_PASSPHRASE} characters`;
@@ -458,6 +460,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     });
     /** Opens the file of a restore request; the same answer for a wrong passphrase and for a file that is not one. */
     const openRestore = async (req: Request, res: Response): Promise<{ plan: TransferPlan; exportedAt?: string; names?: string[] } | undefined> => {
+        if (refuseUnknownKeys(res, req.body, ['file', 'content', 'passphrase', 'names', 'comment'])) return undefined;
         const body = (req.body ?? {}) as { file?: unknown; passphrase?: unknown; names?: unknown; comment?: unknown; content?: unknown };
         // The Console sends the text of the file as `content`
         if (body.file === undefined && body.content !== undefined) body.file = body.content;
@@ -507,6 +510,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
 
     /** The write body, checked: `value` or `fields` for the content, the metadata, `expectedVersion` and `comment`. */
     const putOf = (req: Request, res: Response, by: string): CliSecretPut | undefined => {
+        if (refuseUnknownKeys(res, req.body, ['value', 'fields', 'type', 'description', 'owner', 'expiresAt', 'rotateEveryDays', 'onExpiry', 'comment', 'expectedVersion'])) return undefined;
         const body = (req.body ?? {}) as Record<string, unknown>;
         const input: CliSecretPut = { by };
         if (body.value !== undefined) {
@@ -648,6 +652,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             try {
                 if (renaming) {
                     if (!need(req, res, SECRETS_ADMIN)) return;
+                    if (refuseUnknownKeys(res, req.body, ['to'])) return;
                     const to = (req.body ?? {}).to;
                     if (typeof to !== 'string' || to === '') return bad(res, 'to is the new path of the folder', 'invalid', 400, { fields: { to: 'is required' } });
                     const result = await secrets.renameFolder(path, to);
@@ -662,6 +667,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (method === 'PUT') {
                     if (!need(req, res, SECRETS_WRITE)) return;
                     const person = personOf(req);
+                    if (refuseUnknownKeys(res, req.body, ['description', 'rules', 'inherit'])) return;
                     const body = (req.body ?? {}) as Record<string, unknown>;
                     // `rules: null` is no change, here and in what is written below
                     const rulesChange = (body.rules !== undefined && body.rules !== null) || body.inherit !== undefined;
@@ -726,6 +732,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             }
             if (tail.length === 0 && method === 'POST') {
                 if (!need(req, res, SECRETS_ADMIN)) return;
+                if (refuseUnknownKeys(res, body, ['id', 'path', 'backend', 'description', 'settings', 'refreshSeconds', 'maxStaleSeconds', 'readOnly'])) return;
                 if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
                 const info = await mounts.create({
                     ...(typeof body.id === 'string' ? { id: body.id } : {}),
@@ -742,6 +749,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             }
             if (tail.length === 1 && tail[0] === 'test' && method === 'POST') {
                 if (!need(req, res, SECRETS_ADMIN)) return;
+                if (refuseUnknownKeys(res, body, ['backend', 'settings', 'id'])) return;
                 if (typeof body.backend !== 'string') return bad(res, 'backend is required', 'invalid', 400, { fields: { backend: 'is required' } });
                 if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
                 if (body.id !== undefined && typeof body.id !== 'string') return bad(res, 'id is text', 'invalid', 400, { fields: { id: 'must be text' } });
@@ -768,6 +776,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             }
             if (tail.length === 1 && method === 'PUT') {
                 if (!need(req, res, SECRETS_ADMIN)) return;
+                if (refuseUnknownKeys(res, body, ['description', 'settings', 'refreshSeconds', 'maxStaleSeconds', 'readOnly', 'expectedVersion'])) return;
                 const current = mounts.get(id);
                 if (!current) return bad(res, `there is no mount ${id}`, 'not_found', 404);
                 if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
@@ -899,6 +908,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (verb === 'reveal' && action.length === 1 && method === 'POST') return await reveal(req, res, name, undefined, legacyReveal);
             if (verb === 'rotate' && action.length === 1 && method === 'POST') {
                 if (!need(req, res, SECRETS_WRITE)) return;
+                if (refuseUnknownKeys(res, req.body, ['generate', 'value', 'field', 'comment'])) return;
                 const body = (req.body ?? {}) as Record<string, unknown>;
                 const existing = await view.describe(name);
                 if (!existing) return bad(res, `no secret ${name}`, 'not_found', 404);
@@ -947,6 +957,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (existing.managed) return bad(res, `${name} is managed by the server and takes no rules`, 'managed', 409);
                 if (!secrets.explicitlyGranted(name, personOf(req), 'admin', false)) return bad(res, 'changing the rules of a secret needs secrets:admin or the admin right on it', 'forbidden', 403);
                 const body = (req.body ?? {}) as Record<string, unknown>;
+                if (refuseUnknownKeys(res, body, ['rules', 'inherit'])) return;
                 if (!Array.isArray(body.rules)) return bad(res, 'rules is a list', 'invalid', 400, { fields: { rules: 'must be a list' } });
                 const info = await secrets.setRules(name, body.rules as never, body.inherit as boolean | undefined);
                 audit(req, 'secrets.rules', `${name}: ${(body.rules as unknown[]).length} rule(s)${body.inherit === false ? ', not inherited' : ''}`);

@@ -389,9 +389,11 @@ export class DataExplorerSourceManager {
         const maxRows = number('maxRows', 1, 1_000_000);
         const readOnly = input.readOnly !== undefined ? input.readOnly : (existing?.readOnly ?? SOURCE_DEFAULTS.readOnly);
         if (typeof readOnly !== 'boolean') fields.readOnly = 'readOnly is true or false';
-        if (input.masking !== undefined && input.masking !== null && !(MASKING_MODES as readonly unknown[]).includes(input.masking)) fields.masking = `masking is one of ${MASKING_MODES.join(', ')}`;
+        // A key that is absent keeps what the source has, `null` clears it
+        const masking = input.masking !== undefined ? input.masking : existing?.masking;
+        if (masking !== undefined && masking !== null && !(MASKING_MODES as readonly unknown[]).includes(masking)) fields.masking = `masking is one of ${MASKING_MODES.join(', ')}`;
         const list = (key: 'maskColumns' | 'dropColumns' | 'allowedObjects' | 'requiredPermissions' | 'exportPermissions'): string[] | undefined => {
-            const value = input[key];
+            const value = input[key] !== undefined ? input[key] : existing?.[key];
             if (value === undefined || value === null) return undefined;
             if (!Array.isArray(value) || value.length > MAX_LIST_ITEMS || value.some((v) => typeof v !== 'string' || !v.trim() || v.length > MAX_LIST_ITEM_LENGTH)) {
                 fields[key] = `${key} is a list of at most ${MAX_LIST_ITEMS} texts`;
@@ -404,7 +406,8 @@ export class DataExplorerSourceManager {
         const allowedObjects = list('allowedObjects');
         const requiredPermissions = list('requiredPermissions');
         const exportPermissions = list('exportPermissions');
-        if (input.audit !== undefined && input.audit !== null && typeof input.audit !== 'boolean') fields.audit = 'audit is true or false';
+        const audit = input.audit !== undefined ? input.audit : existing?.audit;
+        if (audit !== undefined && audit !== null && typeof audit !== 'boolean') fields.audit = 'audit is true or false';
         const description = input.description === null ? '' : input.description !== undefined ? text(input.description) : (existing?.description ?? '');
         if (description.length > 500) fields.description = 'the description is at most 500 characters';
         if (Object.keys(fields).length) throw new DataExplorerSourceError('invalid', 'the source is not valid', fields);
@@ -417,13 +420,13 @@ export class DataExplorerSourceManager {
             readOnly: readOnly as boolean,
             timeoutMs,
             maxRows,
-            ...(input.masking ? { masking: input.masking } : {}),
+            ...(masking ? { masking } : {}),
             ...(maskColumns?.length ? { maskColumns } : {}),
             ...(dropColumns?.length ? { dropColumns } : {}),
             ...(allowedObjects?.length ? { allowedObjects } : {}),
             ...(requiredPermissions?.length ? { requiredPermissions } : {}),
             ...(exportPermissions?.length ? { exportPermissions } : {}),
-            ...(input.audit !== undefined && input.audit !== null ? { audit: input.audit } : {}),
+            ...(audit !== undefined && audit !== null ? { audit } : {}),
             origin: 'stored',
             version: (existing?.version ?? 0) + 1,
             createdAt: existing?.createdAt ?? now,
