@@ -64,6 +64,14 @@ export default defineConfig({
                 __dirname,
                 'plugins/events-rabbitmq/index.ts',
             ),
+            '@qodalis/cli-server-plugin-secrets-aws': path.resolve(
+                __dirname,
+                'plugins/secrets-aws/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-secrets-azure': path.resolve(
+                __dirname,
+                'plugins/secrets-azure/index.ts',
+            ),
             '@qodalis/cli-server-plugin-secrets-hashicorp': path.resolve(
                 __dirname,
                 'plugins/secrets-hashicorp/index.ts',

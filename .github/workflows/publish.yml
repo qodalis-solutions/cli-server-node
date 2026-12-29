@@ -69,6 +69,8 @@ jobs:
           cd ../config-redis && npx tsc
           cd ../cache-redis && npx tsc
           cd ../secrets-hashicorp && npx tsc
+          cd ../secrets-azure && npx tsc
+          cd ../secrets-aws && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
           cd ../data-explorer && npx tsc
@@ -178,6 +180,8 @@ jobs:
           publish_pkg plugins/config-redis
           publish_pkg plugins/cache-redis
           publish_pkg plugins/secrets-hashicorp
+          publish_pkg plugins/secrets-azure
+          publish_pkg plugins/secrets-aws
           publish_pkg plugins/admin
           publish_pkg plugins/public-api
           publish_pkg plugins/docs
