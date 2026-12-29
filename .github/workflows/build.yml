@@ -57,7 +57,8 @@ jobs:
       - name: Install plugin dependencies
         run: |
           for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch; do
-            cd plugins/$plugin && npm install --omit=dev && cd ../..
+            # the abstractions come from this repository, not the registry (the plugin is tested against them)
+            cd plugins/$plugin && npm install --omit=dev --no-save ../../packages/abstractions && cd ../..
           done
           cd plugins/admin && npm install && cd ../..
           cd plugins/aws && npm install && cd ../..

@@ -35,7 +35,8 @@ jobs:
       - name: Install plugin dependencies
         run: |
           for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch aws; do
-            (cd plugins/$plugin && npm install)
+            # the abstractions come from this repository: their new version is published only below
+            (cd plugins/$plugin && npm install --no-save ../../packages/abstractions)
           done
 
       - name: Build plugins (filesystem first, then dependents)
