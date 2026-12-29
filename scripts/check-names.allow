@@ -1,0 +1,60 @@
+# Places where a retired name (`qcli`, `cli-server`, `Qodalis.Cli`, `qodalis_cli`) stays on purpose. One entry per line:
+#   <path glob>                 the whole file
+#   <path glob> :: <regex>      only the lines the regex matches
+# Every entry says why. scripts/check-names.mjs fails on any other occurrence and warns about an entry nothing uses.
+
+# --- the upgrade from 3.0.0 reads the old names (the old environment variables, folders, tables, provider ids, keys, packages)
+src/upgrade/**
+fixtures/upgrade/old-variables.json
+plugins/databases/upgrade-tables.ts
+packages/abstractions/src/config/legacy-provider.ts
+plugins/config-redis/redis-config-store.ts :: qcli
+src/__tests__/upgrade/**
+src/__tests__/fixtures/upgrade/**
+src/__tests__/fixtures/3.0.0/**
+plugins/databases/sources.ts :: qcli
+
+# --- FROZEN bytes of stored data (a key derivation, an AAD or a hash of data written by 3.0.0): never renamed
+src/secrets/secret-crypto.ts :: qcli-secret
+plugins/messaging/service.ts :: qcli-messaging
+plugins/content/service.ts :: qcli-content
+scripts/rename-qd/frozen-strings.txt
+
+# --- the first release of the users-postgres tables (qcli_users, ...), adopted by migration 1; their names never changed
+plugins/users-postgres/postgres-users-stores.ts :: qcli_
+src/__tests__/users-postgres.test.ts :: qcli_
+src/__tests__/fixtures/users-postgres-v1.sql
+
+# --- the rename tooling and its record of the old names
+scripts/rename-qd/**
+scripts/check-names.mjs
+scripts/check-names.allow
+
+# --- test vectors written by 3.0.0 that carry the old AAD strings and comments
+src/__tests__/fixtures/2026-12-28-connections-and-secrets-vectors.json :: qcli
+src/__tests__/fixtures/dotnet-written/README.md :: (cli-server-dotnet|QCLI_|Qodalis\.Cli)
+
+# --- history: the changelog describes releases made under the old names
+CHANGELOG.md
+
+# --- names of other products that keep their name
+# the web CLI plugins `server jobs` / `server logs` (packages of the web-cli repository, published as @qodalis/cli-server-jobs and -logs)
+README.md :: @qodalis/cli-server-(jobs|logs)
+plugins/*/README.md :: @qodalis/cli-server-(jobs|logs)
+# the .NET NuGet package id of the CLI core, used to read the newest .NET version
+docs/notifications-spec.md :: qodalis\.cli/index\.json
+# the plugin id of a package named by the old .NET convention (Qodalis.Cli.Plugin.<Id>) is still understood
+packages/abstractions/src/plugin-dependencies.ts :: qodalis\.cli\.plugin
+# the admin plugin's text on where the Console build is found mentions the old sibling repository name only here
+plugins/admin/README.md :: cli-server-dashboard
+docs/output-v2-commands.md :: cli-server-dashboard
+
+# --- the 3.0.0 secrets export (extension .qcli) and the 3.0.0 vault files, kept to test that 3.1.0 still reads them
+src/__tests__/fixtures/3.0.0/**
+
+# --- a CloudEvents message queued by 3.0.0 (source `qcli/<source>`) is still read after the upgrade
+packages/abstractions/src/events/qd-event-wire.ts :: qcli
+src/__tests__/config-redis.test.ts :: qcli:config
+# API tokens issued by 3.0.0 (qcli_pat_...) keep working until they expire or are deleted
+plugins/users/services/auth-service.ts :: qcli_pat
+src/auth/ws-upgrade-auth.ts :: qcli_pat
