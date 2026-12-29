@@ -46,6 +46,8 @@ import { createHash } from 'crypto';
 import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
 import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
 import { hashicorpSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-hashicorp';
+import { azureSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-azure';
+import { awsSecretsPluginEntry } from '@qodalis/cli-server-plugin-secrets-aws';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import Database from 'better-sqlite3';
 import { Router } from 'express';
@@ -174,6 +176,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         builder.addPlugin(weatherPluginEntry);
         // A backend a mount can attach (`secrets mount-add`); it mounts nothing by itself
         builder.addPlugin(hashicorpSecretsPluginEntry);
+        builder.addPlugin(azureSecretsPluginEntry);
+        builder.addPlugin(awsSecretsPluginEntry);
         // The data explorer provider plugins through their entry points: each brings its source type and tests the connections of its types, so the Console can
         // add a source (and test a connection) of any of them. The sources and databases the demo registers in code below stay.
         for (const entry of [dataExplorerSqlPluginEntry, dataExplorerPostgresPluginEntry, dataExplorerMysqlPluginEntry, dataExplorerMssqlPluginEntry, dataExplorerMongoPluginEntry, dataExplorerRedisPluginEntry, dataExplorerElasticsearchPluginEntry]) builder.addPlugin(entry);

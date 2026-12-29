@@ -27,6 +27,8 @@
             "@qodalis/cli-server-plugin-reports-pdf": ["./plugins/reports-pdf/index.ts"],
             "@qodalis/cli-server-plugin-identity": ["./plugins/identity/index.ts"],
             "@qodalis/cli-server-plugin-identity-github": ["./plugins/identity-github/index.ts"],
+            "@qodalis/cli-server-plugin-secrets-aws": ["./plugins/secrets-aws/index.ts"],
+            "@qodalis/cli-server-plugin-secrets-azure": ["./plugins/secrets-azure/index.ts"],
             "@qodalis/cli-server-plugin-secrets-hashicorp": ["./plugins/secrets-hashicorp/index.ts"],
             "@qodalis/cli-server-plugin-flows": ["./plugins/flows/index.ts"],
             "@qodalis/cli-server-plugin-tasks": ["./plugins/tasks/index.ts"],

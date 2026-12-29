@@ -97,6 +97,8 @@ jobs:
           cd ../config-redis && npx tsc
           cd ../cache-redis && npx tsc
           cd ../secrets-hashicorp && npx tsc
+          cd ../secrets-azure && npx tsc
+          cd ../secrets-aws && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
           cd ../data-explorer && npx tsc

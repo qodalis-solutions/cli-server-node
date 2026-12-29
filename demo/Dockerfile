@@ -17,6 +17,8 @@ COPY plugins/users/package.json plugins/users/
 COPY plugins/identity/package.json plugins/identity/
 COPY plugins/identity-github/package.json plugins/identity-github/
 COPY plugins/secrets-hashicorp/package.json plugins/secrets-hashicorp/
+COPY plugins/secrets-azure/package.json plugins/secrets-azure/
+COPY plugins/secrets-aws/package.json plugins/secrets-aws/
 COPY plugins/databases/package.json plugins/databases/
 COPY plugins/content/package.json plugins/content/
 COPY plugins/flows/package.json plugins/flows/
@@ -61,6 +63,8 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../identity && npx tsc \
     && cd ../identity-github && npx tsc \
     && cd ../secrets-hashicorp && npx tsc \
+    && cd ../secrets-azure && npx tsc \
+    && cd ../secrets-aws && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
