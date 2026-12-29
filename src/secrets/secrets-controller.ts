@@ -646,13 +646,14 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     const person = personOf(req);
                     const body = (req.body ?? {}) as Record<string, unknown>;
                     if (secrets.folderRecords().some((f) => f.path === path) && !secrets.permitFolder(path, person, 'read').allowed) return bad(res, `no folder ${path}`, 'not_found', 404);
-                    const rulesChange = body.rules !== undefined || body.inherit !== undefined;
+                    // `rules: null` is no change, here and in what is written below
+                    const rulesChange = (body.rules !== undefined && body.rules !== null) || body.inherit !== undefined;
                     const allowed = rulesChange ? secrets.explicitlyGranted(path, person, 'admin', true) : secrets.permitFolder(path, person, 'write').allowed;
                     if (!allowed) return bad(res, rulesChange ? 'changing the rules of a folder needs secrets:admin or the admin right on it' : `you may not change the folder ${path}`, 'forbidden', 403);
                     const known = secrets.folders().some((f) => f.path === path);
                     await secrets.putFolder(path, {
                         ...(body.description !== undefined ? { description: body.description as string | null } : {}),
-                        ...(body.rules !== undefined ? { rules: body.rules as never } : {}),
+                        ...(body.rules !== undefined && body.rules !== null ? { rules: body.rules as never } : {}),
                         ...(body.inherit !== undefined ? { inherit: body.inherit as boolean } : {}),
                     });
                     audit(req, 'secrets.folder.put', rulesChange ? `${path} (rules)` : path);
