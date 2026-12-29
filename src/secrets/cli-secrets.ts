@@ -75,6 +75,9 @@ export interface CliPlainTextSetting {
 
 /** Values shorter than this are not passed to `redact` (they would mask ordinary text). */
 const REDACT_MIN_LENGTH = 8;
+/** Express routes ignore case, so the words of the routes are compared in lower case. */
+const isReservedName = (name: string): boolean => CLI_SECRET_RESERVED_NAMES.includes(name.toLowerCase());
+const isReservedFirstSegment = (segment: string): boolean => CLI_SECRET_RESERVED_FIRST_SEGMENTS.includes(segment.toLowerCase());
 const RESERVED_PREFIXES = ['config:', 'connection:', 'mount:'];
 const DEFAULT_KEEP_VERSIONS = 10;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
@@ -1201,8 +1204,8 @@ export class CliSecrets implements ICliSecrets {
         if (!managed && environment === undefined && RESERVED_PREFIXES.some((p) => name.startsWith(p))) {
             throw new SecretValueError(`names starting with ${RESERVED_PREFIXES.join(' or ')} are reserved for managed secrets`);
         }
-        if (!existing && environment === undefined && CLI_SECRET_RESERVED_NAMES.includes(name)) throw new SecretValueError(`${name} is the name of a route of the API: choose another name`);
-        if (!existing && environment === undefined && CLI_SECRET_RESERVED_FIRST_SEGMENTS.includes(name.split('/')[0])) throw new SecretValueError(`${name.split('/')[0]} is the name of a route of the API: a secret's name cannot start with it, choose another name`);
+        if (!existing && environment === undefined && isReservedName(name)) throw new SecretValueError(`${name} is the name of a route of the API: choose another name`);
+        if (!existing && environment === undefined && isReservedFirstSegment(name.split('/')[0])) throw new SecretValueError(`${name.split('/')[0]} is the name of a route of the API: a secret's name cannot start with it, choose another name`);
         if (input.value !== undefined && typeof input.value !== 'string') throw new SecretValueError('a secret value is a string');
         if (input.fields !== undefined && (typeof input.fields !== 'object' || input.fields === null || Array.isArray(input.fields))) throw new SecretFieldsError({ fields: 'must be an object' });
         if (input.type !== undefined && !CLI_SECRET_TYPES.includes(input.type)) throw new SecretFieldsError({ type: `must be one of ${CLI_SECRET_TYPES.join(', ')}` });
@@ -1634,6 +1637,7 @@ export class CliSecrets implements ICliSecrets {
             if (Object.keys(problems).length) throw new SecretFieldsError(problems);
             const { putFolder } = this.needFolderStore();
             const existing = this.folderRecs.get(path);
+            if (!existing && path !== SECRET_ROOT_FOLDER && isReservedFirstSegment(path.split('/')[0])) throw new SecretValueError(`${path.split('/')[0]} is the name of a route of the API: a folder's path cannot start with it`);
             const now = new Date(this.nowMs()).toISOString();
             const folder: CliSecretFolderRecord = {
                 path,
@@ -1717,7 +1721,7 @@ export class CliSecrets implements ICliSecrets {
                 if (problem) throw new SecretValueError(problem);
             }
             if (to === from || to.startsWith(`${from}/`)) throw new SecretValueError('the new path cannot be the folder itself or inside it');
-            if (CLI_SECRET_RESERVED_FIRST_SEGMENTS.includes(to.split('/')[0])) throw new SecretValueError(`${to.split('/')[0]} is the name of a route of the API: a folder cannot be moved to a path that starts with it`);
+            if (isReservedFirstSegment(to.split('/')[0])) throw new SecretValueError(`${to.split('/')[0]} is the name of a route of the API: a folder cannot be moved to a path that starts with it`);
             const crossing = [...(this.mountHost?.overlapping(from) ?? []), ...(this.mountHost?.overlapping(to) ?? [])];
             if (crossing.length) throw new CliSecretError('mounted', `the folder ${from} or ${to} holds or is inside the mount ${crossing[0]}: a mount's folder cannot be renamed or moved`);
             const inside = (name: string): boolean => name.startsWith(`${from}/`);
