@@ -74,6 +74,18 @@ const STATUS: Record<CliConnectionError['code'], number> = { invalid: 400, not_f
 const bad = (res: Response, message: string, code = 'invalid', status = 400, extra: Record<string, unknown> = {}): void => void res.status(status).json({ error: message, code, ...extra });
 
 /**
+ * Answers 400 `invalid` naming the first key of the body that the route does not take (a body that is no object is left to the route):
+ * a key that is ignored would let a request look like it worked. True when it answered.
+ */
+export function refuseUnknownKeys(res: Response, body: unknown, allowed: readonly string[]): boolean {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const key = Object.keys(body).find((k) => !allowed.includes(k));
+    if (key === undefined) return false;
+    bad(res, `${JSON.stringify(key)} is not a field of this request: it takes ${allowed.join(', ')}`, 'invalid', 400, { fields: { [key]: 'is not a field of this request' } });
+    return true;
+}
+
+/**
  * `/api/v1/qcli/connections` (the gate requires `connections:read` for reads and `connections:write` for the rest, except `/choices`, which any of
  * `connections:read`, `config:read` and `data:admin` may read): types, connections, defaults, tests. A secret value is in no answer.
  */
@@ -183,6 +195,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
 
     router.post('/test', async (req, res) => {
         if (!need(req, res, CONNECTIONS_WRITE)) return;
+        if (refuseUnknownKeys(res, req.body, ['type', 'settings', 'name'])) return;
         const body = (req.body ?? {}) as { type?: unknown; settings?: unknown; name?: unknown };
         if (typeof body.type !== 'string') return bad(res, 'type is required', 'invalid', 400, { fields: { type: 'is required' } });
         if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
@@ -211,6 +224,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
 
     router.post('/', async (req, res) => {
         if (!need(req, res, CONNECTIONS_WRITE)) return;
+        if (refuseUnknownKeys(res, req.body, ['name', 'type', 'description', 'settings', 'default'])) return;
         const body = (req.body ?? {}) as { name?: unknown; type?: unknown; description?: unknown; settings?: unknown; default?: unknown };
         if (typeof body.name !== 'string') return bad(res, 'name is required', 'invalid', 400, { fields: { name: 'is required' } });
         if (typeof body.type !== 'string') return bad(res, 'type is required', 'invalid', 400, { fields: { type: 'is required' } });
@@ -248,6 +262,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         if (!need(req, res, CONNECTIONS_WRITE)) return;
         const name = nameOf(req, res);
         if (!name) return;
+        if (refuseUnknownKeys(res, req.body, ['description', 'settings', 'expectedVersion'])) return;
         const body = (req.body ?? {}) as { description?: unknown; settings?: unknown; expectedVersion?: unknown };
         if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
         if (body.description !== undefined && typeof body.description !== 'string') return bad(res, 'description is text', 'invalid', 400, { fields: { description: 'must be text' } });
