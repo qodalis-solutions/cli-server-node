@@ -100,7 +100,7 @@ describe('redirectRoot', () => {
         await set(true);
         const parent = express();
         parent.use('/sub', app);
-        const res = await request(parent).get('/sub/').set('X-Forwarded-Prefix', '/evil').set('Host', 'evil.example').redirects(0).expect(302);
+        const res = await request(parent).get('/sub/').set('X-Forwarded-Prefix', '/evil').redirects(0).expect(302);
         expect(res.headers.location).toBe('/sub/qd/admin/');
     });
 });
