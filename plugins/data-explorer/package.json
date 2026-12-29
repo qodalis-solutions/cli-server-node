@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-data-explorer",
-    "version": "1.0.0-beta.59",
+    "version": "3.0.0",
     "description": "Data explorer plugin for Qodalis CLI server — query and browse data sources",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -31,10 +31,10 @@
         "directory": "plugins/data-explorer"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "^1.0.0-beta.2"
+        "@qodalis/cli-server-abstractions": "^1.0.0-beta.2 || ^3.0.0"
     },
     "peerDependencies": {
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29 || ^3.0.0",
         "express": "^4.18.0"
     },
     "peerDependenciesMeta": {

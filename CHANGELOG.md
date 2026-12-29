@@ -3,6 +3,24 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.0.0
+
+The version line follows Qodalis CLI 3 and the Qodalis Console: the servers, the Console and the CLI share one major version from now on, so the Node server goes from `1.0.0-beta.59` to `3.0.0` (the .NET and Python servers do the same). Every package of this repository has the version `3.0.0`: `@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions` and every `@qodalis/cli-server-plugin-*`. The new version also brings connections, a secrets vault with external vault backends, data explorer sources and choice providers for settings, flows and pages.
+
+### Changes that need action
+
+- **Plugin ranges**: a range on the server's own packages that reads `^1.0.0-beta.N` does not accept `3.0.0`. The packages of this repository now say `^1.0.0-beta.N || ^3.0.0` (the minimum compatible version stays, `3.0.0` is accepted). A plugin of your own that lists `@qodalis/cli-server-abstractions` (or another server package) as a dependency or peer dependency with a `^1.0.0-beta.N` range, or a plugin store entry with such a `serverRange`, is not compatible with a `3.0.0` server until its range accepts `3.x` (`^1.0.0-beta.N || ^3.0.0`, or `^3.0.0`); the plugin store compares by semver (`satisfiesServerRange`), prereleases before their release.
+- The admin plugin still embeds the Console `1.0.0-beta.49` until the Console `3.0.0` is published and its pin is raised.
+
+### What is new
+
+- **Connections**: named connections to databases, Redis, RabbitMQ and other services, kept once and picked by the plugins that use them (`connection` setting type, a default connection, a test per connection, `connections:read` and `connections:write`, the `connections` command, the event `connections:changed`). A plugin that had its own connection setting keeps what it used on upgrade; `none` is a value.
+- **The secrets vault**: typed secrets with fields, versions and restore, folders with access rules, environments, expiry and rotation (event `secrets:expiring`, a health entry), a generator, usage, activity, import and export as an encrypted file, references (`secret:` values) that settings keep instead of plain text, the `secrets` command, `context.secrets`, and the permissions `secrets:read`, `secrets:write`, `secrets:reveal` and `secrets:admin`. The master key comes from `QCLI_SECRETS_KEY` or a key file created on the first write.
+- **External vault backends** (mounts): a folder can be served by another vault. New plugins `@qodalis/cli-server-plugin-secrets-hashicorp` (HashiCorp Vault), `@qodalis/cli-server-plugin-secrets-aws` (AWS Secrets Manager) and `@qodalis/cli-server-plugin-secrets-azure` (Azure Key Vault); a changed address asks for the credentials again, and a reference is resolved only for someone who may use the secret.
+- **Data explorer sources**: providers register a source type and a tester, sources are stored, a live registry and an admin API manage them, and the `data sources` commands list, add, test and remove them. Unknown keys are refused and a partial update keeps what it does not name.
+- **Choice providers**: a setting, a flow step input, a parameter or a page filter can offer a list of choices from a provider (connections, secrets, plugins, tokens); a value is checked against the whole list.
+- **Other plugins pick a connection**: users-postgres, the Redis and RabbitMQ plugins and every consumer of SQL use the connection setting, and the databases plugin runs migrations on any SQL connection.
+
 ## 1.0.0-beta.59
 
 The server gets automations and tasks. The flows plugin runs automations (a builder, YAML, files and code, with tracing and a debugger) and the new tasks plugin keeps projects, boards and tasks for people, and they work together through task steps and a task trigger. Underneath, events become a platform of their own (declared types, a database or RabbitMQ transport, consumer groups with retries and dead letters, an outbox) and the server has one cache (tags, single flight, Redis and two levels). Jobs can be defined at runtime, the health list covers everything the server reaches, and the identity and users plugins gain external sign-in. The Console embedded in the admin plugin is `1.0.0-beta.49`, with the new Tasks and Flows pages. The Python and .NET servers have the same API and the same wire format. The changes that need action from whoever runs a server come first, then what is new, then the details by change.

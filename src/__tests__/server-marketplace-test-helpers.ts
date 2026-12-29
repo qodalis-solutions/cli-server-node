@@ -200,7 +200,7 @@ export class FakeServerNet {
                     bundle: '',
                     integrity: v.marketplaceIntegrity ?? integrity,
                     size: tarball.length,
-                    serverRange: v.serverRange === undefined ? '^1.0.0-beta.3' : v.serverRange,
+                    serverRange: v.serverRange === undefined ? '^1.0.0-beta.3 || ^3.0.0' : v.serverRange,
                     publishedAt: '2026-11-23T10:00:00Z',
                     status: v.status ?? 'listed',
                     ...(v.dependencies ? { dependencies: v.dependencies } : {}),

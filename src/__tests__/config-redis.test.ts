@@ -198,7 +198,7 @@ describe('CliRedisConfigStore', () => {
 
     it('is listed as an installed plugin package', () => {
         expect(configRedisInstalledPlugin).toMatchObject({ id: '@qodalis/cli-server-plugin-config-redis', name: 'Config.Redis', icon: '🔴' });
-        expect(configRedisInstalledPlugin.version).toMatch(/^1\./);
+        expect(configRedisInstalledPlugin.version).toMatch(/^\d+\.\d+\.\d+/);
     });
 });
 
