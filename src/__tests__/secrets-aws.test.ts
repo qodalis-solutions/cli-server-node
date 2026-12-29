@@ -149,7 +149,7 @@ describe('the aws-secrets-manager backend', () => {
         const backend = awsSecretsBackend({ env: {} });
         expect(() => backend.connect({ accessKeyId: ACCESS, secretAccessKey: SECRET } as never, context())).toThrow(/region/);
         expect(() => backend.connect({ region: 'mars', accessKeyId: ACCESS, secretAccessKey: SECRET } as never, context())).toThrow(/region/);
-        expect(() => backend.connect({ region: 'eu-north-1' } as never, context())).toThrow(/accessKeyId/);
+        expect(() => backend.connect({ region: 'eu-north-1' } as never, context())).toThrow(/no credentials: enter keys or turn on/);
         expect(() => backend.connect({ region: 'eu-north-1', accessKeyId: ACCESS } as never, context())).toThrow(/secretAccessKey/);
         try {
             backend.connect({ region: 'eu-north-1', accessKeyId: ACCESS, endpoint: 'ftp://x' } as never, context());

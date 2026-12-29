@@ -7,6 +7,7 @@ import { createHash, createHmac } from 'node:crypto';
 import {
     addConfigHints,
     type CliConfigSettingDefinition,
+    type CliConfigVisibleWhen,
     type CliConfigValue,
     type CliSecretBackendClient,
     type CliSecretBackendContext,
@@ -32,6 +33,8 @@ export interface AwsSecretsOptions {
     env?: Record<string, string | undefined>;
 }
 
+const NOT_SERVER_CREDENTIALS: CliConfigVisibleWhen = { key: 'useServerCredentials', anyOf: [{ key: 'useServerCredentials', equals: false }, { key: 'useServerCredentials', equals: null }] };
+
 export function awsSettingDefinitions(): CliConfigSettingDefinition[] {
     const settings: CliConfigSettingDefinition[] = [
         { key: 'region', label: 'Region', description: 'The AWS region of the secrets (eu-north-1)', type: 'string', default: '', validation: { required: true, max: 40 } },
@@ -44,10 +47,12 @@ export function awsSettingDefinitions(): CliConfigSettingDefinition[] {
     ];
     return addConfigHints(settings, {
         region: { placeholder: 'eu-north-1', endpoint: true },
-        accessKeyId: { placeholder: 'AKIA…' },
-        sessionToken: { advanced: true },
-        namePrefix: { placeholder: 'prod/' },
-        endpoint: { advanced: true, endpoint: true, placeholder: 'https://secretsmanager.eu-north-1.amazonaws.com' },
+        // The keys are for a mount that signs with its own: with the server's credentials on they are not asked (a switch never set counts as off)
+        accessKeyId: { placeholder: 'AKIA…', visibleWhen: NOT_SERVER_CREDENTIALS },
+        secretAccessKey: { visibleWhen: NOT_SERVER_CREDENTIALS },
+        sessionToken: { advanced: true, group: 'advanced' },
+        namePrefix: { placeholder: 'prod/', group: 'advanced' },
+        endpoint: { advanced: true, group: 'advanced', endpoint: true, placeholder: 'https://secretsmanager.eu-north-1.amazonaws.com' },
     });
 }
 
@@ -124,7 +129,8 @@ function configOf(settings: Record<string, CliConfigValue>, env: Record<string, 
     const useServer = settings.useServerCredentials === true && !text(settings, 'accessKeyId');
     const accessKey = text(settings, 'accessKeyId') || (useServer ? (env.AWS_ACCESS_KEY_ID ?? '').trim() : '');
     const secretKey = text(settings, 'accessKeyId') ? text(settings, 'secretAccessKey') : useServer ? (env.AWS_SECRET_ACCESS_KEY ?? '').trim() : '';
-    if (!accessKey) throw new Error("accessKeyId is required (or turn on Use the server's AWS credentials)");
+    // A mount stored before "Use the server's credentials" existed has no keys: it says so, it never signs with the server's own
+    if (!accessKey) throw new Error(useServer ? 'the server has no AWS_ACCESS_KEY_ID' : "no credentials: enter keys or turn on 'Use the server's credentials'");
     if (!secretKey) throw new Error(useServer ? 'the server has no AWS_SECRET_ACCESS_KEY' : 'secretAccessKey is required');
     const rawEndpoint = text(settings, 'endpoint') || `https://secretsmanager.${region}.amazonaws.com`;
     let endpoint: URL;

@@ -43,9 +43,9 @@ export function azureSettingDefinitions(): CliConfigSettingDefinition[] {
         vaultUrl: { placeholder: 'https://my-vault.vault.azure.net', endpoint: true },
         tenantId: { placeholder: '00000000-0000-0000-0000-000000000000' },
         clientId: { placeholder: '00000000-0000-0000-0000-000000000000' },
-        separator: { advanced: true },
-        authorityHost: { advanced: true, endpoint: true },
-        scope: { advanced: true },
+        separator: { advanced: true, group: 'advanced' },
+        authorityHost: { advanced: true, group: 'advanced', endpoint: true },
+        scope: { advanced: true, group: 'advanced' },
     });
 }
 
