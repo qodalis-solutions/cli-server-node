@@ -35,7 +35,8 @@ export interface AwsSecretsOptions {
 export function awsSettingDefinitions(): CliConfigSettingDefinition[] {
     const settings: CliConfigSettingDefinition[] = [
         { key: 'region', label: 'Region', description: 'The AWS region of the secrets (eu-north-1)', type: 'string', default: '', validation: { required: true, max: 40 } },
-        { key: 'accessKeyId', label: 'Access key id', description: 'The access key of an IAM user or role. Empty: the environment variables AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the server', type: 'string', default: '', validation: { max: 128 } },
+        { key: 'accessKeyId', label: 'Access key id', description: 'The access key of an IAM user or role. Leave it empty only with "Use the server\'s AWS credentials"', type: 'string', default: '', validation: { max: 128 } },
+        { key: 'useServerCredentials', label: 'Use the server\'s AWS credentials', description: 'Sign with the credentials the server itself runs with (the environment variables AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY), so this mount can reach everything the server\'s account can. Off: the keys above are required', type: 'boolean', default: false },
         { key: 'secretAccessKey', label: 'Secret access key', description: 'Its secret. Kept as a managed secret, never returned', type: 'secret', default: null },
         { key: 'sessionToken', label: 'Session token', description: 'The token of temporary credentials (STS). Kept as a managed secret, never returned', type: 'secret', default: null },
         { key: 'namePrefix', label: 'Name prefix', description: 'Only the secrets whose name starts with this appear, and the prefix is dropped from the names (prod/)', type: 'string', default: '', validation: { max: 200 } },
@@ -119,10 +120,12 @@ function configOf(settings: Record<string, CliConfigValue>, env: Record<string, 
     const region = text(settings, 'region');
     if (!region) throw new Error('region is required');
     if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Error('region is not an AWS region (eu-north-1)');
-    const accessKey = text(settings, 'accessKeyId') || (env.AWS_ACCESS_KEY_ID ?? '').trim();
-    const secretKey = text(settings, 'accessKeyId') ? text(settings, 'secretAccessKey') : text(settings, 'secretAccessKey') || (env.AWS_SECRET_ACCESS_KEY ?? '').trim();
-    if (!accessKey) throw new Error('accessKeyId is required (or the environment variables AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)');
-    if (!secretKey) throw new Error('secretAccessKey is required (or the environment variable AWS_SECRET_ACCESS_KEY)');
+    // The server's own credentials are used only when the form says so: empty keys never fall back to them silently
+    const useServer = settings.useServerCredentials === true && !text(settings, 'accessKeyId');
+    const accessKey = text(settings, 'accessKeyId') || (useServer ? (env.AWS_ACCESS_KEY_ID ?? '').trim() : '');
+    const secretKey = text(settings, 'accessKeyId') ? text(settings, 'secretAccessKey') : useServer ? (env.AWS_SECRET_ACCESS_KEY ?? '').trim() : '';
+    if (!accessKey) throw new Error("accessKeyId is required (or turn on Use the server's AWS credentials)");
+    if (!secretKey) throw new Error(useServer ? 'the server has no AWS_SECRET_ACCESS_KEY' : 'secretAccessKey is required');
     const rawEndpoint = text(settings, 'endpoint') || `https://secretsmanager.${region}.amazonaws.com`;
     let endpoint: URL;
     try {
@@ -138,7 +141,7 @@ function configOf(settings: Record<string, CliConfigValue>, env: Record<string, 
         endpoint,
         accessKey,
         secretKey,
-        sessionToken: text(settings, 'sessionToken') || (text(settings, 'accessKeyId') ? '' : (env.AWS_SESSION_TOKEN ?? '').trim()),
+        sessionToken: text(settings, 'sessionToken') || (useServer ? (env.AWS_SESSION_TOKEN ?? '').trim() : ''),
         prefix: text(settings, 'namePrefix'),
     };
 }
@@ -172,8 +175,10 @@ class AwsClient implements CliSecretBackendClient {
             const url = new URL(this.config.endpoint.href);
             if (url.pathname === '') url.pathname = '/';
             const headers: Record<string, string> = { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': `secretsmanager.${target}` };
-            const signed = signV4({ method: 'POST', url, headers, body: payload, region: this.config.region, service: 'secretsmanager', accessKey: this.config.accessKey, secretKey: this.config.secretKey, ...(this.config.sessionToken ? { sessionToken: this.config.sessionToken } : {}), amzDate: amzDateOf(this.now()) });
-            const sent: Record<string, string> = { ...headers, 'X-Amz-Date': amzDateOf(this.now()), Authorization: signed.authorization };
+            // One reading of the clock: the time that is signed is the time that is sent
+            const amzDate = amzDateOf(this.now());
+            const signed = signV4({ method: 'POST', url, headers, body: payload, region: this.config.region, service: 'secretsmanager', accessKey: this.config.accessKey, secretKey: this.config.secretKey, ...(this.config.sessionToken ? { sessionToken: this.config.sessionToken } : {}), amzDate });
+            const sent: Record<string, string> = { ...headers, 'X-Amz-Date': amzDate, Authorization: signed.authorization };
             if (this.config.sessionToken) sent['X-Amz-Security-Token'] = this.config.sessionToken;
             let res: Response;
             let raw: string;

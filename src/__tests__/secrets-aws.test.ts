@@ -136,7 +136,7 @@ describe('the aws-secrets-manager backend', () => {
         expect(AWS_BACKEND_ID).toBe('aws-secrets-manager');
         expect(backend.capabilities).toEqual({ write: true, versions: true, list: true });
         const by = Object.fromEntries(backend.settings.map((s) => [s.key, s]));
-        expect(Object.keys(by)).toEqual(['region', 'accessKeyId', 'secretAccessKey', 'sessionToken', 'namePrefix', 'endpoint']);
+        expect(Object.keys(by)).toEqual(['region', 'accessKeyId', 'useServerCredentials', 'secretAccessKey', 'sessionToken', 'namePrefix', 'endpoint']);
         expect(by.secretAccessKey.type).toBe('secret');
         expect(by.sessionToken.type).toBe('secret');
         expect(by.region.validation?.required).toBe(true);
@@ -158,7 +158,7 @@ describe('the aws-secrets-manager backend', () => {
         }
         const fake = await fakeAws();
         add(fake, 'one', { string: 'plain-text-value' });
-        const viaEnv = connect(fake, { accessKeyId: undefined, secretAccessKey: undefined }, {}, { AWS_ACCESS_KEY_ID: ACCESS, AWS_SECRET_ACCESS_KEY: SECRET, AWS_SESSION_TOKEN: SESSION });
+        const viaEnv = connect(fake, { accessKeyId: undefined, secretAccessKey: undefined, useServerCredentials: true }, {}, { AWS_ACCESS_KEY_ID: ACCESS, AWS_SECRET_ACCESS_KEY: SECRET, AWS_SESSION_TOKEN: SESSION });
         expect((await viaEnv.list('')).map((i) => i.name)).toEqual(['one']);
         expect(fake.state.sessionSeen).toBe(SESSION);
     });

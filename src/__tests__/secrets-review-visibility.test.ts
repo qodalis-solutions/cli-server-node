@@ -212,3 +212,13 @@ describe('a name with @ is no reference (finding 3)', () => {
         expect(vault.forCaller({ kind: 'person', admin: true }).getSync.bind(null)).toBeTypeOf('function');
     });
 });
+
+describe('a folder body with rules: null changes no rules (finding 10h)', () => {
+    it('is judged like a body without rules: a writer may change the description, and the rules stay', async () => {
+        const { cli, tokens, call } = await rig();
+        const put = await call('put', '/-/folders/prod', tokens.writer, { description: 'Production', rules: null });
+        expect(put.status).toBe(200);
+        expect(cli.builder.secrets!.folderRecords().find((f) => f.path === 'prod')?.rules.length).toBe(3);
+        expect((await call('put', '/-/folders/prod', tokens.writer, { rules: [] })).status).toBe(403);
+    });
+});

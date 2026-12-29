@@ -158,6 +158,12 @@ export async function buildRestore(view: CliSecretsView, items: readonly CliSecr
     for (const item of ordered) {
         const key = secretKey(String(item.name), item.environment);
         const type = (item.type ?? 'text') as CliSecretType;
+        // A file is a document anyone can edit: what is not text where text belongs is a row that cannot be written, never a crash
+        const odd = (item.description !== undefined && item.description !== null && typeof item.description !== 'string' ? 'description must be text' : undefined) ?? (item.owner !== undefined && item.owner !== null && typeof item.owner !== 'string' ? 'owner must be text' : undefined);
+        if (odd) {
+            rows.push({ name: String(item.name), ...(item.environment ? { environment: item.environment } : {}), action: 'invalid', reason: odd, type: 'text', fields: [] });
+            continue;
+        }
         const fields = item.fields && typeof item.fields === 'object' ? (item.fields as Record<string, unknown>) : {};
         const input: CliSecretPut = {
             by,

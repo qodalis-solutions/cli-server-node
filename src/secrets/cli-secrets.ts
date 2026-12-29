@@ -85,6 +85,8 @@ const sealedOf = (record: CliSecretRecord, entry: CliSecretHistoryEntry): { name
 /** A folder path is segments of a name, 1 to 8. */
 /** The record that holds the rules of the root folder (everything), kept among the folder records under this internal path. */
 export const SECRET_ROOT_FOLDER = '$root';
+/** The folder record that holds the journal of a folder rename that is under way. */
+const RENAME_JOURNAL = '$rename-journal';
 const folderPathProblem = (path: unknown): string | undefined => {
     if (typeof path !== 'string' || path === '') return 'a folder is a path of 1 to 8 segments of letters, digits and _ . -';
     const parts = path.split('/');
@@ -273,6 +275,7 @@ export class CliSecrets implements ICliSecrets {
         else if (this.keys.source === 'none' && store.shared) {
             logger.warn('secrets: no master key (QCLI_SECRETS_KEY): the vault holds nothing and writes to it are refused');
         }
+        await this.recoverRename();
         await this.load(false);
         this.stop();
         if (store.shared) {
@@ -281,6 +284,33 @@ export class CliSecrets implements ICliSecrets {
             }, this.options.refreshMs ?? 30000);
             this.timer.unref();
         }
+    }
+
+    /**
+     * A folder rename writes its journal first (a folder record at {@link RENAME_JOURNAL}): while it says `writing` the new names are not
+     * all there and the old ones are untouched, so a restart removes the new ones; once it says `deleting` the new names are complete and a
+     * restart removes the old ones. Either way the folder ends under one name only.
+     */
+    private async recoverRename(): Promise<void> {
+        const { store, logger } = this.options;
+        if (!store.listFolders || !store.deleteFolder) return;
+        const entry = (await store.listFolders()).find((f) => f.path === RENAME_JOURNAL);
+        if (!entry) return;
+        let data: { phase?: string; olds?: string[]; news?: string[]; oldFolders?: string[]; newFolders?: string[] } = {};
+        try {
+            data = JSON.parse(entry.description ?? '{}');
+        } catch {
+            // An unreadable journal says nothing to undo
+        }
+        const forward = data.phase === 'deleting';
+        const keys = (forward ? data.olds : data.news) ?? [];
+        const folders = (forward ? data.oldFolders : data.newFolders) ?? [];
+        if (data.phase === 'writing' || forward) {
+            for (const key of keys) await store.delete(key).catch((err) => logger.warn(`secrets: could not clean up ${key} after an interrupted rename: ${(err as Error).message}`));
+            for (const path of folders) await store.deleteFolder(path).catch(() => undefined);
+            logger.warn(`secrets: a folder rename was interrupted and has been ${forward ? 'completed' : 'undone'}${forward ? '' : '; settings that were already rewritten may still name the new folder'}`);
+        }
+        await store.deleteFolder(RENAME_JOURNAL);
     }
 
     private warnGenerated(): void {
@@ -304,7 +334,7 @@ export class CliSecrets implements ICliSecrets {
 
     private async load(notify: boolean): Promise<void> {
         const stored = await this.options.store.list();
-        const folders = new Map<string, CliSecretFolderRecord>((await this.options.store.listFolders?.() ?? []).map((f) => [f.path, f]));
+        const folders = new Map<string, CliSecretFolderRecord>((await this.options.store.listFolders?.() ?? []).filter((f) => f.path !== RENAME_JOURNAL).map((f) => [f.path, f]));
         const records = new Map<string, CliSecretRecord>();
         const values = new Map<string, string>();
         for (const record of stored) {
@@ -1474,6 +1504,8 @@ export class CliSecrets implements ICliSecrets {
             if (!history.length) delete next.history;
             await this.options.store.put(next, record.version);
             this.records.set(name, next);
+            this.emit(name, 'set', next.owner, next.managed);
+            this.options.publish?.(name, 'set', 'metadata');
         });
     }
 
@@ -1689,6 +1721,16 @@ export class CliSecrets implements ICliSecrets {
             const done: CliSecretRecord[] = [];
             const doneFolders: string[] = [];
             const undos: Array<() => Promise<void>> = [];
+            const journaled = !!this.options.store.putFolder && !!this.options.store.deleteFolder;
+            const writeJournal = async (phase: 'writing' | 'deleting'): Promise<void> => {
+                if (!journaled) return;
+                await this.options.store.putFolder!({
+                    path: RENAME_JOURNAL,
+                    rules: [],
+                    inherit: true,
+                    description: JSON.stringify({ phase, olds: plans.map((p) => keyOf(p.record)), news: plans.map((p) => keyOf(p.next)), oldFolders: movingFolders.map((f) => f.path), newFolders: movingFolders.map((f) => rename2(f.path, from, to)) }),
+                });
+            };
             const rollback = async (): Promise<void> => {
                 for (const undo of undos.reverse()) await undo().catch(() => undefined);
                 for (const n of done) {
@@ -1698,9 +1740,12 @@ export class CliSecrets implements ICliSecrets {
                 }
                 this.reindex();
                 for (const p of doneFolders) await this.options.store.deleteFolder?.(p).catch(() => undefined);
+                if (journaled) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
             };
             let references: CliSecretFolderRename['references'] = { updated: 0 };
             try {
+                // First on record: a restart that finds this knows what a half-done rename has to undo
+                await writeJournal('writing');
                 for (const { next } of plans) {
                     await this.options.store.put(next, 0);
                     done.push(next);
@@ -1721,6 +1766,8 @@ export class CliSecrets implements ICliSecrets {
                     if (result.undo) undos.push(result.undo);
                     references = { ...references, updated: references.updated + result.updated, ...(result.kind ? { [result.kind]: (references[result.kind] ?? 0) + result.updated } : {}) };
                 }
+                // From here on the new names are complete: a restart finishes by removing the old ones
+                await writeJournal('deleting');
             } catch (err) {
                 await rollback();
                 throw err;
@@ -1728,6 +1775,7 @@ export class CliSecrets implements ICliSecrets {
             // Everything new is in place: the old names go
             for (const { record } of plans) await this.options.store.delete(keyOf(record)).catch((err) => this.options.logger.warn(`secrets: could not remove ${keyOf(record)} after the rename: ${(err as Error).message}`));
             for (const f of movingFolders) await this.options.store.deleteFolder?.(f.path).catch((err) => this.options.logger.warn(`secrets: could not remove the folder ${f.path} after the rename: ${(err as Error).message}`));
+            if (journaled) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
             for (const { record, next } of plans) {
                 this.records.delete(keyOf(record));
                 this.values.delete(keyOf(record));
