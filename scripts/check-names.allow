@@ -7,6 +7,10 @@
 src/upgrade/**
 fixtures/upgrade/old-variables.json
 plugins/databases/upgrade-tables.ts
+plugins/databases/sources.ts :: [Qq]cli
+fixtures/upgrade/stored-names.json
+packages/abstractions/src/config/stored-names.ts
+src/__tests__/plugin-dependencies-vectors.test.ts :: Qodalis\.Cli\.Plugin
 packages/abstractions/src/config/legacy-provider.ts
 plugins/config-redis/redis-config-store.ts :: qcli
 src/__tests__/upgrade/**

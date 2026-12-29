@@ -51,7 +51,7 @@ describe('the console config provider', () => {
         const provider = list.find((p: any) => p.id === 'console');
         expect(provider).toMatchObject({ title: 'Qodalis Console', description: 'Settings of the Qodalis Console for every user', order: 85, writable: true });
         expect(provider.storage.kind).toBe('store');
-        expect(provider.sections).toHaveLength(1);
+        expect(provider.sections.map((s: any) => s.id)).toEqual(['navigation', 'address']);
         const section = provider.sections[0];
         expect(section).toMatchObject({ id: 'navigation', title: 'Navigation', mutable: true });
         expect(section.entries).toHaveLength(1);

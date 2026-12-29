@@ -142,6 +142,8 @@ export interface MountablePlugin {
     /** Where the plugin serves a UI (the admin plugin: the Qodalis Console at `/qd/admin`). */
     consolePrefix?: string;
     consoleRouter?: Router;
+    /** Mounted at `/`, before the host's own routes: the admin plugin's redirect of the server's root address to the Console (it passes on everything else). */
+    rootHandler?: RequestHandler;
     /**
      * Auth provider exposed by the users plugin. Mounting such a plugin
      * installs it: when `protectServer` is on, every server route and socket
@@ -1724,6 +1726,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             for (const route of plugin.assetRoutes ?? []) {
                 use(route.prefix, route.handler);
             }
+            if (plugin.rootHandler) use('/', plugin.rootHandler);
         }
         if (isJobScheduler(plugin.scheduler)) {
             serverOptions.jobsEnabled = true;

@@ -84,6 +84,8 @@ export interface QdAdminPluginResult {
     router: Router;
     /** Express router serving the Console. */
     consoleRouter: Router;
+    /** Mounted at `/` by `mountPlugin`: answers `GET`/`HEAD` of exactly `/` with a 302 to the Console while the setting `console` / `address` / `redirectRoot` is on; passes everything else on. */
+    rootHandler: RequestHandler;
     /** The auth middleware, in case you need to protect additional routes. */
     authMiddleware: RequestHandler;
     /** The log ring buffer, in case you need to push entries programmatically. */
@@ -154,6 +156,7 @@ export class QdAdminBuilder {
     private _enabledFeatures: string[] = [];
     private _authProvider?: AdminAuthProvider;
     private _allowFraming: string[] = [];
+    private _redirectRoot: boolean | undefined;
     private _theme: AdminThemeDocument = validateAdminTheme(undefined);
     private _branding?: AdminBrandingDocument;
     private _configStore?: IQdConfigStore;
@@ -256,6 +259,15 @@ export class QdAdminBuilder {
             if (!/^https?:\/\/[^\s;,'"]+$/i.test(o)) throw new Error(`invalid framing origin: ${o}`);
         }
         this._allowFraming = list;
+        return this;
+    }
+
+    /**
+     * The default of the setting "Open the Console at the server's address" (`console` / `address` / `redirectRoot`, off unless set): for an app that
+     * only serves the Console, `GET /` redirects to it. A value stored from the Console wins over this one.
+     */
+    setRedirectRoot(value: boolean): QdAdminBuilder {
+        this._redirectRoot = value;
         return this;
     }
 
@@ -512,6 +524,15 @@ export class QdAdminBuilder {
 
         // The `console` config provider (settings of the Console for every user): `navigation.hiddenPages` marks pages `menu: false`
         const consoleConfig = createConsoleConfigProvider().setStore(this._configStore) as ReturnType<typeof createConsoleConfigProvider>;
+        if (this._redirectRoot !== undefined) consoleConfig.setRuntimeDefault('address', 'redirectRoot', this._redirectRoot);
+        // `/` goes to the Console while the setting is on (read on every request: a change applies without a restart); nothing else is handled
+        const rootHandler: RequestHandler = (req, res, next) => {
+            if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/' && consoleConfig.redirectRoot()) {
+                res.redirect(302, '/qd/admin/');
+                return;
+            }
+            next();
+        };
 
         // The Console's pages
         router.get('/console/extensions', authMiddleware, (_req, res) => {
@@ -630,6 +651,7 @@ export class QdAdminBuilder {
             consolePrefix: '/qd/admin',
             router,
             consoleRouter,
+            rootHandler,
             authMiddleware,
             logBuffer,
             statusSampler,
