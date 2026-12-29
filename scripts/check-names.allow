@@ -12,7 +12,6 @@ plugins/config-redis/redis-config-store.ts :: qcli
 src/__tests__/upgrade/**
 src/__tests__/fixtures/upgrade/**
 src/__tests__/fixtures/3.0.0/**
-plugins/databases/sources.ts :: qcli
 
 # --- FROZEN bytes of stored data (a key derivation, an AAD or a hash of data written by 3.0.0): never renamed
 src/secrets/secret-crypto.ts :: qcli-secret
@@ -52,9 +51,4 @@ docs/output-v2-commands.md :: cli-server-dashboard
 # --- the 3.0.0 secrets export (extension .qcli) and the 3.0.0 vault files, kept to test that 3.1.0 still reads them
 src/__tests__/fixtures/3.0.0/**
 
-# --- a CloudEvents message queued by 3.0.0 (source `qcli/<source>`) is still read after the upgrade
-packages/abstractions/src/events/qd-event-wire.ts :: qcli
 src/__tests__/config-redis.test.ts :: qcli:config
-# API tokens issued by 3.0.0 (qcli_pat_...) keep working until they expire or are deleted
-plugins/users/services/auth-service.ts :: qcli_pat
-src/auth/ws-upgrade-auth.ts :: qcli_pat

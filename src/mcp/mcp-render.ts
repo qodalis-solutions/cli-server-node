@@ -1,6 +1,6 @@
 import { CliStructuredOutput, QdTablePage } from '../abstractions';
 import { CliOutputBlock, describeTablePage, renderOutputText } from '@qodalis/server-abstractions';
-import { QdServerResponse } from '../models';
+import { CliServerResponse } from '../models';
 import { McpToolResult } from './mcp-types';
 
 /**
@@ -18,7 +18,7 @@ export function renderOutputsAsText(outputs: readonly (CliStructuredOutput | Cli
 }
 
 /** Tool result of a command response (`structured` when the outputs are exactly one json object). */
-export function commandResult(response: QdServerResponse): McpToolResult {
+export function commandResult(response: CliServerResponse): McpToolResult {
     const outputs = response.outputs ?? [];
     const result: McpToolResult = { text: renderOutputsAsText(outputs), isError: response.exitCode !== 0 };
     if (outputs.length === 1 && outputs[0].type === 'json') {

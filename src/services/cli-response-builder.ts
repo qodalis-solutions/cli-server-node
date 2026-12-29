@@ -1,6 +1,6 @@
 import { QdPageRequest } from '../abstractions';
 import { CliServerOutput } from '../models';
-import { QdServerResponse } from '../models';
+import { CliServerResponse } from '../models';
 
 /** Fluent interface for building a structured CLI server response with typed output blocks. */
 export interface ICliResponseBuilder {
@@ -33,7 +33,7 @@ export interface ICliResponseBuilder {
     /** Sets the exit code for the response. */
     setExitCode(code: number): void;
     /** Builds and returns the final structured response. */
-    build(): QdServerResponse;
+    build(): CliServerResponse;
 }
 
 /** Default implementation of {@link ICliResponseBuilder} that accumulates output blocks. */
@@ -89,7 +89,7 @@ export class CliResponseBuilder implements ICliResponseBuilder {
         this._exitCode = code;
     }
 
-    build(): QdServerResponse {
+    build(): CliServerResponse {
         return {
             exitCode: this._exitCode,
             outputs: this._outputs,

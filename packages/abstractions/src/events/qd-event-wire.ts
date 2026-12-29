@@ -43,20 +43,15 @@ export const NOT_A_CLOUD_EVENT = 'not a CloudEvents message';
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
-/** The source prefix 3.0.0 wrote (`qcli/<source>`): still read, never written. */
-const OLD_SOURCE_PREFIX = 'qcli/';
-
 /**
  * The event of a CloudEvents document, or `not a CloudEvents message`. A document is refused unless it is an object with `specversion` "1.0",
- * text `id`, `type` and `time`, a `source` that starts with `qd/` (or `qcli/`, written by 3.0.0), an object `data` (absent means `{}`), an object `qdaudience`
+ * text `id`, `type` and `time`, a `source` that starts with `qd/`, an object `data` (absent means `{}`), an object `qdaudience`
  * (absent means `{}`), text `qdcorrelationid` / `qdcausationid` when present, and a whole `qdhops` of 0 or more (absent means 0).
  */
 export function cloudEventToEvent(doc: unknown): { ok: true; event: QdEvent } | { ok: false; error: string } {
     const refused = { ok: false as const, error: NOT_A_CLOUD_EVENT };
     if (!isObject(doc) || doc.specversion !== '1.0' || !text(doc.id) || !text(doc.type) || !text(doc.time) || !isoTime(doc.time as string)) return refused;
-    // A message a 3.0.0 server queued before the upgrade carries `qcli/<source>`: still ours, read as the same source
-    const prefix = text(doc.source) ? (doc.source.startsWith('qd/') ? 'qd/' : doc.source.startsWith(OLD_SOURCE_PREFIX) ? OLD_SOURCE_PREFIX : '') : '';
-    if (!text(doc.source) || !prefix || doc.source.length === prefix.length) return refused;
+    if (!text(doc.source) || !doc.source.startsWith('qd/') || doc.source.length === 'qd/'.length) return refused;
     if (doc.data !== undefined && !isObject(doc.data)) return refused;
     if (doc.qdaudience !== undefined && !isObject(doc.qdaudience)) return refused;
     if (doc.qdcorrelationid !== undefined && !text(doc.qdcorrelationid)) return refused;
@@ -70,7 +65,7 @@ export function cloudEventToEvent(doc: unknown): { ok: true; event: QdEvent } | 
             timestamp: doc.time,
             data: (doc.data as Record<string, unknown> | undefined) ?? {},
             audience: (doc.qdaudience as QdEventAudience | undefined) ?? {},
-            source: doc.source.slice(prefix.length),
+            source: doc.source.slice('qd/'.length),
             ...(doc.qdcorrelationid ? { correlationId: doc.qdcorrelationid as string } : {}),
             ...(doc.qdcausationid ? { causationId: doc.qdcausationid as string } : {}),
             hops: (doc.qdhops as number | undefined) ?? 0,

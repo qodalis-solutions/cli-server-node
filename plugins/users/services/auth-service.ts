@@ -55,8 +55,6 @@ export const HOST_TOKEN_REQUIRED = 'forbidden: a host token is required';
 
 /** Prefix of API tokens (`qd_pat_` + 32 random bytes, base64url without padding). */
 export const API_TOKEN_PREFIX = 'qd_pat_';
-/** Tokens issued by 3.0.0 (`qcli_pat_…`) are checked by their hash like the new ones, until they expire or are deleted; none is issued with it. */
-const OLD_API_TOKEN_PREFIX = 'qcli_pat_';
 export const MAX_API_TOKENS_PER_USER = 20;
 export const DEFAULT_API_TOKEN_EXPIRY_DAYS = 90;
 export const MAX_API_TOKEN_EXPIRY_DAYS = 365;
@@ -73,7 +71,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** True when the bearer token is an API token (routed to the token store, not the session store). */
 export function isApiToken(token: string): boolean {
-    return token.startsWith(API_TOKEN_PREFIX) || token.startsWith(OLD_API_TOKEN_PREFIX);
+    return token.startsWith(API_TOKEN_PREFIX);
 }
 
 export interface AuthServiceOptions {

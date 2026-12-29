@@ -1,6 +1,6 @@
 import { CliProcessCommand, ICliCommandProcessor, ICliProcessorFilter } from '../abstractions';
 import { CliCollectingOutput, hasOutputMethod, runCliOutputMethod } from '@qodalis/server-abstractions';
-import { QdServerResponse } from '../models';
+import { CliServerResponse } from '../models';
 import { ICliCommandRegistry } from './cli-command-registry';
 import { createLogger } from '../utils/logger';
 import { CliOutputLimits, DEFAULT_MAX_TABLE_ROWS } from './cli-output-limits';
@@ -17,7 +17,7 @@ export interface ICliCommandExecutorService {
      * @param signal - Optional AbortSignal to cancel the operation.
      * @returns Structured response with exit code and outputs.
      */
-    executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse>;
+    executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse>;
 
     /**
      * Adds a processor filter that can block command execution at runtime.
@@ -106,9 +106,9 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
         return this._filters.some(f => !f.isAllowed(processor));
     }
 
-    async executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse> {
+    async executeAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse> {
         const started = Date.now();
-        let response: QdServerResponse | undefined;
+        let response: CliServerResponse | undefined;
         try {
             response = await this.run(command, signal);
             return response;
@@ -119,7 +119,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
     }
 
     /** Resolves the command's processor and runs it. */
-    private async run(command: CliProcessCommand, signal?: AbortSignal): Promise<QdServerResponse> {
+    private async run(command: CliProcessCommand, signal?: AbortSignal): Promise<CliServerResponse> {
         logger.debug('Executing command: %s', command.command);
         const processor = this._registry.findProcessor(
             command.command,
@@ -171,7 +171,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
                 const exitCode = await runCliOutputMethod(() => processor.handleOutputAsync(command, out, signal), out);
                 logger.debug('Command completed: %s (exitCode=%d)', command.command, exitCode);
                 // v2 blocks only reach a client that asked for them (outputVersion 2); v1 callers (MCP) get v1 blocks
-                return { exitCode, outputs: out.blocks as QdServerResponse['outputs'] };
+                return { exitCode, outputs: out.blocks as CliServerResponse['outputs'] };
             }
 
             if (processor.handleStructuredAsync) {
@@ -181,7 +181,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
             }
 
             const result = await processor.handleAsync(command, signal);
-            const response: QdServerResponse = {
+            const response: CliServerResponse = {
                 exitCode: 0,
                 outputs: [{ type: 'text', value: result }],
             };

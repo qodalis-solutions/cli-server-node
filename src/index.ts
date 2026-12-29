@@ -26,7 +26,7 @@ export {
 // Models
 export {
     CliServerOutput,
-    QdServerResponse,
+    CliServerResponse,
     CliServerCommandDescriptor,
     CliServerCommandParameterDescriptorDto,
     CliServerCommandExampleDto,

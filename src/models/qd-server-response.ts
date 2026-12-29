@@ -1,1 +1,1 @@
-export type { CliStructuredResponse as QdServerResponse } from '@qodalis/server-abstractions';
+export type { CliStructuredResponse as CliServerResponse } from '@qodalis/server-abstractions';

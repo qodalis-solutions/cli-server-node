@@ -782,6 +782,7 @@ packages/abstractions/src/index.ts	quoteShellWord
 packages/abstractions/src/index.ts	quotedIdentifier
 packages/abstractions/src/index.ts	readInstalledPlugin
 packages/abstractions/src/index.ts	readPaging
+packages/abstractions/src/index.ts	readUpgraded
 packages/abstractions/src/index.ts	readsSecrets
 packages/abstractions/src/index.ts	redactSecretValues
 packages/abstractions/src/index.ts	redactUrl
@@ -1327,6 +1328,7 @@ plugins/databases/index.ts	DatabasesMcpTool
 plugins/databases/index.ts	DatabasesMcpToolProvider
 plugins/databases/index.ts	DatabasesPermissions
 plugins/databases/index.ts	MIGRATION_RUN_EVENT
+plugins/databases/index.ts	OLD_TABLE_PREFIX
 plugins/databases/index.ts	OUTBOX_MIGRATION_SOURCE
 plugins/databases/index.ts	QdDatabaseConfigStore
 plugins/databases/index.ts	QdDatabaseConfigStoreOptions
@@ -1356,6 +1358,8 @@ plugins/databases/index.ts	QdSqlConnection
 plugins/databases/index.ts	QdSqlConnectionListing
 plugins/databases/index.ts	QdSqlDialect
 plugins/databases/index.ts	QdSqlSession
+plugins/databases/index.ts	QdTableUpgradeOptions
+plugins/databases/index.ts	QdTableUpgradeResult
 plugins/databases/index.ts	SCHEDULED_MIGRATION_SOURCE
 plugins/databases/index.ts	SQL_DIALECTS
 plugins/databases/index.ts	SQL_DIALECT_TITLES
@@ -1386,6 +1390,7 @@ plugins/databases/index.ts	scheduledEventsMigrations
 plugins/databases/index.ts	sqlFolderSource
 plugins/databases/index.ts	sqliteConnection
 plugins/databases/index.ts	tableExists
+plugins/databases/index.ts	upgradeTablesFrom300
 plugins/docker/index.ts	BUILTIN_NETWORKS
 plugins/docker/index.ts	COMPOSE_CONFIG_FILES
 plugins/docker/index.ts	COMPOSE_FILE_NAMES
@@ -2773,6 +2778,7 @@ src/index.ts	CliServerCommandDescriptor
 src/index.ts	CliServerCommandExampleDto
 src/index.ts	CliServerCommandParameterDescriptorDto
 src/index.ts	CliServerOutput
+src/index.ts	CliServerResponse
 src/index.ts	CliStreamingOutput
 src/index.ts	CommandsMcpToolProvider
 src/index.ts	ConfigMcpToolProvider
@@ -2962,7 +2968,6 @@ src/index.ts	QdServerPluginStatus
 src/index.ts	QdServerPlugins
 src/index.ts	QdServerPluginsHost
 src/index.ts	QdServerPluginsOptions
-src/index.ts	QdServerResponse
 src/index.ts	QdServerRestart
 src/index.ts	QdServerRestartContext
 src/index.ts	QdServerRestartError
