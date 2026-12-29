@@ -86,17 +86,63 @@ export function secretAuditEntry(event: string, actor: string, details: string):
     const entry = { timestamp: Date.now(), event, username: actor, actor, details } as AuditEntry & { timestamp: number };
     // The secret an entry is about is a field of its own, so the activity of a secret never has to guess it from the text
     const secret = secretOfDetails(event, details);
-    return secret ? { ...entry, properties: { secret } } : entry;
+    if (secret) return { ...entry, properties: { secret } };
+    const folders = foldersOfDetails(event, details);
+    return folders.length ? { ...entry, properties: { folders } } : entry;
 }
 
 /** Events whose details start with the name of the secret they are about (`name`, `name v3`, `name#field: reason`, `name: 2 rule(s)`). */
-const SECRET_EVENTS = new Set(['secrets.create', 'secrets.set', 'secrets.update', 'secrets.delete', 'secrets.rotate', 'secrets.rules', 'secrets.restore', 'secrets.version.delete', 'secrets.reveal']);
+const SECRET_EVENTS = new Set(['secrets.create', 'secrets.set', 'secrets.update', 'secrets.delete', 'secrets.rotate', 'secrets.rules', 'secrets.restore', 'secrets.version.delete', 'secrets.reveal', 'secrets.import.item', 'secrets.export.item', 'secrets.restore.file.item']);
 
 /** The name at the start of the details of an event of {@link SECRET_EVENTS}: up to the first space, without a `#field` or a closing `:`. */
 function secretOfDetails(event: string, details: string): string | undefined {
     if (!SECRET_EVENTS.has(event)) return undefined;
     const token = details.split(/\s/, 1)[0].replace(/:$/, '').split('#')[0];
     return isValidSecretName(splitSecretKey(token).name) ? token : undefined;
+}
+
+/**
+ * The folders a folder event changed the rules of, as far as the secrets below them are concerned: a rules change (`path (rules)`), a
+ * delete, and the new path of a rename (what is below the old one is below the new one now). A change of the description is none.
+ */
+function foldersOfDetails(event: string, details: string): string[] {
+    if (event === 'secrets.folder.put') return details.endsWith(' (rules)') ? [details.slice(0, -' (rules)'.length)] : [];
+    if (event === 'secrets.folder.delete') return details ? [details] : [];
+    if (event === 'secrets.folder.rename') {
+        const to = /^.+? -> (.+) \(\d+ renamed\)$/.exec(details)?.[1];
+        return to ? [to] : [];
+    }
+    return [];
+}
+
+/** The folders an audit entry of a folder event is about (its field, or for an older entry its details). */
+export function foldersOfAudit(entry: { event?: string; details?: unknown; properties?: Record<string, unknown> }): string[] {
+    const field = entry.properties?.folders;
+    if (Array.isArray(field)) return field.filter((f): f is string => typeof f === 'string');
+    return foldersOfDetails(String(entry.event ?? ''), String(entry.details ?? ''));
+}
+
+/**
+ * The audit part of the activity of a secret: the entries about it, and the rule changes of the folders above it, marked `inherited`
+ * with the folder, for a caller who may read that folder.
+ */
+export async function secretAuditActivity(options: CliSecretsApiOptions, name: string, person: SecretPerson): Promise<Array<Record<string, unknown>>> {
+    if (!options.auditEntries) return [];
+    const item = (e: AuditEntry, extra: object = {}) => ({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details: String(e.details ?? ''), ...extra });
+    const items: Array<Record<string, unknown>> = [];
+    for (const e of await options.auditEntries(name)) if (secretOfAudit(e) === name) items.push(item(e));
+    const parts = splitSecretKey(name).name.split('/');
+    for (let i = 1; i < parts.length; i++) {
+        const folder = parts.slice(0, i).join('/');
+        if (!options.secrets.permitFolder(folder, person, 'read').allowed) continue;
+        for (const e of await options.auditEntries(folder)) if (foldersOfAudit(e).includes(folder)) items.push(item(e, { inherited: true, folder }));
+    }
+    return items;
+}
+
+/** One audit entry per secret an import, an export or a restore took (`name created`), so the activity of a secret shows it. */
+export async function auditTransferItems(write: (event: string, details: string) => Promise<void>, event: string, items: ReadonlyArray<{ name: string; environment?: string; what: string }>): Promise<void> {
+    for (const i of items) await write(event, `${secretKey(i.name, i.environment)} ${i.what}`);
 }
 
 /** The secret an audit entry is about: its field, or for an entry written before the field existed the strict reading of its details; never a prefix match. */
@@ -373,6 +419,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const env = typeof made.body.env === 'string' && made.body.env ? `, environment ${made.body.env}` : '';
             const result = await applyTransfer(viewOf(req), made.plan, made.body.names as string[] | undefined);
             audit(req, 'secrets.import', `${result.created} created, ${result.updated} updated, ${result.same} unchanged${folder}${env}`);
+            void auditTransferItems((e, d) => auditNow(req, e, d), 'secrets.import.item', result.items.filter((i) => i.action === 'create' || i.action === 'update').map((i) => ({ ...i, what: i.action === 'create' ? 'created' : 'updated' }))).catch(() => undefined);
             res.json(result);
         } catch (err) {
             fail(res, err);
@@ -397,6 +444,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: new Date().toISOString(), items }), body.passphrase as string);
             try {
                 await auditNow(req, 'secrets.export', `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${body.history === true ? ', with history' : ''}`);
+                await auditTransferItems((e, d) => auditNow(req, e, d), 'secrets.export.item', items.map((i) => ({ name: String(i.name), ...(i.environment ? { environment: i.environment } : {}), what: 'exported' })));
             } catch {
                 return bad(res, 'the export could not be audited, so the file is not returned', 'audit_failed', 500);
             }
@@ -450,6 +498,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (!opened) return;
             const result = await applyTransfer(viewOf(req), opened.plan, opened.names);
             audit(req, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
+            void auditTransferItems((e, d) => auditNow(req, e, d), 'secrets.restore.file.item', result.items.filter((i) => i.action === 'create' || i.action === 'update').map((i) => ({ ...i, what: i.action === 'create' ? 'created' : 'overwritten' }))).catch(() => undefined);
             res.json({ ...result, historyRestored: false });
         } catch (err) {
             fail(res, err);
@@ -885,13 +934,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (kind !== 'audit') {
                     for (const u of secrets.usageOf(baseName)) items.push({ kind: 'usage', at: u.lastUsedAt, consumer: u.consumer, firstUsedAt: u.firstUsedAt, lastUsedAt: u.lastUsedAt, count: u.count });
                 }
-                if (kind !== 'usage' && options.auditEntries) {
-                    for (const e of await options.auditEntries(name)) {
-                        const details = String(e.details ?? '');
-                        if (secretOfAudit(e) !== name) continue;
-                        items.push({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details });
-                    }
-                }
+                if (kind !== 'usage') items.push(...(await secretAuditActivity(options, name, personOf(req))));
                 items.sort((a, b) => (a.at! < b.at! ? 1 : a.at! > b.at! ? -1 : 0));
                 const start = (paging.page - 1) * paging.size;
                 return void res.json({ items: items.slice(start, start + paging.size), total: items.length });

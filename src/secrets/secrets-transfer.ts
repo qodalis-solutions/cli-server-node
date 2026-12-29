@@ -18,6 +18,8 @@ export type TransferAction = 'create' | 'update' | 'same' | 'invalid';
 
 export interface TransferRow {
     name: string;
+    /** The key of the file, when the name is not it (lower case, `_` as `-`): nothing is renamed without saying so. */
+    originalName?: string;
     environment?: string;
     action: TransferAction;
     reason?: string;
@@ -143,7 +145,7 @@ export async function buildImport(view: CliSecretsView, raw: ImportBody, by: str
         const key = secretKey(name, body.env);
         const input: CliSecretPut = { ...base, type: 'text', value: e.value };
         const j = await judge(view, key, input);
-        add({ name, ...(body.env ? { environment: body.env } : {}), ...j, fields: [] }, { key, input });
+        add({ name, ...(name.slice(name.lastIndexOf('/') + 1) !== e.key ? { originalName: e.key } : {}), ...(body.env ? { environment: body.env } : {}), ...j, fields: [] }, { key, input });
     }
     return { rows, writes };
 }
@@ -193,7 +195,7 @@ export interface TransferResult {
     updated: number;
     same: number;
     total: number;
-    items: Array<{ name: string; environment?: string; action: TransferAction }>;
+    items: Array<{ name: string; originalName?: string; environment?: string; action: TransferAction }>;
 }
 
 /**
@@ -216,7 +218,7 @@ export async function applyTransfer(view: CliSecretsView, plan: TransferPlan, na
         if (row.action === 'create') result.created++;
         else if (row.action === 'update') result.updated++;
         else result.same++;
-        result.items.push({ name: row.name, ...(row.environment ? { environment: row.environment } : {}), action: row.action });
+        result.items.push({ name: row.name, ...(row.originalName ? { originalName: row.originalName } : {}), ...(row.environment ? { environment: row.environment } : {}), action: row.action });
     }
     return result;
 }
