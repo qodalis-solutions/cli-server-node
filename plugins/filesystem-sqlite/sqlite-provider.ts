@@ -89,7 +89,7 @@ export function filesystemSqliteMigrations(table: string, legacy = false): QdMig
                 await db.exec(`CREATE INDEX IF NOT EXISTS "${legacy ? 'idx_files_parent' : `IX_${table}_ParentPath`}" ON "${table}" ("${parent}")`);
             },
         },
-    ]);
+    ], { tables: legacy ? [] : [table] });
 }
 
 /**

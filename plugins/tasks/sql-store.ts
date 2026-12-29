@@ -243,7 +243,7 @@ export function tasksMigrations(options: TasksTableOptions = {}): QdMigrationSou
                 await db.exec(`ALTER TABLE ${quoteTable(d, names.Comments, schema)} DROP COLUMN ${quoteIdent(d, 'SourceRef')}`);
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 /** How often a transaction that a database ended as the victim of a deadlock is run. */

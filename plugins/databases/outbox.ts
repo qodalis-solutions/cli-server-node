@@ -40,7 +40,7 @@ export function outboxMigrations(options: TableOptions = {}): QdMigrationSource 
                 await db.exec(`DROP TABLE IF EXISTS ${quoteTable(db.dialect, table, schema)}`);
             },
         },
-    ]);
+    ], { tables: [table] });
 }
 
 /** What a caller may set on an outbox event besides its audience: the envelope fields and the source the event is published as. */

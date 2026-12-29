@@ -10,6 +10,8 @@ const open = () => {
     db.exec(FIXTURE);
     return db;
 };
+/** The tables the runner's sources declare in the fixture (what the 3.0.0 database holds). */
+const NAMES = ['QdMigrations', 'QdMigrationRuns', 'QdUsers', 'QdGroups', 'QdScheduledEvents', 'QdEventOutbox', 'QdFlows', 'QdFlowVersions', 'QdFlowActions', 'QdConfig'];
 const session = async <T>(db: Database.Database, fn: (s: QdSqlSession) => Promise<T>): Promise<T> => sqliteConnection(db).session(fn);
 const tables = (db: Database.Database) => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map((r) => r.name);
 const count = (db: Database.Database, table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get() as { n: number }).n;
@@ -17,7 +19,7 @@ const count = (db: Database.Database, table: string) => (db.prepare(`SELECT COUN
 describe('upgradeTablesFrom300', () => {
     it('renames every Qcli table with its indexes and rewrites the history, keeping the rows; the second call does nothing', async () => {
         const db = open();
-        const first = await session(db, (s) => upgradeTablesFrom300(s));
+        const first = await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
         expect(first.renamed.map((r) => r.to)).toEqual(expect.arrayContaining(['QdGroups', 'QdMigrationRuns', 'QdMigrations', 'QdUsers']));
         expect(tables(db).filter((t) => t.startsWith('Qcli'))).toEqual([]);
         expect(count(db, 'QdUsers')).toBe(2);
@@ -26,7 +28,7 @@ describe('upgradeTablesFrom300', () => {
         expect(tables(db)).toContain('AcmeOrders');
         expect((db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QdUsers' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name)).toEqual(['IX_QdUsers_Name']);
         expect((db.prepare('SELECT "Source" FROM "QdMigrations" ORDER BY "Source"').all() as Array<{ Source: string }>).map((r) => r.Source)).toEqual(['app', 'qd-users']);
-        const second = await session(db, (s) => upgradeTablesFrom300(s));
+        const second = await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
         expect(second).toEqual({ renamed: [], historyRewritten: 0 });
         expect(count(db, 'QdUsers')).toBe(2);
     });
@@ -34,7 +36,7 @@ describe('upgradeTablesFrom300', () => {
     it('finishes an interrupted rename: half renamed tables, then every table is renamed and row counts are unchanged', async () => {
         const db = open();
         db.exec('ALTER TABLE "QcliUsers" RENAME TO "QdUsers"; ALTER TABLE "QcliMigrations" RENAME TO "QdMigrations";');
-        await session(db, (s) => upgradeTablesFrom300(s));
+        await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
         expect(tables(db).filter((t) => t.startsWith('Qcli'))).toEqual([]);
         expect([count(db, 'QdUsers'), count(db, 'QdGroups'), count(db, 'QdMigrations')]).toEqual([2, 1, 2]);
         expect((db.prepare('SELECT "Source" FROM "QdMigrations" ORDER BY "Source"').all() as Array<{ Source: string }>).map((r) => r.Source)).toEqual(['app', 'qd-users']);
@@ -43,7 +45,7 @@ describe('upgradeTablesFrom300', () => {
     it('refuses when the old and the new table both exist, naming both, and changes nothing', async () => {
         const db = open();
         db.exec('CREATE TABLE "QdUsers" ("Id" TEXT)');
-        await expect(session(db, (s) => upgradeTablesFrom300(s))).rejects.toThrow(/QcliUsers.*QdUsers.*both exist/s);
+        await expect(session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }))).rejects.toThrow(/QcliUsers.*QdUsers.*both exist/s);
         expect(tables(db)).toContain('QcliGroups');
         expect(tables(db)).not.toContain('QdGroups');
     });
@@ -51,13 +53,57 @@ describe('upgradeTablesFrom300', () => {
     it('leaves a custom prefix, explicit table names and a host that owns its schema alone', async () => {
         for (const options of [{ tablePrefix: 'Acme' }, { ownsSchema: true }]) {
             const db = open();
-            expect(await session(db, (s) => upgradeTablesFrom300(s, options))).toEqual({ renamed: [], historyRewritten: 0 });
+            expect(await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES, ...options }))).toEqual({ renamed: [], historyRewritten: 0 });
             expect(tables(db)).toContain('QcliUsers');
         }
         const db = open();
-        await session(db, (s) => upgradeTablesFrom300(s, { tables: { Users: 'QcliUsers' } }));
+        await session(db, (s) => upgradeTablesFrom300(s, { names: ['QcliUsers', 'QdGroups'], tables: { Users: 'QcliUsers' } }));
         expect(tables(db)).toContain('QcliUsers');
         expect(tables(db)).toContain('QdGroups');
+    });
+
+    it('renames only the tables the runner declares: a host table QcliOrders and a table another plugin pinned stay as they are', async () => {
+        const db = open();
+        db.exec('CREATE TABLE "QcliOrders" ("Id" TEXT); INSERT INTO "QcliOrders" VALUES (\'o1\');');
+        // plugin B's runner declares only the groups table (and the history): QcliUsers is plugin A's, pinned to its old name
+        const b = await session(db, (s) => upgradeTablesFrom300(s, { names: ['QdMigrations', 'QdMigrationRuns', 'QdGroups'] }));
+        expect(b.renamed.map((r) => r.to).sort()).toEqual(['QdGroups', 'QdMigrationRuns', 'QdMigrations']);
+        expect(tables(db)).toEqual(expect.arrayContaining(['QcliOrders', 'QcliUsers', 'QdGroups']));
+        expect(count(db, 'QcliOrders')).toBe(1);
+        expect(count(db, 'QcliUsers')).toBe(2);
+    });
+
+    it('is one transaction: a failure after a rename leaves every table under its old name', async () => {
+        const db = open();
+        // the index name the rename wants is taken: the failure comes after QcliUsers was renamed
+        db.exec('CREATE TABLE "Other" ("Name" TEXT); CREATE INDEX "IX_QdUsers_Name" ON "Other" ("Name");');
+        await expect(session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }))).rejects.toThrow();
+        expect(tables(db).filter((t) => t.startsWith('Qd'))).toEqual([]);
+        expect(tables(db)).toContain('QcliUsers');
+        expect(count(db, 'QcliUsers')).toBe(2);
+    });
+
+    it('renames leftover Qcli indexes of a declared table at every start, however the table got its name', async () => {
+        const db = open();
+        db.exec('ALTER TABLE "QcliUsers" RENAME TO "QdUsers"');
+        const indexes = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QdUsers' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+        expect(indexes()).toEqual(['IX_QcliUsers_Name']);
+        await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
+        expect(indexes()).toEqual(['IX_QdUsers_Name']);
+        await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
+        expect(indexes()).toEqual(['IX_QdUsers_Name']);
+    });
+
+    it('empties the tables declared as ending with 3.0.0 (sessions, API tokens) in the step that renames them, not on a later start', async () => {
+        const db = open();
+        db.exec(`CREATE TABLE "QcliSessions" ("Id" TEXT); INSERT INTO "QcliSessions" VALUES ('s1'), ('s2');
+                 CREATE TABLE "QcliApiTokens" ("Id" TEXT); INSERT INTO "QcliApiTokens" VALUES ('t1');`);
+        const options = { names: [...NAMES, 'QdSessions', 'QdApiTokens'], clearedOnRename: ['QdSessions', 'QdApiTokens'] };
+        await session(db, (s) => upgradeTablesFrom300(s, options));
+        expect([count(db, 'QdSessions'), count(db, 'QdApiTokens'), count(db, 'QdUsers')]).toEqual([0, 0, 2]);
+        db.exec(`INSERT INTO "QdSessions" VALUES ('s3'); INSERT INTO "QdApiTokens" VALUES ('t2');`);
+        await session(db, (s) => upgradeTablesFrom300(s, options));
+        expect([count(db, 'QdSessions'), count(db, 'QdApiTokens')]).toEqual([1, 1]);
     });
 });
 
@@ -66,7 +112,7 @@ describe('the runner on a 3.0.0 database', () => {
         const db = open();
         let ran = 0;
         const runner = new QdMigrationRunner('main', { connection: sqliteConnection(db) });
-        runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => void ran++ }]));
+        runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => void ran++ }], { tables: NAMES }));
         const run = await runner.up({ wait: true });
         expect(ran).toBe(0);
         expect('applied' in run ? run.applied : []).toEqual([]);
@@ -83,7 +129,7 @@ describe('the names a 3.0.0 server stored inside the tables', () => {
     it('event sources, package names and removed permission names are rewritten once, other text stays, and the tables carry their rows', async () => {
         const db = open();
         const runner = new QdMigrationRunner('main', { connection: sqliteConnection(db) });
-        runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => undefined }]));
+        runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => undefined }], { tables: NAMES }));
         await runner.up({ wait: true });
         expect(one(db, 'SELECT "Source" AS v FROM "QdScheduledEvents"').v).toBe('qd/orders');
         expect(one(db, 'SELECT "DataJson" AS v FROM "QdEventOutbox"').v).toBe('{"a":"qd/flows"}');

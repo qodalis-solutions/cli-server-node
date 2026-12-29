@@ -68,7 +68,7 @@ export function savedQueriesMigrations(options: SavedQueriesTableOptions = {}): 
                 if (await tableExists(db, table, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, table, schema)}`);
             },
         },
-    ]);
+    ], { tables: [table] });
 }
 
 type Row = Record<string, unknown>;

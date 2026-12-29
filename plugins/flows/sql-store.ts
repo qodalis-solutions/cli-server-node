@@ -305,7 +305,7 @@ export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSou
                 await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.Flows, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'LastTriggerErrorJson')}`);
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 interface PendingSignal {

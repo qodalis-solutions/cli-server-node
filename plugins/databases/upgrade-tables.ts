@@ -1,6 +1,6 @@
 import type { QdTableNameOptions } from '@qodalis/server-abstractions';
 import type { QdSqlSession } from './connection';
-import { quoteIdent, quoteTable, renameTable, tableExists } from './dialects';
+import { TRANSACTION, quoteIdent, quoteTable, renameTable, tableExists } from './dialects';
 
 /**
  * The 3.0.0 default prefix of every plugin table. The tables of a 3.0.0 database are renamed to the new prefix (`Qd`) by
@@ -14,6 +14,13 @@ const OLD_SOURCE_PREFIX = 'qcli-';
 export interface QdTableUpgradeOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {
     /** The host manages its schema itself: nothing is renamed. */
     ownsSchema?: boolean;
+    /**
+     * The tables this runner's sources create, with their names now (`QdUsers`): the `Qcli<Base>` of exactly these is renamed. A table
+     * that is not listed (the host's own `QcliOrders`, one another plugin pinned to an old name) is never touched.
+     */
+    names?: readonly string[];
+    /** Tables (names now) whose rows are all from 3.0.0 and end with it: emptied in the step that renames them, never on a later start. */
+    clearedOnRename?: readonly string[];
 }
 
 export interface QdTableUpgradeResult {
@@ -21,26 +28,6 @@ export interface QdTableUpgradeResult {
     renamed: Array<{ from: string; to: string }>;
     /** Migration history rows whose source was rewritten (`qcli-x` -> `qd-x`). */
     historyRewritten: number;
-}
-
-/** Tables named `<old prefix><Base>` in the schema (case-sensitive: `Qcli` followed by an upper-case letter). */
-async function oldTables(db: QdSqlSession, schema?: string): Promise<string[]> {
-    let rows: Array<{ name: string }>;
-    switch (db.dialect) {
-        case 'postgres':
-            rows = await db.query('SELECT table_name AS name FROM information_schema.tables WHERE table_schema = COALESCE(?, current_schema()) AND table_type = ?', [schema ?? null, 'BASE TABLE']);
-            break;
-        case 'mysql':
-            rows = await db.query('SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = ?', ['BASE TABLE']);
-            break;
-        case 'mssql':
-            rows = await db.query('SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = COALESCE(?, SCHEMA_NAME()) AND TABLE_TYPE = ?', [schema ?? null, 'BASE TABLE']);
-            break;
-        case 'sqlite':
-            rows = await db.query("SELECT name FROM sqlite_master WHERE type = 'table'");
-            break;
-    }
-    return rows.map((r) => String((r as Record<string, unknown>).name ?? (r as Record<string, unknown>).NAME ?? (r as Record<string, unknown>).TABLE_NAME)).filter((n) => /^Qcli[A-Z]/.test(n));
 }
 
 const swap = (name: string): string => name.replace(OLD_TABLE_PREFIX, NEW_TABLE_PREFIX);
@@ -91,8 +78,10 @@ async function renameIndexes(db: QdSqlSession, table: string, schema?: string): 
  * Brings a 3.0.0 database to the 3.1.0 names (the tables `Qcli<Base>` are `Qd<Base>`), once per table, so an
  * interrupted run is finished by the next one and a finished one does nothing:
  *
- * - only the default prefix is touched: a custom `tablePrefix` or a table named with `tables` is the host's own name;
+ * - only the tables the runner's sources declare (`names`) are touched, and only under the default prefix: a custom `tablePrefix`
+ *   or a table named with `tables` is the host's own name, and a table the host or another plugin owns is never renamed;
  *   a host that manages its schema (`ownsSchema`) is left alone entirely;
+ * - the renames run in one transaction where the dialect has transactional DDL, and the indexes of the declared tables are checked at every call;
  * - a table is renamed with its keys and indexes; when the new name exists too, nothing is changed and the error names both;
  * - the migration history (`Qd/QcliMigrations`) is rewritten: sources `qcli-<x>` become `qd-<x>`.
  */
@@ -100,18 +89,39 @@ export async function upgradeTablesFrom300(db: QdSqlSession, options: QdTableUpg
     const result: QdTableUpgradeResult = { renamed: [], historyRewritten: 0 };
     if (options.ownsSchema) return result;
     if (options.tablePrefix !== undefined && options.tablePrefix !== NEW_TABLE_PREFIX) return result;
-    const overridden = new Set(Object.values(options.tables ?? {}));
-    const candidates = (await oldTables(db, options.schema)).filter((name) => !overridden.has(name));
-    // Refuse before changing anything when an old and a new table exist together
-    for (const from of candidates) {
-        const to = swap(from);
-        if (await tableExists(db, to, options.schema)) throw new Error(`cannot rename table ${from} to ${to}: both exist; keep the one that holds the data and drop or rename the other, then start again`);
-    }
-    for (const from of candidates) {
-        const to = swap(from);
-        await renameTable(db, from, to, options.schema);
-        await renameIndexes(db, to, options.schema);
-        result.renamed.push({ from, to });
+    // A declared table is ours to upgrade when it has the new default name (`Qd` and an upper-case letter): one pinned to another name is the host's
+    const declared = [...new Set(options.names ?? [])].filter((name) => /^Qd[A-Z]/.test(name));
+    const cleared = new Set(options.clearedOnRename ?? []);
+    const d = db.dialect;
+    // PostgreSQL, SQL Server and SQLite roll DDL back: the renames of a start are all done or none. MySQL cannot, and finishes on the next start.
+    const tx = d === 'mysql' ? null : TRANSACTION[d];
+    if (tx) await db.exec(tx.begin);
+    try {
+        const candidates: string[] = [];
+        for (const name of declared) {
+            const from = OLD_TABLE_PREFIX + name.slice(NEW_TABLE_PREFIX.length);
+            if (await tableExists(db, from, options.schema)) candidates.push(from);
+        }
+        // Refuse before changing anything when an old and a new table exist together
+        for (const from of candidates) {
+            const to = swap(from);
+            if (await tableExists(db, to, options.schema)) throw new Error(`cannot rename table ${from} to ${to}: both exist; keep the one that holds the data and drop or rename the other, then start again`);
+        }
+        for (const from of candidates) {
+            const to = swap(from);
+            // Every row of such a table is from 3.0.0 (sessions, old API tokens) and ends with it: emptied first, so a start that stops after it renames and empties again
+            if (cleared.has(to)) await db.exec(`DELETE FROM ${quoteTable(d, from, options.schema)}`);
+            await renameTable(db, from, to, options.schema);
+            result.renamed.push({ from, to });
+        }
+        // The keys and indexes of every declared table that still carry the old prefix, renamed or not (a start that stopped between the table and its indexes)
+        for (const to of declared) {
+            if (await tableExists(db, to, options.schema)) await renameIndexes(db, to, options.schema);
+        }
+        if (tx) await db.exec(tx.commit);
+    } catch (err) {
+        if (tx) await db.exec(tx.rollback).catch(() => undefined);
+        throw err;
     }
     const history = `${NEW_TABLE_PREFIX}Migrations`;
     if (await tableExists(db, history, options.schema)) {

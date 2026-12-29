@@ -99,7 +99,7 @@ export function reportsMigrations(options: ReportsTableOptions = {}): QdMigratio
                 if (await tableExists(db, names.ReportSettings, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.ReportSettings, schema)}`);
             },
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {

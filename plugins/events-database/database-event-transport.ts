@@ -148,7 +148,7 @@ export function eventsMigrations(options: EventsTableOptions = {}): QdMigrationS
             },
             down: async () => undefined,
         },
-    ]);
+    ], { tables: Object.values(names) });
 }
 
 export interface DatabaseEventTransportOptions extends EventsTableOptions {
