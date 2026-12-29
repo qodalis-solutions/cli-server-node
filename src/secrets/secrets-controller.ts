@@ -154,36 +154,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
     /** The vault as the caller of this request sees it (the rules of the vault, spec 1b.4). */
     const viewOf = (req: Request) => secrets.forCaller(personOf(req));
-    /**
-     * A mount as the caller may see it: none under a folder they may not read; what they may read is counted from their own view, and the address
-     * and credential names (`settings`, `secretRef`) and the last error stay with `secrets:admin`.
-     */
-    const mountAs = async (req: Request, info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> => {
-        const person = personOf(req);
-        if (person.admin) return info;
-        if (!secrets.permitFolder(info.path, person, 'read').allowed) return undefined;
-        const { lastError: _error, lastTest, settings: _settings, secrets: credentials, ...rest } = info;
-        return {
-            ...rest,
-            settings: {},
-            secrets: Object.fromEntries(Object.entries(credentials).map(([key, v]) => [key, { isSet: v.isSet }])),
-            count: (await viewOf(req).list({ folder: info.path, size: 1 })).total,
-            ...(lastTest ? { lastTest: { ok: lastTest.ok, at: lastTest.at } } : {}),
-        };
-    };
-    /** An explanation of access without the folders the person may not read: their names are not theirs to learn (an administrator sees all). */
-    const readableAccess = <T extends { effective: string[]; cutAt?: string; rules?: Array<{ origin: { kind: string; path: string } }> }>(person: SecretPerson, name: string, access: T): T => {
-        if (person.admin) return access;
-        const base = splitSecretKey(name).name;
-        const ok = (p: string): boolean => p === '' || p === base || p === SECRET_ROOT_FOLDER || secrets.permitFolder(p, person, 'read').allowed;
-        const { cutAt, ...rest } = access;
-        return {
-            ...rest,
-            effective: access.effective.filter(ok),
-            ...(access.rules ? { rules: access.rules.filter((r) => ok(r.origin.path)) } : {}),
-            ...(cutAt !== undefined && ok(cutAt) ? { cutAt } : {}),
-        } as T;
-    };
+    const mountAs = (req: Request, info: CliSecretMountInfo): Promise<CliSecretMountInfo | undefined> => viewOf(req).mountSeen(info);
     /** `?env=`: the environment named, none, or an answer of 400. */
     const envOf = (req: Request, res: Response): { env?: string } | undefined => {
         const raw = req.query.env;
@@ -611,15 +582,13 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (!isValidSecretName(name)) return bad(res, 'name is the name of a secret', 'invalid', 400, { fields: { name: 'must be a secret name' } });
             const action = text(req.query.action) ?? 'read';
             if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return bad(res, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`, 'invalid', 400, { fields: { action: `must be one of ${CLI_SECRET_ACTIONS.join(', ')}` } });
-            const view = viewOf(req);
-            // A secret that is hidden and one that is not there answer alike (an administrator may check a name that is not there yet)
-            const person = personOf(req);
-            if (!person.admin && (!secrets.describeSync(name) || !view.sees(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
             const subject = text(req.query.subject) ?? '';
             try {
-                const checked = secrets.checkSubject(name, subject, action as CliSecretAction);
+                // A secret that is hidden and one that is not there answer alike (an administrator may check a name that is not there yet)
+                const checked = viewOf(req).checkAccess(name, subject, action as CliSecretAction);
+                if (!checked) return bad(res, `no secret ${name}`, 'not_found', 404);
                 const [withLabel] = await labelled([{ subject: checked.subject }]);
-                return void res.json({ name, action, ...readableAccess(person, name, checked), subject: withLabel.subject });
+                return void res.json({ name, action, ...checked, subject: withLabel.subject });
             } catch (err) {
                 return fail(res, err);
             }
@@ -645,11 +614,10 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     if (!need(req, res, SECRETS_WRITE)) return;
                     const person = personOf(req);
                     const body = (req.body ?? {}) as Record<string, unknown>;
-                    if (secrets.folderRecords().some((f) => f.path === path) && !secrets.permitFolder(path, person, 'read').allowed) return bad(res, `no folder ${path}`, 'not_found', 404);
                     // `rules: null` is no change, here and in what is written below
                     const rulesChange = (body.rules !== undefined && body.rules !== null) || body.inherit !== undefined;
-                    const allowed = rulesChange ? secrets.explicitlyGranted(path, person, 'admin', true) : secrets.permitFolder(path, person, 'write').allowed;
-                    if (!allowed) return bad(res, rulesChange ? 'changing the rules of a folder needs secrets:admin or the admin right on it' : `you may not change the folder ${path}`, 'forbidden', 403);
+                    const refusal = viewOf(req).folderChangeRefusal(path, rulesChange);
+                    if (refusal) return bad(res, refusal.message, refusal.status === 404 ? 'not_found' : 'forbidden', refusal.status);
                     const known = secrets.folders().some((f) => f.path === path);
                     await secrets.putFolder(path, {
                         ...(body.description !== undefined ? { description: body.description as string | null } : {}),
@@ -850,6 +818,8 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 }
                 if (method === 'PUT') {
                     if (!need(req, res, SECRETS_WRITE)) return;
+                    // Accepted: `write` on a folder lets its holder learn which names there are taken. A name the holder cannot read answers 404 here (the view refuses
+                    // to overwrite what it hides) where a free name answers 201, and an import preview says the same of its rows; reading the folder stays with `read`.
                     const input = putOf(req, res, actorOf(req));
                     if (!input) return;
                     const existing = await view.describe(name);
@@ -937,12 +907,13 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                 if (!Array.isArray(body.rules)) return bad(res, 'rules is a list', 'invalid', 400, { fields: { rules: 'must be a list' } });
                 const info = await secrets.setRules(name, body.rules as never, body.inherit as boolean | undefined);
                 audit(req, 'secrets.rules', `${name}: ${(body.rules as unknown[]).length} rule(s)${body.inherit === false ? ', not inherited' : ''}`);
-                return void res.json({ ...listItem(info, []), access: await labelledAccess(readableAccess(personOf(req), name, secrets.explainAccess(name))) });
+                return void res.json({ ...listItem(info, []), access: await labelledAccess(view.readableAccess(name, secrets.explainAccess(name))) });
             }
             if (verb === 'access' && action.length === 1 && method === 'GET') {
                 if (!need(req, res, SECRETS_READ)) return;
-                if (!(await view.describe(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
-                return void res.json(await labelledAccess(readableAccess(personOf(req), name, secrets.explainAccess(name))));
+                const access = await view.explainAccess(name);
+                if (!access) return bad(res, `no secret ${name}`, 'not_found', 404);
+                return void res.json(await labelledAccess(access));
             }
             if (verb === 'versions') {
                 if (action.length === 1 && method === 'GET') {

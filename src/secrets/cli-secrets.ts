@@ -736,12 +736,13 @@ export class CliSecrets implements ICliSecrets {
     }
 
     /** The levels of a folder: itself and the folders above it. */
-    private folderLevels(path: string): SecretLevel[] {
+    private folderLevels(path: string, asNew = false): SecretLevel[] {
         const levels: SecretLevel[] = [];
         const parts = path.split('/').filter(Boolean);
         for (let i = parts.length; i >= 1; i--) {
             const p = parts.slice(0, i).join('/');
-            const folder = this.folderRecs.get(p);
+            // `asNew`: the folder itself as if it had no record (only the folders above it speak)
+            const folder = asNew && i === parts.length ? undefined : this.folderRecs.get(p);
             levels.push({ path: p, rules: folder?.rules ?? [], inherit: folder?.inherit !== false });
         }
         const root = this.folderRecs.get(SECRET_ROOT_FOLDER);
@@ -769,15 +770,15 @@ export class CliSecrets implements ICliSecrets {
     }
 
     /** The same decision for a folder (rules of the folder and the ones above it). */
-    permitFolder(path: string, subject: SecretSubject, action: CliSecretAction): SecretAccessDecision {
+    permitFolder(path: string, subject: SecretSubject, action: CliSecretAction, asNew = false): SecretAccessDecision {
         if (!this.ruled && !(subject.kind === 'person' && subject.admin)) return { allowed: true, reason: subject.kind === 'person' ? 'no_person_rules' : 'baseline', effective: [] };
-        return evaluateSecretAccess({ levels: this.folderLevels(path), subject, action });
+        return evaluateSecretAccess({ levels: this.folderLevels(path, asNew), subject, action });
     }
 
     /** True when a rule of this chain names the person and gives the action (the fallback of "no rule for people here" does not count): who may edit rules. */
-    explicitlyGranted(path: string, person: SecretPerson, action: CliSecretAction, isFolder: boolean): boolean {
+    explicitlyGranted(path: string, person: SecretPerson, action: CliSecretAction, isFolder: boolean, asNew = false): boolean {
         if (person.admin) return true;
-        const levels = isFolder ? this.folderLevels(path) : this.levelsOf(splitSecretKey(path).name);
+        const levels = isFolder ? this.folderLevels(path, asNew) : this.levelsOf(splitSecretKey(path).name);
         return evaluateSecretAccess({ levels, subject: { ...person, admin: false }, action }).reason === 'rule';
     }
 

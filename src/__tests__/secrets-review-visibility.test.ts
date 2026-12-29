@@ -105,12 +105,14 @@ describe('a hidden secret and a missing one answer alike (finding 5)', () => {
         expect((await q('prod/inner/s', tokens.admin)).body.effective).toContain('prod');
     });
 
-    it('POST /import/preview: a name the caller may create reads `create` whether or not a hidden secret has it', async () => {
+    it('POST /import/preview: a name the caller may create reads `create`; a hidden secret that has the name reads what the apply step does, a refusal (re-review finding 6)', async () => {
         const { tokens, call } = await rig();
         const preview = (name: string) => call('post', '/import/preview', tokens.writer, { format: 'json', content: JSON.stringify({ [name]: 'imported-value-12' }), folder: 'prod', keepNames: true });
         const hidden = (await preview('locked')).body.items[0];
         const missing = (await preview('fresh')).body.items[0];
-        expect({ action: hidden.action, reason: hidden.reason }).toEqual({ action: missing.action, reason: missing.reason });
+        // The preview and the apply step use one decision: a row the apply step refuses is not previewed as `create` (a holder of `write` on the folder learns the name is taken; accepted)
+        expect({ action: missing.action, reason: missing.reason }).toEqual({ action: 'create', reason: undefined });
+        expect({ action: hidden.action, reason: hidden.reason }).toEqual({ action: 'invalid', reason: 'you may not write here' });
         // What the person cannot write stays a refusal, for a visible secret and a missing one alike
         const readerRows = await call('post', '/import/preview', tokens.reader, { format: 'json', content: JSON.stringify({ db: 'imported-value-12', fresh: 'imported-value-13' }), folder: 'prod', keepNames: true });
         expect(readerRows.body.items.map((r: { action: string; reason?: string }) => [r.action, r.reason])).toEqual([['invalid', 'you may not write here'], ['invalid', 'you may not write here']]);
