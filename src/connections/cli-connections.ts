@@ -72,6 +72,13 @@ interface Plan {
 }
 
 const RESERVED_NAMES = new Set(['none', 'default']);
+/**
+ * The format of the `upgraded` record. Its meaning changed once (2: an upgraded plugin holds an explicit value in every connection setting, never an
+ * empty one): a record without this entry is read as empty, so an install that ran the first format upgrades again.
+ */
+const UPGRADE_FORMAT = 'format:2';
+/** Recorded once the defaults were chosen after the upgrade of every plugin (a start that stopped before it chooses them again). */
+const UPGRADE_SETTLED = 'settled';
 const text = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 const isEmpty = (v: unknown): boolean => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
@@ -92,6 +99,9 @@ export class CliConnections implements ICliConnections {
     private stored = new Map<string, CliStoredConnection>();
     private defaults: Record<string, string> = {};
     private upgradedIds: string[] = [];
+    private settledFlag = false;
+    /** Settled with nothing stored: not written yet (a server with no connections creates no file), the first connection or upgraded plugin writes it. */
+    private settledPending = false;
     private readonly externals = new Map<string, External>();
     private readonly codeDefaults = new Map<string, string>();
     private readonly typeMap = new Map<string, CliConnectionTypeDescriptor>();
@@ -136,7 +146,9 @@ export class CliConnections implements ICliConnections {
         const beforeDefaults = this.defaults;
         this.stored = new Map(doc.items.map((r) => [r.name, r]));
         this.defaults = doc.defaults;
-        this.upgradedIds = doc.upgraded;
+        const formatted = doc.upgraded.includes(UPGRADE_FORMAT);
+        this.upgradedIds = formatted ? doc.upgraded.filter((id) => id !== UPGRADE_FORMAT && id !== UPGRADE_SETTLED) : [];
+        this.settledFlag = formatted && doc.upgraded.includes(UPGRADE_SETTLED);
         if (!notify) return;
         for (const [name, record] of this.stored) {
             const old = before.get(name);
@@ -424,9 +436,56 @@ export class CliConnections implements ICliConnections {
         await this.write(async () => {
             if (this.upgradedIds.includes(id)) return;
             const next = [...this.upgradedIds, id];
-            await this.options.store.putUpgraded(next);
+            await this.options.store.putUpgraded(this.upgradedRecord(next, this.settledFlag));
             this.upgradedIds = next;
+            this.settledPending = false;
         });
+    }
+
+    /** True once the upgrade of every plugin of a start has finished and the defaults were chosen (`settleUpgrade`); recorded with the upgraded plugins. */
+    upgradeSettled(): boolean {
+        return this.settledFlag;
+    }
+
+    /**
+     * The end of the upgrade of every plugin of a start: every kind that has stored connections and no default gets the first created one as its default.
+     * The upgrade made its connections without promoting them (see `create`), so no plugin that was still waiting for its upgrade could resolve to one;
+     * every plugin that existed holds an explicit value by now, the default only serves plugins installed later. Recorded: it runs once.
+     */
+    async settleUpgrade(): Promise<void> {
+        await this.write(async () => {
+            if (this.settledFlag) return;
+            if (this.stored.size === 0) {
+                // Nothing to choose a default for: a server that has no connections writes no file for it
+                this.settledFlag = true;
+                this.settledPending = true;
+                return;
+            }
+            const next = { ...this.defaults };
+            const promoted: string[] = [];
+            const firstOfKind = new Map<string, CliStoredConnection>();
+            for (const rec of [...this.stored.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.name < b.name ? -1 : 1))) {
+                if (!firstOfKind.has(rec.kind)) firstOfKind.set(rec.kind, rec);
+            }
+            for (const [kind, rec] of firstOfKind) {
+                if (this.defaultName(kind) || this.codeDefaults.has(kind)) continue;
+                next[kind] = rec.name;
+                promoted.push(rec.name);
+            }
+            if (promoted.length > 0) {
+                await this.options.store.putDefaults(next);
+                this.defaults = next;
+            }
+            await this.options.store.putUpgraded(this.upgradedRecord(this.upgradedIds, true));
+            this.settledFlag = true;
+            this.settledPending = false;
+            for (const name of promoted) this.changed(name, 'default');
+        });
+    }
+
+    /** What the store keeps of the upgrade: the format, whether the defaults were chosen, the upgraded plugins. */
+    private upgradedRecord(ids: string[], settled: boolean): string[] {
+        return [UPGRADE_FORMAT, ...(settled ? [UPGRADE_SETTLED] : []), ...ids];
     }
 
     // Writes
@@ -526,7 +585,8 @@ export class CliConnections implements ICliConnections {
         for (const secret of written) await this.options.secrets.delete(secret).catch(() => undefined);
     }
 
-    async create(input: CliConnectionInput): Promise<CliConnectionRecord> {
+    /** `promote: false` (the upgrade, until `settleUpgrade` ran): the connection does not become the default of its kind, `settleUpgrade` decides that for every plugin at once. */
+    async create(input: CliConnectionInput, options: { promote?: boolean } = {}): Promise<CliConnectionRecord> {
         return this.write(async () => {
             const nameProblem = connectionNameProblem(input?.name);
             if (nameProblem) throw this.invalid({ name: nameProblem });
@@ -556,9 +616,13 @@ export class CliConnections implements ICliConnections {
                 throw err;
             }
             this.stored.set(record.name, record);
+            if (this.settledPending) {
+                await this.options.store.putUpgraded(this.upgradedRecord(this.upgradedIds, true));
+                this.settledPending = false;
+            }
             // resolving makes the folder of a relative sqlite file
             this.resolveRecord(record.name);
-            const defaultChange = await this.defaultAfterCreate(record, input.default === true);
+            const defaultChange = options.promote === false && !this.settledFlag ? false : await this.defaultAfterCreate(record, input.default === true);
             this.changed(record.name, 'created');
             if (defaultChange) this.changed(record.name, 'default');
             return this.recordOf(record);

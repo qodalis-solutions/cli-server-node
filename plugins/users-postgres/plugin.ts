@@ -36,7 +36,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The PostgreSQL connection that keeps the users; empty: the default SQL connection when it is a PostgreSQL one',
         type: 'connection',
-        connection: { types: ['postgres'], legacy: { from: 'connectionString', type: 'postgres' } },
+        connection: { types: ['postgres'], optional: true, noneLabel: 'None (needs a connection)', legacy: { from: 'connectionString', type: 'postgres' } },
         required: true,
         requiresRestart: true,
     },
@@ -66,7 +66,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         : String(provider.value('settings', 'connectionString') ?? '').trim();
     if (!pool && !connectionString) {
         const missing = provider.missingRequired();
-        return context.needsConfiguration(missing.length ? missing : [connections ? 'connection' : 'connectionString']);
+        const none = connections && String(provider.value('settings', 'connection') ?? '').trim() === 'none';
+        return context.needsConfiguration(none ? ['settings.connection: no connection chosen'] : missing.length ? missing : [connections ? 'connection' : 'connectionString']);
     }
     // The users plugin set up already (mounted in code, as the marketplace's own server does) never reads the stores:
     // refused (failed, with why) instead of loaded and unused

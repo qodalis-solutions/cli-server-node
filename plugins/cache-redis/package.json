@@ -54,6 +54,8 @@
                     "requiresRestart": true,
                     "connection": {
                         "kind": "redis",
+                        "optional": true,
+                        "noneLabel": "None (the cache stays in memory)",
                         "legacy": {
                             "from": "url",
                             "type": "redis"

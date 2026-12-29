@@ -108,8 +108,12 @@ export interface CliConnectionLegacy {
     extra?: Record<string, string>;
     /** Connection fields the old plugin filled in itself when its settings held nothing for them (SQLite's `data.db`): used when the plugin had other settings stored. */
     fieldDefaults?: Record<string, string>;
-    /** What an empty old value resolved to: `none`, `default`, or a fixed connection name (written only when that connection exists). */
-    emptyMeans?: 'none' | 'default' | string;
+    /**
+     * What an empty old value meant, written as the explicit value of the setting when the upgrade runs for a plugin that existed before:
+     * `none` (the default: memory, the plugin's own file, or "needs configuration") or a fixed connection name (`main`), written even when no such
+     * connection exists yet. The setting is never left empty for a plugin that existed.
+     */
+    emptyMeans?: 'none' | string;
 }
 
 /** A data explorer provider's old settings that become a stored source (needs the data explorer's source service). */
@@ -133,8 +137,10 @@ export interface CliConfigConnectionDeclaration {
     kind?: string;
     /** The connection types it accepts. */
     types?: string[];
-    /** `none` (no connection) is a valid value. */
+    /** The Console offers `None`: `none` is a valid value of every connection setting, this says the form shows it. */
     optional?: boolean;
+    /** What `none` is called where the choice provider lists it ("None (in memory)"); without it the provider offers "None". */
+    noneLabel?: string;
     /** The old settings this one replaces: the upgrade step converts them once. */
     legacy?: CliConnectionLegacy;
 }

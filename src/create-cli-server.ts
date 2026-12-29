@@ -1071,7 +1071,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const sees = !caller || ['connections:read', 'config:read', 'data:admin'].some((p) => caller.hasPermission(p)) || (params.kind === 'sql' && caller.hasPermission('databases:query'));
         if (!sees) return [];
         const types = params.types ? params.types.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
-        return connections
+        // `none=<label>` (the `connection.noneLabel` of the setting, `true` for "None"): the value `none` of a `connection` setting, first in the list
+        const none = params.none === undefined ? [] : [{ value: 'none', label: params.none && params.none !== 'true' ? params.none : 'None', description: 'No connection', group: 'none' }];
+        return [...none, ...connections
             .list({ ...(params.kind ? { kind: params.kind } : {}) })
             .items.filter((c) => !types?.length || types.includes(c.type))
             .map((c) => ({
@@ -1080,7 +1082,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 description: [connections.types().find((t) => t.id === c.type)?.title ?? c.type, c.description].filter(Boolean).join(' · '),
                 group: c.kind,
                 ...(c.isDefault ? { badge: 'default' } : {}),
-            }));
+            }))];
     });
     // Shared secrets to point a secret setting at; the names are secrets:read business
     builder.choices.add('secrets', async ({ caller: context }) => {
@@ -1506,6 +1508,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         return isUnderPrefix(prefix, mcpPath) || isUnderPrefix(prefix, '/ws');
     };
     const mountedPlugins: MountablePlugin[] = [];
+    /** The sets of databases added in code that were mounted before the connections service existed. */
+    const codeDatabaseSets: Array<{ announceTo(c: unknown): void }> = [];
     const mountInto = (plugin: MountablePlugin, use: (path: string, handler: RequestHandler) => void) => {
         // Validated in full before anything is registered: a bad entry fails startup
         const hostRoutes = plugin.cliRoutes === false;
@@ -1633,6 +1637,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const databases = (plugin as { databases?: unknown }).databases;
         if (databases && typeof (databases as { database?: unknown }).database === 'function' && !builder.pluginServices.has('databases')) {
             builder.pluginServices.set('databases', databases);
+        }
+        // The databases added in code are connections under their name, however the set was added (a stored connection of that name is refused)
+        if (typeof (databases as { announceTo?: unknown } | undefined)?.announceTo === 'function') {
+            // The connections service starts after the first plugins (it sits on the settled default store): the set announces itself then
+            if (builder.connections) (databases as { announceTo(c: unknown): void }).announceTo(builder.connections);
+            else codeDatabaseSets.push(databases as { announceTo(c: unknown): void });
         }
         // The services of messaging, content and reports, the ones their entries share (`messaging`, `content`, `reports`)
         const sharedService = (plugin as { service?: unknown }).service;
@@ -1954,6 +1964,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             );
             restart.onShutdown('connections', () => connections.stop());
             builder.setConnections(connections);
+            for (const set of codeDatabaseSets.splice(0)) set.announceTo(connections);
             builder.pluginServices.set(CLI_CONNECTIONS_SERVICE, connections);
             builder.connectionHook = createConnectionHook(connections);
             connections.addUsageProvider((name) => settingsUsingConnection(builder.configRegistry, connections, name));

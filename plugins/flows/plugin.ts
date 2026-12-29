@@ -32,7 +32,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps flows and runs; empty: the default SQL connection; None: in memory (lost on a restart)',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'definitionFiles', label: 'Definition files', description: 'Paths or globs (*, **) of *.flow.yaml files, relative to the server data directory; flows are reloaded when the files change', type: 'string[]', default: [], validation: { max: 100 } },

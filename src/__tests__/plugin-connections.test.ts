@@ -94,6 +94,8 @@ interface Seed {
     connections?: { items: unknown[]; defaults?: Record<string, string>; upgraded?: string[] };
     /** Stored settings by settings provider id. */
     settings?: Record<string, Record<string, unknown>>;
+    /** The plugins that ran before this version: their data folders exist (an empty setting of theirs becomes an explicit value). */
+    existing?: string[];
 }
 
 function seed(s: Seed): void {
@@ -103,6 +105,7 @@ function seed(s: Seed): void {
         for (const [id, values] of Object.entries(s.settings)) all[id] = { settings: { values, version: 1 } };
         fs.writeFileSync(file('plugin-settings.json'), JSON.stringify(all));
     }
+    for (const id of s.existing ?? []) fs.mkdirSync(file(`plugin-data/${id}`), { recursive: true });
 }
 
 const storedSettings = (id: string): Record<string, unknown> => JSON.parse(fs.readFileSync(file('plugin-settings.json'), 'utf8'))[id]?.settings?.values ?? {};
@@ -144,7 +147,7 @@ const SQL: SqlPlugin[] = [
     { id: 'jobs', provider: 'jobs-definitions', key: 'database', entry: jobsEntry, optional: true, emptyMeans: 'none', before: [databasesEntry] },
     { id: 'flows', provider: 'flows', key: 'database', entry: flowsEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
     { id: 'reports', provider: 'reports', key: 'database', entry: reportsEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
-    { id: 'tasks', provider: 'tasks', key: 'database', entry: tasksEntry, optional: false, emptyMeans: 'main', before: [usersEntry, databasesEntry, jobsEntry], options: {} },
+    { id: 'tasks', provider: 'tasks', key: 'database', entry: tasksEntry, optional: true, emptyMeans: 'none', before: [usersEntry, databasesEntry, jobsEntry], options: {} },
     { id: 'events-database', provider: 'events-database', key: 'database', entry: eventsDatabaseEntry, optional: false, emptyMeans: 'main', before: [databasesEntry] },
 ];
 
@@ -180,7 +183,7 @@ describe.each(SQL)('$id picks a SQL connection', (p) => {
         });
 
         it('an install upgraded from an empty setting stays without a database (the value becomes none)', async () => {
-            const cli = await sqlServer(p, { connections: two(), settings: { [p.provider]: { [p.key]: '' } } });
+            const cli = await sqlServer(p, { connections: two(), existing: [p.id], settings: { [p.provider]: { [p.key]: '' } } });
             expect(opened(cli)).toEqual([]);
             expect(storedSettings(p.provider)[p.key]).toBe('none');
             expect(cli.builder.connections!.upgraded()).toContain(p.id);
@@ -188,7 +191,7 @@ describe.each(SQL)('$id picks a SQL connection', (p) => {
     } else {
         it('upgraded from an empty setting it uses the connection main (its old default name)', async () => {
             const withMain = { items: [sqlite('other'), sqlite('main')], defaults: { sql: 'other' } };
-            const cli = await sqlServer(p, { connections: withMain, settings: { [p.provider]: { [p.key]: '' } } });
+            const cli = await sqlServer(p, { connections: withMain, existing: [p.id], settings: { [p.provider]: { [p.key]: '' } } });
             expect(opened(cli)).toEqual(['main']);
             expect(storedSettings(p.provider)[p.key]).toBe('main');
         });
@@ -206,8 +209,8 @@ describe.each(SQL)('$id picks a SQL connection', (p) => {
 
 describe('data-explorer saved queries pick a SQL connection', () => {
     const two = () => ({ items: [sqlite('a'), sqlite('b')], defaults: { sql: 'a' } });
-    const run = async (settings?: Record<string, unknown>, options: Record<string, unknown> = {}) => {
-        seed({ connections: two(), ...(settings ? { settings: { 'data-explorer': settings } } : {}) });
+    const run = async (settings?: Record<string, unknown>, options: Record<string, unknown> = {}, existing: string[] = []) => {
+        seed({ connections: two(), existing, ...(settings ? { settings: { 'data-explorer': settings } } : {}) });
         const cli = await boot((b) => {
             b.addPlugin(databasesEntry);
             b.addPlugin(dataExplorerEntry, options);
@@ -236,7 +239,7 @@ describe('data-explorer saved queries pick a SQL connection', () => {
     });
 
     it('upgraded from an empty setting stays in the file (the value becomes none)', async () => {
-        const { store } = await run({ database: '' });
+        const { store } = await run({ database: '' }, {}, ['data-explorer']);
         expect(store?.kind).not.toBe('database');
         expect(storedSettings('data-explorer').database).toBe('none');
     });

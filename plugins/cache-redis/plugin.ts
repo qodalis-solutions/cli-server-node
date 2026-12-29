@@ -35,7 +35,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Redis',
         description: 'The Redis connection (kind redis). Empty: the environment variable QCLI_CACHE_REDIS_URL, else the default Redis connection',
         type: 'connection',
-        connection: { kind: 'redis', legacy: { from: 'url', type: 'redis' } },
+        connection: { kind: 'redis', optional: true, noneLabel: 'None (the cache stays in memory)', legacy: { from: 'url', type: 'redis' } },
         required: true,
         requiresRestart: true,
     },
@@ -121,7 +121,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (!client && !url) {
         context.logger.warn('cache-redis: no Redis url (a Redis connection, the setting connection, or QCLI_CACHE_REDIS_URL): the cache stays in memory');
         const missing = provider.missingRequired();
-        return context.needsConfiguration(missing.length ? missing : [connections ? 'connection' : 'url']);
+        const none = connections && text('connection') === 'none';
+        return context.needsConfiguration(none ? ['settings.connection: no connection chosen'] : missing.length ? missing : [connections ? 'connection' : 'url']);
     }
     const wanted = (context.cacheBackend ?? process.env.QCLI_CACHE_BACKEND ?? '').trim().toLowerCase();
     const mode = wanted === 'redis' || wanted === 'hybrid' ? wanted : text('mode') === 'redis' ? 'redis' : 'hybrid';

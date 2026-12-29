@@ -62,6 +62,8 @@
                         "types": [
                             "postgres"
                         ],
+                        "optional": true,
+                        "noneLabel": "None (needs a connection)",
                         "legacy": {
                             "from": "connectionString",
                             "type": "postgres"

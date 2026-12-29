@@ -21,7 +21,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps the definitions of jobs defined at runtime; empty: the default SQL connection; None: a JSON file in the server data directory',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
     { key: 'definitionFiles', label: 'Definition files', description: 'Paths or globs (*, **) of *.job.yaml files, relative to the server data directory; jobs are reloaded when the files change', type: 'string[]', default: [], validation: { max: 100 } },

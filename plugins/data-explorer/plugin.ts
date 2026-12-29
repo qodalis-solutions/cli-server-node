@@ -61,7 +61,7 @@ export const settings: CliConfigSettingDefinition[] = [
         label: 'Database',
         description: 'The database that keeps the saved queries (savedQueries: auto or database); empty: the default SQL connection; None: a file in the plugin data directory',
         type: 'connection',
-        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        connection: { kind: 'sql', optional: true, noneLabel: 'None (saved queries in a file)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
 ];

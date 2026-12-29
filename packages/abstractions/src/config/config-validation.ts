@@ -71,7 +71,7 @@ function matches(pattern: string, value: string): boolean {
  * - `string[]`: an array of strings; `min`/`max` the item count, `pattern` and `options` each item.
  * - `duration`: `<integer><ms|s|m|h|d>`; `min`/`max` in milliseconds.
  * - `json`: any JSON value; with `items`, rows (see {@link validateCliConfigItems}).
- * - `connection`: `''` (the default connection), a connection name, or `none` when the setting is `connection.optional`; whether the
+ * - `connection`: `''` (the default connection), a connection name, or `none` (no connection); whether the
  *   connection exists is the connections service's check.
  * - `required`: not `''`, not `[]`.
  */
@@ -152,7 +152,8 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
         case 'connection': {
             if (typeof value !== 'string') return 'must be a connection name';
             if (value === '') return undefined;
-            if (value === 'none') return entry.connection?.optional ? undefined : 'a connection is required';
+            // `none` is a value of every connection setting: no connection (what the plugin did before there were connections)
+            if (value === 'none') return undefined;
             if (value === 'default') return 'must be a connection name, or empty for the default one';
             return CLI_CONNECTION_NAME_PATTERN.test(value) ? undefined : 'must be a connection name: letters, digits, _, . and - (at most 64 characters)';
         }
