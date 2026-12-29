@@ -151,4 +151,8 @@ describe('plugin dependencies module', () => {
         expect(pluginIdOfPackage('Qodalis.Server.Plugin.Users.Postgres')).toBe('users-postgres');
         expect(pluginIdOfPackage('@acme/billing')).toBe('billing');
     });
+
+    it('no longer understands the 3.0 .NET plugin id form', () => {
+        expect(pluginIdOfPackage('Qodalis.Cli.Plugin.Users')).toBe('qodalis-cli-plugin-users');
+    });
 });

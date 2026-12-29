@@ -326,7 +326,7 @@ export function pluginDependencyEntries(selfId: string, d: QdPluginDependencies)
  */
 export function pluginIdOfPackage(pkg: string): string {
     let name = pkg.includes('/') ? pkg.slice(pkg.lastIndexOf('/') + 1) : pkg;
-    for (const prefix of ['qodalis-server-plugin-', 'server-plugin-', 'qodalis.server.plugin.', 'qodalis.cli.plugin.']) {
+    for (const prefix of ['qodalis-server-plugin-', 'server-plugin-', 'qodalis.server.plugin.']) {
         if (name.toLowerCase().startsWith(prefix) && name.length > prefix.length) {
             name = name.slice(prefix.length);
             break;
