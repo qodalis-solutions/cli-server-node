@@ -50,15 +50,15 @@ export function hashicorpSettingDefinitions(): CliConfigSettingDefinition[] {
     ];
     return addConfigHints(settings, {
         address: { placeholder: 'https://vault.example.com:8200', endpoint: true },
-        namespace: { placeholder: 'admin/team1', advanced: true },
+        namespace: { placeholder: 'admin/team1', advanced: true, group: 'advanced' },
         mountPath: { placeholder: 'secret' },
-        pathPrefix: { placeholder: 'apps/prod' },
+        pathPrefix: { placeholder: 'apps/prod', group: 'advanced' },
         token: { visibleWhen: { key: 'auth', equals: 'token' } },
         roleId: { visibleWhen: { key: 'auth', equals: 'approle' } },
         secretId: { visibleWhen: { key: 'auth', equals: 'approle' } },
-        approleMount: { visibleWhen: { key: 'auth', equals: 'approle' }, advanced: true },
-        caCert: { editor: 'textarea', advanced: true, endpoint: true, placeholder: '-----BEGIN CERTIFICATE-----' },
-        skipTlsVerify: { advanced: true, endpoint: true },
+        approleMount: { visibleWhen: { key: 'auth', equals: 'approle' }, advanced: true, group: 'advanced' },
+        caCert: { editor: 'textarea', advanced: true, group: 'advanced', endpoint: true, placeholder: '-----BEGIN CERTIFICATE-----' },
+        skipTlsVerify: { advanced: true, group: 'advanced', endpoint: true },
     });
 }
 

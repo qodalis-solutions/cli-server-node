@@ -57,7 +57,7 @@ describe('AWS (10a, 10b)', () => {
     it('signs with the server\'s own credentials only when the form says so', () => {
         const env = { AWS_ACCESS_KEY_ID: 'AKIDAMBIENT', AWS_SECRET_ACCESS_KEY: 'ambient-secret-key-1' };
         const settings = { region: 'eu-north-1' } as never;
-        expect(() => awsSecretsBackend({ env }).connect(settings, context as never)).toThrow(/server's AWS credentials|accessKeyId/);
+        expect(() => awsSecretsBackend({ env }).connect(settings, context as never)).toThrow(/no credentials: enter keys or turn on 'Use the server's credentials'/);
         expect(() => awsSecretsBackend({ env }).connect({ region: 'eu-north-1', useServerCredentials: true } as never, context as never)).not.toThrow();
         const field = awsSettingDefinitions().find((s) => s.key === 'useServerCredentials');
         expect(field).toMatchObject({ type: 'boolean', default: false });
