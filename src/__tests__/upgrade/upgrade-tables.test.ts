@@ -126,26 +126,47 @@ describe('the runner on a 3.0.0 database', () => {
 describe('the names a 3.0.0 server stored inside the tables', () => {
     const one = (db: Database.Database, sql: string) => db.prepare(sql).get() as Record<string, string>;
 
-    it('event sources, package names and removed permission names are rewritten once, other text stays, and the tables carry their rows', async () => {
+    it('event sources and package names (from the start of the value) and permission names (by key) are rewritten once; payloads and other text stay', async () => {
         const db = open();
         const runner = new QdMigrationRunner('main', { connection: sqliteConnection(db) });
         runner.addSource(codeSource('qd-users', [{ id: '1', name: 'users and groups', up: async () => undefined }], { tables: NAMES }));
         await runner.up({ wait: true });
         expect(one(db, 'SELECT "Source" AS v FROM "QdScheduledEvents"').v).toBe('qd/orders');
-        expect(one(db, 'SELECT "DataJson" AS v FROM "QdEventOutbox"').v).toBe('{"a":"qd/flows"}');
-        expect(one(db, 'SELECT "OptionsJson" AS v FROM "QdEventOutbox"').v).toBe('{"source":"qd/jobs"}');
+        // an event's payload and options are never changed
+        expect(one(db, 'SELECT "DataJson" AS v FROM "QdScheduledEvents"').v).toBe('{"x":1}');
+        expect(one(db, 'SELECT "DataJson" AS v FROM "QdEventOutbox"').v).toBe('{"a":"qcli/flows"}');
+        expect(one(db, 'SELECT "OptionsJson" AS v FROM "QdEventOutbox"').v).toBe('{"source":"qcli/jobs"}');
         const flow = one(db, 'SELECT * FROM "QdFlows"');
-        expect(flow.TriggerEvent).toBe('qd/orders:created');
-        expect(flow.TriggerFilter).toBe('{"from":"qd/orders"}');
-        expect(flow.DraftJson).toBe('{"steps":[{"type":"x","by":"qd/jobs"}],"runners":{"permission":"console:install"}}');
-        expect(flow.RunnersJson).toBe('{"permission":"console:install","also":"console:*"}');
+        expect(flow.TriggerEvent).toBe('qcli/orders:created');
+        expect(flow.TriggerFilter).toBe('{"from":"qcli/orders"}');
+        expect(flow.DraftJson).toBe('{"steps":[{"type":"x","by":"qcli/jobs"}],"runners":{"permission":"console:install"}}');
+        expect(flow.RunnersJson).toBe('{"permission":"console:install","also":"dashboard:*"}');
         expect(flow.OriginSource).toBe('@qodalis/server-plugin-jobs');
-        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowVersions"').v).toBe('{"trigger":"qd/orders:created","runners":["console:*"]}');
-        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowActions"').v).toBe('{"run":{"command":"x"},"permission":"console:install","source":"qd/flows"}');
-        // a config value keeps its words, only the removed permission name changes
-        expect(one(db, 'SELECT "Data" AS v FROM "QdConfig"').v).toBe('{"installPermission":"console:install","other":"keep qcli/ words"}');
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowVersions"').v).toBe('{"trigger":"qcli/orders:created","runners":["dashboard:*"]}');
+        expect(one(db, 'SELECT "DefinitionJson" AS v FROM "QdFlowActions"').v).toBe('{"run":{"command":"x"},"permission":"console:install","source":"qcli/flows"}');
+        expect(one(db, 'SELECT "Data" AS v FROM "QdConfig"').v).toBe('{"installPermission":"dashboard:install","other":"keep qcli/ words"}');
         // a second runner (the next start) changes nothing
         const again = await session(db, (s) => rewriteStoredNamesFrom300(s));
         expect(again.rewritten).toEqual({});
+    });
+
+    it('a flow trigger event and a wait on a dashboard: event type go through the event-type map; invalid JSON is left as it is', async () => {
+        const db = open();
+        db.exec(`UPDATE "QcliFlows" SET "TriggerEvent" = 'dashboard:extensions-changed', "DraftJson" = 'not json {dashboard:install'`);
+        await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
+        await session(db, (s) => rewriteStoredNamesFrom300(s));
+        const flow = one(db, 'SELECT * FROM "QdFlows"');
+        expect(flow.TriggerEvent).toBe('console:extensions-changed');
+        expect(flow.DraftJson).toBe('not json {dashboard:install');
+    });
+
+    it('config sections move from qcli.<x> to qd.<x> once; where both exist the new one wins and the old one is removed', async () => {
+        const db = open();
+        db.exec(`INSERT INTO "QcliConfig" VALUES ('qcli.secrets', 'secrets', 1, '{"keepVersions":4}', 'x'), ('qcli.connections', 'c', 1, '{"a":1}', 'x'), ('qd.connections', 'c', 3, '{"a":2}', 'x'), ('acme.qcli.secrets', 's', 1, '{}', 'x')`);
+        await session(db, (s) => upgradeTablesFrom300(s, { names: NAMES }));
+        await session(db, (s) => rewriteStoredNamesFrom300(s));
+        const rows = (db.prepare('SELECT "Provider", "Section", "Data" FROM "QdConfig" ORDER BY "Provider", "Section"').all() as Array<Record<string, string>>).map((r) => `${r.Provider}/${r.Section}=${r.Data}`);
+        expect(rows).toEqual(expect.arrayContaining(['qd.secrets/secrets={"keepVersions":4}', 'qd.connections/c={"a":2}', 'acme.qcli.secrets/s={}']));
+        expect(rows.filter((r) => /^qcli\./.test(r))).toEqual([]);
     });
 });

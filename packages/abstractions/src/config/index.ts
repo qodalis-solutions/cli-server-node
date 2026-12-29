@@ -96,3 +96,4 @@ export {
     QD_CONNECTION_NAME_PATTERN,
 } from './config-choices';
 export { readUpgraded, renameRemovedPermissions, REMOVED_PERMISSION_NAMES } from './legacy-provider';
+export { previousSource, previousOriginSource, previousPermission, previousEventType, previousConfigProvider, rewriteDocument, rewriteDocumentText, rewritePermissionListText } from './stored-names';
