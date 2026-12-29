@@ -41,8 +41,6 @@ README.md :: @qodalis/cli-server-(jobs|logs)
 plugins/*/README.md :: @qodalis/cli-server-(jobs|logs)
 # the .NET NuGet package id of the CLI core, used to read the newest .NET version
 docs/notifications-spec.md :: qodalis\.cli/index\.json
-# the plugin id of a package named by the old .NET convention (Qodalis.Cli.Plugin.<Id>) is still understood
-packages/abstractions/src/plugin-dependencies.ts :: qodalis\.cli\.plugin
 # the admin plugin's text on where the Console build is found mentions the old sibling repository name only here
 plugins/admin/README.md :: cli-server-dashboard
 docs/output-v2-commands.md :: cli-server-dashboard
