@@ -649,6 +649,14 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         },
     };
     const jsonParser = express.json({ limit: '1mb', ...bodyVerify });
+    // The vault's import (and its preview) reads up to 2 MB and a restore (and its preview) up to 3 MB, so the routes' own limits (1,000,000 characters of content, 2,000,000 of file) can be reached
+    const importParser = express.json({ limit: '2mb', ...bodyVerify });
+    const restoreParser = express.json({ limit: '3mb', ...bodyVerify });
+    const parserFor = (req: express.Request): typeof jsonParser => {
+        if (req.method !== 'POST') return jsonParser;
+        const m = /^\/api\/(?:v\d+\/)?qcli\/secrets\/(import|restore)(?:\/preview)?\/?$/i.exec(req.path);
+        return m ? (m[1].toLowerCase() === 'import' ? importParser : restoreParser) : jsonParser;
+    };
     // Sending a message takes attachments (base64, 10 MB by default): the messaging router reads that body itself (16 MB), after authentication,
     // so an unauthenticated request is refused before anything is buffered
     const readsItsOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qcli\/messaging\/send\/?$/.test(req.path) || /^\/api\/qcli\/flows\/hooks\//.test(req.path));
@@ -659,7 +667,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             next();
             return;
         }
-        jsonParser(req, res, next);
+        parserFor(req)(req, res, next);
     });
     // Render body-parser failures (malformed JSON, too large) as JSON `{ error }`
     app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
