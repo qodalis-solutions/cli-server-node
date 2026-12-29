@@ -4,7 +4,7 @@ Three servers share the vault's files. Each one writes a folder of demo files wi
 
 | Folder | Written by | Read by | Where |
 |---|---|---|---|
-| `node-written/` | Node (`scripts/generate-node-written.ts`, `npx tsx scripts/generate-node-written.ts <folder>`) | Python, .NET | kept in `cli-server-python/tests/fixtures/node-written/` (copy it into .NET's tests too) |
+| `node-written/` | Node (`scripts/generate-node-written.ts`, `npx tsx scripts/generate-node-written.ts <folder>`) | Python, .NET | kept in `server-python/tests/fixtures/node-written/` (copy it into .NET's tests too) |
 | `python-written/` | Python | Node (`src/__tests__/secrets-parity-read.test.ts`), .NET | `src/__tests__/fixtures/python-written/` here |
 | `dotnet-written/` | .NET | Node (same test), Python | `src/__tests__/fixtures/dotnet-written/` here |
 
@@ -15,7 +15,7 @@ A folder that is not here is skipped by the Node test (visible as skipped). Demo
 ```
 manifest.json
 store/secrets.json                 a file secrets store
-export/secrets-export.qcli         the export file of that store, with the history, sealed with the passphrase
+export/secrets-export.qd         the export file of that store, with the history, sealed with the passphrase
 journal-writing/secrets.json       a folder rename cut in the phase "writing"   ($rename-journal folder)
 journal-deleting/secrets.json      a folder rename cut in the phase "deleting"
 connections/connections.json       a stored connection main-db (postgres) ...
@@ -24,7 +24,7 @@ secrets-usage.json                 the use counters of two secrets
 mounts/mounts.json                 optional: a mount record (`{ "format": 1, "items": [...], "meta": {} }`)
 ```
 
-Keys given to the reader: the master key is `manifest.masterKeyHex` (32 bytes of `0x07`), handed to the store as the environment variable `QCLI_SECRETS_KEY` (no `secrets.key` file, nothing generated); the export passphrase is `manifest.passphrase` (`demo-passphrase-123`). Time is fixed at `2026-12-29T10:00:00.000Z`. Secret values are made up.
+Keys given to the reader: the master key is `manifest.masterKeyHex` (32 bytes of `0x07`), handed to the store as the environment variable `QD_SECRETS_KEY` (no `secrets.key` file, nothing generated); the export passphrase is `manifest.passphrase` (`demo-passphrase-123`). Time is fixed at `2026-12-29T10:00:00.000Z`. Secret values are made up.
 
 ## `manifest.json` (exactly the shape of `node-written/manifest.json`)
 
