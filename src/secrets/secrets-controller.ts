@@ -60,6 +60,8 @@ export interface CliSecretsApiOptions {
     inputDir?: string;
     /** Set by the router: the limits of exports and of tries at opening a file, shared with the commands. */
     transferLimits?: { exports: ActorRateLimit; openings: ActorRateLimit };
+    /** The reveal limit of the routes, shared with the `secrets reveal` command. */
+    revealLimit?: ActorRateLimit;
     /** The limit of exports per person (default 3 an hour). */
     exportRateLimit?: { max: number; windowMs: number };
     /** The caller of a command as the rules of the vault judge them (default: the CLI caller, `secrets:admin` held). */
@@ -134,6 +136,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const openings = new ActorRateLimit(options.exportRateLimit ? options.exportRateLimit.max * 7 : 20, options.exportRateLimit?.windowMs ?? 3_600_000);
     // The commands go through the same limits
     options.transferLimits = { exports, openings };
+    options.revealLimit = reveals;
     const mountTests = new ActorRateLimit(options.mountTestRateLimit?.max ?? 10, options.mountTestRateLimit?.windowMs ?? 60_000);
     options.mountTests = mountTests;
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';

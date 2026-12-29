@@ -51,12 +51,21 @@ const flag = (command: CliProcessCommand, name: string): boolean => command.args
 const audit = (options: CliSecretsApiOptions, event: string, details: string): void => {
     void options.audit?.(secretAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
 };
+/** Writes the entry and waits; false when the audit store refused it (the caller then returns nothing). */
+const auditNow = async (options: CliSecretsApiOptions, event: string, details: string): Promise<boolean> => {
+    try {
+        await options.audit?.(secretAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
+        return true;
+    } catch {
+        return false;
+    }
+};
 /** The error of the vault as one line. */
 const vaultError = (out: ICliOutput, err: unknown): number => {
     if (err instanceof CliSecretError || err instanceof CliPromptUnavailableError || err instanceof CliSecretMountError) return fail(out, err.message);
     throw err;
 };
-const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string): string | undefined => {
+const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string, allowEnv = true): string | undefined => {
     const name = text(command, 'name') ?? getPositionals(command)[0];
     if (!name) {
         fail(out, `usage: ${usage}`);
@@ -68,6 +77,10 @@ const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string): str
     }
     const env = envArg(command, out);
     if (env === null) return undefined;
+    if (env !== undefined && !allowEnv) {
+        fail(out, 'rules belong to the secret, not to one of its environments');
+        return undefined;
+    }
     return secretKey(name, env);
 };
 /** `--env <name>`: undefined without it, null (after an error line) when it is not an environment name. */
@@ -406,9 +419,16 @@ class SecretsRevealProcessor extends SecretsProcessor {
         const field = text(command, 'field');
         const info = await view(options).describe(name);
         if (!info) return fail(out, `no secret ${printable(name)}`);
+        if (!view(options).can(name, 'reveal')) return fail(out, `you may not reveal ${printable(splitSecretKey(name).name)}`);
+        const limit = options.revealLimit;
+        if (limit) {
+            const key = getCliCaller()?.userName ?? 'anonymous';
+            if (limit.reserve(key) === undefined) return fail(out, 'too many reveals: wait a moment');
+        }
         const value = await view(options).get(name, field, true);
         if (value === undefined) return fail(out, info.readable ? `${printable(name)} has no field ${printable(field)}` : `${printable(name)} cannot be read with this server's keys (it needs ${info.kid})`);
-        audit(options, 'secrets.reveal', `${name}${field ? `#${field}` : ''}: ${reason}`);
+        // The value leaves only when the reveal is on record
+        if (!(await auditNow(options, 'secrets.reveal', `${name}${field ? `#${field}` : ''}: ${reason}`))) return fail(out, 'the reveal could not be audited, so the value is not returned');
         if (flag(command, 'json')) out.text(JSON.stringify({ value }));
         else out.text(value);
         return 0;
@@ -827,7 +847,7 @@ class SecretsRulesProcessor extends SecretsProcessor {
     protected readonly writes: boolean = false;
     parameters = [nameParam, ...ruleParams, jsonParam];
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
-        const name = nameOf(command, out, 'secrets rules <name> [--rule kind:id=actions] [--clear] [--no-inherit]');
+        const name = nameOf(command, out, 'secrets rules <name> [--rule kind:id=actions] [--clear] [--no-inherit]', false);
         if (!name) return 1;
         const rules = parseRules(command, out);
         if (rules === null) return 1;
@@ -866,6 +886,7 @@ class SecretsAccessProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
     parameters = [
+        envParam,
         nameParam,
         new CliCommandParameterDescriptor('check', 'Ask for one subject: user:ann, group:dev, token:<id>, plugin:<id>, flow:<id>', false, 'string'),
         new CliCommandParameterDescriptor('action', `The action asked about: ${CLI_SECRET_ACTIONS.join(', ')} (default read)`, false, 'string'),
@@ -1021,12 +1042,13 @@ class SecretsExportProcessor extends SecretsProcessor {
             const { items, skipped } = view(options).exportItems({ ...(paths?.length ? { paths } : {}), history: flag(command, 'history') });
             if (!items.length) return fail(out, 'there is nothing to export');
             const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: new Date().toISOString(), items }), passphrase);
+            const details = `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${flag(command, 'history') ? ', with history' : ''}`;
+            if (!(await auditNow(options, 'secrets.export', details))) return fail(out, 'the export could not be audited, so the file is not written');
             fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
             const day = new Date().toISOString().slice(0, 10);
             let name = `secrets-${day}.qcli`;
             for (let i = 2; fs.existsSync(path.join(dir, name)); i++) name = `secrets-${day}-${i}.qcli`;
             fs.writeFileSync(path.join(dir, name), file, { mode: 0o600, flag: 'wx' });
-            audit(options, 'secrets.export', `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${flag(command, 'history') ? ', with history' : ''}`);
             if (flag(command, 'json')) out.text(JSON.stringify({ count: items.length, skipped, file: name }));
             else out.success(`Exported ${items.length} secret(s) to ${name} in the secrets-input folder. Keep the passphrase: without it the file cannot be opened.`);
             return 0;
