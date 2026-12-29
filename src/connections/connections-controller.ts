@@ -55,6 +55,7 @@ export function fieldData(f: CliConfigSettingDefinition): Record<string, unknown
         ...(f.advanced ? { advanced: true } : {}),
         ...(f.group ? { group: f.group } : {}),
         ...(f.visibleWhen ? { visibleWhen: f.visibleWhen } : {}),
+        ...(f.endpoint === true ? { endpoint: true } : {}),
     };
 }
 
