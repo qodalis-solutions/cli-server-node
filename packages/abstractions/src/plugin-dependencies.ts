@@ -108,20 +108,33 @@ interface Bound {
     version: CliPluginVersion;
 }
 
-/** A parsed range: every bound must hold (an empty list accepts every version). */
+/**
+ * A parsed range: every bound must hold (an empty list accepts every version). `or` holds the alternatives after a
+ * `||`: the range is satisfied when this one is or any of them is.
+ */
 export interface CliPluginVersionRange {
     any: boolean;
     bounds: ReadonlyArray<Readonly<Bound>>;
+    or?: ReadonlyArray<CliPluginVersionRange>;
 }
 
 const COMPARATOR = /^(>=|<=|>|<|=|\^|~)?(\d+)(?:\.(\d+)(?:\.(\d+))?)?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 /**
  * A range: `*` or empty (anything), else comparators separated by spaces (all must hold): `>=1.2`, `<2`, `^1.2`,
- * `~1.2`, `1.2.3` (exact), `1.2` (a prefix: `>=1.2.0 <1.3.0`). Undefined when it cannot be read (`>=1.x`, `1 || 2`).
+ * `~1.2`, `1.2.3` (exact), `1.2` (a prefix: `>=1.2.0 <1.3.0`); alternatives separated by `||` (any one may hold:
+ * `^1.0.0-beta.30 || ^3.0.0`; an empty alternative is not a range). Undefined when it cannot be read (`>=1.x`, `>=1.0 ||`).
  */
 export function parsePluginVersionRange(range: unknown): CliPluginVersionRange | undefined {
     if (typeof range !== 'string') return undefined;
+    if (!range.includes('||')) return parseAlternative(range);
+    const parts = range.split('||').map((part) => (part.trim() === '' ? undefined : parseAlternative(part)));
+    if (parts.some((p) => p === undefined)) return undefined;
+    const [first, ...rest] = parts as CliPluginVersionRange[];
+    return { any: parts.some((p) => p!.any), bounds: first.bounds, or: rest };
+}
+
+function parseAlternative(range: string): CliPluginVersionRange | undefined {
     const text = range.trim();
     if (text === '' || text === '*') return { any: true, bounds: [] };
     const bounds: Bound[] = [];
@@ -184,7 +197,8 @@ export function satisfiesPluginVersionRange(version: string | undefined, range: 
     if (!parsed) return false;
     if (parsed.any) return true;
     const v = parsePluginVersion(version);
-    return !!v && parsed.bounds.every((b) => holds(b, v));
+    if (!v) return false;
+    return parsed.bounds.every((b) => holds(b, v)) || (parsed.or ?? []).some((alternative) => satisfiesPluginVersionRange(version, alternative));
 }
 
 // ------------------------------------------------------------------------ declarations
