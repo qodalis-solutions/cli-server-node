@@ -57,8 +57,8 @@ export function hashicorpSettingDefinitions(): CliConfigSettingDefinition[] {
         roleId: { visibleWhen: { key: 'auth', equals: 'approle' } },
         secretId: { visibleWhen: { key: 'auth', equals: 'approle' } },
         approleMount: { visibleWhen: { key: 'auth', equals: 'approle' }, advanced: true },
-        caCert: { editor: 'textarea', advanced: true, placeholder: '-----BEGIN CERTIFICATE-----' },
-        skipTlsVerify: { advanced: true },
+        caCert: { editor: 'textarea', advanced: true, endpoint: true, placeholder: '-----BEGIN CERTIFICATE-----' },
+        skipTlsVerify: { advanced: true, endpoint: true },
     });
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
     CLI_SECRET_ON_EXPIRY,
     CLI_SECRET_RESERVED_NAMES,
@@ -87,6 +88,10 @@ const sealedOf = (record: CliSecretRecord, entry: CliSecretHistoryEntry): { name
 export const SECRET_ROOT_FOLDER = '$root';
 /** The folder record that holds the journal of a folder rename that is under way. */
 const RENAME_JOURNAL = '$rename-journal';
+/** A rename journal of another copy that has not been refreshed for this long belongs to a copy that is gone: any copy may recover it. */
+export const RENAME_JOURNAL_STALE_MS = 120_000;
+/** How often the copy that renames refreshes its journal while it writes. */
+const RENAME_HEARTBEAT_MS = 20_000;
 const folderPathProblem = (path: unknown): string | undefined => {
     if (typeof path !== 'string' || path === '') return 'a folder is a path of 1 to 8 segments of letters, digits and _ . -';
     const parts = path.split('/');
@@ -118,6 +123,8 @@ export interface CliSecretsOptions {
     dueSoonDays?: () => number;
     /** The clock (ms); tests move it. */
     now?: () => number;
+    /** Names this copy of the server in the journal of a folder rename (default: a random id); the copies of one shared store must differ. */
+    instanceId?: string;
     /** Counts the run-time use of the secrets (see {@link CliSecrets.use}). */
     usage?: SecretUsageStore;
     /** Where the generator of {@link CliSecrets.rotate} takes randomness (default node:crypto). */
@@ -250,6 +257,12 @@ export class CliSecrets implements ICliSecrets {
     /** True while any folder or secret has rules or does not inherit: without it nothing is checked (a server with no rules is as before). */
     private ruled = false;
     private readonly renameRewriters: SecretRenameRewriter[] = [];
+    /** This copy of the server, in the journal of a rename. */
+    private readonly instance: string;
+    /** True while this copy renames a folder (its own journal is then not for recovery). */
+    private renaming = false;
+    /** The names a rename that was completed by a restart moved: the rewriters registered next rewrite their references too. */
+    private pendingRenames: ReadonlyMap<string, string> | undefined;
     private readonly referenceScanners: SecretReferenceScanner[] = [];
     /** The server's environment, if it has one. */
     readonly environment?: string;
@@ -257,6 +270,7 @@ export class CliSecrets implements ICliSecrets {
     constructor(private readonly options: CliSecretsOptions) {
         this.keys = options.keys;
         this.environment = options.environment;
+        this.instance = options.instanceId ?? randomUUID();
     }
 
     private get current(): Buffer | undefined {
@@ -296,19 +310,28 @@ export class CliSecrets implements ICliSecrets {
         if (!store.listFolders || !store.deleteFolder) return;
         const entry = (await store.listFolders()).find((f) => f.path === RENAME_JOURNAL);
         if (!entry) return;
-        let data: { phase?: string; olds?: string[]; news?: string[]; oldFolders?: string[]; newFolders?: string[] } = {};
+        let data: { phase?: string; instance?: string; heartbeat?: number; olds?: string[]; news?: string[]; oldFolders?: string[]; newFolders?: string[]; renames?: Array<[string, string]> } = {};
         try {
             data = JSON.parse(entry.description ?? '{}');
         } catch {
             // An unreadable journal says nothing to undo
         }
+        // Several copies share a shared store: a journal that another copy keeps fresh is that copy's rename in progress and is left alone. Only the journal of this
+        // copy, or one nobody has refreshed for a while (its copy is gone), is recovered. A store of one copy has nobody else.
+        if (store.shared && data.instance !== this.instance && typeof data.heartbeat === 'number' && this.nowMs() - data.heartbeat <= RENAME_JOURNAL_STALE_MS) return;
         const forward = data.phase === 'deleting';
         const keys = (forward ? data.olds : data.news) ?? [];
         const folders = (forward ? data.oldFolders : data.newFolders) ?? [];
         if (data.phase === 'writing' || forward) {
             for (const key of keys) await store.delete(key).catch((err) => logger.warn(`secrets: could not clean up ${key} after an interrupted rename: ${(err as Error).message}`));
             for (const path of folders) await store.deleteFolder(path).catch(() => undefined);
-            logger.warn(`secrets: a folder rename was interrupted and has been ${forward ? 'completed' : 'undone'}${forward ? '' : '; settings that were already rewritten may still name the new folder'}`);
+            logger.warn(`secrets: a folder rename was interrupted and has been ${forward ? 'completed' : 'undone'}`);
+            // Completed: the references name the new folder now, as the rename would have left them
+            if (forward && data.renames?.length) {
+                this.pendingRenames = new Map(data.renames);
+                const timer = setTimeout(() => (this.pendingRenames = undefined), 60_000);
+                timer.unref();
+            }
         }
         await store.deleteFolder(RENAME_JOURNAL);
     }
@@ -323,6 +346,8 @@ export class CliSecrets implements ICliSecrets {
 
     /** Reads the store again (writes of other copies) and fires `onChange` for what differs. */
     async refresh(): Promise<void> {
+        // The journal of a rename whose copy is gone is recovered by whichever copy sees it first (not while this copy renames)
+        if (this.options.store.shared && !this.renaming) await this.recoverRename().catch((err) => this.options.logger.warn(`secrets: could not recover an interrupted rename: ${(err as Error).message}`));
         await this.load(true);
     }
 
@@ -1668,6 +1693,7 @@ export class CliSecrets implements ICliSecrets {
     /** Adds a rewriter of the references to renamed secrets (settings, connections). */
     addRenameRewriter(rewriter: SecretRenameRewriter): () => void {
         this.renameRewriters.push(rewriter);
+        if (this.pendingRenames) void rewriter(this.pendingRenames).catch((err) => this.options.logger.warn(`secrets: could not rewrite the references after a completed rename: ${(err as Error).message}`));
         return () => void this.renameRewriters.splice(this.renameRewriters.indexOf(rewriter) >>> 0, 1);
     }
 
@@ -1723,14 +1749,40 @@ export class CliSecrets implements ICliSecrets {
             const doneFolders: string[] = [];
             const undos: Array<() => Promise<void>> = [];
             const journaled = !!this.options.store.putFolder && !!this.options.store.deleteFolder;
+            let lastBeat = 0;
             const writeJournal = async (phase: 'writing' | 'deleting'): Promise<void> => {
                 if (!journaled) return;
+                lastBeat = this.nowMs();
                 await this.options.store.putFolder!({
                     path: RENAME_JOURNAL,
                     rules: [],
                     inherit: true,
-                    description: JSON.stringify({ phase, olds: plans.map((p) => keyOf(p.record)), news: plans.map((p) => keyOf(p.next)), oldFolders: movingFolders.map((f) => f.path), newFolders: movingFolders.map((f) => rename2(f.path, from, to)) }),
+                    description: JSON.stringify({
+                        phase,
+                        instance: this.instance,
+                        heartbeat: lastBeat,
+                        olds: plans.map((p) => keyOf(p.record)),
+                        news: plans.map((p) => keyOf(p.next)),
+                        oldFolders: movingFolders.map((f) => f.path),
+                        newFolders: movingFolders.map((f) => rename2(f.path, from, to)),
+                        renames: [...renames],
+                    }),
                 });
+            };
+            /** The journal is this copy's own (no other copy recovered the rename while it wrote) and in the phase it should be in. */
+            const journalIsMine = async (phase: 'writing' | 'deleting'): Promise<boolean> => {
+                const entry = (await this.options.store.listFolders!()).find((f) => f.path === RENAME_JOURNAL);
+                if (!entry) return false;
+                try {
+                    const data = JSON.parse(entry.description ?? '{}') as { instance?: string; phase?: string };
+                    return data.instance === this.instance && data.phase === phase;
+                } catch {
+                    return false;
+                }
+            };
+            /** Tells the other copies this rename is alive (between writes, not more often than the heartbeat). */
+            const beat = async (): Promise<void> => {
+                if (journaled && this.nowMs() - lastBeat >= RENAME_HEARTBEAT_MS) await writeJournal('writing');
             };
             const rollback = async (): Promise<void> => {
                 for (const undo of undos.reverse()) await undo().catch(() => undefined);
@@ -1741,20 +1793,24 @@ export class CliSecrets implements ICliSecrets {
                 }
                 this.reindex();
                 for (const p of doneFolders) await this.options.store.deleteFolder?.(p).catch(() => undefined);
-                if (journaled) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
+                // The journal of another copy (it took the rename over) is not ours to remove
+                if (journaled && (await journalIsMine('writing').catch(() => true))) await this.options.store.deleteFolder!(RENAME_JOURNAL).catch(() => undefined);
             };
             let references: CliSecretFolderRename['references'] = { updated: 0 };
+            this.renaming = true;
             try {
                 // First on record: a restart that finds this knows what a half-done rename has to undo
                 await writeJournal('writing');
                 for (const { next } of plans) {
                     await this.options.store.put(next, 0);
                     done.push(next);
+                    await beat();
                 }
                 for (const f of movingFolders) {
                     const moved: CliSecretFolderRecord = { ...f, path: rename2(f.path, from, to) };
                     await this.options.store.putFolder!(moved);
                     doneFolders.push(moved.path);
+                    await beat();
                 }
                 // The new names are in memory beside the old ones while the references are rewritten (they are checked against the vault)
                 for (const { record, next } of plans) {
@@ -1762,15 +1818,29 @@ export class CliSecrets implements ICliSecrets {
                     this.values.set(keyOf(next), this.values.get(keyOf(record)) ?? '');
                 }
                 this.reindex();
+                // Another copy may have taken the journal for a dead one and undone the rename: then the new names are gone and the old ones must stay
+                if (journaled && !(await journalIsMine('writing'))) throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
+                // From here on the new names are complete: a restart finishes by removing the old ones (and the references follow them)
+                await writeJournal('deleting');
+                // A copy that took this rename for a dead one may have undone it between the check and the write above: the old names go only when every new one is still there
+                const present = new Set((await this.options.store.listFolders?.().catch(() => [])) ?.map((f) => f.path) ?? []);
+                let intact = doneFolders.every((p) => present.has(p));
+                for (const { next } of plans) intact = intact && !!(await this.options.store.get(keyOf(next)));
+                if (!intact) {
+                    throw new CliSecretError('conflict', 'the folder rename was interrupted by another copy of the server: nothing was changed');
+                }
+                // The references follow the names only now that a restart would complete the rename (and rewrite them: see pendingRenames), so no rollback or
+                // restart leaves a reference on a name that is gone. A rewrite that fails undoes the others and the rename
                 for (const rewriter of this.renameRewriters) {
                     const result = await rewriter(renames);
                     if (result.undo) undos.push(result.undo);
                     references = { ...references, updated: references.updated + result.updated, ...(result.kind ? { [result.kind]: (references[result.kind] ?? 0) + result.updated } : {}) };
                 }
-                // From here on the new names are complete: a restart finishes by removing the old ones
-                await writeJournal('deleting');
             } catch (err) {
+                // Back to "undo" before the new names go: a restart in the middle of this must not complete a rename that is being given up
+                if (journaled && (await journalIsMine('deleting').catch(() => false))) await writeJournal('writing').catch(() => undefined);
                 await rollback();
+                this.renaming = false;
                 throw err;
             }
             // Everything new is in place: the old names go
@@ -1799,6 +1869,7 @@ export class CliSecrets implements ICliSecrets {
             }
             const unrewritten: CliSecretFolderRename['unrewritten'] = [];
             for (const scanner of this.referenceScanners) unrewritten.push(...(await scanner([...renames.keys()]).catch(() => [])));
+            this.renaming = false;
             return { renamed: plans.length, from, to, references, unrewritten };
         });
     }
