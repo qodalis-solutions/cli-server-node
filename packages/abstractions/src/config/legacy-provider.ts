@@ -1,4 +1,5 @@
 import type { IQdConfigStore, QdConfigStoredSection } from './config-store';
+import { QdConfigConflictError } from './config-types';
 import { rewriteDocument } from './stored-names';
 
 /**
@@ -24,9 +25,11 @@ export async function readUpgraded(store: IQdConfigStore, provider: string, sect
     if (current.version === 0 && Object.keys(current.values).length === 0) {
         try {
             result = await store.write(provider, section, legacy.values, 0);
-        } catch {
-            // Another start moved it first
+        } catch (err) {
+            if (!(err instanceof QdConfigConflictError)) return legacy; // not written: keep the old section, the next read retries
+            // Another start moved it first: remove the old section only when the new id holds values
             result = await store.read(provider, section);
+            if (Object.keys(result.values).length === 0) return legacy;
         }
     }
     await store.write(old, section, Object.fromEntries(keys.map((k) => [k, null])), legacy.version).catch(() => undefined);

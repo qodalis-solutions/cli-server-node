@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import express from 'express';
 import { createQdServer } from '../create-qd-server';
 import { QdAdminBuilder } from '../../plugins/admin';
 
@@ -92,5 +93,14 @@ describe('redirectRoot', () => {
         expect(provider.sections.find((s: any) => s.id === 'address').entries[0].value).toBe(true);
         await set(false);
         await request(app).get('/').redirects(0).expect(200);
+    });
+
+    it('on: an app mounted under a sub-path redirects to that path + /qd/admin/, never from a header', async () => {
+        const { app, set } = await setup();
+        await set(true);
+        const parent = express();
+        parent.use('/sub', app);
+        const res = await request(parent).get('/sub/').set('X-Forwarded-Prefix', '/evil').set('Host', 'evil.example').redirects(0).expect(302);
+        expect(res.headers.location).toBe('/sub/qd/admin/');
     });
 });

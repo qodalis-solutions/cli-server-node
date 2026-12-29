@@ -528,7 +528,7 @@ export class QdAdminBuilder {
         // `/` goes to the Console while the setting is on (read on every request: a change applies without a restart); nothing else is handled
         const rootHandler: RequestHandler = (req, res, next) => {
             if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/' && consoleConfig.redirectRoot()) {
-                res.redirect(302, '/qd/admin/');
+                res.redirect(302, `${req.baseUrl}/qd/admin/`);
                 return;
             }
             next();
