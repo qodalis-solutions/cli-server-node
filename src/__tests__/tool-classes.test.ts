@@ -64,6 +64,9 @@ async function fullServer(): Promise<QdServerResult> {
     const cli = createQdServer({
         dataDir: dir,
         allowAnonymousAdmin: true,
+        // The shell tools exist while the shell is on (here open to anyone, the users plugin then decides by permission)
+        enableShell: true,
+        shell: { allowAnonymous: true },
         configure: (b) => {
             b.setFileStorageProvider(new InMemoryFileStorageProvider());
             b.addPlugin(usersEntry, { defaultAdminPassword: 'rootpass1' });

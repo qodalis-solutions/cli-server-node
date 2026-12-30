@@ -110,6 +110,8 @@ import {
     type QdCorsMode,
 } from './config';
 import { ConfigMcpToolProvider } from './mcp/providers/config-provider';
+import { ShellMcpToolProvider } from './mcp/providers/shell-provider';
+import { QdShellRunner } from './services/qd-shell-runner';
 import type { QdPermissionInput } from './permissions/qd-permission-catalog';
 import { QdServerRestart, QdServerRestartOptions, createRestartController } from './restart';
 import { upgradeEnvironmentFrom300 } from './upgrade/qd-upgrade';
@@ -1225,6 +1227,14 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             },
         }),
     );
+    // One command without a terminal, as tools: they exist while the shell is on and decides by the caller alone (users or anonymous mode)
+    const shellRunner = new QdShellRunner({
+        manager: eventSocketManager.shellManager,
+        audit: (entry) => {
+            void builder.auditSink?.({ timestamp: Date.now(), event: entry.event, username: entry.username, userId: entry.userId, actor: entry.username, actorId: entry.userId, details: entry.details, metadata: entry.metadata });
+        },
+    });
+    mcpFeatureProviders.push(new ShellMcpToolProvider(shellRunner));
     if (mcpOptions) {
         mcpFeatures.add('mcp');
         app.use(
