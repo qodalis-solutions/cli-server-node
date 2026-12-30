@@ -529,6 +529,15 @@ export class SqlAiStore implements AiStore {
                 const rows = await db.query<Row>(`SELECT ${q('Day')}, ${SqlAiStore.SUMS(q)} FROM ${t('Usage')} WHERE ${q('UserId')} = ? AND ${q('At')} >= ? AND ${q('At')} < ? GROUP BY ${q('Day')} ORDER BY ${q('Day')}`, [userId, from, to]);
                 return rows.map((r) => ({ day: String(r.Day), ...SqlAiStore.totals(r) }));
             }),
+        byDayModel: (userId, from, to) =>
+            this.session(async ({ db, t, q }) => {
+                const who = userId === undefined ? '' : `${q('UserId')} = ? AND `;
+                const rows = await db.query<Row>(
+                    `SELECT ${q('Day')}, ${q('Model')}, ${SqlAiStore.SUMS(q)} FROM ${t('Usage')} WHERE ${who}${q('At')} >= ? AND ${q('At')} < ? GROUP BY ${q('Day')}, ${q('Model')} ORDER BY ${q('Day')}, ${q('Model')}`,
+                    userId === undefined ? [from, to] : [userId, from, to],
+                );
+                return rows.map((r) => ({ day: String(r.Day), model: String(r.Model), ...SqlAiStore.totals(r) }));
+            }),
         byUser: (from, to, paging) =>
             this.session(async ({ db, t, q }) => {
                 const where = `${q('At')} >= ? AND ${q('At')} < ?`;

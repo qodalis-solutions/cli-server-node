@@ -56,6 +56,8 @@ export interface RunnerCtx {
     readonly runs: Map<string, Run>;
     readonly identity: AiIdentity;
     readonly idleTimeoutMs: number;
+    /** Aborted when the runner is disposed: work after a turn (the title) stops with it. */
+    readonly background: AbortSignal;
     halting: boolean;
     stamp(): string;
     emit(conversationId: string, type: string, data: unknown): Promise<number>;

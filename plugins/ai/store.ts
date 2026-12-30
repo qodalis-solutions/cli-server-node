@@ -96,6 +96,8 @@ export interface AiUsageStore {
     sumBillable(userId: string | undefined, from: string, to: string): Promise<number>;
     /** One row per UTC day, oldest first. */
     byDay(userId: string, from: string, to: string): Promise<Array<{ day: string } & AiUsageTotals>>;
+    /** One row per UTC day and model, oldest day first; `userId` undefined: everyone. */
+    byDayModel(userId: string | undefined, from: string, to: string): Promise<Array<{ day: string; model: string } & AiUsageTotals>>;
     /** One row per person, the most tokens first. */
     byUser(from: string, to: string, paging: PageRequest): Promise<Page<{ userId: string } & AiUsageTotals>>;
 }

@@ -6,6 +6,7 @@ import {
     JsonFileConfigStore,
 } from '@qodalis/server-node';
 import { DemoModule } from './demo-module';
+import { demoAiScripted } from './demo-ai-scripted';
 import { registerDemoEvents } from './demo-events';
 import { weatherPluginEntry } from '@qodalis/server-plugin-weather';
 import { dockerPluginEntry } from '@qodalis/server-plugin-docker';
@@ -178,6 +179,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // The weather plugin through its entry point, as the plugin store installs it: the commands, its API
         // (/api/v1/qd/weather), the Console's Weather page and the `weather` settings (default location)
         builder.addPlugin(weatherPluginEntry);
+        // The assistant with a scripted model (no network): only when QD_AI_SCRIPTED=1, to try its API by hand
+        if (process.env.QD_AI_SCRIPTED === '1') demoAiScripted.configure(builder);
         // A backend a mount can attach (`secrets mount-add`); it mounts nothing by itself
         builder.addPlugin(hashicorpSecretsPluginEntry);
         builder.addPlugin(azureSecretsPluginEntry);
@@ -1005,6 +1008,8 @@ addPublicApi({ app, builder, mountPlugin }, usersPlugin);
 
 // A restart's graceful shutdown stops the jobs and disposes the mounted plugins itself; the host closes its own stores
 restart.onShutdown('redis config store', () => redisConfigStore?.close());
+
+if (process.env.QD_AI_SCRIPTED === '1') void demoAiScripted.attach(builder);
 
 // Stored settings are applied once every store has loaded them (the file at once, the database once its table exists)
 config.ready().catch((err) => console.error('[demo] config store failed:', err));

@@ -165,9 +165,16 @@ describe.each(['memory', 'sql'] as const)('AI store (%s)', (kind) => {
         expect(await store.usage.sumBillable('nobody', at(0), at(100))).toBe(0);
         const days = await store.usage.byDay('u1', at(0), at(100));
         expect(days).toEqual([{ day: '2026-12-30', input: 101, output: 51, cacheRead: 26, cacheWrite: 10, billable: 166 }]);
+        await store.usage.add({ userId: 'u1', purpose: 'title', providerType: 'test', model: 'other', input: 2, output: 2, cacheRead: 0, cacheWrite: 0, at: at(30) });
+        const perModel = await store.usage.byDayModel('u1', at(0), at(100));
+        expect(perModel).toEqual([
+            { day: '2026-12-30', model: 'm', input: 101, output: 51, cacheRead: 26, cacheWrite: 10, billable: 166 },
+            { day: '2026-12-30', model: 'other', input: 2, output: 2, cacheRead: 0, cacheWrite: 0, billable: 4 },
+        ]);
+        expect((await store.usage.byDayModel(undefined, at(0), at(100))).map((r) => [r.model, r.billable])).toEqual([['m', 176], ['other', 4]]);
         const users = await store.usage.byUser(at(0), at(100), paging(1, 1));
         expect(users.total).toBe(2);
-        expect(users.items).toEqual([{ userId: 'u1', input: 101, output: 51, cacheRead: 26, cacheWrite: 10, billable: 166 }]);
+        expect(users.items).toEqual([{ userId: 'u1', input: 103, output: 53, cacheRead: 26, cacheWrite: 10, billable: 170 }]);
         expect((await store.usage.byUser(at(0), at(100), paging(2, 1))).items.map((u) => u.userId)).toEqual(['u2']);
     });
 

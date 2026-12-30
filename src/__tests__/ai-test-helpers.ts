@@ -13,6 +13,8 @@ import { scriptedProvider, type ScriptStep } from '../../plugins/ai/testing/scri
 import { AiProviderError, type AiChatEvent, type AiConversation, type AiEvent, type AiStoredMessage, type IQdAiProvider } from '../../plugins/ai/model';
 import { AiTurnRunner, type AiEventBus, type AiSettings, type AiToolService, type AiTurnDeps } from '../../plugins/ai/turn';
 import { AiLease } from '../../plugins/ai/lease';
+import { AiCompletion } from '../../plugins/ai/completion';
+import type { AiUsageRow } from '../../plugins/ai/model';
 import type { AiIdentity } from '../../plugins/ai/identity';
 import type { GuideTopic } from '../../plugins/ai/builtin-tools';
 
@@ -56,6 +58,8 @@ export interface HarnessOptions {
     bus?: AiEventBus;
     shell?: AiTurnDeps['shell'];
     shutdownGraceMs?: number;
+    /** Gives the runner the model calls of its own (the title, the summary of a long history). */
+    completion?: boolean;
     /** The caller the harness acts as (default u1, Ann, every permission). */
     caller?: QdCaller;
 }
@@ -85,7 +89,7 @@ export interface ToolLog {
 const text = (value: string) => ({ text: value, isError: false });
 
 /** The class of each fake tool, as the vectors file lists them. */
-function fakeTools(log: ToolLog, startSlow: () => void): McpTool[] {
+export function fakeTools(log: ToolLog, startSlow: () => void, writeAudit?: (entry: { timestamp: number; event: string; username: string }) => unknown): McpTool[] {
     const record = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => log.calls.push({ tool, args, origin: getQdCaller()?.origin, signal });
     const tool = (name: string, description: string, init: Partial<McpTool>, properties: Record<string, object>, required: string[], run: McpTool['call']): McpTool => ({
         name,
@@ -120,6 +124,10 @@ function fakeTools(log: ToolLog, startSlow: () => void): McpTool[] {
                 if (ctx.signal.aborted) return resolve({ text: 'aborted', isError: true });
                 ctx.signal.addEventListener('abort', () => resolve({ text: 'aborted', isError: true }), { once: true });
             });
+        }),
+        tool('t_audited', 'Changes a thing and writes its own audit entry', { annotations: {} }, { v: { type: 'string' } }, ['v'], async (a) => {
+            await writeAudit?.({ timestamp: Date.now(), event: 't_audited', username: getQdCaller()?.userName ?? 'anonymous' });
+            return text(`audited:${a.v}`);
         }),
         tool('plugins_settings_set', 'Changes the settings of a plugin', { annotations: {} }, { plugin: { type: 'string' }, changes: { type: 'object' } }, ['plugin', 'changes'], async () => text('set')),
         tool('shell_run', 'Runs a command', { annotations: { destructiveHint: true } }, { command: { type: 'string' } }, ['command'], async () => text('ran')),
@@ -170,7 +178,7 @@ export async function aiHarness(options: HarnessOptions = {}) {
             b.addConnection('main', { type: 'ai-test' });
         },
     });
-    const fake: McpToolProvider = { name: 'fake', getTools: () => fakeTools(log, startSlow) };
+    const fake: McpToolProvider = { name: 'fake', getTools: () => fakeTools(log, startSlow, (entry) => cli.builder.auditSink?.(entry as never)) };
     cli.builder.addMcpToolProvider(fake);
     if (options.extraTools) cli.builder.addMcpToolProvider({ name: 'filler', getTools: () => fillerTools(options.extraTools!) });
     const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
@@ -182,8 +190,12 @@ export async function aiHarness(options: HarnessOptions = {}) {
     const lease = options.lease ? new AiLease({ store, now: options.now ?? (() => new Date()), ...(options.lease.ownerId ? { ownerId: options.lease.ownerId } : {}), retentionDays: () => options.lease?.retentionDays ?? 0 }) : undefined;
     const settings: AiSettings = { ...DEFAULT_SETTINGS, ...options.settings };
     const connection = () => cli.builder.connections?.resolve('main') ?? { name: 'main', type: 'ai-test', kind: 'ai', settings: {} };
+    const completion = options.completion
+        ? new AiCompletion({ store, providers, settings: () => settings, connection, retryDelayMs: options.retryDelayMs ?? (() => 0), ...(options.now ? { now: options.now } : {}) })
+        : undefined;
     const runner = new AiTurnRunner({
         store,
+        ...(completion ? { completion } : {}),
         tools: options.wrapTools ? options.wrapTools(tools) : tools,
         providers,
         settings: () => settings,
@@ -214,6 +226,8 @@ export async function aiHarness(options: HarnessOptions = {}) {
         caller,
         settings,
         log,
+        /** The usage rows written so far. */
+        usageRows: (): AiUsageRow[] => [...(store as unknown as { rows: AiUsageRow[] }).rows],
         /** A new idle conversation of the caller (or of `userId`). */
         async conversation(over: Partial<AiConversation> = {}): Promise<AiConversation> {
             const now = new Date().toISOString();

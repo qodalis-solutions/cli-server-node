@@ -12,9 +12,14 @@ import { MemoryAiStore } from './memory-store';
 import { SqlAiStore } from './sql-store';
 import { AiService } from './service';
 import type { AiStore } from './store';
+import { AiCompletion } from './completion';
+import { createAiController } from './controller';
+import { AI_CLIENT_EVENTS, AI_CONVERSATION_UPDATED, AiEventHub, AiStreams, type AiStreamOptions } from './events';
+import { aiConsolePage } from './console-page';
+import type { ServerInfo } from './instructions';
 import { AiIdentity, type IQdServerAuth } from './identity';
 import { AI_EVENTS, AiLease } from './lease';
-import { AiTurnRunner, type AiSettings, type AiToolService } from './turn';
+import { AiTurnRunner, type AiAuditEvent, type AiSettings, type AiToolService } from './turn';
 
 export const plugin: QdPluginEntryInfo = {
     id: 'ai',
@@ -27,6 +32,13 @@ export const plugin: QdPluginEntryInfo = {
 
 /** After the users and databases plugins, before the provider plugins (67). */
 export const order = 66;
+
+/** The permissions of the plugin (catalog group "AI assistant"). */
+export const AI_PERMISSION_ENTRIES = [
+    { name: 'ai:use', description: 'Talk to the assistant and see its own conversations and usage', group: 'AI assistant' },
+    { name: 'ai:admin', description: 'See which model provider the assistant uses, list its models, and change its settings', group: 'AI assistant' },
+    { name: 'ai:audit', description: "Read other people's conversations with the assistant and the usage of everyone", group: 'AI assistant' },
+];
 
 export const settings: QdConfigSettingDefinition[] = [
     {
@@ -165,7 +177,11 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const databases = named ? context.services.get<QdDatabases>('databases') : undefined;
     if (named && !databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before ai, or empty the database setting');
     let store: AiStore;
-    if (databases) {
+    // A store given in code (a test, a host with its own) wins over the setting
+    const given = context.options.store as AiStore | undefined;
+    if (given) {
+        store = given;
+    } else if (databases) {
         const runner = databases.database(named);
         if (!runner) throw new Error(`unknown database: ${named}`);
         const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
@@ -188,6 +204,7 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const list = (key: string): string[] => (Array.isArray(provider.value('settings', key)) ? (provider.value('settings', key) as unknown[]).map(String) : []);
     const aiSettings = (): AiSettings => ({
         model: text('model').trim(),
+        smallModel: text('smallModel').trim(),
         ...(['low', 'medium', 'high'].includes(text('effort')) ? { effort: text('effort') as AiSettings['effort'] } : {}),
         models: manualModels(),
         instructions: text('instructions'),
@@ -201,8 +218,52 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     });
     const tools = context.services.get<AiToolService>('tools');
     const auth = context.services.get<{ serverAuth?: IQdServerAuth }>('users')?.serverAuth;
-    const now = () => new Date();
-    const lease = new AiLease({ store, now, retentionDays: () => number('retentionDays'), logger: context.logger });
+    const now = (context.options.now as (() => Date) | undefined) ?? (() => new Date());
+    const logger = context.logger as { error(message: string): void; debug(message: string): void };
+    const lease = new AiLease({ store, now, retentionDays: () => number('retentionDays'), logger });
+    const identity = new AiIdentity({ ...(auth ? { auth } : {}), anonymous: () => ({ ...ANONYMOUS_ADMINISTRATOR }), now });
+    const completion = new AiCompletion({ store, providers: service.providers, settings: aiSettings, connection: () => configured(), now, logger });
+    service.bind(completion);
+    void completion.refresh();
+
+    const hub = new AiEventHub();
+    const streams = new AiStreams(store, hub, (context.options.stream as AiStreamOptions | undefined) ?? {});
+    /** Tells the Console's socket (the owner's only) that a conversation of the person changed. */
+    const announce = (userId: string, conversationId: string): void => {
+        void Promise.resolve(context.eventBus.publish(AI_CONVERSATION_UPDATED, { conversationId }, { userId })).catch(() => undefined);
+    };
+    /** What changes the list of a person's conversations: a turn starts or ends, an approval is asked, a title is made. */
+    const LISTED = new Set(['turn', 'done', 'title', 'approval']);
+    const onEvent = (conversationId: string, type: string): void => {
+        hub.wake(conversationId);
+        if (!LISTED.has(type)) return;
+        void store.conversations
+            .get(conversationId)
+            .then((c) => (c ? announce(c.userId, c.id) : undefined))
+            .catch(() => undefined);
+    };
+    const audit = (entry: AiAuditEvent): void => {
+        void Promise.resolve(
+            context.audit({
+                event: entry.action,
+                username: entry.userName,
+                actor: entry.userName,
+                actorId: entry.userId,
+                target: entry.conversationId,
+                properties: { tool: entry.tool, argsHash: entry.argsHash, class: entry.class },
+            }),
+        ).catch(() => undefined);
+    };
+    /** What the instructions say of the server: from the tool `server_info` (name, version and the features that are on). */
+    const serverInfo = async (caller: Parameters<NonNullable<AiToolService['call']>>[0]): Promise<ServerInfo> => {
+        const out = await tools!.call(caller, 'server_info', {});
+        const info = (out.structured ?? JSON.parse(out.text)) as { name?: unknown; version?: unknown; features?: unknown };
+        return {
+            name: typeof info.name === 'string' && info.name ? info.name : 'Qodalis server',
+            version: typeof info.version === 'string' ? info.version : '',
+            plugins: Array.isArray(info.features) ? info.features.map(String) : [],
+        };
+    };
     const runner = tools
         ? new AiTurnRunner({
               store,
@@ -211,23 +272,54 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
               settings: aiSettings,
               connection: () => configured(),
               now,
-              identity: new AiIdentity({ ...(auth ? { auth } : {}), anonymous: () => ({ ...ANONYMOUS_ADMINISTRATOR }), now }),
+              identity,
               lease,
+              completion,
+              serverInfo,
+              onEvent,
+              audit,
               bus: context.eventBus,
               shell: context.services.get<{ stopStartedBy(origin: { kind: string; id: string }): Promise<number> }>('shell.runner') as never,
-              logger: context.logger,
+              logger,
           })
         : undefined;
     if (runner) lease.start();
+    // An account that is deleted takes its conversations with it (its usage rows stay, with the user id)
+    const unsubscribe = context.eventBus.subscribe('user:deleted', (event) => {
+        const userId = (event as { data?: { userId?: unknown } }).data?.userId;
+        if (typeof userId === 'string' && userId) void store.conversations.deleteForUser(userId).catch((error) => logger.error(`ai: deleting the conversations of ${userId} failed: ${(error as Error)?.message ?? error}`));
+    });
     (context.restart as { onShutdown?(name: string, fn: () => unknown, timeoutMs?: number): void }).onShutdown?.('ai', async () => {
-        // The turns stop their provider calls, give the tool calls the grace and leave `restarting`; then nothing of the plugin runs
+        // The streams end, the turns stop their provider calls, give the tool calls the grace and leave `restarting`; then nothing of the plugin runs
+        streams.closeAll();
+        unsubscribe();
         await lease.shutdown();
         await runner?.dispose();
         await store.close();
     }, 20_000);
+    const router = createAiController({
+        store,
+        ...(runner ? { runner } : {}),
+        completion,
+        providers: service.providers,
+        settings: aiSettings,
+        connection: () => configured(),
+        identity,
+        streams,
+        anonymous: () => ({ ...ANONYMOUS_ADMINISTRATOR }),
+        audit: (entry) =>
+            void Promise.resolve(context.audit({ event: entry.event, username: entry.userName, actor: entry.userName, actorId: entry.userId, target: entry.conversationId })).catch(() => undefined),
+        announce,
+        now,
+        logger,
+    });
+    const consolePage = aiConsolePage(context.options.consoleDir as string | false | undefined);
     return {
         prefix: AI_PREFIX,
-        router: express.Router(),
+        router,
+        permissions: AI_PERMISSION_ENTRIES,
+        routePermissions: [{ path: AI_PREFIX, read: 'ai:use', write: 'ai:use' }],
+        consolePages: consolePage ? [consolePage] : [],
         attentionProviders: [
             {
                 name: 'ai',
@@ -235,7 +327,7 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
                     store.kind === 'memory' ? [{ id: 'ai.memory', level: 'warning' as const, title: 'AI conversations are kept in memory and are lost on restart', detail: 'Set the database setting of the ai plugin to keep conversations and usage.' }] : [],
             },
         ],
-        events: AI_EVENTS,
+        events: [...AI_EVENTS, ...AI_CLIENT_EVENTS],
         store,
         service,
         runner,

@@ -748,8 +748,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     // An uploaded site build (client rendering: every file of the site, up to 20 MB) is read by the site router itself (26 MB), after authentication
     // A public form post or button press (64 KB) is read by the site router itself, after it asked whether the site is in maintenance and refused a body that declares more: no 1 MB parse first
     const siteOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/i.test(req.path) || /^\/api\/qd\/site\/public\/(forms\/[^/]+|sites\/[^/]+\/actions\/[^/]+)\/?$/i.test(req.path));
+    // The assistant's router reads its own body too: a message takes four attachments of 5 MiB (30 MB as base64), the other routes 100 KB
+    const aiOwnBody = (req: express.Request) => /^\/api\/v1\/qd\/ai(\/|$)/i.test(req.path);
     app.use((req, res, next) => {
-        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req) || siteOwnBody(req)) {
+        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req) || siteOwnBody(req) || aiOwnBody(req)) {
             next();
             return;
         }
@@ -856,8 +858,12 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         );
     }
     /** Why the current caller may not use these permissions: anonymous on an unprotected server, without the opt-in. */
-    const anonymousRefusal = (permissions: string[]): string | undefined =>
-        allowAnonymousAdmin || serverAuth?.protectServer || getQdCaller() ? undefined : anonymousAdminRefusal(permissions);
+    // A caller a host or a plugin runs as counts as a person, except the anonymous administrator itself (the assistant of a server without sign-in runs its tools as that one)
+    const anonymousRefusal = (permissions: string[]): string | undefined => {
+        if (allowAnonymousAdmin || serverAuth?.protectServer) return undefined;
+        const caller = getQdCaller();
+        return caller && caller.userId !== 'anonymous' ? undefined : anonymousAdminRefusal(permissions);
+    };
     const executor = new CliCommandExecutorService(registry, { maxTableRows: options.maxTableRows, refuse: anonymousRefusal });
 
     // This copy's id: the option, else QD_INSTANCE_ID, else a UUID made now. It never goes into an event.
@@ -1572,6 +1578,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
                     ...(entry.details !== undefined ? { details: entry.details } : {}),
                     ...(entry.target !== undefined ? { target: entry.target } : {}),
                     ...(entry.properties !== undefined ? { properties: entry.properties } : {}),
+                    // The origin of a tool call of the assistant (`via`, `viaId`) travels in the metadata
+                    ...(entry.metadata !== undefined ? { metadata: entry.metadata } : {}),
                 });
         },
         auditRead: () => {

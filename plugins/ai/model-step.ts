@@ -7,7 +7,9 @@ import { SENTENCES } from './sentences';
 import { selectTools } from './tool-list';
 import { truncateMiddle } from './truncate';
 import type { CallOutcome, PendingCall, ResolvedModel, Run, RunnerCtx } from './runner-context';
-import { defaultInstructions, type AiPageContext } from './turn';
+import { buildInstructions, type AiPageContext, type ServerInfo } from './instructions';
+import { fitHistory, estimateTokens, toModelMessages as storedToModel } from './history';
+import { UNKNOWN_CAPABILITIES } from './completion';
 
 const MODEL_TRIES = 3;
 const MAX_OUTPUT_TOKENS = 16_384;
@@ -49,7 +51,8 @@ export async function modelCall(c: RunnerCtx, run: Run, usedBefore: number): Pro
     if (!model) return { kind: 'error', code: 'not_configured', message: SENTENCES.notConfigured };
     const conversation = (await c.deps.store.conversations.get(run.conversationId))!;
     const stored = await c.deps.store.messages.all(run.conversationId);
-    const request = await c.buildRequest(run, model, stored, conversation);
+    let request = await c.buildRequest(run, model, stored, conversation);
+    let squeezed = false;
     const state: StreamState = { messageId: randomUUID(), parts: [], usage: undefined, ended: undefined, forwarded: false };
     let failure: unknown;
     try {
@@ -58,6 +61,17 @@ export async function modelCall(c: RunnerCtx, run: Run, usedBefore: number): Pro
                 await c.stream(run, model, request, state, usedBefore);
                 break;
             } catch (error) {
+                // The provider says the request is too long: summarise the oldest turns (once) and ask again
+                if (error instanceof AiProviderError && error.code === 'context_too_long' && !squeezed && c.deps.completion && !state.forwarded && !run.controller.signal.aborted && !c.halted(run)) {
+                    squeezed = true;
+                    const squeeze = { changed: false };
+                    const smaller = await c.buildRequest(run, model, stored, conversation, squeeze);
+                    if (squeeze.changed) {
+                        request = smaller;
+                        attempt--;
+                        continue;
+                    }
+                }
                 const retry = error instanceof AiProviderError && RETRYABLE.has(error.code) && attempt < MODEL_TRIES && !state.forwarded && !run.controller.signal.aborted && !c.halted(run);
                 if (!retry) throw error;
                 await c.sleep(run, c.deps.retryDelayMs ? c.deps.retryDelayMs(attempt, error) : (error.retryAfterMs ?? 1000 * 2 ** (attempt - 1)));
@@ -250,32 +264,77 @@ export function sleep(c: RunnerCtx, run: Run, ms: number): Promise<void> {
     });
 }
 
-export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel, stored: AiStoredMessage[], conversation: AiConversation): Promise<AiChatRequest> {
+/** The system text of a request and what the model is told of the server. */
+const NO_SERVER: ServerInfo = { name: 'Qodalis server', version: '', plugins: [] };
+
+/** How a request is squeezed when the provider found it too long: `changed` is set when a summary made it smaller. */
+export interface Squeeze {
+    changed: boolean;
+}
+
+/** The request of a model call: the instructions, the history (summarised when it is too big) and the tools. `squeeze`: the provider said it was too long. */
+export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel, stored: AiStoredMessage[], conversation: AiConversation, squeeze?: Squeeze): Promise<AiChatRequest> {
     const settings = c.deps.settings();
     const lastUser = [...stored].reverse().find((m) => m.role === 'user');
     const context = lastUser?.context as AiPageContext | undefined;
     const selected = selectTools({ visible: await c.visibleTools(run), builtin: BUILTIN_TOOLS, ...(context?.page ? { pagePlugin: context.page.plugin } : {}), loaded: conversation.loadedTools });
-    const make = c.deps.instructions ?? defaultInstructions;
+    const make = c.deps.instructions ?? buildInstructions;
+    const tools = selected.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+    const system = make({
+        server: (await Promise.resolve(c.deps.serverInfo?.(c.callerOf(run))).catch(() => undefined)) ?? NO_SERVER,
+        person: { name: c.callerOf(run).userName, language: context?.language ?? 'en' },
+        ...(context ? { context } : {}),
+        extra: settings.instructions,
+    });
     const request: AiChatRequest = {
         model: settings.model,
-        system: make({ userName: c.callerOf(run).userName, ...(context ? { context } : {}), extra: settings.instructions }),
+        system,
         messages: c.toModelMessages(stored, model.provider.type),
-        tools: selected.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+        tools,
         maxOutputTokens: Math.min(model.capabilities?.maxOutput ?? 4096, MAX_OUTPUT_TOKENS),
     };
+    if (c.deps.completion) {
+        const fitted = await fitSummary(c, run, model, stored, conversation, estimateTokens(system.length + JSON.stringify(tools).length), squeeze !== undefined);
+        if (fitted) {
+            request.messages = fitted.messages;
+            if (squeeze) squeeze.changed = fitted.summaryUpTo !== conversation.summaryUpTo;
+        }
+    }
     if (settings.effort && model.capabilities?.reasoning) request.effort = settings.effort;
     return request;
 }
 
-/** The stored messages as the provider takes them: reasoning and provider data only go back to the provider that made them; results are cut to 20000 characters. */
-export function toModelMessages(c: RunnerCtx, stored: AiStoredMessage[], providerType: string): AiMessage[] {
-    const out: AiMessage[] = [];
-    for (const m of stored) {
-        if (m.role === 'user') out.push({ role: 'user', parts: m.parts });
-        else if (m.role === 'assistant') {
-            const same = m.providerData?.type === providerType;
-            out.push({ role: 'assistant', parts: same ? m.parts : m.parts.filter((p) => p.kind !== 'reasoning'), ...(same && m.providerData ? { providerData: m.providerData } : {}) });
-        } else if (m.result) out.push({ role: 'tool', callId: m.result.callId, text: truncateMiddle(m.result.text, MODEL_RESULT_LIMIT).text, isError: m.result.isError });
+const SUMMARY_SYSTEM =
+    'Summarise the conversation so far for the assistant that will continue it: what the person wants, what was decided, what was done (with the names and ids of things), and what is still open. Be complete and brief. Answer with the summary only.';
+
+/** The history for the call, with the oldest turns summarised (and the summary stored) when it is too big for the model; undefined when that failed. */
+async function fitSummary(c: RunnerCtx, run: Run, model: ResolvedModel, stored: AiStoredMessage[], conversation: AiConversation, overheadTokens: number, force: boolean) {
+    const completion = c.deps.completion!;
+    const summarise = async (text: string): Promise<string> =>
+        (await completion.generate({ purpose: 'summary', userId: run.userId, conversationId: run.conversationId, which: 'small', system: SUMMARY_SYSTEM, messages: [{ role: 'user', parts: [{ kind: 'text', text }] }], maxOutputTokens: 1500, signal: run.controller.signal })).text;
+    try {
+        const fitted = await fitHistory({
+            messages: stored,
+            ...(conversation.summary !== undefined ? { summary: conversation.summary } : {}),
+            ...(conversation.summaryUpTo !== undefined ? { summaryUpTo: conversation.summaryUpTo } : {}),
+            contextWindow: (model.capabilities ?? UNKNOWN_CAPABILITIES).contextWindow,
+            summarise,
+            providerType: model.provider.type,
+            overheadTokens,
+            force,
+        });
+        if (fitted.summaryUpTo !== undefined && fitted.summaryUpTo !== conversation.summaryUpTo) {
+            await c.deps.store.conversations.update(run.conversationId, { summary: fitted.summary!, summaryUpTo: fitted.summaryUpTo }, c.owner());
+        }
+        return fitted;
+    } catch (error) {
+        // No summary (a budget, a provider that fails): the call goes on with the whole history and the provider may refuse it
+        c.deps.logger?.debug(`ai: the history of conversation ${run.conversationId} could not be summarised: ${(error as Error)?.message ?? error}`);
+        return undefined;
     }
-    return out;
+}
+
+/** The stored messages as the provider takes them: reasoning and provider data only go back to the provider that made them; results are cut to 20000 characters. */
+export function toModelMessages(_c: RunnerCtx, stored: AiStoredMessage[], providerType: string): AiMessage[] {
+    return storedToModel(stored, providerType);
 }

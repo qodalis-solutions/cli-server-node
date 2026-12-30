@@ -8,6 +8,12 @@ import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard
 import { filterVisible, matchesList, selectTools, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
+import { buildInstructions } from '../../plugins/ai/instructions';
+import { AiCompletion, UNKNOWN_CAPABILITIES } from '../../plugins/ai/completion';
+import { AiProviders } from '../../plugins/ai/providers';
+import { MemoryAiStore } from '../../plugins/ai/memory-store';
+import type { AiCapabilities, AiModelInfo } from '../../plugins/ai/model';
+import type { AiSettings } from '../../plugins/ai/turn';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8'));
 
@@ -119,4 +125,36 @@ describe('budget (vectors budget)', () => {
     it('the last second of a year and the first of the next are in different days', () => {
         expect(utcDayRange(new Date('2026-12-31T23:59:59Z')).from.getTime()).not.toBe(utcDayRange(new Date('2027-01-01T00:00:00Z')).from.getTime());
     });
+});
+
+describe('instructions (vectors instructions)', () => {
+    for (const c of vectors.instructions.cases) {
+        it(c.name, () => {
+            expect(buildInstructions(c.input)).toBe(c.text);
+        });
+    }
+    it('the text of the three stable paragraphs does not depend on the person or the page (the prefix can be cached)', () => {
+        const [a, b] = vectors.instructions.cases;
+        expect(a.text.split('\n\n').slice(0, 3)).toEqual(b.text.split('\n\n').slice(0, 3));
+    });
+});
+
+describe('capabilities of a model (vectors capabilities)', () => {
+    expect(vectors.capabilities.unknown).toEqual(UNKNOWN_CAPABILITIES);
+    const caps = (images: boolean): AiCapabilities => ({ ...UNKNOWN_CAPABILITIES, images });
+    for (const c of vectors.capabilities.cases) {
+        it(c.name, () => {
+            const connection = { name: 'main', type: 'ai-test', kind: 'ai', settings: {} };
+            const providers = new AiProviders();
+            if (c.settings.provider) providers.register({ type: 'test', title: 'Test', connectionType: 'ai-test', models: async () => [], chat: async function* () {} });
+            const listed = (c.providerModels as Array<{ id: string; images: boolean }>).map((m): AiModelInfo => ({ id: m.id, capabilities: caps(m.images), listed: 'api' }));
+            // the last list the provider gave
+            (providers as unknown as { cache: Map<string, { at: number; models: AiModelInfo[] }> }).cache.set('main', { at: 0, models: listed });
+            const settings = { model: c.settings.model, smallModel: c.settings.smallModel, models: (c.manual as Array<{ id: string; images: boolean }>).map((m): AiModelInfo => ({ id: m.id, capabilities: caps(m.images), listed: 'manual' })) } as unknown as AiSettings;
+            const completion = new AiCompletion({ store: new MemoryAiStore(), providers, settings: () => settings, connection: () => (c.settings.connection ? connection : undefined) });
+            const got = completion.capabilities(c.ask);
+            if (c.expect === null) expect(got).toBeUndefined();
+            else expect(got).toEqual(c.expect === 'unknown' ? vectors.capabilities.unknown : { ...vectors.capabilities.unknown, ...c.expect });
+        });
+    }
 });
