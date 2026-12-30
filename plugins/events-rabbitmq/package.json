@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-events-rabbitmq",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "description": "Events over RabbitMQ for the Qodalis server: broadcast between copies and delivery groups with retry queues and dead letters, messages signed CloudEvents",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-secrets-aws",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "description": "AWS Secrets Manager as an external backend of the Qodalis server's secrets vault: mount a region and its secrets appear in the vault, signed with SigV4 (no SDK)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

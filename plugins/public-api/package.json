@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-public-api",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "description": "Public API plugin for Qodalis server — host-token guard with per-account quotas and usage, the host's public OpenAPI document and Swagger UI",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

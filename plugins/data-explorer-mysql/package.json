@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-data-explorer-mysql",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "description": "MySQL data explorer provider plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
