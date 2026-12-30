@@ -1,5 +1,5 @@
 import { Router, RequestHandler, Request, static as expressStatic } from 'express';
-import { redactUrl, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
+import { redactUrl, type CliOutputBlock, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -33,6 +33,7 @@ import { createServerMarketplaceController } from './controllers/server-marketpl
 import { PluginSetupService, type PluginSetupDirectory } from './services/plugin-setup-service';
 import { DEFAULT_NPM_REGISTRY, PLUGINS_INSTALL_PERMISSION, SERVER_CORE_PACKAGE, ServerPluginMarketplace } from './services/server-plugin-marketplace';
 import { UpdateChecker, UpdateCheckOptions, UpdateCheckScheduler, UPDATES_FILE } from './services/update-checker';
+import { pluginsMcpProvider } from './mcp-plugins';
 import { createUpdatesController, canReadUpdates } from './controllers/updates-controller';
 import type { MarketplaceFetch } from './services/console-marketplace';
 import {
@@ -139,7 +140,7 @@ export interface QdAdminPluginResult {
      * when one is mounted; undefined when the marketplace is off.
      */
     updates?: UpdateChecker;
-    /** The `updates_list` MCP tool (registered by `mountPlugin` when MCP is on). */
+    /** The `updates_list` MCP tool and the `plugins_*` tools (registered by `mountPlugin`). */
     mcpProviders: Array<{ name: string; getTools(): AdminMcpTool[] }>;
 }
 
@@ -772,7 +773,7 @@ export class QdAdminBuilder {
                 subscribeReload();
             },
             updates,
-            mcpProviders: updates ? [updatesMcpProvider(updates)] : [],
+            mcpProviders: [...(updates ? [updatesMcpProvider(updates)] : []), ...(serverMarketplace ? [pluginsMcpProvider(serverMarketplace, builder.config)] : [])],
         };
     }
 
@@ -788,7 +789,7 @@ export class QdAdminBuilder {
 
 // The server's MCP tool shape, repeated here so the plugin does not depend on @qodalis/server-node
 // (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
-type AdminMcpPropertySchema = { type: 'string' | 'integer' | 'boolean'; description?: string; default?: unknown };
+type AdminMcpPropertySchema = { type: 'string' | 'integer' | 'boolean' | 'object'; description?: string; default?: unknown; enum?: string[] };
 
 /** An MCP tool of the admin plugin (structurally the server's `McpTool`). */
 export interface AdminMcpTool {
@@ -796,8 +797,25 @@ export interface AdminMcpTool {
     description: string;
     inputSchema: { type: 'object'; properties: Record<string, AdminMcpPropertySchema>; required: string[]; additionalProperties: false };
     requiredPermissions: string[];
-    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
-    call(args: Record<string, unknown>, context: { auth?: { permissions?: string[] } }): Promise<{ text: string; structured?: Record<string, unknown>; isError: boolean }>;
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
+    call(args: Record<string, unknown>, context: AdminMcpContext): Promise<AdminMcpResult>;
+    /** The class of a call, when it depends on the arguments (without it: from the annotations). */
+    classify?(args: Record<string, unknown>, context: AdminMcpContext): 'read' | 'change' | 'destructive';
+    /** A dry run that changes nothing, as output blocks. */
+    preview?(args: Record<string, unknown>, context: AdminMcpContext): Promise<{ blocks: CliOutputBlock[] }>;
+}
+
+/** The caller of a tool call (structurally the server's `McpToolCallContext`). */
+export interface AdminMcpContext {
+    auth?: { userId?: string; userName?: string; permissions?: string[] };
+}
+
+/** The result of a tool call (structurally the server's `McpToolResult`). */
+export interface AdminMcpResult {
+    text: string;
+    structured?: Record<string, unknown>;
+    blocks?: CliOutputBlock[];
+    isError: boolean;
 }
 
 /** `updates_list`: the update checker's last result (`check: true` checks first). */

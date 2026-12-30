@@ -249,8 +249,8 @@ export function needsConfigurationText(name: string, settings: string | undefine
     return `${name} loaded without its commands: ${list} need a value. Save them (${how}), then restart the server.`;
 }
 
-/** The plan as a table Plugin, Action (status), Version, From, Detail: the plugin first, then what comes with it. */
-function writePlan(out: ICliOutput, plan: ServerPluginPlan, from?: string): void {
+/** The rows of the plan table (Plugin, Action, Version, From, Detail): the plugin first, then what comes with it. */
+export function planRows(plan: ServerPluginPlan, from?: string): unknown[][] {
     const rows: unknown[][] = [[plan.plugin.name, plan.action, plan.plugin.version, from ?? '', '']];
     for (const i of plan.install) rows.push([i.name, 'install', i.version, '', `required by ${i.requiredBy.join(', ')} (${i.range})`]);
     for (const u of plan.update) rows.push([u.name, 'update', u.version, u.from ?? '', `required by ${u.requiredBy.join(', ')} (${u.range})`]);
@@ -259,6 +259,12 @@ function writePlan(out: ICliOutput, plan: ServerPluginPlan, from?: string): void
     for (const o of plan.optional) rows.push([o.name, 'optional', o.version ?? null, '', o.installed ? `used (${o.range})` : `not installed (${o.range})`]);
     for (const d of plan.dependents) rows.push([d.name, 'requires it', d.version ?? null, '', d.range]);
     for (const c of plan.conflicts) rows.push([c.id, 'conflict', c.found ?? null, '', c.message]);
+    return rows;
+}
+
+/** The plan as a table Plugin, Action (status), Version, From, Detail: the plugin first, then what comes with it. */
+function writePlan(out: ICliOutput, plan: ServerPluginPlan, from?: string): void {
+    const rows = planRows(plan, from);
     out.table(rows, [col.text('Plugin'), col.status('Action', PLAN_ACTION_TONES), col.text('Version'), col.text('From'), col.text('Detail')]);
 }
 
@@ -321,7 +327,7 @@ function fromVersion(marketplace: ServerPluginMarketplace, plan: ServerPluginPla
 }
 
 /** One line per conflict, or the dependents of a removal. */
-function planProblems(plan: ServerPluginPlan): string {
+export function planProblems(plan: ServerPluginPlan): string {
     if (plan.conflicts.length) return plan.conflicts.map((c) => c.message).join('\n');
     if (plan.dependents.length) return `Installed plugins require it: ${plan.dependents.map((d) => `${d.name} (${d.range})`).join(', ')}; --force removes it anyway.`;
     return 'The plugin store refuses it.';
