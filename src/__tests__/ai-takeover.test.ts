@@ -100,6 +100,29 @@ describe('the lease', () => {
     });
 });
 
+describe('a copy that lost a conversation writes nothing more to it', () => {
+    it('A lease expires mid-turn while its tool is pending, B takes over and the person continues on B: when the tool returns, A writes no event, message or status', async () => {
+        const { store, c, make } = await copies({ script: [[call('c1', 't_slow'), END_CALLS], [text('B answers'), END_STOP]] });
+        const [a, b] = [await make('A'), await make('B')];
+        const conv = await a.conversation();
+        await a.runner.send(conv.id, a.caller, message('go'));
+        await a.log.slowStarted;
+        // A stalls: no renewal reaches the store, the lease runs out, B takes the conversation over (crash path) and the person continues there
+        c.advance(LEASE_MS + 1000);
+        await b.lease!.takeOver();
+        expect((await store.conversations.get(conv.id))!.status).toBe('interrupted');
+        await b.runner.continue(conv.id, b.caller);
+        await b.runner.idle(conv.id);
+        const snapshot = async () => JSON.stringify([await store.conversations.get(conv.id), await store.events.after(conv.id, 0, 1000), await store.messages.all(conv.id), await store.approvals.list(conv.id)]);
+        const before = await snapshot();
+        expect((await store.conversations.get(conv.id))!.status).toBe('idle');
+        // A's tool returns now (its signal is aborted): everything A would write is refused
+        await a.runner.stop(conv.id);
+        await a.runner.idle(conv.id);
+        expect(await snapshot()).toBe(before);
+    });
+});
+
 describe('take-over after a crash', () => {
     it('a running conversation whose lease expired is taken over as interrupted; the open call is answered', async () => {
         const { store, c, make } = await copies();
