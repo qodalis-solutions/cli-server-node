@@ -393,6 +393,11 @@ export class S3FileStorageProvider implements IFileStorageProvider {
         }
     }
 
+    /** `CopySource` is a URL path: every key segment is percent-encoded, or `%`, `?`, `#` and non-ASCII names break or select a version. */
+    private copySource(key: string): string {
+        return `${this.bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
+    }
+
     async copy(src: string, dest: string): Promise<void> {
         const srcKey = this.toKey(src);
         const destKey = this.toKey(dest);
@@ -410,7 +415,7 @@ export class S3FileStorageProvider implements IFileStorageProvider {
             await this.client.send(
                 new CopyObjectCommand({
                     Bucket: this.bucket,
-                    CopySource: `${this.bucket}/${srcKey}`,
+                    CopySource: this.copySource(srcKey),
                     Key: destKey,
                 }),
             );
@@ -446,7 +451,7 @@ export class S3FileStorageProvider implements IFileStorageProvider {
                     await this.client.send(
                         new CopyObjectCommand({
                             Bucket: this.bucket,
-                            CopySource: `${this.bucket}/${obj.Key}`,
+                            CopySource: this.copySource(obj.Key),
                             Key: newKey,
                         }),
                     );
