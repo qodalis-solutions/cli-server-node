@@ -10,7 +10,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { LIMITS, RESERVED_ROOT_SLUGS, PAGE_LAYOUTS, SUBMISSION_STATUSES } from '../../plugins/site/model';
-import { ADMIN, PNG, PUBLIC, api, doc, engine, formBlock, publish, publishOnClient, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
+import { ADMIN, PNG, PUBLIC, api, doc, engine, formBlock, imageBlock, publish, publishOnClient, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
 
 const CSP = "default-src 'none'; img-src 'self' data: https:; style-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -461,6 +461,141 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const results = await Promise.all(Array.from({ length: 25 }, () => a.agent.post(`${PUBLIC}/forms/${plain.id}`).type('form').set('Accept', 'application/json').send({ a: 'y' })));
         expect(results.filter((r) => r.status === 201).length).toBe(9); // one was already stored above
         expect(results.filter((r) => r.status === 429).length).toBe(16);
+    });
+
+    // ------------------------------------------------------------------ 6e. porter findings
+
+    it('10a. the audit entry of a move records the position the page really has (never -1): to the front, the middle, appended, past the end', async () => {
+        const a = await start();
+        const site = await a.site();
+        const [p1, p2, p3, p4] = [await a.page(site.id, { title: 'A' }), await a.page(site.id, { title: 'B' }), await a.page(site.id, { title: 'C' }), await a.page(site.id, { title: 'D' })];
+        const position = async (body: object, id: string) => {
+            expect((await a.post(`/pages/${id}/move`, body)).status).toBe(200);
+            const entry = [...h.audit].reverse().find((e) => e.event === 'site.page.move')!;
+            return entry.properties.position;
+        };
+        expect(await position({ parentId: null, position: 0 }, p4.id)).toBe(0);
+        expect(await position({ parentId: null, position: 2 }, p4.id)).toBe(2);
+        expect(await position({ parentId: null }, p1.id)).toBe(4); // appended: the home page is a root page too, so the five root pages are 0..4
+        expect(await position({ parentId: null, position: 100 }, p2.id)).toBe(4);
+        expect(await position({ parentId: p3.id }, p1.id)).toBe(0); // the only child of C
+        expect(await position({ parentId: p3.id, position: 0 }, p2.id)).toBe(0);
+    });
+
+    it('10b. a move or a rename that would give the page or any descendant a path over 400 characters is 400 path_too_long (field parentId / slug); nothing changes', async () => {
+        const a = await start();
+        const site = await a.site();
+        const slug = (c: string, n = 100) => c.repeat(n);
+        const m = await a.page(site.id, { title: 'M', slug: slug('m') });
+        const x = await a.page(site.id, { title: 'X', slug: slug('x') });
+        const y = await a.page(site.id, { title: 'Y', slug: slug('y'), parentId: x.id });
+        await a.page(site.id, { title: 'Z', slug: slug('z'), parentId: y.id }); // /x/y/z = 302 characters
+        const move = await a.post(`/pages/${x.id}/move`, { parentId: m.id }); // /m/x/y/z = 403
+        expect([move.status, move.body.code, move.body.field]).toEqual([400, 'path_too_long', 'parentId']);
+        expect((await a.get(`/pages/${x.id}`)).body.parentId).toBeNull();
+        const a1 = await a.page(site.id, { title: 'A', slug: 'a' });
+        const b = await a.page(site.id, { title: 'B', slug: slug('b'), parentId: a1.id });
+        const c = await a.page(site.id, { title: 'C', slug: slug('c'), parentId: b.id });
+        await a.page(site.id, { title: 'D', slug: slug('d'), parentId: c.id }); // /a/b/c/d = 305
+        const rename = await a.put(`/pages/${a1.id}`, { revision: a1.revision, slug: slug('a') }); // 404
+        expect([rename.status, rename.body.code, rename.body.field]).toEqual([400, 'path_too_long', 'slug']);
+        expect((await a.get(`/pages/${a1.id}`)).body.slug).toBe('a');
+        expect((await a.put(`/pages/${a1.id}`, { revision: a1.revision, slug: slug('a', 90) })).status).toBe(200); // 5 + ... = 395: fine
+    });
+
+    it('10c. restoring a revision whose media or form was deleted since is refused: 400 invalid_document with the errors list, as a save is; the page does not change', async () => {
+        const a = await start();
+        const site = await a.site();
+        const media = (await upload(a, site.id, PNG)).body;
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const page = await a.page(site.id, { title: 'P', document: { version: 1, blocks: [imageBlock('i1', media.id), formBlock('f1', form.id)] } });
+        const saved = await a.put(`/pages/${page.id}`, { revision: page.revision, document: doc(['t1', 'Plain']) });
+        expect(saved.status).toBe(200);
+        expect((await a.del(`/media/${media.id}`)).status).toBe(204);
+        expect((await a.del(`/forms/${form.id}`)).status).toBe(204);
+        const restore = await a.post(`/pages/${page.id}/revisions/${page.revision}/restore`);
+        expect([restore.status, restore.body.code]).toEqual([400, 'invalid_document']);
+        expect(restore.body.errors.map((e: any) => e.code).sort()).toEqual(['unknown_form', 'unknown_media']);
+        expect((await a.get(`/pages/${page.id}`)).body.revision).toBe(saved.body.revision);
+        // a revision whose references are still there restores
+        const okPage = await a.page(site.id, { title: 'Q', document: doc(['t1', 'One']) });
+        await a.put(`/pages/${okPage.id}`, { revision: okPage.revision, document: doc(['t1', 'Two']) });
+        expect((await a.post(`/pages/${okPage.id}/revisions/1/restore`)).status).toBe(200);
+    });
+
+    it('10d. publishing a site that does not exist is 404 not_found (server and client path); so are the bundle and the versions upload', async () => {
+        const a = await start();
+        const missing = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        for (const [path, body] of [[`/sites/${missing}/publish`, { publish: [] }], [`/sites/${missing}/bundle`, { publish: [] }], [`/sites/${missing}/versions`, { stamp: 'x', files: [], routes: [] }]] as Array<[string, object]>) {
+            const res = await a.post(path, body);
+            expect([path, res.status, res.body.code]).toEqual([path, 404, 'not_found']);
+        }
+        expect((await a.post('/sites/not-an-id/publish', { publish: [] })).status).toBe(404);
+    });
+
+    it('10e. an uploaded build with two routes for one page, or for one path, is 400 invalid_build (field routes)', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'About', slug: 'about' });
+        const ids = [site.homePageId, page.id];
+        const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: ids })).body;
+        const built = engine.buildSite(bundle);
+        const upload2 = (routes: any[]) => a.post(`/sites/${site.id}/versions`, { stamp, publish: ids, files: built.files, routes });
+        for (const routes of [[...built.routes, built.routes[0]], [...built.routes, { pageId: page.id, path: '/' }]]) {
+            const res = await upload2(routes);
+            expect([res.status, res.body.code, res.body.field]).toEqual([400, 'invalid_build', 'routes']);
+        }
+        expect((await upload2(built.routes)).status).toBe(201);
+    });
+
+    it('10f. creating a site, page, menu, form or media record with an id that exists is a StoreConflictError in both stores (HTTP: 409 conflict)', async () => {
+        const a = await start();
+        const site = await a.site();
+        const store = h.plugin.service.store;
+        const now = new Date().toISOString();
+        const record = await store.getSite(site.id);
+        await expect(store.saveSite(record!, { create: true })).rejects.toMatchObject({ name: 'StoreConflictError' });
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'M', items: [] })).body;
+        await expect(store.saveMenu((await store.getMenu(menu.id))!, { create: true })).rejects.toMatchObject({ name: 'StoreConflictError' });
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        await expect(store.saveForm((await store.getForm(form.id))!, { create: true })).rejects.toMatchObject({ name: 'StoreConflictError' });
+        const media = (await upload(a, site.id, PNG)).body;
+        await expect(store.saveMedia((await store.getMedia(media.id))!, { create: true })).rejects.toMatchObject({ name: 'StoreConflictError' });
+        void now;
+        // the HTTP layer answers a StoreConflictError as 409 conflict
+        const { siteErrorHandler } = await import('../../plugins/site/controller');
+        const { StoreConflictError } = await import('../../plugins/site/model');
+        let status = 0;
+        let body: any;
+        const res: any = { status: (s: number) => ((status = s), res), json: (b: unknown) => ((body = b), res) };
+        siteErrorHandler(new StoreConflictError('site'), {} as any, res, () => undefined);
+        expect([status, body.code]).toEqual([409, 'conflict']);
+    });
+
+    it('10g. a public form post: null (JSON) for a non-checkbox field is empty (required applies, an optional one is left out), not a 400 type error', async () => {
+        const a = await start();
+        const site = await a.site();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'name', label: 'Name', type: 'text', required: true }, { name: 'note', label: 'Note', type: 'text' }] })).body;
+        const post = (body: object) => a.agent.post(`${PUBLIC}/forms/${form.id}`).set('Accept', 'application/json').send(body);
+        const required = await post({ name: null, note: null });
+        expect([required.status, required.body.code, required.body.field]).toEqual([400, 'required', 'name']);
+        const ok = await post({ name: 'Ann', note: null });
+        expect(ok.status).toBe(201);
+        expect((await a.get(`/forms/${form.id}/submissions`)).body.items[0].data).toEqual({ name: 'Ann' });
+        const notOne = await post({ name: ['a', 'b'] });
+        expect([notOne.status, notOne.body.field]).toEqual([400, 'name']);
+    });
+
+    it('10h. a date field takes a real calendar date YYYY-MM-DD: 2026-02-31, 2026-13-01, 2026-00-10, 2027-02-29, 2026-2-3 and 20260203 are 400 on the field; 2028-02-29 is fine', async () => {
+        const a = await start();
+        const site = await a.site();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'day', label: 'Day', type: 'date' }] })).body;
+        const post = (day: string) => a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').set('Accept', 'application/json').send({ day });
+        for (const day of ['2026-02-31', '2026-13-01', '2026-00-10', '2027-02-29', '2026-04-31', '2026-2-3', '20260203', '2026-02-03T00:00']) {
+            const res = await post(day);
+            expect([day, res.status, res.body.field]).toEqual([day, 400, 'day']);
+        }
+        for (const day of ['2028-02-29', '2026-12-31', '2026-01-01']) expect([day, (await post(day)).status]).toEqual([day, 201]);
     });
 
     // ------------------------------------------------------------------ 7. limits

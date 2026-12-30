@@ -236,6 +236,16 @@ export class SqlSiteStore implements SiteStore {
 
     // ------------------------------------------------------------ generic statements
 
+    /** A new record with an id that exists is a StoreConflictError (as in the memory store), never the raw database error. */
+    private async insertNew(c: Ctx, base: TableBase, values: Array<[string, unknown]>, what: string) {
+        try {
+            await this.insert(c, base, values);
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError(what);
+            throw err;
+        }
+    }
+
     private async insert({ db, t, q }: Ctx, base: TableBase, values: Array<[string, unknown]>) {
         await db.query(`INSERT INTO ${t(base)} (${values.map(([n]) => q(n)).join(', ')}) VALUES (${marks(values.length)})`, values.map(([, v]) => v));
     }
@@ -349,7 +359,7 @@ export class SqlSiteStore implements SiteStore {
     }
     async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }) {
         await this.tx(async (c) => {
-            if (options.create) return this.insert(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site)]);
+            if (options.create) return this.insertNew(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site)], 'site');
             if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteSites', site.id, options.expectedRevision);
             await this.update(c, 'SiteSites', this.siteValues(site), [['Id', site.id]]);
         });
@@ -392,7 +402,7 @@ export class SqlSiteStore implements SiteStore {
     async savePage(page: PageRecord, options: { create: boolean; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }) {
         try {
             await this.tx(async (c) => {
-                if (options.create) await this.insert(c, 'SitePages', [['Id', page.id], ...this.pageValues(page)]);
+                if (options.create) await this.insertNew(c, 'SitePages', [['Id', page.id], ...this.pageValues(page)], 'page');
                 else {
                     if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SitePages', page.id, options.expectedRevision);
                     await this.update(c, 'SitePages', this.pageValues(page), [['Id', page.id]]);
@@ -453,7 +463,7 @@ export class SqlSiteStore implements SiteStore {
     }
     async saveMenu(menu: MenuRecord, options: { create: boolean }) {
         const values: Array<[string, unknown]> = [['SiteId', menu.siteId], ['Name', menu.name], ['Items', JSON.stringify(menu.items)], ['UpdatedAt', menu.updatedAt]];
-        await this.tx((c) => (options.create ? this.insert(c, 'SiteMenus', [['Id', menu.id], ...values]) : this.update(c, 'SiteMenus', values, [['Id', menu.id]])));
+        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMenus', [['Id', menu.id], ...values], 'menu') : this.update(c, 'SiteMenus', values, [['Id', menu.id]])));
     }
     async deleteMenu(id: string) {
         await this.tx((c) => this.remove(c, 'SiteMenus', [['Id', id]]));
@@ -468,7 +478,7 @@ export class SqlSiteStore implements SiteStore {
         return this.one('SiteForms', [['Id', id]], this.formFrom);
     }
     async saveForm(form: FormRecord, options: { create: boolean }) {
-        await this.tx((c) => (options.create ? this.insert(c, 'SiteForms', [['Id', form.id], ...this.formValues(form)]) : this.update(c, 'SiteForms', this.formValues(form), [['Id', form.id]])));
+        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteForms', [['Id', form.id], ...this.formValues(form)], 'form') : this.update(c, 'SiteForms', this.formValues(form), [['Id', form.id]])));
     }
     async deleteForm(id: string) {
         await this.tx(async (c) => {
@@ -549,7 +559,7 @@ export class SqlSiteStore implements SiteStore {
         const values: Array<[string, unknown]> = [
             ['SiteId', m.siteId], ['FileName', m.fileName], ['ContentType', m.contentType], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
         ];
-        await this.tx((c) => (options.create ? this.insert(c, 'SiteMedia', [['Id', m.id], ...values]) : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
+        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMedia', [['Id', m.id], ...values], 'media') : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
     }
     async deleteMedia(id: string) {
         await this.tx((c) => this.remove(c, 'SiteMedia', [['Id', id]]));

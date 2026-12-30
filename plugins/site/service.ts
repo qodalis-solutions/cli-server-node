@@ -135,6 +135,15 @@ export function unsafeHtml(html: string): string | undefined {
     return undefined;
 }
 
+/** `YYYY-MM-DD` that is a real calendar date (2026-02-31 is not). */
+export function isCalendarDate(value: string): boolean {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const date = new Date(Date.UTC(y, mo - 1, d));
+    return y >= 1 && date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+}
+
 const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -433,6 +442,13 @@ export class SiteService {
     // ---------------------------------------------------------------- pages
 
     /** Paths of every page of a site, from the slugs given by `slugOf` (the current ones by default). */
+    /** After a move or a rename, no page of the site (the moved one and its descendants) may have a path over the limit (400 path_too_long). */
+    private checkPathLengths(pages: PageRecord[], field: string): void {
+        for (const path of this.pathsOf(pages).values()) {
+            if (path.length > LIMITS.maxPathLength) throw new SiteError(`the page path ${path.slice(0, 40)}... would be longer than ${LIMITS.maxPathLength} characters`, 400, field, 'path_too_long');
+        }
+    }
+
     private pathsOf(pages: PageRecord[], slugOf: (p: PageRecord) => string = (p) => p.slug): Map<string, string> {
         const byId = new Map(pages.map((p) => [p.id, p]));
         const paths = new Map<string, string>();
@@ -651,6 +667,7 @@ export class SiteService {
                 const parentPath = page.parentId ? (paths.get(page.parentId) ?? '/') : '/';
                 this.checkSlug(slug, page.parentId, parentPath);
                 if (pages.some((p) => p.id !== page.id && p.parentId === page.parentId && p.slug === slug)) throw new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken');
+                this.checkPathLengths(pages.map((p) => (p.id === page.id ? { ...p, slug } : p)), 'slug');
                 next.slug = slug;
             }
         }
@@ -707,6 +724,7 @@ export class SiteService {
         const parentPath = parent ? paths.get(parent.id)! : '/';
         this.checkSlug(page.slug, parentId, parentPath);
         if (pages.some((p) => p.id !== page.id && p.parentId === parentId && p.slug === page.slug)) throw new SiteError('another page in the new place has this slug', 409, 'slug', 'slug_taken');
+        this.checkPathLengths(pages.map((p) => (p.id === page.id ? { ...p, parentId } : p)), 'parentId');
         const order = (list: PageRecord[]) => [...list].sort((a, b) => a.position - b.position || (a.slug < b.slug ? -1 : 1));
         const target = order(pages.filter((p) => p.parentId === parentId && p.id !== page.id));
         target.splice(Math.min(position, target.length), 0, page);
@@ -720,7 +738,7 @@ export class SiteService {
             if (err instanceof StoreConflictError) throw new SiteError('another page in the new place has this slug', 409, 'slug', 'slug_taken');
             throw err;
         }
-        await this.audit('site.page.move', caller, `page:${id}`, `Page "${page.title}" moved`, { siteId: site.id, pageId: id, parentId: parentId || null, position: Math.min(position, target.length - 1) });
+        await this.audit('site.page.move', caller, `page:${id}`, `Page "${page.title}" moved`, { siteId: site.id, pageId: id, parentId: parentId || null, position: moves.find((m) => m.id === id)!.position });
         return this.pageView(page);
     }
 
@@ -937,7 +955,12 @@ export class SiteService {
         }
         if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
         const pageById = new Map(bundle.pages.map((p) => [p.id, p]));
+        const routePages = new Set<string>();
+        const routePaths = new Set<string>();
         for (const r of routes) {
+            if (routePages.has(r.pageId) || routePaths.has(r.path)) throw bad(`the routes name the page ${r.pageId} or the path ${r.path} twice`, 'routes');
+            routePages.add(r.pageId);
+            routePaths.add(r.path);
             const page = pageById.get(r.pageId);
             if (!page) throw bad(`the route of ${r.pageId} names a page that is not in the bundle`, 'routes');
             if (page.path !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
@@ -1484,7 +1507,7 @@ export class SiteService {
             if (field.required && !checked) throw new SiteError(`${field.label} is required`, 400, field.name, 'required');
             return checked;
         }
-        if (raw !== undefined && typeof raw !== 'string') throw new SiteError(`${field.name} must be one value`, 400, field.name);
+        if (raw !== undefined && raw !== null && typeof raw !== 'string') throw new SiteError(`${field.name} must be one value`, 400, field.name);
         const value = (raw ?? '').replace(/\u0000/g, '').trim();
         if (value === '') {
             if (field.required) throw new SiteError(`${field.label} is required`, 400, field.name, 'required');
@@ -1507,7 +1530,7 @@ export class SiteService {
                 if (!Number.isFinite(Number(value))) throw bad('a number');
                 break;
             case 'date':
-                if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) throw bad('a date (YYYY-MM-DD)');
+                if (!isCalendarDate(value)) throw bad('a date (YYYY-MM-DD)');
                 break;
             case 'select':
                 if (!(field.options ?? []).includes(value)) throw bad('one of the options');

@@ -85,3 +85,14 @@ For the Python and .NET ports: these are what the Node plugin does, pinned by th
 5. **`POST /sites/{id}/versions` checks `site:publish` before the body is read** (a reader gets 403 for a 28 MB body, never 413 or a parse). Pinned in `site-permissions.test.ts` (it needs a protected server).
 6. **Form rate limit**: the count of the last hour and the save of the submission run inside one lock per `form:<formId>:<ipHash>` (in a SQL store of several processes, any equivalent atomic step), so a burst cannot all pass the count.
 7. **CSV export** has the `_consent` column only when the form has a consent label.
+
+## Porter findings (pinned by `site-contract.test.ts` tests 10a-10h)
+
+- **Move audit**: `properties.position` of `site.page.move` is the index the page really got among its new siblings (the home page is a root page and counts), never -1.
+- **Path length after a move or a rename**: the paths of the moved or renamed page and of all its descendants are recomputed; any over 400 characters is 400 `path_too_long` (field `parentId` for a move, `slug` for a rename), nothing changes.
+- **Restore** goes through the same validation as a save: a revision whose document names a media or form that no longer exists is refused with 400 `invalid_document` and the `errors` list (`unknown_media`, `unknown_form`); the page stays as it is. (A restored `seo.ogImageMediaId` that no longer exists is refused as a save would: 400 `unknown_media`, field `seo.ogImageMediaId`.)
+- **Publish, bundle and versions upload of a site that does not exist** are 404 `not_found`.
+- **Upload routes** with the same `pageId` twice or the same `path` twice: 400 `invalid_build`, field `routes`.
+- **Store**: creating a site, page, menu, form or media record with an id that exists is a StoreConflictError (SQL stores map the unique violation, never leaking the database error); the HTTP layer answers it 409 `conflict`.
+- **Form post**: a JSON `null` for a non-checkbox field is the same as absent/empty (`required` applies, an optional field is left out of the data); an array or object is 400 on the field.
+- **Date field**: the value must be a real calendar date `YYYY-MM-DD` (4-digit year, month 01-12, day valid for the month and leap years): `2026-02-31` is 400 on the field.

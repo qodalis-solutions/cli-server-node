@@ -2,7 +2,7 @@ import { hasQdPermission } from '@qodalis/server-abstractions';
 import multer from 'multer';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { isDeadlock, isUniqueViolation } from './db-errors';
-import { SiteError, SitePermissions } from './model';
+import { SiteError, SitePermissions, StoreConflictError } from './model';
 import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
 
 export const SITE_PREFIX = '/api/v1/qd/site';
@@ -27,7 +27,7 @@ export function siteErrorHandler(err: unknown, _req: Request, res: Response, nex
         res.status(409).json({ error: 'the database was busy with another change; nothing was saved, try again', code: 'conflict' });
         return;
     }
-    if (isUniqueViolation(err)) {
+    if (err instanceof StoreConflictError || isUniqueViolation(err)) {
         res.status(409).json({ error: 'the same record was created at the same moment; try again', code: 'conflict' });
         return;
     }
