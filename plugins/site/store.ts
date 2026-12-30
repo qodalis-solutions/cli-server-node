@@ -1,4 +1,6 @@
 import type {
+    ActionPressRecord,
+    ActionStats,
     FormRecord,
     MediaPatch,
     MediaRecord,
@@ -104,6 +106,14 @@ export interface SiteStore {
     allSubmissions(formId: string): Promise<SubmissionRecord[]>;
     /** Submissions of the form from this hashed address since `since` (any status). */
     countSubmissionsByIp(formId: string, ipHash: string, since: string): Promise<number>;
+    // Presses of action buttons (limits and counters)
+    addPress(press: ActionPressRecord): Promise<void>;
+    /** The presses that started the flow since `since`: of one action, of one visitor address when `ipHash` is given. */
+    countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null): Promise<number>;
+    pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats>;
+    /** Removes the presses of an action, or of the whole site; and (with `before`) the presses older than it. */
+    deletePresses(siteId: string, actionId?: string): Promise<void>;
+    purgePresses(before: string): Promise<void>;
     /** Removes the form's submissions created before `before`, except the approved ones (they are published content); returns how many. */
     purgeSubmissions(formId: string, before: string): Promise<number>;
 

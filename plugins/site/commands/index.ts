@@ -10,6 +10,7 @@ import { exportCommand, flowsGroup, publishCommand, redirectsGroup, versionsGrou
 import { infoCommands, sitesGroup } from './sites';
 import { textsGroup } from './texts';
 import { scriptsGroup } from './scripts';
+import { actionsGroup } from './actions';
 import { themeGroup } from './theme';
 import { themesGroup } from './themes';
 
@@ -41,6 +42,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
             dataGroup(service),
             textsGroup(service),
             scriptsGroup(service),
+            actionsGroup(service),
             themeGroup(service),
             themesGroup(service),
             publishCommand(service),

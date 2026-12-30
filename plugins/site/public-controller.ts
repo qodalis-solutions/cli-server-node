@@ -88,6 +88,30 @@ export function createPublicSiteController(service: SiteService): Router {
         }).end(req.method === 'HEAD' ? undefined : bytes);
     }));
 
+    // A press of a button that starts a flow (see "Buttons that start a flow"): a browser form gets 303 back (the message in a short-lived cookie), a script gets JSON
+    router.post('/sites/:siteId/actions/:actionId', (req, _res, next) => {
+        const declared = Number(req.headers['content-length']);
+        next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
+    }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const outcome = await service.actions.press(req.params.siteId, req.params.actionId, body, {
+            ip: req.ip || req.socket?.remoteAddress || undefined,
+            origin: req.get('origin') ?? undefined,
+            referer: req.get('referer') ?? undefined,
+            host: req.get('host') ?? undefined,
+            userAgent: req.get('user-agent') ?? undefined,
+            language: req.get('accept-language') ?? undefined,
+        });
+        if (acceptsJson(req)) {
+            res.status(outcome.status).json({ ok: outcome.ok, message: outcome.message, redirect: outcome.redirect, ...(outcome.ok ? {} : { code: outcome.code }) });
+            return;
+        }
+        // without a script the message travels in a cookie the page may show (30 seconds, the site's own path)
+        res.append('Set-Cookie', `qs_action=${outcome.ok ? 'ok' : 'fail'}:${encodeURIComponent(outcome.message)}; Path=${outcome.site.pathPrefix || '/'}; Max-Age=30; SameSite=Lax`);
+        res.redirect(303, outcome.ok && outcome.redirect ? outcome.redirect : service.actions.backTo(outcome));
+    }));
+
     router.post('/forms/:formId', (req, _res, next) => {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);

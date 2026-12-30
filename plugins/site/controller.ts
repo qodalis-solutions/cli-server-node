@@ -356,6 +356,48 @@ export function createSiteController(service: SiteService): Router {
         const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
         res.status(created ? 201 : 200).json(theme);
     }));
+    // Buttons that start a flow: recipes, actions, what the site does
+    router.get('/action-recipes', wrap(async (req, res) => {
+        res.json(service.actions.recipes(caller(req)));
+    }));
+    router.get('/sites/:id/actions', wrap(async (req, res) => {
+        res.json(await service.actions.list(req.params.id, q(req), caller(req)));
+    }));
+    router.post('/sites/:id/actions/from-recipe', wrap(async (req, res) => {
+        res.status(201).json(await service.actions.fromRecipe(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/sites/:id/actions/:actionId', wrap(async (req, res) => {
+        res.json(await service.actions.get(req.params.id, req.params.actionId, caller(req)));
+    }));
+    router.put('/sites/:id/actions/:actionId', wrap(async (req, res) => {
+        res.json(await service.actions.put(req.params.id, req.params.actionId, req.body, caller(req)));
+    }));
+    router.delete('/sites/:id/actions/:actionId', wrap(async (req, res) => {
+        await service.actions.remove(req.params.id, req.params.actionId, q(req), caller(req));
+        res.status(204).end();
+    }));
+    router.put('/sites/:id/actions/:actionId/enabled', wrap(async (req, res) => {
+        res.json(await service.actions.setEnabled(req.params.id, req.params.actionId, req.body, caller(req)));
+    }));
+    router.put('/sites/:id/actions/:actionId/recipe', wrap(async (req, res) => {
+        res.json(await service.actions.editRecipe(req.params.id, req.params.actionId, req.body, caller(req)));
+    }));
+    router.post('/sites/:id/actions/:actionId/test', wrap(async (req, res) => {
+        res.json(await service.actions.test(req.params.id, req.params.actionId, caller(req)));
+    }));
+    router.get('/sites/:id/actions/:actionId/usage', wrap(async (req, res) => {
+        res.json(await service.actions.usage(req.params.id, req.params.actionId, caller(req)));
+    }));
+    router.get('/sites/:id/automations', wrap(async (req, res) => {
+        res.json(await service.actions.automations(req.params.id, q(req), caller(req)));
+    }));
+    router.delete('/sites/:id/automations/:automationId', wrap(async (req, res) => {
+        await service.actions.removeAutomation(req.params.id, req.params.automationId, caller(req));
+        res.status(204).end();
+    }));
+    router.post('/sites/:id/forms/:formId/flows/:flowId/test', wrap(async (req, res) => {
+        res.json(await service.actions.testFormFlow(req.params.id, req.params.formId, req.params.flowId, req.body, caller(req)));
+    }));
     router.get('/script-presets', wrap(async (_req, res) => {
         res.json(service.scriptPresets());
     }));

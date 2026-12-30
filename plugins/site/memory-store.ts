@@ -1,6 +1,8 @@
 import {
     RevisionConflictError,
     StoreConflictError,
+    type ActionPressRecord,
+    type ActionStats,
     type FormRecord,
     type MediaPatch,
     type MediaRecord,
@@ -42,6 +44,7 @@ export class MemorySiteStore implements SiteStore {
     private readonly datasets = new Map<string, DatasetRecord>();
     private readonly themes = new Map<string, ThemeRecord>();
     private readonly themeFiles = new Map<string, Map<string, ThemeFileRecord>>();
+    private presses: ActionPressRecord[] = [];
 
     // Sites
     async getSite(id: string) {
@@ -66,6 +69,7 @@ export class MemorySiteStore implements SiteStore {
         for (const m of [...this.media.values()].filter((x) => x.siteId === id)) this.media.delete(m.id);
         for (const v of [...this.versions.values()].filter((x) => x.siteId === id)) await this.deleteVersion(v.id);
         for (const r of [...this.redirects.values()].filter((x) => x.siteId === id)) this.redirects.delete(r.id);
+        await this.deletePresses(id);
         this.sites.delete(id);
     }
     async routingTable(): Promise<RoutingEntry[]> {
@@ -247,6 +251,24 @@ export class MemorySiteStore implements SiteStore {
     }
     async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
         return [...this.submissions.values()].filter((s) => s.formId === formId && s.ipHash === ipHash && s.createdAt >= since).length;
+    }
+    async addPress(press: ActionPressRecord) {
+        this.presses.push(copy(press));
+    }
+    async countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null) {
+        return this.presses.filter((p) => p.siteId === siteId && p.actionId === actionId && p.outcome === 'started' && p.at >= since && (ipHash == null || p.ipHash === ipHash)).length;
+    }
+    async pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats> {
+        const mine = this.presses.filter((p) => p.siteId === siteId && p.actionId === actionId);
+        const started = mine.filter((p) => p.outcome === 'started');
+        const refused = [...mine].reverse().filter((p) => p.outcome !== 'started').sort((a, b) => byText(b.at, a.at))[0];
+        return { total: started.length, last7Days: started.filter((p) => p.at >= since7Days).length, lastAt: started.map((p) => p.at).sort().pop() ?? null, lastRefused: refused ? { at: refused.at, reason: refused.reason ?? refused.outcome } : null };
+    }
+    async deletePresses(siteId: string, actionId?: string) {
+        this.presses = this.presses.filter((p) => !(p.siteId === siteId && (actionId === undefined || p.actionId === actionId)));
+    }
+    async purgePresses(before: string) {
+        this.presses = this.presses.filter((p) => p.at >= before);
     }
     async purgeSubmissions(formId: string, before: string) {
         let n = 0;

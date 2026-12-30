@@ -140,6 +140,17 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_actions_list',
+                description: 'The actions of a site (what its buttons start): the flow each runs, whether it is on, how often it was pressed and the last refusal',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' }, ...PAGING }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const result = await s.actions.list(String(args.siteId ?? ''), paging(args), caller);
+                    return json({ ...result }, result.items.map((a: any) => `${a.id} ${a.name} (${a.enabled ? 'on' : 'off'}, flow ${a.flow.name ?? a.flow.state}, ${a.stats.total} presses)`).join('\n') || 'No actions');
+                }),
+            },
+            {
                 name: 'site_scripts_list',
                 description: 'The owner\'s own scripts of a site (analytics presets, external scripts, own code), the consent banner texts and whether the theme\'s script runs. Nothing runs until the site is published',
                 inputSchema: schema({ siteId: { type: 'string', description: 'The site id' } }, ['siteId']),

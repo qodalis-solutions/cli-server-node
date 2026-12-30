@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import type { PageDocument, ThemeTokens, FormField, MenuItem, ThemeManifest, SiteScript, SiteConsentTexts } from '@qodalis/site-engine';
+import type { PageDocument, ThemeTokens, FormField, MenuItem, ThemeManifest, SiteScript, SiteConsentTexts, SiteAction } from '@qodalis/site-engine';
 
 /** Permissions of the site plugin (the API, the terminal commands and the MCP tools check them). */
 export const SitePermissions = {
@@ -142,6 +142,8 @@ export interface SiteRecord {
     maintenance?: { message: string } | null;
     /** Named texts any text field can show (`{ bind: { text: '<name>' } }`), at most 100 of at most 2000 characters; changed by a person or by the step `site.setting.set`. */
     texts?: Record<string, string>;
+    /** The things buttons start (at most 50): each names a flow; the engine writes a button with an action as a small form. */
+    actions?: SiteAction[];
     /** The owner's own scripts (at most 20), versioned and published with the site; changed only with `site:scripts`. */
     scripts?: SiteScript[];
     /** The banner texts of the consent script (absent: the engine's defaults in the site's language). */
@@ -263,6 +265,25 @@ export interface DatasetRecord {
     fields: Array<{ name: string; label: string; type: (typeof DATASET_FIELD_TYPES)[number] }>;
     createdAt: string;
     updatedAt: string;
+}
+
+/** One press of an action button, kept for the limits and the counters of the Flows tab: nothing personal beyond the hashed address. */
+export interface ActionPressRecord {
+    id: string;
+    siteId: string;
+    actionId: string;
+    at: string;
+    /** `started` (the event was published), `refused` (a limit, the origin, the time check, the honeypot, a field), `failed` (the action could not start: flow gone or off). */
+    outcome: 'started' | 'refused' | 'failed';
+    reason: string | null;
+    ipHash: string | null;
+}
+
+export interface ActionStats {
+    total: number;
+    last7Days: number;
+    lastAt: string | null;
+    lastRefused: { at: string; reason: string } | null;
 }
 
 export interface SubmissionRecord {

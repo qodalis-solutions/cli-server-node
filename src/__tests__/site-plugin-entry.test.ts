@@ -172,7 +172,7 @@ describe('site builder', () => {
         await plugin.ready;
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r: any) => r.name);
         expect(tables).toEqual([...SITE_TABLES.map((t) => `Web${t}`), 'QdMigrationRuns', 'QdMigrations'].sort());
-        expect(SITE_TABLES).toHaveLength(14);
+        expect(SITE_TABLES).toHaveLength(15);
         expect(SITE_TABLES.every((t) => /^Site[A-Z]/.test(t))).toBe(true);
         const status = await databases.databases.database('main')!.status();
         expect(status.find((m) => m.source === 'qd-site')).toMatchObject({ id: '1', status: 'applied' });
@@ -217,6 +217,7 @@ describe('site builder', () => {
             ['site:changed', 'internal'],
             ['site:data-changed', 'internal'],
             ['site:published', { permission: 'site:read' }],
+            ['site:action-pressed', { permission: 'site:edit' }],
             ['site:form-submitted', { permission: 'site:forms' }],
             ['site:submission-status-changed', { permission: 'site:forms' }],
             ['site:page-unpublished', { permission: 'site:read' }],

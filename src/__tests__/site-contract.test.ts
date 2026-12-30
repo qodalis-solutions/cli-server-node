@@ -156,7 +156,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id] })).body;
         expect(stamp).toMatch(/^[0-9a-f]{64}$/);
         expect(Object.keys(bundle).sort()).toEqual(['collections', 'engine', 'forms', 'media', 'menus', 'pages', 'parts', 'site']);
-        expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
+        expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'flows', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
         expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'footer', 'header', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'path', 'seo', 'title', 'updatedAt']);
         const built = engine.buildSite(bundle);
         const stale = await a.post(`/sites/${site.id}/versions`, { stamp: 'f'.repeat(64), publish: [site.homePageId, page.id], files: built.files, routes: built.routes });

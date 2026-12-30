@@ -101,6 +101,7 @@ import { zip } from './zip';
 import * as v from './validation';
 import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
+import { PRESS_KEEP_DAYS, SiteActions, type FlowsPort } from './actions';
 
 /** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
 export interface SiteCaller {
@@ -137,6 +138,9 @@ export interface SiteServiceOptions {
     cacheSeconds?: number;
     /** Setting `submissionsPerHour` (default 10). */
     submissionsPerHour?: number;
+    /** Presses of one action per visitor address per hour when the action sets none (default 10) and per site (default 1,000). */
+    actionsPerVisitorPerHour?: number;
+    actionsPerSitePerHour?: number;
     /** Setting `keepVersions` (default 20). */
     keepVersions?: number;
     /** Setting `dataMaxRows` (default 1000, at most 5000): rows fetched of a collection. */
@@ -162,7 +166,7 @@ export interface SiteServiceOptions {
     rootCheck?: () => { consoleRedirect?: () => boolean } | undefined;
     /** The server's `server.errorPages` service: maintenance (503) and the server's pages. */
     /** The flows plugin's service, when it is mounted: flows scoped to a site are disabled when the site is deleted. */
-    flows?: () => { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number>; scopeOf?(idOrName: string): Promise<{ plugin: string; id: string } | null> } | undefined;
+    flows?: () => (Partial<FlowsPort> & { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number> }) | undefined;
     errorPages?: () => { maintenance?: () => boolean; render(req: import('express').Request, res: import('express').Response, status: 403 | 404 | 500 | 503): Promise<void> } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -417,10 +421,31 @@ export class SiteService {
             now: () => this.now().getTime(),
             warn: (m) => options.logger?.warn(m),
         });
+        this.actions = new SiteActions({
+        store: options.store,
+        flows: () => {
+            const f = this.options.flows?.();
+            return f && typeof f.get === 'function' && typeof f.create === 'function' ? (f as FlowsPort) : undefined;
+        },
+        now: () => this.now(),
+        require: (caller, permission) => this.require(caller, permission),
+        lockSite: (siteId, fn) => this.lockSite(siteId, fn),
+        locked: (key, fn) => this.locked(key, fn),
+        audit: (event, caller, target, details, properties) => this.audit(event, caller, target, details, properties),
+        emit: (type, site, data) => this.emit(type, site, data),
+        hashIp: (ip) => this.hashIp(ip),
+        requireSite: (id) => this.requireSite(id),
+        rebuild: async (siteId, note) => void (await this.publish(siteId, { publish: [], unpublish: [], note }, SYSTEM_CALLER)),
+        canRebuild: () => this.render === 'server',
+        limits: () => ({ perVisitor: this.options.actionsPerVisitorPerHour, perSite: this.options.actionsPerSitePerHour }),
+    });
     }
 
     /** Rows of the collections sites use: what is offered, allowed, fetched and cached. */
     readonly data: SiteData;
+
+    /** The things buttons start: actions, their recipes, the press and its counters. */
+    readonly actions: SiteActions;
 
     get dataMaxRows(): number {
         return Math.min(LIMITS.maxDataMaxRows, Math.max(1, Math.round(this.options.dataMaxRows ?? 1000)));
@@ -1979,7 +2004,7 @@ export class SiteService {
         const itemPages: Record<string, string> = {};
         for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
         const paletteIds = (((site?.theme as { palette?: Array<{ id: string }> } | undefined)?.palette) ?? []).map((c) => c.id);
-        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), menuIds: menus.map((m) => m.id), parts, paletteIds, media, collections, itemPages };
+        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), menuIds: menus.map((m) => m.id), actionIds: (site?.actions ?? []).map((a) => a.id), parts, paletteIds, media, collections, itemPages };
     }
 
     /** Normalizes a document and checks it against the catalogue and the site's own references (400 `invalid_document` with `errors`). */
@@ -2334,6 +2359,7 @@ export class SiteService {
             formIds: forms.map((f) => f.id),
             pageIds: pages.map((p) => p.id),
             menuIds: menus.map((m) => m.id),
+            actionIds: (site.actions ?? []).map((a) => a.id),
             parts: partKinds,
             paletteIds: (((site.theme as { palette?: Array<{ id: string }> }).palette) ?? []).map((c) => c.id),
             collections,
@@ -2396,6 +2422,8 @@ export class SiteService {
                 ...(site.texts && Object.keys(site.texts).length ? { texts: site.texts } : {}),
                 ...(site.scripts && site.scripts.length ? { scripts: site.scripts } : {}),
                 ...(site.consent && Object.keys(site.consent).length ? { consent: site.consent } : {}),
+                ...(site.actions && site.actions.length ? { actions: site.actions } : {}),
+                flows: this.actions.available,
             },
             pages: bundlePages,
             menus: menus.map((m) => ({ id: m.id, name: m.name, items: keep(m.items) })),
@@ -4112,6 +4140,7 @@ export class SiteService {
     async purgeSubmissions(): Promise<number> {
         let removed = 0;
         const now = this.now().getTime();
+        await this.store.purgePresses(new Date(now - PRESS_KEEP_DAYS * 86_400_000).toISOString());
         for (const site of await this.store.listSites()) {
             for (const form of await this.store.listForms(site.id)) {
                 if (form.retentionDays > 0) removed += await this.store.purgeSubmissions(form.id, new Date(now - form.retentionDays * 86_400_000).toISOString());

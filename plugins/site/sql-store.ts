@@ -1,5 +1,5 @@
 import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
-import type { SiteScript, SiteConsentTexts } from '@qodalis/site-engine';
+import type { SiteScript, SiteConsentTexts, SiteAction } from '@qodalis/site-engine';
 import {
     QdMigrationRunner,
     codeSource,
@@ -18,6 +18,8 @@ import {
     RevisionConflictError,
     StoreConflictError,
     toIso,
+    type ActionPressRecord,
+    type ActionStats,
     type FormRecord,
     type MediaPatch,
     type MediaRecord,
@@ -42,7 +44,7 @@ import type { PublishCommit, SiteStore } from './store';
 export const SITE_MIGRATION_SOURCE = 'qd-site';
 
 /** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
-export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles'] as const;
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles', 'SiteActionPresses'] as const;
 type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -139,6 +141,12 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
         pk: ['ThemeId', 'Path'],
         since: 7,
     },
+    // Presses of action buttons (step 7): outcome and reason are short words; the address is the salted hash used for the limits
+    SiteActionPresses: {
+        cols: [['Id', 'key'], ['SiteId', 'key'], ['ActionId', 'key'], ['At', 'time'], ['Outcome', 'key'], ['Reason', 'short', true], ['IpHash', 'key', true]],
+        pk: ['Id'],
+        since: 7,
+    },
     SiteDatasets: {
         cols: [['Id', 'key'], ['Name', 'short'], ['Source', 'short'], ['Query', 'long'], ['KeyField', 'short', true], ['Fields', 'long'], ['CreatedAt', 'time'], ['UpdatedAt', 'time']],
         pk: ['Id'],
@@ -204,9 +212,11 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteSites', ['Consent', 'long', true]],
     // the outside hosts the scripts of a version use (JSON list); null: none
     ['SiteVersions', ['ScriptHosts', 'long', true]],
+    // the actions buttons start (JSON list); null: none
+    ['SiteSites', ['Actions', 'long', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
-const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
+const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false], ['SiteActionPresses', 'SiteId_ActionId_At', ['SiteId', 'ActionId', 'At'], false]];
 
 async function indexExists(db: QdSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
     switch (db.dialect) {
@@ -420,7 +430,7 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     for (const [base, [name]] of [...STEP7_COLUMNS].reverse()) {
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${q(name)}`);
                     }
-                    for (const base of ['SiteThemeFiles', 'SiteThemes'] as const) {
+                    for (const base of ['SiteActionPresses', 'SiteThemeFiles', 'SiteThemes'] as const) {
                         if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(d, names[base], schema)}`);
                     }
                 },
@@ -567,14 +577,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
-            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['Texts', s.texts && Object.keys(s.texts).length ? JSON.stringify(s.texts) : null], ['Scripts', s.scripts && s.scripts.length ? JSON.stringify(s.scripts) : null], ['Consent', s.consent && Object.keys(s.consent).length ? JSON.stringify(s.consent) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['Texts', s.texts && Object.keys(s.texts).length ? JSON.stringify(s.texts) : null], ['Scripts', s.scripts && s.scripts.length ? JSON.stringify(s.scripts) : null], ['Consent', s.consent && Object.keys(s.consent).length ? JSON.stringify(s.consent) : null], ['Actions', s.actions && s.actions.length ? JSON.stringify(s.actions) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, scripts: r.Scripts ? json<SiteScript[]>(r.Scripts, []) : [], consent: r.Consent ? json<SiteConsentTexts>(r.Consent, {}) : {}, activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, scripts: r.Scripts ? json<SiteScript[]>(r.Scripts, []) : [], consent: r.Consent ? json<SiteConsentTexts>(r.Consent, {}) : {}, actions: r.Actions ? json<SiteAction[]>(r.Actions, []) : [], activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -653,7 +663,7 @@ export class SqlSiteStore implements SiteStore {
             const versionIds = `SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`;
             await db.query(`DELETE FROM ${t('SiteRevisions')} WHERE ${q('PageId')} IN (${pageIds})`, [id]);
             await db.query(`DELETE FROM ${t('SiteVersionFiles')} WHERE ${q('VersionId')} IN (${versionIds})`, [id]);
-            for (const base of ['SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SiteParts', 'SitePages'] as const) {
+            for (const base of ['SiteActionPresses', 'SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SiteParts', 'SitePages'] as const) {
                 await db.query(`DELETE FROM ${t(base)} WHERE ${q('SiteId')} = ?`, [id]);
             }
             await db.query(`DELETE FROM ${t('SiteSites')} WHERE ${q('Id')} = ?`, [id]);
@@ -864,6 +874,29 @@ export class SqlSiteStore implements SiteStore {
         return this.session(async ({ db, t, q }) =>
             num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('IpHash')} = ? AND ${q('CreatedAt')} >= ?`, [formId, ipHash, since]))[0]?.N),
         );
+    }
+    async addPress(p: ActionPressRecord) {
+        await this.tx((c) => this.insert(c, 'SiteActionPresses', [['Id', p.id], ['SiteId', p.siteId], ['ActionId', p.actionId], ['At', p.at], ['Outcome', p.outcome], ['Reason', p.reason], ['IpHash', p.ipHash]]));
+    }
+    async countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null) {
+        return this.session(async ({ db, t, q }) =>
+            num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteActionPresses')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ? AND ${q('Outcome')} = ? AND ${q('At')} >= ?${ipHash == null ? '' : ` AND ${q('IpHash')} = ?`}`, [siteId, actionId, 'started', since, ...(ipHash == null ? [] : [ipHash])]))[0]?.N),
+        );
+    }
+    async pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats> {
+        return this.session(async ({ db, t, q }) => {
+            const where = `${q('SiteId')} = ? AND ${q('ActionId')} = ?`;
+            const started = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('At')}) AS ${q('Last')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} = 'started'`, [siteId, actionId]))[0];
+            const recent = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} = 'started' AND ${q('At')} >= ?`, [siteId, actionId, since7Days]))[0]?.N);
+            const refused = (await db.query<Row>(`SELECT ${q('At')}, ${q('Reason')}, ${q('Outcome')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} <> 'started' ORDER BY ${q('At')} DESC, ${q('Id')} DESC`, [siteId, actionId]))[0];
+            return { total: num(started?.N), last7Days: recent, lastAt: str(started?.Last), lastRefused: refused ? { at: String(refused.At), reason: str(refused.Reason) ?? String(refused.Outcome) } : null };
+        });
+    }
+    async deletePresses(siteId: string, actionId?: string) {
+        await this.tx(({ db, t, q }) => db.query(`DELETE FROM ${t('SiteActionPresses')} WHERE ${q('SiteId')} = ?${actionId === undefined ? '' : ` AND ${q('ActionId')} = ?`}`, actionId === undefined ? [siteId] : [siteId, actionId]));
+    }
+    async purgePresses(before: string) {
+        await this.tx(({ db, t, q }) => db.query(`DELETE FROM ${t('SiteActionPresses')} WHERE ${q('At')} < ?`, [before]));
     }
     async purgeSubmissions(formId: string, before: string) {
         return this.tx(async ({ db, t, q }) => {

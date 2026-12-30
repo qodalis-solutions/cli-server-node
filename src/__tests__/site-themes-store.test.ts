@@ -89,7 +89,7 @@ describe('site migration step 7: themes', () => {
         const step = (await siteMigrations().load())[6];
         await step.up(session);
         const plain = sql.map((s) => s.replace(/["`\[\]]/g, ''));
-        expect(plain.filter((s) => /^CREATE TABLE/.test(s)).map((s) => s.split(' (')[0])).toEqual(['CREATE TABLE QdSiteThemes', 'CREATE TABLE QdSiteThemeFiles']);
+        expect(plain.filter((s) => /^CREATE TABLE/.test(s)).map((s) => s.split(' (')[0])).toEqual(['CREATE TABLE QdSiteThemes', 'CREATE TABLE QdSiteThemeFiles', 'CREATE TABLE QdSiteActionPresses']);
         expect(plain.filter((s) => /^ALTER TABLE/.test(s)).map((s) => s.replace(/ (COLUMN )?/, ' ').replace(/ADD (COLUMN )?/, 'ADD '))).toEqual([
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD ThemeId .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD ThemeVersion .* NULL$/),
@@ -104,20 +104,21 @@ describe('site migration step 7: themes', () => {
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Scripts .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Consent .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteVersions ADD ScriptHosts .* NULL$/),
+            expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Actions .* NULL$/),
         ]);
         expect(plain.some((s) => /DEFAULT/.test(s))).toBe(false); // nothing to name on SQL Server: no column has a default
-        expect(plain.filter((s) => /INDEX/.test(s))).toEqual(['CREATE INDEX IX_QdSiteSites_ThemeId ON QdSiteSites (ThemeId)']);
+        expect(plain.filter((s) => /INDEX/.test(s))).toEqual(['CREATE INDEX IX_QdSiteSites_ThemeId ON QdSiteSites (ThemeId)', 'CREATE INDEX IX_QdSiteActionPresses_SiteId_ActionId_At ON QdSiteActionPresses (SiteId, ActionId, At)']);
         // the primary key of the files stays far below the 900 bytes of SQL Server: 40 + 160 characters
         const files = sql.find((s) => /QdSiteThemeFiles/.test(s) && /^CREATE TABLE/.test(s.replace(/["`\[\]]/g, '')))!;
         if (dialect === 'mssql') expect(files).toMatch(/\[ThemeId\] nvarchar\(40\)/);
         if (dialect === 'mssql') expect(files).toMatch(/\[Path\] nvarchar\(160\) COLLATE Latin1_General_100_BIN2_UTF8/);
         const down: string[] = [];
-        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance', 'Texts', 'Scripts', 'Consent', 'ScriptHosts'].map((name) => ({ x: 1, name }));
+        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance', 'Texts', 'Scripts', 'Consent', 'ScriptHosts', 'Actions'].map((name) => ({ x: 1, name }));
         await step.down!({ dialect, query: async () => present, exec: async (s: string) => void down.push(s) } as any);
         const d = down.map((s) => s.replace(/["`\[\]]/g, ''));
         expect(d.findIndex((s) => /DROP INDEX/.test(s))).toBe(0);
-        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['ScriptHosts', 'Consent', 'Scripts', 'Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
-        expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
+        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Actions', 'ScriptHosts', 'Consent', 'Scripts', 'Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
+        expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteActionPresses', 'DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
     });
 });
 
