@@ -166,11 +166,17 @@ export function upload(a: ReturnType<typeof api>, siteId: string, bytes: Buffer,
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 export const engine: typeof import('@qodalis/site-engine') = createRequire(join(__dirname, '..', '..', '..', 'plugins', 'site', 'package.json'))('@qodalis/site-engine');
 
+/** What a client does with the bundle answer: the base64 files of its theme become bytes again. */
+export function reviveBundle(bundle: any): any {
+    if (!bundle.theme) return bundle;
+    return { ...bundle, theme: { ...bundle.theme, files: bundle.theme.files.map((f: any) => (f.encoding === 'base64' ? { path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) } : f)) } };
+}
+
 /** The client path of publishing: bundle, build with the engine, upload. Returns the response of `POST /versions`. */
 export async function publishOnClient(a: ReturnType<typeof api>, siteId: string, pages: string[] = [], unpublish: string[] = [], note?: string) {
     const bundleRes = await a.post(`/sites/${siteId}/bundle`, { publish: pages, unpublish });
     if (bundleRes.status !== 200) throw new Error(`bundle: ${bundleRes.status} ${JSON.stringify(bundleRes.body)}`);
     const { bundle, stamp } = bundleRes.body;
-    const built = engine.buildSite(bundle);
+    const built = engine.buildSite(reviveBundle(bundle));
     return a.post(`/sites/${siteId}/versions`, { stamp, publish: pages, unpublish, ...(note ? { note } : {}), files: built.files, routes: built.routes });
 }

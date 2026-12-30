@@ -6,7 +6,7 @@
 import { createHash } from 'crypto';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
-import { readThemePackage, sha256Hex, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
+import { baseTheme, readThemePackage, sha256Hex, type BundleTheme, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
 import { readArchive, writeArchive } from './theme-archive';
 import { SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
 import * as v from './validation';
@@ -352,5 +352,50 @@ export class SiteThemes {
     async repack(id: string): Promise<Buffer> {
         const files = await this.store.readThemeFiles(id);
         return writeArchive(files.map((f) => ({ path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) })));
+    }
+
+    // ---------------------------------------------------------------- what a site builds with
+
+    private readonly built = new Map<string, { key: string; theme: BundleTheme }>();
+
+    /** The manifest of an installed theme, or `base`'s (the built-in look); undefined when the id is not installed. */
+    async manifestOf(id: string): Promise<ThemeManifest | undefined> {
+        if (id === BASE_THEME_ID) return baseTheme;
+        await this.starting;
+        return (await this.store.getTheme(id))?.manifest;
+    }
+
+    /**
+     * What `SiteBundle.theme` takes for an installed theme: its stylesheets, scripts (none when the server does not run them), templates, pictures and fonts, read again by the
+     * engine from the stored files (so a build never trusts what was checked at install time alone). Kept per id until the theme is replaced. `undefined` for `base`.
+     * Throws 409 `theme_missing` when the id is not installed.
+     */
+    async bundleTheme(id: string): Promise<{ theme: BundleTheme; record: ThemeRecord } | undefined> {
+        if (id === BASE_THEME_ID) return undefined;
+        await this.starting;
+        const record = await this.store.getTheme(id);
+        if (!record) throw new SiteError(`the theme "${id}" is not installed`, 409, 'themeId', 'theme_missing');
+        const scripts = this.scriptsActive(record);
+        const key = `${record.integrity}:${record.version}:${scripts}`;
+        const hit = this.built.get(id);
+        if (hit?.key === key) return { theme: hit.theme, record };
+        const files = (await this.store.readThemeFiles(id)).map((f) => ({ path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) }));
+        const result = readThemePackage(files);
+        if (!result.theme) throw new SiteError(`the installed theme "${id}" is not valid any more: ${result.errors[0]?.message ?? 'unknown error'}`, 409, 'themeId', 'theme_invalid');
+        const theme = scripts ? result.theme : { ...result.theme, js: [] };
+        this.built.set(id, { key, theme });
+        return { theme, record };
+    }
+
+    /** A JSON file of a theme's `parts/`, `pages/` or `sections/` folder (read as the engine checked it at install time). */
+    async readJson<T>(id: string, folder: 'parts' | 'pages' | 'sections', name: string): Promise<T | undefined> {
+        const file = /^[a-z0-9-]{1,64}$/.test(name) ? await this.store.getThemeFile(id, `${folder}/${name}.json`) : undefined;
+        return file ? (JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')) as T) : undefined;
+    }
+
+    /** The bytes of a file of an installed theme. */
+    async fileBytes(id: string, path: string): Promise<Buffer | undefined> {
+        const file = await this.store.getThemeFile(id, path);
+        return file ? Buffer.from(file.content, 'base64') : undefined;
     }
 }

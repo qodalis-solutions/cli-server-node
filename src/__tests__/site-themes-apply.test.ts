@@ -1,0 +1,230 @@
+/**
+ * Themes, step 4: apply a theme to a site (tokens, scheme, header and footer), take it back, preview, and publish with it (the theme's files are part of the version,
+ * scripts are checked, binary files travel as base64). Packages are the engine repo's own themes.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { ADMIN, STORES, api, engine, publish, reviveBundle, startSite, type Harness, type StoreKind } from './site/site-test-helpers';
+import { hasEngineThemes, packTheme } from './site/theme-fixtures';
+
+const d = hasEngineThemes ? describe : describe.skip;
+let h: Harness | undefined;
+afterEach(async () => {
+    await h?.dispose();
+    h = undefined;
+});
+const install = (a: ReturnType<typeof api>, id: string) => a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme(id), { filename: `${id}.zip`, contentType: 'application/zip' });
+
+d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
+    const start = async (configure?: (b: any) => void) => {
+        h = await startSite(kind, configure ? { configure } : undefined);
+        const a = api(h);
+        expect((await install(a, 'harbor')).status).toBe(201);
+        return a;
+    };
+
+    it('puts the theme on the site: tokens, header and footer as new parts, nothing published; the old look is in `undo`', async () => {
+        const a = await start();
+        const site = await a.site();
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'Main', items: [] })).body;
+        await a.put(`/sites/${site.id}`, { headerMenuId: menu.id, footerMenuId: menu.id });
+        const before = (await a.get(`/sites/${site.id}`)).body;
+        expect(before).toMatchObject({ themeId: 'base', themeVersion: null, themeScheme: null });
+
+        const res = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', revision: before.revision });
+        expect([res.status, res.body.error, res.body.errors]).toEqual([200, undefined, undefined]);
+        expect(res.body.site).toMatchObject({ themeId: 'harbor', themeVersion: expect.any(String), themeScheme: null, revision: before.revision + 1, activeVersionId: null });
+        expect(res.body.site.theme.colors.primary).toBe('#17456f');
+        expect(res.body.changes).toEqual({ theme: true, tokens: true, chrome: true });
+        expect(res.body.unpublished).toBe(true);
+        expect(res.body.addedParts.map((p: any) => p.kind).sort()).toEqual(['footer', 'header']);
+        expect(res.body.warnings).toEqual([]);
+        expect(res.body.undo).toMatchObject({ themeId: 'base', header: null, footer: null });
+
+        // the parts are in the library and are the site's defaults; their menu blocks use the site's own menu
+        expect(res.body.site.header).toBe(res.body.addedParts.find((p: any) => p.kind === 'header').id);
+        const part = (await a.get(`/parts/${res.body.site.header}`)).body;
+        expect(part.name).toMatch(/^Harbor: /);
+        expect(JSON.stringify(part.document)).toContain(menu.id);
+        expect(JSON.stringify(part.document)).not.toContain('"menu":"header"');
+        // the event carries what was applied
+        expect(h!.audit.find((e) => e.event === 'site.theme.apply')).toBeTruthy();
+    });
+
+    it('a colour scheme replaces the colours; an unknown theme or scheme is 400; a stale revision is 409', async () => {
+        const a = await start();
+        const site = await a.site();
+        const pine = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', scheme: 'pine', chrome: 'keep' });
+        expect(pine.body.site).toMatchObject({ themeScheme: 'pine' });
+        expect(pine.body.site.theme.colors.primary).toBe('#1f5a47');
+        expect(pine.body.addedParts).toEqual([]);
+        const bad = await a.post(`/sites/${site.id}/theme`, { themeId: 'nope' });
+        expect([bad.status, bad.body.code, bad.body.field]).toEqual([400, 'unknown_theme', 'themeId']);
+        const scheme = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', scheme: 'neon' });
+        expect([scheme.status, scheme.body.code]).toEqual([400, 'unknown_scheme']);
+        const stale = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', revision: 1 });
+        expect([stale.status, stale.body.code]).toEqual([409, 'conflict']);
+    });
+
+    it('tokens keep leaves the site tokens; a palette colour a page still uses is kept with a warning', async () => {
+        const a = await start();
+        const site = await a.site();
+        const own = (await a.get(`/sites/${site.id}`)).body.theme;
+        const kept = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', tokens: 'keep', chrome: 'keep' });
+        expect(kept.body.site.theme).toEqual(own);
+        expect(kept.body.changes).toEqual({ theme: true, tokens: false, chrome: false });
+        // a colour of the site's palette used by a page: the theme has no such colour, so it stays
+        const withPalette = { ...own, palette: [...(own.palette ?? []), { id: 'mine', name: 'Mine', light: '#112233', dark: '#ddeeff' }] };
+        expect((await a.put(`/sites/${site.id}`, { theme: withPalette })).status).toBe(200);
+        const page = await a.page(site.id, { document: { version: 1, blocks: [{ id: 'b1', type: 'section', settings: {}, style: { base: { background: 'palette:mine' } }, children: [] }] } });
+        expect(page.id).toBeTruthy();
+        const res = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        expect(res.status).toBe(200);
+        expect(res.body.warnings.join(' ')).toMatch(/palette_kept.*mine/);
+        expect(res.body.site.theme.palette.map((c: any) => c.id)).toContain('mine');
+    });
+
+    it('undo: the answer of an apply, sent back as `restore`, puts the earlier look back', async () => {
+        const a = await start();
+        const site = await a.site();
+        const original = (await a.get(`/sites/${site.id}`)).body;
+        const applied = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        const undone = await a.post(`/sites/${site.id}/theme`, { restore: applied.body.undo });
+        expect(undone.status).toBe(200);
+        expect(undone.body.site).toMatchObject({ themeId: 'base', themeVersion: null, themeScheme: null, header: null, footer: null, theme: original.theme });
+        expect(undone.body.changes).toEqual({ theme: true, tokens: true, chrome: true });
+        // restoring a theme that is gone is a conflict, a body that is not an undo is 400
+        const gone = await a.post(`/sites/${site.id}/theme`, { restore: { ...applied.body.undo, themeId: 'vanished' } });
+        expect([gone.status, gone.body.code]).toEqual([409, 'theme_missing']);
+        const junk = await a.post(`/sites/${site.id}/theme`, { restore: { hello: 1 } });
+        expect([junk.status, junk.body.code]).toEqual([400, 'invalid_restore']);
+    });
+
+    it('a theme that is used cannot be removed; removing the site frees it', async () => {
+        const a = await start();
+        const site = await a.site();
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        const del = await a.del('/themes/harbor');
+        expect([del.status, del.body.code, del.body.sites]).toEqual([409, 'theme_in_use', [{ id: site.id, name: 'Demo' }]]);
+        expect((await a.get('/themes/harbor')).body.sites).toEqual([{ id: site.id, name: 'Demo' }]);
+    });
+
+    it('publish builds with the theme: its stylesheet, script and fonts are files of the version, scripts are the one allowed form, bytes are intact', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        const version = await publish(a, site.id, [site.homePageId]);
+        expect(version).toMatchObject({ themeId: 'harbor', themeVersion: expect.any(String) });
+        const home = await a.agent.get('/demo');
+        expect(home.status).toBe(200);
+        const script = /<script src="(\/demo\/assets\/theme\.[0-9a-f]{20}\.js)" defer><\/script>/.exec(home.text);
+        expect(script).not.toBeNull();
+        const js = await a.agent.get(script![1]);
+        expect(js.status).toBe(200);
+        expect(js.headers['content-type']).toMatch(/^text\/javascript/);
+        // a font of the theme is a binary file of the version: served as bytes, not as text
+        const fontUrl = /\/demo\/assets\/theme\.[0-9a-f]{20}\.woff2/.exec(home.text + (await a.agent.get(/href="(\/demo\/assets\/site\.[0-9a-f]+\.css)"/.exec(home.text)![1])).text);
+        expect(fontUrl).not.toBeNull();
+        const font = await a.agent.get(fontUrl![0]).buffer(true).parse((r, cb) => {
+            const chunks: Buffer[] = [];
+            r.on('data', (c: Buffer) => chunks.push(c));
+            r.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+        expect(font.headers['content-type']).toBe('font/woff2');
+        expect(font.body.subarray(0, 4).toString('latin1')).toBe('wOF2');
+        // the version remembers its theme in the list
+        expect((await a.get(`/sites/${site.id}/versions`)).body.items[0]).toMatchObject({ themeId: 'harbor' });
+    });
+
+    it('with themeScripts deny the pages are built without the theme script', async () => {
+        const a = await start((b) => b.themeScripts('deny'));
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await publish(a, site.id, [site.homePageId]);
+        const home = await a.agent.get('/demo');
+        expect(home.text).not.toContain('<script');
+    });
+
+    it('a build that carries a script other than a built theme script fails: no inline script, no unknown address, no event attribute', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        const bundleRes = await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] });
+        const { bundle, stamp } = bundleRes.body;
+        const built = engine.buildSite(reviveBundle(bundle));
+        const tamper = (edit: (html: string) => string) => ({ ...built, files: built.files.map((f: any) => (f.path === '/' ? { ...f, content: edit(f.content) } : f)) });
+        const send = (files: any[]) => a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId], unpublish: [], files, routes: built.routes });
+        const ok = await send(built.files);
+        expect(ok.status).toBe(201);
+        const cases: Array<[string, (h: string) => string]> = [
+            ['an address that is not a built file', (html) => html.replace(/<script src="[^"]+"/, '<script src="/demo/assets/theme.00000000000000000000.js"')],
+            ['an inline script', (html) => html.replace('</head>', '<script>alert(1)</script></head>')],
+            ['an event attribute', (html) => html.replace('<body', '<body onload="x()"')],
+        ];
+        for (const [name, edit] of cases) {
+            const res = await send(tamper(edit).files);
+            expect([name, res.status, res.body.code]).toEqual([name, 400, 'invalid_build']);
+        }
+        // a binary file must say so
+        const png = built.files.find((f: any) => /\.woff2$/.test(f.path));
+        const asText = await send(built.files.map((f: any) => (f === png ? { ...f, encoding: undefined } : f)));
+        expect([asText.status, asText.body.code]).toEqual([400, 'invalid_build']);
+    });
+
+    it('preview: the engine answers html, csp and sandbox, and another theme can be previewed without applying it', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const plain = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId });
+        expect(plain.status).toBe(200);
+        expect(Object.keys(plain.body).sort()).toEqual(['csp', 'html', 'sandbox']);
+        expect(plain.body.sandbox).toBe('');
+        const shown = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'harbor', scheme: 'pine' });
+        expect(shown.status).toBe(200);
+        expect(shown.body.html).toContain('#1f5a47');
+        expect(shown.body.csp).toContain("default-src 'none'");
+        expect((await a.get(`/sites/${site.id}`)).body.themeId).toBe('base');
+        expect((await a.post(`/sites/${site.id}/preview`, { pageId: 'nope' })).status).toBe(404);
+        expect((await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'nope' })).body.code).toBe('unknown_theme');
+    });
+
+    it('the catalogue of a site has the block styles and own blocks of its theme', async () => {
+        const a = await start();
+        const site = await a.site();
+        const base = (await a.get('/catalog')).body;
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        const themed = (await a.get(`/catalog?site=${site.id}`)).body;
+        expect(base.blocks.some((b: any) => b.type === 'harbor:hours')).toBe(false);
+        expect(themed.blocks.some((b: any) => b.type === 'harbor:hours')).toBe(true);
+    });
+
+    it('a new site can start from a theme: its tokens, its header and footer, and the pages picked, with links between them', async () => {
+        const a = await start();
+        const res = await a.agent.post(`${ADMIN}/sites`).send({ name: 'Studio', pathPrefix: '/studio', themeId: 'harbor', scheme: 'pine', pages: ['services', 'pricing', 'contact'] });
+        expect([res.status, res.body.error, res.body.errors]).toEqual([201, undefined, undefined]);
+        expect(res.body).toMatchObject({ themeId: 'harbor', themeScheme: 'pine' });
+        expect(res.body.theme.colors.primary).toBe('#1f5a47');
+        expect(res.body.header).toBeTruthy();
+        expect(res.body.footer).toBeTruthy();
+        const pages = (await a.get(`/sites/${res.body.id}/pages?size=100`)).body.items;
+        // (the pages with pictures wait for the decision on SVG media: see CHOICES "Themes rules")
+        expect(pages.map((p: any) => p.title).sort()).toEqual(['Contact', 'Pricing', 'Services', 'Studio']);
+        // links between the picked pages point at the site's pages; a link to a page that was not picked is `#`
+        const home = (await a.get(`/pages/${pages.find((p: any) => p.title === 'Services').id}`)).body;
+        const ids = new Set(pages.map((p: any) => p.id));
+        const links: any[] = [];
+        JSON.stringify(home.document, (_k, val) => (val && val.type === 'page' ? (links.push(val), val) : val && val.type === 'url' && val.url === '#' ? (links.push(val), val) : val));
+        expect(links.length).toBeGreaterThan(0);
+        expect(links.every((l) => (l.type === 'page' ? ids.has(l.pageId) : true))).toBe(true);
+        // the site is on the theme and its parts are in the library
+        expect((await a.get('/themes/harbor')).body.usedBy).toBe(1);
+        expect((await a.get(`/sites/${res.body.id}/parts?kind=header`)).body.total).toBe(1);
+    });
+
+    it('a new site with an unknown theme, scheme or page is 400 and leaves no site behind', async () => {
+        const a = await start();
+        for (const [body, code] of [[{ themeId: 'nope' }, 'unknown_theme'], [{ themeId: 'harbor', scheme: 'neon' }, 'unknown_scheme'], [{ themeId: 'harbor', pages: ['nope'] }, 'unknown_theme_page'], [{ pages: ['home'] }, 'required']] as const) {
+            const res = await a.agent.post(`${ADMIN}/sites`).send({ name: 'X', pathPrefix: '/x', ...body });
+            expect([res.status, res.body.code]).toEqual([400, code]);
+        }
+        expect((await a.get('/sites')).body.total).toBe(0);
+    });
+});

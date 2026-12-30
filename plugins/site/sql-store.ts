@@ -189,6 +189,7 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteSites', ['ThemeScheme', 'tid', true]],
     ['SiteVersions', ['ThemeId', 'tid', true]],
     ['SiteVersions', ['ThemeVersion', 'ctype', true]],
+    ['SiteVersionFiles', ['Encoding', 'key', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
@@ -604,7 +605,7 @@ export class SqlSiteStore implements SiteStore {
         ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
         ...(r.ThemeId === null || r.ThemeId === undefined ? {} : { themeId: String(r.ThemeId), themeVersion: String(r.ThemeVersion ?? '') }),
     });
-    private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag) });
+    private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag), ...(r.Encoding === 'base64' ? { encoding: 'base64' as const } : {}) });
     private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
 
     /** Locks the row (SQLite: the transaction is exclusive) and compares its revision with the expected one. */
@@ -1052,8 +1053,8 @@ export class SqlSiteStore implements SiteStore {
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);
                     await db.query(
-                        `INSERT INTO ${t('SiteVersionFiles')} (${['VersionId', 'Path', 'ContentType', 'Status', 'Content', 'ETag'].map(q).join(', ')}) VALUES ${part.map(() => `(${marks(6)})`).join(', ')}`,
-                        part.flatMap((f) => [v.id, f.path, f.contentType, f.status, f.content, f.etag]),
+                        `INSERT INTO ${t('SiteVersionFiles')} (${['VersionId', 'Path', 'ContentType', 'Status', 'Content', 'ETag', 'Encoding'].map(q).join(', ')}) VALUES ${part.map(() => `(${marks(7)})`).join(', ')}`,
+                        part.flatMap((f) => [v.id, f.path, f.contentType, f.status, f.content, f.etag, f.encoding ?? null]),
                     );
                 }
                 for (const p of commit.publish) await this.update(c, 'SitePages', [['Status', 'published'], ['PublishedRevision', p.revision], ['PublishedAt', p.at]], [['Id', p.pageId]]);

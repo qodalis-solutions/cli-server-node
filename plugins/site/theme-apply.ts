@@ -1,0 +1,115 @@
+/**
+ * Pure helpers of applying a theme to a site (the rules are in "Themes rules" of CHOICES.md): the tokens a theme and a scheme give, the demo menus of a theme's parts
+ * mapped to the site's own, and the package paths and page links of a theme's pages mapped to the site's media and pages.
+ */
+import { packageMediaAlt, type BlockNode, type PageDocument, type ThemeManifest, type ThemeTokens } from '@qodalis/site-engine';
+
+const PACKAGE_PATH = /^assets\/[a-z0-9._/-]+$/;
+
+/** The tokens of a theme with a scheme on top: the scheme's colours replace the colours one by one, any other key it names replaces the theme's. */
+export function tokensOf(manifest: Pick<ThemeManifest, 'tokens' | 'schemes'>, schemeId: string | null | undefined): ThemeTokens {
+    const base = structuredClone(manifest.tokens) as unknown as Record<string, unknown>;
+    const scheme = schemeId ? manifest.schemes?.find((s) => s.id === schemeId) : undefined;
+    for (const [key, value] of Object.entries((scheme?.tokens ?? {}) as Record<string, unknown>)) {
+        const current = base[key];
+        base[key] = key === 'colors' || key === 'darkColors' ? { ...(current as object), ...(value as object) } : structuredClone(value);
+    }
+    return base as unknown as ThemeTokens;
+}
+
+/** Keeps what the site has of its own in the tokens a theme brings: the fonts it uploaded, and the palette colours its pages still use (appended when the theme has not got them). */
+export function keepSiteOwn(next: ThemeTokens, site: ThemeTokens, usedPalette: ReadonlySet<string>): { tokens: ThemeTokens; keptColours: string[] } {
+    const out = structuredClone(next) as Record<string, any>;
+    const own = (site as Record<string, any>).fonts?.custom;
+    if (Array.isArray(own) && own.length) out.fonts = { ...(out.fonts ?? {}), custom: structuredClone(own) };
+    const palette: Array<{ id: string }> = Array.isArray(out.palette) ? out.palette : [];
+    const have = new Set(palette.map((c) => c.id));
+    const kept: string[] = [];
+    for (const colour of ((site as Record<string, any>).palette ?? []) as Array<{ id: string }>) {
+        if (usedPalette.has(colour.id) && !have.has(colour.id)) {
+            palette.push(structuredClone(colour));
+            kept.push(colour.id);
+        }
+    }
+    if (kept.length) out.palette = palette;
+    return { tokens: out as ThemeTokens, keptColours: kept.sort() };
+}
+
+const walk = (blocks: BlockNode[] | undefined, visit: (b: BlockNode) => BlockNode | null): BlockNode[] =>
+    (blocks ?? []).flatMap((b) => {
+        const mapped = visit(b);
+        if (!mapped) return [];
+        return [mapped.children ? { ...mapped, children: walk(mapped.children, visit) } : mapped];
+    });
+
+/** The demo menus of a theme part (`header` and `footer`) become the site's own menus; a menu block whose menu the site has not got is left out. */
+export function mapMenus(doc: PageDocument, menus: { header: string | null; footer: string | null }): { document: PageDocument; dropped: number } {
+    let dropped = 0;
+    const blocks = walk(structuredClone(doc.blocks), (b) => {
+        if (b.type !== 'menu') return b;
+        const wanted = (b.settings as Record<string, unknown> | undefined)?.menu;
+        const id = wanted === 'header' ? menus.header : wanted === 'footer' ? menus.footer : null;
+        if (!id) {
+            dropped++;
+            return null;
+        }
+        return { ...b, settings: { ...(b.settings as object), menu: id } };
+    });
+    return { document: { ...doc, blocks }, dropped };
+}
+
+/** The package paths (`assets/x.svg`) a page document of a theme names in its settings and background images, each with the alt text the package declares for it (`imageAlt` next to the field). */
+export function packagePathsOf(doc: PageDocument): Map<string, string> {
+    const out = new Map<string, string>();
+    const isPath = (x: unknown): x is string => typeof x === 'string' && PACKAGE_PATH.test(x);
+    const visitObject = (values: Record<string, unknown>) => {
+        for (const [name, value] of Object.entries(values)) {
+            if (isPath(value)) {
+                if (!out.has(value)) out.set(value, packageMediaAlt(values, name) ?? '');
+            } else if (Array.isArray(value)) {
+                for (const row of value) if (row && typeof row === 'object') visitObject(row as Record<string, unknown>);
+            }
+        }
+    };
+    walk(structuredClone(doc.blocks), (b) => {
+        visitObject((b.settings ?? {}) as Record<string, unknown>);
+        for (const set of Object.values((b.style ?? {}) as Record<string, unknown>)) {
+            if (set && typeof set === 'object' && isPath((set as Record<string, unknown>).backgroundImage)) {
+                const path = (set as Record<string, unknown>).backgroundImage as string;
+                if (!out.has(path)) out.set(path, '');
+            }
+        }
+        return b;
+    });
+    return out;
+}
+
+/** Whether a document has a form block that names no form (a page of a theme cannot know the forms of the site that will use it). */
+export function hasOpenForm(doc: PageDocument): boolean {
+    let open = false;
+    walk(structuredClone(doc.blocks), (b) => {
+        if (b.type === 'form' && !(b.settings as Record<string, unknown> | undefined)?.form) open = true;
+        return b;
+    });
+    return open;
+}
+
+/** Replaces package paths and the page ids of links in a document: `media` maps a path to a media id, `pages` a theme page id to the site's page id (a link to another page becomes `#`). */
+export function remapDocument(doc: PageDocument, media: ReadonlyMap<string, string>, pages: ReadonlyMap<string, string>, formId?: string): PageDocument {
+    const withForm = (b: BlockNode, settings: BlockNode['settings']): BlockNode['settings'] => (b.type === 'form' && formId && !(settings as Record<string, unknown>)?.form ? ({ ...settings, form: formId } as BlockNode['settings']) : settings);
+    const mapValue = (value: unknown): unknown => {
+        // a picture of the package that was not brought into the site (its type is not a site's) is left empty
+        if (typeof value === 'string') return PACKAGE_PATH.test(value) ? (media.get(value) ?? '') : value;
+        if (Array.isArray(value)) return value.map(mapValue);
+        if (value && typeof value === 'object') {
+            const o = value as Record<string, unknown>;
+            if (o.type === 'page' && typeof o.pageId === 'string') {
+                const id = pages.get(o.pageId);
+                return id ? { ...o, pageId: id } : { type: 'url', url: '#' };
+            }
+            return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, mapValue(x)]));
+        }
+        return value;
+    };
+    return { ...doc, blocks: walk(structuredClone(doc.blocks), (b) => ({ ...b, settings: withForm(b, mapValue(b.settings) as BlockNode['settings']), ...(b.style ? { style: mapValue(b.style) as BlockNode['style'] } : {}) })) };
+}

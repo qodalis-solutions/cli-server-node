@@ -98,7 +98,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'mediaFolder', 'mediaFolderResolved', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'mediaFolder', 'mediaFolderResolved', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'themeId', 'themeScheme', 'themeVersion', 'title', 'updatedAt', 'url']),
         );
         expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
@@ -446,8 +446,9 @@ describe.each(STORES)('site contract (%s)', (kind) => {
             expect([label, res.status, res.body.code]).toEqual([label, 400, 'invalid_build']);
         }
         // the video hosts, text that merely names these things, and the engine's own files are fine
-        const fine = withHome('<iframe src="https://www.youtube-nocookie.com/embed/x"></iframe><iframe src="https://player.vimeo.com/video/1"></iframe><p>about &lt;script&gt; and javascript: in text</p>');
-        expect((await upload(fine)).status).toBe(201);
+        const fine = withHome('<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"></iframe><iframe src="https://player.vimeo.com/video/123456789"></iframe><p>about &lt;script&gt; and javascript: in text</p>');
+        const fineRes = await upload(fine);
+        expect([fineRes.status, fineRes.body.error]).toEqual([201, undefined]);
     });
 
     it('9e. a form export has the _consent column only when the form asks for consent; the rate limit counts and saves in one step', async () => {
@@ -615,7 +616,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
     it('8. the permissions are site:read, site:edit, site:publish, site:design, site:forms, site:admin', async () => {
         const a = await start();
         const names = h.cli.builder.permissions.all().filter((p: any) => p.group === 'Site').map((p: any) => p.name);
-        expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin']);
+        expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin', 'site:themes']);
         expect(a).toBeDefined();
     });
 });

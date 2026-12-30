@@ -114,7 +114,7 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                         res.status(304).end();
                         return;
                     }
-                    sendFile(req.method, res, file, file.content);
+                    sendFile(req.method, res, file, file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content);
                     return;
                 }
                 await sendFilled(service, site, file, collections, undefined, req, res);

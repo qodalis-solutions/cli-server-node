@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { catalog, type BlockNode, type Field, type PageDocument, type SiteBundle } from '@qodalis/site-engine';
+import { catalog, type Catalog, type BlockNode, type Field, type PageDocument, type SiteBundle } from '@qodalis/site-engine';
 
 export interface DocumentRefs {
     media: Set<string>;
@@ -13,9 +13,9 @@ export interface DocumentRefs {
 }
 
 /** The media, form and page ids a document points at (by the catalogue's field types, also inside list rows). */
-export function collectRefs(doc: PageDocument): DocumentRefs {
+export function collectRefs(doc: PageDocument, forCatalog: Catalog = catalog): DocumentRefs {
     const refs: DocumentRefs = { media: new Set(), forms: new Set(), pages: new Set(), parts: new Set(), menus: new Set(), palettes: new Set() };
-    const byType = new Map(catalog.blocks.map((b) => [b.type, b]));
+    const byType = new Map(forCatalog.blocks.map((b) => [b.type, b]));
     const visitValue = (field: Field, value: unknown) => {
         if (value === undefined || value === null) return;
         if (field.type === 'media' && typeof value === 'string' && value) refs.media.add(value);
@@ -67,7 +67,17 @@ export function canonicalJson(value: unknown): string {
 
 export const sha256 = (text: string | Buffer): string => createHash('sha256').update(text).digest('hex');
 
-/** The stamp of a bundle: SHA-256 of its canonical serialization (what the server made, so a client's build can be checked against it). */
+/**
+ * The bundle as JSON: the pictures and fonts of its theme (bytes in memory) are `{ path, content: <base64>, encoding: 'base64' }`; a client that builds turns them back into
+ * bytes before it gives the bundle to the engine. Everything else is the bundle as is.
+ */
+export function wireBundle(bundle: SiteBundle): Record<string, unknown> {
+    if (!bundle.theme) return bundle as unknown as Record<string, unknown>;
+    const files = bundle.theme.files.map((f) => (typeof f.content === 'string' ? f : { path: f.path, content: Buffer.from(f.content).toString('base64'), encoding: 'base64' }));
+    return { ...bundle, theme: { ...bundle.theme, files } };
+}
+
+/** The stamp of a bundle: SHA-256 of its canonical serialization in its wire form (what the server made, so a client's build can be checked against it). */
 export function stampOf(bundle: SiteBundle): string {
-    return sha256(canonicalJson(bundle));
+    return sha256(canonicalJson(wireBundle(bundle)));
 }

@@ -7,7 +7,7 @@ export { SiteFiles } from './media-files';
 export { createSiteUsageProvider, registerSiteUsageProvider, SITE_USAGE_PROVIDER } from './media-usage';
 export { sniffMediaType, safeFileName, MEDIA_TYPES, MediaType } from './media-type';
 export { zip, unzip, crc32, ZipEntry } from './zip';
-export { collectRefs, canonicalJson, stampOf, DocumentRefs } from './bundle';
+export { collectRefs, canonicalJson, stampOf, wireBundle, DocumentRefs } from './bundle';
 export { slugify, uniqueSlug, SLUG_PATTERN } from './slug';
 export {
     SiteError,

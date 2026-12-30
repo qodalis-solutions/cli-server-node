@@ -89,9 +89,9 @@ export function createSiteController(service: SiteService): Router {
     router.get('/info', (_req, res) => {
         res.json(service.info());
     });
-    router.get('/catalog', (_req, res) => {
-        res.json(service.catalog());
-    });
+    router.get('/catalog', wrap(async (req, res) => {
+        res.json(typeof req.query.site === 'string' && req.query.site ? await service.catalogOfSite(req.query.site) : service.catalog());
+    }));
     router.get('/stats', wrap(async (_req, res) => {
         res.json(await service.stats());
     }));
@@ -151,6 +151,14 @@ export function createSiteController(service: SiteService): Router {
     }));
     router.post('/pages/:id/revisions/:rev/restore', wrap(async (req, res) => {
         res.json(await service.restoreRevision(req.params.id, revisionNumber(req.params.rev), caller(req)));
+    }));
+
+    // The theme of a site: apply (or take back with `restore`) and preview
+    router.post('/sites/:id/theme', wrap(async (req, res) => {
+        res.json(await service.applyTheme(req.params.id, req.body, caller(req)));
+    }));
+    router.post('/sites/:id/preview', wrap(async (req, res) => {
+        res.json(await service.previewPage(req.params.id, req.body, caller(req)));
     }));
 
     // Publishing and versions

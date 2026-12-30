@@ -344,8 +344,10 @@ export interface VersionFileRecord {
     contentType: string;
     /** 200, or 404 for the `/404` file. */
     status: number;
+    /** The text of the file, or with `encoding` the bytes (an image or a font of a theme) as base64. */
     content: string;
     etag: string;
+    encoding?: 'base64';
 }
 
 export interface RedirectRecord {

@@ -10,23 +10,32 @@ import {
     ENGINE_VERSION,
     buildSite,
     catalog,
+    catalogFor,
+    checkBuiltScripts,
     defaultTheme,
     normalizeDocument,
+    renderPreviewDocument,
     templates,
     validateChrome,
     validateDocument,
     validateTheme,
     type BundlePart,
+    type Catalog,
+    type BundleTheme,
     type BundleForm,
     type FormField,
     type MenuItem,
     type PageDocument,
     type SiteBundle,
     type SiteFile,
+    type ThemeManifest,
     type ThemeTokens,
     type ValidationError,
 } from '@qodalis/site-engine';
-import { canonicalJson, collectRefs, sha256, stampOf } from './bundle';
+import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
+import { BASE_THEME_ID } from './themes';
+import { hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
+type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
 import { Readable } from 'stream';
 import { SITE_CONSOLE_PREFIX } from './console-page';
@@ -171,11 +180,18 @@ export function itemAddress(path: string): string {
     return `${path.slice(0, path.lastIndexOf('/'))}/[key]`;
 }
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+/** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is 16 to 64 hex characters of its SHA-256). */
+const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{16,64}\.(js|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
+const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
+/** Built files that hold bytes, not text: sent and stored as base64. */
+const isBinaryType = (type: string) => /^(image\/(png|jpeg|webp|gif|avif)|font\/woff2)$/.test(type);
 /**
  * The content type a build file's path implies (what the engine emits): `.css` is text/css, `.xml` application/xml, `.txt` text/plain, a path whose last
  * segment has no dot (a page path, `/`, `/404`) text/html; anything else is not a file of a site (undefined).
  */
 export function expectedContentType(path: string): string | undefined {
+    const asset = THEME_ASSET.exec(path);
+    if (asset) return ASSET_TYPES[asset[1]];
     const last = path.slice(path.lastIndexOf('/') + 1);
     if (!last.includes('.')) return 'text/html';
     if (last.endsWith('.css')) return 'text/css';
@@ -186,7 +202,8 @@ export function expectedContentType(path: string): string | undefined {
 
 /** What is stored and served as a build file's Content-Type: the one its path implies with `; charset=utf-8` (every file of a site is text read as UTF-8); the parameters of the claimed type are ignored. */
 export function storedContentType(path: string, claimed: string): string {
-    return `${expectedContentType(path) ?? claimed.split(';')[0].trim().toLowerCase()}; charset=utf-8`;
+    const type = expectedContentType(path) ?? claimed.split(';')[0].trim().toLowerCase();
+    return isBinaryType(type) || type === 'image/svg+xml' ? type : `${type}; charset=utf-8`;
 }
 
 const VIDEO_FRAME_SOURCES = ['https://www.youtube-nocookie.com/', 'https://player.vimeo.com/'];
@@ -195,8 +212,9 @@ const VIDEO_FRAME_SOURCES = ['https://www.youtube-nocookie.com/', 'https://playe
  * What the HTML of a build never contains (case-insensitive), whoever made it: a `<script` tag, a `<meta http-equiv`, a `<base` tag, a `javascript:` address as
  * the value of an attribute, an `<iframe` whose `src` is not on one of the two video hosts of the site's CSP. Returns what was found, or undefined.
  */
-export function unsafeHtml(html: string): string | undefined {
-    if (/<script[\s>/]/i.test(html) || /<script$/i.test(html)) return '<script>';
+export function unsafeHtml(html: string, scriptsChecked = false): string | undefined {
+    // With theme or pack scripts in the build, the pages are checked by `checkBuiltScripts` instead (the one script form there is), which is stricter than this pattern
+    if (!scriptsChecked && (/<script[\s>/]/i.test(html) || /<script$/i.test(html))) return '<script>';
     // Every check below is linear in the size of the page: a fixed pattern is searched once, and what is looked for between a position and the next `>` is looked up
     // against positions found by one pass (the `>` that ends a tag is found once for all the tags before it), never by a scan that starts again at each candidate.
     const gt = new GreaterThan(html);
@@ -298,7 +316,7 @@ export function isCalendarDate(value: string): boolean {
     return y >= 1 && date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
 }
 
-const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
+const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain', ...Object.values(ASSET_TYPES)];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** The permission of the filesystem plugin a caller needs to link a file of Files (an upload needs only `site:edit`: the folder is the site's own, set by a site admin). */
@@ -502,8 +520,21 @@ export class SiteService {
         return { engine: ENGINE, engineVersion: ENGINE_VERSION, render: this.render, maxUploadBytes: this.maxUploadBytes, mediaTypes: MEDIA_TYPES };
     }
 
+    /** The block catalogue of the engine. */
     catalog() {
         return catalog;
+    }
+
+    /** The catalogue of a site: the engine's blocks with its theme's block styles, then the theme's own blocks. */
+    async catalogOfSite(siteId: string) {
+        await this.requireSite(siteId);
+        return this.catalogOf(siteId);
+    }
+
+    private async catalogOf(siteId: string) {
+        const site = await this.store.getSite(siteId);
+        const bt = site?.themeId ? await this.themes.bundleTheme(site.themeId) : undefined;
+        return bt ? catalogFor(bt.theme) : catalog;
     }
 
     async stats() {
@@ -518,7 +549,7 @@ export class SiteService {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
             theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
-            pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
+            themeId: s.themeId ?? 'base', themeVersion: s.themeVersion, themeScheme: s.themeScheme, pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
     }
 
@@ -678,7 +709,8 @@ export class SiteService {
         const title = v.text(body, 'title', 200) || name;
         const description = v.text(body, 'description', 500) ?? '';
         const indexable = v.boolean(body, 'indexable') ?? true;
-        const theme = (await this.readTheme(body)) ?? structuredClone(defaultTheme);
+        const fromTheme = await this.readNewSiteTheme(body);
+        const theme = (await this.readTheme(body)) ?? (fromTheme ? keepSiteOwn(tokensOf(fromTheme.manifest, fromTheme.scheme), defaultTheme, new Set()).tokens : structuredClone(defaultTheme));
         const now = this.iso();
         const site = await this.locked('addresses', async () => {
             await this.checkAddress({ pathPrefix, hosts });
@@ -689,14 +721,26 @@ export class SiteService {
             };
             const record: SiteRecord = {
                 id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
-                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: null, themeVersion: null, themeScheme: null, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.themeId : null, themeVersion: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.manifest.version : null, themeScheme: fromTheme?.scheme ?? null, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
             return record;
         });
-        await this.audit('site.site.create', caller, `site:${site.id}`, `Site "${name}" created`, { siteId: site.id });
-        return this.siteJson(site);
+        let warnings: string[] = [];
+        let withTheme = site;
+        if (fromTheme) {
+            try {
+                ({ site: withTheme, warnings } = await this.startFromTheme(site, fromTheme, caller));
+            } catch (err) {
+                // A site that could not be made from its theme is not left half made
+                await this.store.deleteSite(site.id).catch(() => undefined);
+                throw err;
+            }
+        }
+        await this.audit('site.site.create', caller, `site:${site.id}`, `Site "${name}" created${fromTheme ? ` from theme ${fromTheme.themeId}` : ''}`, { siteId: site.id, ...(fromTheme ? { themeId: fromTheme.themeId, pages: fromTheme.pages.length } : {}) });
+        if (fromTheme) await this.emit('site:theme-applied', withTheme, { themeId: fromTheme.themeId, themeVersion: withTheme.themeVersion, scheme: withTheme.themeScheme, change: 'create' });
+        return fromTheme ? { ...(await this.siteJson(withTheme)), warnings } : this.siteJson(site);
     }
 
     async updateSite(id: string, body: unknown, caller: SiteCaller) {
@@ -795,13 +839,299 @@ export class SiteService {
         });
         if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
-        if (touched.has('theme')) await this.emit('site:theme-applied', next, { themeId: 'base' });
+        if (touched.has('theme')) await this.emit('site:theme-applied', next, { themeId: next.themeId ?? 'base', themeVersion: next.themeVersion, scheme: next.themeScheme, change: 'tokens' });
         if (touched.has('pathPrefix') || touched.has('hosts')) {
             await this.emit('site:address-changed', next, { pathPrefix: next.pathPrefix, hosts: next.hosts, previousPathPrefix: site.pathPrefix, previousHosts: site.hosts, rebuilt: !!version });
         }
         const json = await this.siteJson(next);
         if (version) return { ...json, rebuilt: true, version };
         return rebuildNeeded ? { ...json, rebuilt: false, rebuildNeeded: true } : { ...json, rebuilt: false };
+    }
+
+    // ---------------------------------------------------------------- the theme of a site
+
+    /** `themeId`, `scheme` and `pages` of a new site's request: the theme is installed and the pages are pages of it (400 otherwise); undefined without a `themeId`. */
+    private async readNewSiteTheme(body: Json): Promise<{ themeId: string; manifest: ThemeManifest; scheme: string | null; pages: Array<{ id: string; json: ThemePageJson }> } | undefined> {
+        if (body.themeId === undefined || body.themeId === null) {
+            if (body.pages !== undefined || body.scheme !== undefined) throw new SiteError('pages and scheme need a themeId', 400, 'themeId', 'required');
+            return undefined;
+        }
+        const themeId = v.text(body, 'themeId', 40, { required: true })!;
+        const manifest = await this.themes.manifestOf(themeId);
+        if (!manifest) throw new SiteError(`the theme "${themeId}" is not installed`, 400, 'themeId', 'unknown_theme');
+        const scheme = typeof body.scheme === 'string' && body.scheme ? body.scheme : null;
+        if (body.scheme !== undefined && body.scheme !== null && body.scheme !== '' && (typeof body.scheme !== 'string' || !manifest.schemes?.some((x) => x.id === scheme))) throw new SiteError(`the theme "${themeId}" has no colour scheme "${String(body.scheme)}"`, 400, 'scheme', 'unknown_scheme');
+        const ids = body.pages === undefined || body.pages === null ? [] : body.pages;
+        if (!Array.isArray(ids) || ids.length > LIMITS.maxPagesPerSite || ids.some((x) => typeof x !== 'string') || new Set(ids).size !== ids.length) throw new SiteError('pages must be a list of page ids of the theme', 400, 'pages');
+        const pages: Array<{ id: string; json: ThemePageJson }> = [];
+        for (const id of ids as string[]) {
+            const json = manifest.pages?.includes(id) ? await this.themes.readJson<ThemePageJson>(themeId, 'pages', id) : undefined;
+            if (!json?.document) throw new SiteError(`the theme "${themeId}" has no page "${id}"`, 400, 'pages', 'unknown_theme_page');
+            pages.push({ id, json });
+        }
+        return { themeId, manifest, scheme, pages };
+    }
+
+    /**
+     * The pages and the header and footer of a theme on a site that was just made. The page `/` of the theme becomes the home page, the others top-level pages (drafts); links
+     * between them follow, and the pictures of the package are brought into the site's media folder `theme/<id>/` (a picture whose type media does not take is left empty, with
+     * the warning `media_skipped`). Header and footer are the theme's defaults, added as parts.
+     */
+    private async startFromTheme(site: SiteRecord, from: NonNullable<Awaited<ReturnType<SiteService['readNewSiteTheme']>>>, caller: SiteCaller): Promise<{ site: SiteRecord; warnings: string[] }> {
+        const warnings: string[] = [];
+        const now = this.iso();
+        const next: SiteRecord = { ...site };
+        const home = (await this.store.listPages(site.id))[0];
+        const catalogOfTheme = catalogFor((await this.themes.bundleTheme(from.themeId))?.theme ?? null);
+        // Pictures first: the pages need their media ids
+        const wanted = new Map<string, string>();
+        for (const p of from.pages) for (const [path, alt] of packagePathsOf(p.json.document)) if (!wanted.has(path)) wanted.set(path, alt);
+        const media = new Map<string, string>();
+        const skipped: string[] = [];
+        const everyone: SiteCaller = { ...caller, can: () => true };
+        for (const [path, alt] of wanted) {
+            const bytes = await this.themes.fileBytes(from.themeId, path);
+            if (!bytes || !sniffMediaType(bytes)) {
+                skipped.push(path);
+                continue;
+            }
+            const name = path.slice(path.lastIndexOf('/') + 1);
+            const stored = await this.uploadMedia(site.id, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${from.themeId}`);
+            media.set(path, stored.item.id);
+        }
+        if (skipped.length) warnings.push(`media_skipped: ${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
+        // A form block of a theme page names no form: the site gets one contact form (name, email, message) for all of them
+        let formId: string | undefined;
+        if (from.pages.some((p) => hasOpenForm(p.json.document))) {
+            const fields = [
+                { name: 'name', label: 'Name', type: 'text', required: true },
+                { name: 'email', label: 'Email', type: 'email', required: true },
+                { name: 'message', label: 'Message', type: 'textarea', required: true },
+            ];
+            formId = (await this.createForm(site.id, { name: 'Contact', fields }, everyone)).id;
+            warnings.push('form_created: the form blocks of the theme use a new form "Contact" (name, email, message)');
+        }
+        // The pages: `/` is the home page; the ids are made first so that links between them resolve
+        const ids = new Map<string, string>(from.pages.map((p) => [p.id, p.json.slug === '/' ? home.id : newId()]));
+        let position = 1;
+        for (const p of from.pages) {
+            const id = ids.get(p.id)!;
+            const isHome = id === home.id;
+            const slug = isHome ? '' : String(p.json.slug ?? p.id).replace(/^\//, '');
+            if (!isHome) this.checkSlug(slug, '', '');
+            const document = await this.checkDocument(site.id, remapDocument(p.json.document, media, ids, formId), { kind: 'page', itemCollection: '' }, undefined, catalogOfTheme, [...ids.values()]);
+            const seo = { title: p.json.seo?.title ?? '', description: p.json.seo?.description ?? '', ogImageMediaId: null, canonicalUrl: '', noindex: false };
+            const record: PageRecord = isHome
+                ? { ...home, title: p.json.name ?? home.title, document, seoTitle: seo.title, seoDescription: seo.description, revision: home.revision + 1, updatedAt: now }
+                : {
+                    id, siteId: site.id, parentId: '', slug, title: p.json.name ?? slug, position: position++, layout: 'default', document, seoTitle: seo.title, seoDescription: seo.description, seoOgImageMediaId: null,
+                    seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, header: 'default', footer: 'default', kind: 'page', itemCollection: '', status: 'draft', publishedRevision: null, publishedAt: null, revision: 1, createdAt: now, updatedAt: now,
+                    createdBy: actorName(caller), updatedBy: actorName(caller),
+                };
+            await this.store.savePage(record, { create: !isHome, ...(isHome ? { expectedRevision: home.revision } : {}), revision: { pageId: id, revision: record.revision, snapshot: snapshotOf(record), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
+        }
+        const chrome = await this.addThemeChrome(next, from.themeId, from.manifest, caller);
+        next.header = chrome.header;
+        next.footer = chrome.footer;
+        warnings.push(...chrome.warnings);
+        next.revision = site.revision + 1;
+        next.updatedAt = now;
+        await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+        return { site: next, warnings };
+    }
+
+    /** Palette colour ids that a page, a published revision or a part of the site still uses. */
+    private async usedPalette(site: SiteRecord): Promise<Set<string>> {
+        const used = new Set<string>();
+        const cat = await this.catalogOf(site.id);
+        for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) for (const id of collectRefs(doc, cat).palettes) used.add(id);
+        return used;
+    }
+
+    /** A free name for a part a theme adds: `<Theme>: <Part>`, numbered when taken. */
+    private freePartName(all: PartRecord[], kind: PartKind, base: string): string {
+        const clip = (text: string, n: number) => Array.from(text.normalize('NFC')).slice(0, 100 - n).join('');
+        for (let i = 1; i < 50; i++) {
+            const name = i === 1 ? clip(base, 0) : `${clip(base, String(i).length + 3)} (${i})`;
+            if (!all.some((p) => p.kind === kind && nameKey(p.name) === nameKey(name))) return name;
+        }
+        throw new SiteError('too many parts with this name', 409, 'name', 'name_taken');
+    }
+
+    /**
+     * The default header and footer of a theme as new parts of a site (the old parts stay in the library). They take the site's own header and footer menus, never the demo
+     * ones: a menu block whose menu the site has not got is left out, with a warning. A theme without a default header or footer (and `base`) leaves the built-in one.
+     */
+    private async addThemeChrome(site: SiteRecord, themeId: string, manifest: ThemeManifest, caller: SiteCaller): Promise<{ header: string | null; footer: string | null; added: Array<{ id: string; kind: PartKind; name: string }>; warnings: string[] }> {
+        const warnings: string[] = [];
+        const added: Array<{ id: string; kind: PartKind; name: string }> = [];
+        // A link to a page of the theme goes to the page of the site that has the same address (the home page for `/`); any other link becomes `#`
+        const pageLinks = new Map<string, string>();
+        if (themeId !== BASE_THEME_ID && (manifest.defaults?.header || manifest.defaults?.footer)) {
+            const sitePages = await this.store.listPages(site.id);
+            for (const id of manifest.pages ?? []) {
+                const slug = (await this.themes.readJson<{ slug?: string }>(themeId, 'pages', id))?.slug;
+                const found = slug === '/' ? site.homePageId : sitePages.find((p) => p.parentId === '' && p.slug === String(slug).replace(/^\//, ''))?.id;
+                if (found) pageLinks.set(id, found);
+            }
+        }
+        const make = async (kind: 'header' | 'footer', name: string | undefined): Promise<string | null> => {
+            if (!name || themeId === BASE_THEME_ID) return null;
+            const json = await this.themes.readJson<{ name?: string; kind?: string; document?: PageDocument }>(themeId, 'parts', name);
+            if (!json?.document || json.kind !== kind) {
+                warnings.push(`part_missing: the theme has no ${kind} "${name}"`);
+                return null;
+            }
+            const mapped = mapMenus(remapDocument(json.document, new Map(), pageLinks), { header: site.headerMenuId, footer: site.footerMenuId });
+            if (mapped.dropped) warnings.push(`menu_missing: the ${kind} of the theme has ${mapped.dropped} menu block(s) that were left out because the site has no ${kind === 'header' ? 'header' : 'footer'} menu`);
+            const all = await this.store.listParts(site.id);
+            if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
+            const now = this.iso();
+            const part: PartRecord = {
+                id: newId(), siteId: site.id, kind, name: this.freePartName(all, kind, `${manifest.name}: ${json.name ?? name}`), document: await this.checkPartDocument(site.id, kind, mapped.document, catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null)),
+                revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
+            };
+            await this.writePart(part, { create: true });
+            await this.audit('site.part.create', caller, `part:${part.id}`, `Part "${part.name}" (${kind}) created from theme ${themeId}`, { siteId: site.id, partId: part.id, kind, themeId });
+            added.push({ id: part.id, kind, name: part.name });
+            return part.id;
+        };
+        const header = await make('header', manifest.defaults?.header);
+        const footer = await make('footer', manifest.defaults?.footer);
+        return { header, footer, added, warnings };
+    }
+
+    /**
+     * `POST /sites/{id}/theme`: puts a theme on a site. `{ themeId, scheme?, tokens: 'theme'|'keep', chrome: 'theme'|'keep', revision? }` (`tokens` and `chrome` default to `theme`), or
+     * `{ restore: <the undo of an earlier answer>, revision? }`. Needs `site:design` (403 first). Nothing is published; the site shows unpublished changes. The answer has the site,
+     * what changed, the warnings, and `undo`, which the same route takes back as `restore`.
+     */
+    async applyTheme(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Design);
+        await this.requireSite(siteId);
+        const result = await this.lockSite(siteId, async () => {
+            const site = await this.requireSite(siteId);
+            const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
+            if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+            const undo = {
+                themeId: site.themeId ?? BASE_THEME_ID, themeVersion: site.themeVersion, scheme: site.themeScheme, tokens: structuredClone(site.theme), header: site.header, footer: site.footer,
+            };
+            const next: SiteRecord = { ...site, hosts: [...site.hosts] };
+            const warnings: string[] = [];
+            let added: Array<{ id: string; kind: PartKind; name: string }> = [];
+            let tokensChanged = false;
+            let chromeChanged = false;
+            let mode: { tokens: 'theme' | 'keep'; chrome: 'theme' | 'keep' } | 'restore';
+            if (body.restore !== undefined) {
+                mode = 'restore';
+                const r = v.isObject(body.restore) ? body.restore : undefined;
+                if (!r || typeof r.themeId !== 'string') throw new SiteError('restore must be the undo of an earlier answer', 400, 'restore', 'invalid_restore');
+                const record = r.themeId === BASE_THEME_ID ? undefined : await this.store.getTheme(r.themeId);
+                if (r.themeId !== BASE_THEME_ID && !record) throw new SiteError(`the theme "${r.themeId}" is not installed any more`, 409, 'restore', 'theme_missing');
+                const tokens = await this.readTheme({ theme: r.tokens }, site.id);
+                if (!tokens) throw new SiteError('restore needs the tokens of the earlier look', 400, 'restore', 'invalid_restore');
+                next.themeId = r.themeId === BASE_THEME_ID ? null : r.themeId;
+                next.themeVersion = record?.version ?? null;
+                next.themeScheme = typeof r.scheme === 'string' ? r.scheme : null;
+                next.theme = tokens;
+                for (const key of ['header', 'footer'] as const) {
+                    const id = typeof r[key] === 'string' && r[key] ? (r[key] as string) : null;
+                    if (id && !(await this.store.getPart(id))) warnings.push(`part_missing: the earlier ${key} no longer exists; the built-in one is used`);
+                    next[key] = id && (await this.store.getPart(id)) ? id : null;
+                }
+                tokensChanged = canonicalJson(next.theme) !== canonicalJson(site.theme);
+                chromeChanged = next.header !== site.header || next.footer !== site.footer;
+            } else {
+                const themeId = v.text(body, 'themeId', 40, { required: true })!;
+                const manifest = await this.themes.manifestOf(themeId);
+                if (!manifest) throw new SiteError(`the theme "${themeId}" is not installed`, 400, 'themeId', 'unknown_theme');
+                const scheme = body.scheme === undefined || body.scheme === null || body.scheme === '' ? null : typeof body.scheme === 'string' ? body.scheme : undefined;
+                if (scheme === undefined || (scheme !== null && !manifest.schemes?.some((x) => x.id === scheme))) throw new SiteError(`the theme "${themeId}" has no colour scheme "${String(body.scheme)}"`, 400, 'scheme', 'unknown_scheme');
+                const tokensMode = v.oneOf(body, 'tokens', ['theme', 'keep'] as const) ?? 'theme';
+                const chromeMode = v.oneOf(body, 'chrome', ['theme', 'keep'] as const) ?? 'theme';
+                mode = { tokens: tokensMode, chrome: chromeMode };
+                next.themeId = themeId === BASE_THEME_ID ? null : themeId;
+                next.themeVersion = themeId === BASE_THEME_ID ? null : manifest.version;
+                next.themeScheme = scheme;
+                if (tokensMode === 'theme') {
+                    const used = await this.usedPalette(site);
+                    const kept = keepSiteOwn(tokensOf(manifest, scheme), site.theme, used);
+                    const errors = validateTheme(kept.tokens, { mediaIds: [...(await this.usableMedia(site.id)).values()].filter((m) => m.contentType === 'font/woff2').map((m) => m.id) });
+                    if (errors.length) throw new SiteError(`the tokens of the theme are not valid for this site: ${errors[0].message}`, 409, 'themeId', 'invalid_theme', { errors });
+                    if (kept.keptColours.length) warnings.push(`palette_kept: the palette colour(s) ${kept.keptColours.join(', ')} are still used by pages and were kept next to the theme's`);
+                    next.theme = kept.tokens;
+                    tokensChanged = canonicalJson(next.theme) !== canonicalJson(site.theme);
+                }
+                if (chromeMode === 'theme') {
+                    const chrome = await this.addThemeChrome(site, themeId, manifest, caller);
+                    next.header = chrome.header;
+                    next.footer = chrome.footer;
+                    added = chrome.added;
+                    warnings.push(...chrome.warnings);
+                    chromeChanged = next.header !== site.header || next.footer !== site.footer;
+                }
+                // Own blocks of the old theme that this one does not have become placeholders; a block style it does not have falls back to the default look
+                if (site.themeId && site.themeId !== next.themeId) {
+                    const own = (await this.themes.manifestOf(site.themeId))?.blocks?.map((b) => b.type) ?? [];
+                    if (own.length) {
+                        const cat = await this.catalogOf(site.id);
+                        let count = 0;
+                        for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) count += JSON.stringify(doc).split('"type":"').filter((t) => own.some((o) => t.startsWith(`${o}"`))).length;
+                        if (count) warnings.push(`blocks_unavailable: ${count} block(s) of the earlier theme "${site.themeId}" are not in "${themeId}"; they show a placeholder and are left out of the built pages`);
+                        void cat;
+                    }
+                }
+            }
+            next.revision = site.revision + 1;
+            next.updatedAt = this.iso();
+            try {
+                await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+            } catch (err) {
+                if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+                throw err;
+            }
+            return { site, next, undo, warnings, added, tokensChanged, chromeChanged, mode };
+        });
+        const { next, undo, warnings, added, tokensChanged, chromeChanged, mode } = result;
+        await this.audit('site.theme.apply', caller, `site:${siteId}`, `Theme "${next.themeId ?? BASE_THEME_ID}" ${mode === 'restore' ? 'restored on' : 'applied to'} "${next.name}"`, { siteId, themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme });
+        await this.emit('site:theme-applied', next, { themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme, change: mode === 'restore' ? 'restore' : 'apply' });
+        return {
+            site: await this.siteJson(next),
+            changes: { theme: result.site.themeId !== next.themeId || result.site.themeVersion !== next.themeVersion || result.site.themeScheme !== next.themeScheme, tokens: tokensChanged, chrome: chromeChanged },
+            addedParts: added,
+            warnings,
+            unpublished: true,
+            undo,
+        };
+    }
+
+    /**
+     * `POST /sites/{id}/preview` `{ pageId, themeId?, scheme? }`: the page as the draft looks, for the Console's frame: the engine's `html`, `csp` and `sandbox`, untouched. With
+     * `themeId` the page is shown in that theme (its tokens, with `scheme`) without applying it. Needs `site:read`. Pictures and fonts of the theme travel inside the page as
+     * data addresses and no theme script runs in a preview (the engine's default without an address resolver): the frame is sandboxed without scripts.
+     */
+    async previewPage(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Read);
+        const site = await this.requireSite(siteId);
+        const pageId = v.text(body, 'pageId', 40, { required: true })!;
+        let preview: { theme?: BundleTheme; tokens: ThemeTokens } | undefined;
+        if (body.themeId !== undefined && body.themeId !== null && body.themeId !== site.themeId) {
+            const themeId = v.text(body, 'themeId', 40, { required: true })!;
+            const manifest = await this.themes.manifestOf(themeId);
+            if (!manifest) throw new SiteError(`the theme "${themeId}" is not installed`, 400, 'themeId', 'unknown_theme');
+            const scheme = typeof body.scheme === 'string' && body.scheme ? body.scheme : null;
+            if (scheme && !manifest.schemes?.some((x) => x.id === scheme)) throw new SiteError(`the theme "${themeId}" has no colour scheme "${scheme}"`, 400, 'scheme', 'unknown_scheme');
+            preview = { theme: (await this.themes.bundleTheme(themeId))?.theme, tokens: keepSiteOwn(tokensOf(manifest, scheme), site.theme, await this.usedPalette(site)).tokens };
+        }
+        const { bundle } = await this.makeBundle(site, { publish: [], unpublish: [], draft: true, preview });
+        if (!bundle.pages.some((p) => p.id === pageId)) throw new SiteError('page not found', 404, 'pageId', 'not_found');
+        try {
+            return renderPreviewDocument(bundle, pageId);
+        } catch (err) {
+            throw new SiteError(`the page cannot be previewed: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
+        }
     }
 
     /** The engine's build of a bundle; it throws for a bundle it cannot build (400 `invalid_build`). */
@@ -983,10 +1313,12 @@ export class SiteService {
     }
 
     /** Normalizes a document and checks it against the catalogue and the site's own references (400 `invalid_document` with `errors`). */
-    private async checkDocument(siteId: string, value: unknown, page?: { kind: PageKind; itemCollection: string }, part?: 'header' | 'footer' | 'shared'): Promise<PageDocument> {
+    private async checkDocument(siteId: string, value: unknown, page?: { kind: PageKind; itemCollection: string }, part?: 'header' | 'footer' | 'shared', withCatalog?: Catalog, extraPageIds: string[] = []): Promise<PageDocument> {
         if (!v.isObject(value)) throw new SiteError('document must be an object', 400, 'document', 'invalid_document', { errors: [{ path: '', code: 'invalid_document', message: 'document must be an object' }] });
+        const catalog = withCatalog ?? (await this.catalogOf(siteId));
         const doc = normalizeDocument(value as unknown as PageDocument, catalog);
         const refs = await this.refsOf(siteId);
+        refs.pageIds.push(...extraPageIds);
         const context = { ...(page ? { kind: page.kind, itemCollection: page.itemCollection || null } : {}), ...(part ? { part } : {}) };
         const errors = validateDocument(doc, catalog, refs, Object.keys(context).length ? context : undefined);
         if (errors.length) throw new SiteError('the document is not valid', 400, 'document', 'invalid_document', { errors });
@@ -1289,7 +1621,11 @@ export class SiteService {
      * revision, the other published ones at their published revision), or with `draft` every page at its current revision. Menus, forms, the
      * theme and uploads are taken as they are. The one place both publishing paths (server and client render) make the bundle.
      */
-    private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean }): Promise<{ bundle: SiteBundle; pageIds: Set<string>; revisions: Map<string, number>; pages: Map<string, PageRecord> }> {
+    private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean; preview?: { theme?: BundleTheme; tokens: ThemeTokens } }): Promise<{ bundle: SiteBundle; pageIds: Set<string>; revisions: Map<string, number>; pages: Map<string, PageRecord> }> {
+        // The look the site builds with: its theme's styles, scripts, own blocks and pictures; the catalogue then has the theme's block styles and own blocks
+        const chosen_theme = input.preview ? input.preview.theme : (site.themeId ? (await this.themes.bundleTheme(site.themeId))?.theme : undefined);
+        const catalog = catalogFor(chosen_theme ?? null);
+        if (input.preview) site = { ...site, theme: input.preview.tokens };
         const pages = await this.store.listPages(site.id);
         const known = new Set(pages.map((p) => p.id));
         for (const field of ['publish', 'unpublish'] as const) {
@@ -1340,7 +1676,7 @@ export class SiteService {
         const reach = (id: string | null | undefined) => {
             if (id && id !== 'default' && id !== 'none' && partIndex.has(id) && !reached.has(id)) {
                 reached.add(id);
-                for (const shared of collectRefs(normalizeDocument(partIndex.get(id)!.document, catalog)).parts) reach(shared);
+                for (const shared of collectRefs(normalizeDocument(partIndex.get(id)!.document, catalog), catalog).parts) reach(shared);
             }
         };
         reach(site.header);
@@ -1351,8 +1687,8 @@ export class SiteService {
             const document = normalizeDocument(snapshot.document, catalog);
             for (const e of validateDocument(document, catalog, refs, { kind: page.kind, itemCollection: page.itemCollection || null })) errors.push({ ...e, pageId: page.id });
             for (const e of validateChrome({ header: snapshot.header ?? 'default', footer: snapshot.footer ?? 'default' }, partKinds)) errors.push({ ...e, pageId: page.id });
-            for (const m of collectRefs(document).media) usedMedia.add(m);
-            for (const id of collectRefs(document).parts) reach(id);
+            for (const m of collectRefs(document, catalog).media) usedMedia.add(m);
+            for (const id of collectRefs(document, catalog).parts) reach(id);
             reach(snapshot.header);
             reach(snapshot.footer);
             if (snapshot.seo.ogImageMediaId) usedMedia.add(snapshot.seo.ogImageMediaId);
@@ -1362,7 +1698,7 @@ export class SiteService {
             const part = partIndex.get(id)!;
             const document = normalizeDocument(part.document, catalog);
             for (const e of validateDocument(document, catalog, refs, { part: part.kind as 'header' | 'footer' | 'shared' })) errors.push({ ...e, partId: part.id });
-            for (const m of collectRefs(document).media) usedMedia.add(m);
+            for (const m of collectRefs(document, catalog).media) usedMedia.add(m);
             bundleParts.push({ id: part.id, kind: part.kind as BundlePart['kind'], name: part.name, document });
         }
         for (const font of ((site.theme as { fonts?: { custom?: Array<{ media?: string }> } }).fonts?.custom) ?? []) if (font.media) usedMedia.add(font.media);
@@ -1394,6 +1730,7 @@ export class SiteService {
             forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
             media: bundleMedia,
             collections,
+            ...(chosen_theme ? { theme: chosen_theme } : {}),
         };
         // The revision each page was bundled at (the snapshot's own): what a publish records as published, never a re-read
         const revisions = new Map<string, number>();
@@ -1407,11 +1744,11 @@ export class SiteService {
         const site = await this.requireSite(siteId);
         if (v.boolean(b, 'draft')) {
             this.require(caller, SitePermissions.Read);
-            return { bundle: (await this.makeBundle(site, { publish: [], unpublish: [], draft: true })).bundle };
+            return { bundle: wireBundle((await this.makeBundle(site, { publish: [], unpublish: [], draft: true })).bundle) };
         }
         this.require(caller, SitePermissions.Publish);
         const { bundle } = await this.makeBundle(site, { publish: this.readIdList(b, 'publish'), unpublish: this.readIdList(b, 'unpublish'), draft: false });
-        return { bundle, stamp: stampOf(bundle) };
+        return { bundle: wireBundle(bundle), stamp: stampOf(bundle) };
     }
 
     /** `POST /sites/{id}/publish` (server render): makes the bundle, builds it with the engine and publishes the result. */
@@ -1438,7 +1775,8 @@ export class SiteService {
         if (!Array.isArray(value)) throw new SiteError('files must be a list', 400, 'files', 'invalid_build');
         return value.map((f) => {
             if (!v.isObject(f) || typeof f.path !== 'string' || typeof f.contentType !== 'string' || typeof f.content !== 'string') throw new SiteError('every file needs a path, contentType and content (text)', 400, 'files', 'invalid_build');
-            return { path: f.path, contentType: f.contentType, content: f.content, ...(f.status !== undefined && f.status !== null ? { status: f.status as 404 } : {}) };
+            if (f.encoding !== undefined && f.encoding !== null && f.encoding !== 'base64') throw new SiteError('the encoding of a file is absent or base64', 400, 'files', 'invalid_build');
+            return { path: f.path, contentType: f.contentType, content: f.content, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}), ...(f.status !== undefined && f.status !== null ? { status: f.status as 404 } : {}) };
         });
     }
 
@@ -1463,6 +1801,7 @@ export class SiteService {
         if (files.length > LIMITS.maxBuildFiles) throw bad(`a build has at most ${LIMITS.maxBuildFiles} files`);
         let bytes = 0;
         const paths = new Set<string>();
+        const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path));
         for (const f of files) {
             // An item page's file ends in the segment `[key]` (and only that segment may hold brackets)
             const shown = f.path.endsWith('/[key]') ? f.path.slice(0, -'/[key]'.length) || '/' : f.path;
@@ -1474,8 +1813,13 @@ export class SiteService {
             const expected = expectedContentType(f.path);
             if (expected === undefined) throw bad(`the file ${f.path} is not a kind of file a site has (a page, /404, .css, .xml or .txt)`);
             if (type !== expected) throw bad(`the content type of ${f.path} must be ${expected}`);
+            if (f.encoding === 'base64') {
+                if (!isBinaryType(expected) || !/^[A-Za-z0-9+/]*={0,2}$/.test(f.content) || f.content.length % 4 !== 0) throw bad(`the file ${f.path} cannot be sent as base64: only the pictures and fonts of a theme are binary`);
+            } else if (isBinaryType(expected)) {
+                throw bad(`the file ${f.path} holds bytes: send it with encoding base64`);
+            }
             if (expected === 'text/html') {
-                const problem = unsafeHtml(f.content);
+                const problem = unsafeHtml(f.content, builtScripts);
                 if (problem) throw bad(`the page ${f.path} contains ${problem}, which a site never has`);
                 const regions = scanRegions(f.content);
                 if (regions.error) throw bad(`the page ${f.path}: ${regions.error}`);
@@ -1484,6 +1828,13 @@ export class SiteService {
             bytes += Buffer.byteLength(f.content, 'utf8');
         }
         if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
+        // The one script form a page may have: `<script src="<built theme or pack script>" defer></script>`; anything else (an inline script, an event attribute, javascript:, ...) fails the build
+        const allowed = files.filter((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path)).map((f) => `${bundle.site.basePath}${f.path}`);
+        for (const f of files) {
+            if (expectedContentType(f.path) !== 'text/html') continue;
+            const checked = checkBuiltScripts(f.content, allowed);
+            if (!checked.ok) throw new SiteError(`the page ${f.path} is not allowed: ${checked.message ?? checked.code}`, 400, 'files', 'invalid_build', { finding: checked.code ?? 'script_not_allowed', path: f.path });
+        }
         const pageById = new Map(bundle.pages.map((p) => [p.id, p]));
         const routePages = new Set<string>();
         const routePaths = new Set<string>();
@@ -1542,7 +1893,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}) };
             const byPage = bundledPages;
             const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
             await change?.save();
@@ -1550,7 +1901,7 @@ export class SiteService {
                 const pruned = await this.store.commitPublish({
                     siteId,
                     version,
-                    files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
+                    files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
                     publish: toPublish.map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],
@@ -1577,7 +1928,7 @@ export class SiteService {
     }
 
     private versionJson(v: VersionRecord, activeId: string | null) {
-        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, ...(v.siteRevision === undefined ? {} : { siteRevision: v.siteRevision }), active: v.id === activeId, routes: v.routes };
+        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, ...(v.siteRevision === undefined ? {} : { siteRevision: v.siteRevision }), ...(v.themeId ? { themeId: v.themeId, themeVersion: v.themeVersion ?? '' } : {}), active: v.id === activeId, routes: v.routes };
     }
 
     async listVersions(siteId: string, query: Json) {
@@ -1630,8 +1981,8 @@ export class SiteService {
         for (const f of files) {
             const type = f.contentType.split(';')[0].trim();
             const name = f.path === '/' ? 'index.html' : f.path === '/404' ? '404.html' : type === 'text/html' ? `${f.path.slice(1)}/index.html` : f.path.slice(1);
-            entries.push({ name, data: Buffer.from(f.content, 'utf8') });
-            for (const m of f.content.matchAll(mediaPattern)) used.add(m[1]);
+            entries.push({ name, data: Buffer.from(f.content, f.encoding === 'base64' ? 'base64' : 'utf8') });
+            if (f.encoding !== 'base64') for (const m of f.content.matchAll(mediaPattern)) used.add(m[1]);
         }
         for (const mediaId of used) {
             const media = await this.store.getMedia(mediaId);
@@ -1899,8 +2250,8 @@ export class SiteService {
     }
 
     /** A part's document, validated as the document of a part of its kind (a snippet and a template as page documents). */
-    private async checkPartDocument(siteId: string, kind: PartKind, value: unknown): Promise<PageDocument> {
-        return this.checkDocument(siteId, value, undefined, (BUNDLE_PART_KINDS as readonly string[]).includes(kind) ? (kind as 'header' | 'footer' | 'shared') : undefined);
+    private async checkPartDocument(siteId: string, kind: PartKind, value: unknown, withCatalog?: Catalog): Promise<PageDocument> {
+        return this.checkDocument(siteId, value, undefined, (BUNDLE_PART_KINDS as readonly string[]).includes(kind) ? (kind as 'header' | 'footer' | 'shared') : undefined, withCatalog);
     }
 
     /** A part's name: trimmed, NFC, at most 100 code points (`name` is required on create; on update absent means unchanged, null and '' are 400). */
@@ -2548,7 +2899,7 @@ export class SiteService {
      * The upload form of the site editor, a convenience over `linkMedia`: the file is stored in the site's media folder through the file service (a name clash is renamed, ` (2)`)
      * and linked. The type is the one the first bytes say (the declared type and the extension are ignored). Needs `site:edit` (not `files:write`: the folder is the site's own, set by a site admin).
      */
-    async uploadMedia(siteId: string, file: { buffer: Buffer; originalname: string } | undefined, fields: Json, caller: SiteCaller) {
+    async uploadMedia(siteId: string, file: { buffer: Buffer; originalname: string } | undefined, fields: Json, caller: SiteCaller, subfolder?: string) {
         this.require(caller, SitePermissions.Edit);
         const site = await this.requireSite(siteId);
         if (!file) throw new SiteError('send the file as multipart/form-data in the field "file"', 400, 'file');
@@ -2563,7 +2914,8 @@ export class SiteService {
         const name = safeFileName(file.originalname || 'file', type);
         return this.lockSite(siteId, async () => {
             const files = this.fileApi();
-            const folder = await this.mediaFolderOf(await this.requireSite(siteId));
+            const base = await this.mediaFolderOf(await this.requireSite(siteId));
+            const folder = subfolder ? `${base}/${subfolder}` : base;
             if (folder.length + name.length + 8 > LIMITS.maxMediaPathLength) throw new SiteError('the media folder path is too long', 400, 'mediaFolder', 'path_too_long');
             let stored: { path?: string; size?: number; etag?: string; error?: string; code?: string };
             let status = 400;
