@@ -13,7 +13,10 @@ const webCli = resolve(__dirname, '../../../web-cli');
 const vectorsName = '2026-12-30-ai-assistant-vectors.json';
 const here = (...parts: string[]): string => resolve(__dirname, '../..', ...parts);
 
-describe.skipIf(!existsSync(webCli))('shared files match the sibling web-cli', () => {
+// A web-cli on another branch may lack the files: that is skipped too, not an error.
+const hasSources = existsSync(join(webCli, 'docs/superpowers/specs', vectorsName)) && existsSync(join(webCli, 'tools/build-assistant-guide.js')) && existsSync(join(webCli, 'docs/assistant'));
+
+describe.skipIf(!hasSources)('shared files match the sibling web-cli', () => {
     it('the vectors file is a byte-for-byte copy', () => {
         const source = readFileSync(join(webCli, 'docs/superpowers/specs', vectorsName));
         const copy = readFileSync(here('src/__tests__/fixtures', vectorsName));

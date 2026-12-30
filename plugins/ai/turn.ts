@@ -118,7 +118,7 @@ export interface AiTurnDeps {
     idleTimeoutMs?: number;
     /** The wait before try `attempt + 1` of a model call (default: what the provider says, else 1 s, 2 s, 4 s...). */
     retryDelayMs?: (attempt: number, error: AiProviderError) => number;
-    /** The operator guide the tools `docs_search` and `docs_read` read (default: the one bundled with the plugin). */
+    /** The operator guide the tools `guide_search` and `guide_read` read (default: the one bundled with the plugin). */
     guide?: readonly GuideTopic[];
     /** The system text of a model call (default: {@link buildInstructions}). */
     instructions?: (input: InstructionsInput) => string;

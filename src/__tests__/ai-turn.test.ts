@@ -541,7 +541,7 @@ describe('which tools the model gets', () => {
         expect(result.text).toContain('Reports the lunar phase');
         expect((await h.store.conversations.get(conv.id))!.loadedTools).toEqual(['f_30']);
         expect(names(h, 1)).not.toContain('f_30');
-        expect(names(h, 1)).toEqual(expect.arrayContaining(['tools_search', 'docs_search', 'docs_read', 'server_info']));
+        expect(names(h, 1)).toEqual(expect.arrayContaining(['tools_search', 'guide_search', 'guide_read', 'server_info']));
         expect(names(h, 2)).toContain('f_30');
         expect(names(h, 2)).toEqual([...names(h, 2)].sort());
         // with more than 40 tools the list is short
@@ -592,9 +592,9 @@ describe('which tools the model gets', () => {
         expect(h.log.calls).toEqual([]);
     });
 
-    it('docs_search and docs_read read the bundled guide', async () => {
+    it('guide_search and guide_read read the bundled guide', async () => {
         const guide = [{ topic: 'flows', title: 'Flows', text: 'Make a flow with flows_save_draft.' }];
-        const h = await harness({ guide, script: [[call('c1', 'docs_search', { query: 'flow' }), call('c2', 'docs_read', { topic: 'flows' }), call('c3', 'docs_read', { topic: 'nope' }), END_CALLS], [END_STOP]] });
+        const h = await harness({ guide, script: [[call('c1', 'guide_search', { query: 'flow' }), call('c2', 'guide_read', { topic: 'flows' }), call('c3', 'guide_read', { topic: 'nope' }), END_CALLS], [END_STOP]] });
         const conv = await h.conversation();
         await h.runner.send(conv.id, h.caller, message('go'));
         await h.runner.idle(conv.id);
@@ -607,13 +607,44 @@ describe('which tools the model gets', () => {
     it('the bundled operator guide: searching for publish finds the flows topic first, an unknown topic lists the topics', () => {
         const context = { visible: [], guide: BUNDLED_GUIDE };
         expect(BUNDLED_GUIDE.map((g) => g.topic)).toEqual(['overview', 'plugins', 'flows', 'jobs', 'reports', 'data', 'tasks', 'messaging', 'commands', 'shell', 'connections-and-secrets']);
-        const found = runBuiltin('docs_search', { query: 'publish' }, context);
+        const found = runBuiltin('guide_search', { query: 'publish' }, context);
         expect(found.isError).toBe(false);
         expect(found.text.split('\n')[0]).toMatch(/^flows: /);
-        const unknown = runBuiltin('docs_read', { topic: 'nope' }, context);
+        const unknown = runBuiltin('guide_read', { topic: 'nope' }, context);
         expect(unknown.isError).toBe(true);
         for (const g of BUNDLED_GUIDE) expect(unknown.text).toContain(g.topic);
-        expect(runBuiltin('docs_read', { topic: 'flows' }, context).text).toContain('flows_check_yaml');
+        expect(runBuiltin('guide_read', { topic: 'flows' }, context).text).toContain('flows_check_yaml');
+    });
+
+    it('a server tool named docs_read is listed next to the built-in guide_read and a call of it reaches the server tool', async () => {
+        const served: Record<string, unknown>[] = [];
+        const docsRead = { name: 'docs_read', description: 'Reads a page of the docs plugin', inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'], additionalProperties: false }, requiredPermissions: [], annotations: { readOnlyHint: true }, provider: 'docs', hasPreview: false } as never;
+        const h = await harness({
+            script: [[call('c0', 'tools_search', { query: 'docs_read' }), END_CALLS], [call('c1', 'docs_read', { slug: 'intro' }), call('c2', 'guide_read', { topic: 'flows' }), END_CALLS], [END_STOP]],
+            guide: [{ topic: 'flows', title: 'Flows', text: 'Make a flow.' }],
+            extraTools: 50,
+            settings: { tools: ['t_*', 'f_*', 'server_info', 'docs_read'] },
+            wrapTools: (real) => ({
+                list: async (caller) => [...(await real.list(caller)), docsRead],
+                classify: async (caller, name, args) => (name === 'docs_read' ? 'read' : real.classify(caller, name, args)),
+                validate: async (caller, name, args) => (name === 'docs_read' ? undefined : real.validate(caller, name, args)),
+                preview: (caller, name, args, signal) => real.preview(caller, name, args, signal),
+                call: async (caller, name, args, options) => {
+                    if (name !== 'docs_read') return real.call(caller, name, args, options);
+                    served.push(args);
+                    return { text: 'the page intro', isError: false };
+                },
+            }),
+        });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(names(h, 1)).not.toContain('docs_read');
+        expect(names(h, 2)).toEqual(expect.arrayContaining(['docs_read', 'guide_read', 'guide_search']));
+        expect(served).toEqual([{ slug: 'intro' }]);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        expect(results[1]).toMatchObject({ text: 'the page intro', isError: false });
+        expect(results[2].text).toContain('Make a flow.');
     });
 
     it('the request carries the model, the effort only for a model that reasons, the provider data only back to its own provider, and the system text', async () => {
