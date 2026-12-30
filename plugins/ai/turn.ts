@@ -742,17 +742,20 @@ export class AiTurnRunner {
         return this.deps.lease ? { ownerId: null, leaseUntil: null } : {};
     }
 
-    /** True when another copy owns the conversation now (checked before a turn writes its end; the writes themselves expect the lease). */
+    /**
+     * True when another copy owns the conversation now. Asked through a conditional write (the lease renewal, `expect.ownerId`), so the check and the
+     * proof of ownership are one atomic step of the store; a copy that finds it lost stops the run and logs once. Called before each batch of writes a
+     * run makes. What remains: the writes of the batch itself are separate calls, so a lease that passes to another copy between this check and a later
+     * write of the same batch can still land that write (a few milliseconds; the lease is 60 s and renewed every 15).
+     */
     private async notOurs(run: Run): Promise<boolean> {
         if (run.lost) return true;
         const lease = this.deps.lease;
         if (!lease) return false;
-        const conversation = await this.deps.store.conversations.get(run.conversationId);
-        if (conversation && conversation.ownerId !== lease.ownerId) {
-            this.lose(run.conversationId);
-            return true;
-        }
-        return false;
+        if (await this.deps.store.conversations.update(run.conversationId, { leaseUntil: lease.fields().leaseUntil }, lease.expect())) return false;
+        this.deps.logger?.error(`ai: conversation ${run.conversationId} belongs to another copy of the server now; this copy stops its turn and writes nothing more`);
+        this.lose(run.conversationId);
+        return true;
     }
 
     /** The lease of a conversation passed to another copy: the turn stops and writes nothing more. */
@@ -992,7 +995,7 @@ export class AiTurnRunner {
     }
 
     private async storeAssistant(run: Run, id: string, parts: AiPart[], providerData: unknown, model: ResolvedModel): Promise<void> {
-        if (run.lost) return;
+        if (await this.notOurs(run)) return;
         await this.deps.store.messages.append({
             id,
             conversationId: run.conversationId,
@@ -1056,6 +1059,8 @@ export class AiTurnRunner {
             case 'text':
             case 'reasoning': {
                 if (!event.delta) return;
+                // The first thing a call shows is the moment to be sure the conversation is still this copy's
+                if (!state.forwarded && (await this.notOurs(run))) return;
                 const last = state.parts[state.parts.length - 1];
                 if (last && last.kind === event.type) last.text += event.delta;
                 else state.parts.push({ kind: event.type, text: event.delta });
@@ -1104,7 +1109,7 @@ export class AiTurnRunner {
         const conversation = await this.deps.store.conversations.get(run.conversationId);
         if (conversation) {
             const t = conversation.tokens;
-            await this.deps.store.conversations.update(run.conversationId, { tokens: { input: t.input + u.input, output: t.output + u.output, cacheRead: t.cacheRead + u.cacheRead, cacheWrite: t.cacheWrite + u.cacheWrite } });
+            await this.deps.store.conversations.update(run.conversationId, { tokens: { input: t.input + u.input, output: t.output + u.output, cacheRead: t.cacheRead + u.cacheRead, cacheWrite: t.cacheWrite + u.cacheWrite } }, this.owner());
         }
     }
 
@@ -1135,7 +1140,7 @@ export class AiTurnRunner {
 
     /** One call: refuse it, run it or ask for it, in the order of section 4.3 and 5.1. */
     private async handleCall(run: Run, call: PendingCall, visible: AiToolInfo[]): Promise<void> {
-        if (run.lost) return;
+        if (await this.notOurs(run)) return;
         const settings = this.deps.settings();
         const builtin = BUILTIN_NAMES.includes(call.name);
         const info = builtin ? BUILTIN_TOOLS.find((t) => t.name === call.name) : visible.find((t) => t.name === call.name);
@@ -1176,6 +1181,7 @@ export class AiTurnRunner {
                 preview = [{ type: 'callout', tone: 'danger', value: `The preview failed: ${(error as Error)?.message ?? error}` }];
             }
         }
+        if (await this.notOurs(run)) return;
         const approval: AiApproval = {
             id: randomUUID(),
             conversationId: run.conversationId,
@@ -1204,7 +1210,7 @@ export class AiTurnRunner {
     private async execute(run: Run, name: string, args: Record<string, unknown>, visible: AiToolInfo[]): Promise<RawResult> {
         if (BUILTIN_NAMES.includes(name)) {
             const result = runBuiltin(name, args, { visible, guide: this.guide });
-            if (result.loaded?.length) await this.loadTools(run.conversationId, result.loaded);
+            if (result.loaded?.length && !(await this.notOurs(run))) await this.loadTools(run.conversationId, result.loaded);
             return { text: result.text, isError: result.isError };
         }
         if (!visible.some((t) => t.name === name)) return { text: SENTENCES.unknownTool, isError: true };
@@ -1224,7 +1230,7 @@ export class AiTurnRunner {
     /** Masks the secrets of a result, applies the limits, stores it as a `tool` message and announces it. */
     private async storeResult(run: Run, callId: string, raw: RawResult): Promise<void> {
         // Another copy owns the conversation now: a turn that lost it writes nothing
-        if (run.lost) return;
+        if (await this.notOurs(run)) return;
         let truncated = false;
         let blocksText = raw.blocks ? JSON.stringify(redactDeep(raw.blocks)) : undefined;
         let structuredText = raw.structured ? JSON.stringify(redactDeep(raw.structured)) : undefined;
