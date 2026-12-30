@@ -73,6 +73,9 @@ export class OsFileStorageProvider implements IFileStorageProvider {
                 return fullReal;
             } catch (err) {
                 if (err instanceof PermissionDeniedError) throw err;
+                // A link whose target is missing cannot be resolved, so it would count as "inside" while a write follows it out of the root
+                const link = await fs.lstat(existing).catch(() => undefined);
+                if (link?.isSymbolicLink()) throw new PermissionDeniedError(requestedPath);
                 const parent = nodePath.dirname(existing);
                 if (parent === existing) {
                     // Reached filesystem root without finding an existing path
@@ -217,7 +220,13 @@ export class OsFileStorageProvider implements IFileStorageProvider {
             // File doesn't exist yet — that's fine
         }
 
-        await fs.writeFile(resolved, content);
+        // never follow a link that appeared since the path was validated
+        const handle = await fs.open(resolved, fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0), 0o666);
+        try {
+            await handle.writeFile(content);
+        } finally {
+            await handle.close();
+        }
     }
 
     async writeStream(path: string, content: Readable, _size: number): Promise<void> {
