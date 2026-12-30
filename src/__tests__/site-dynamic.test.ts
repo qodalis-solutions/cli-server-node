@@ -3,6 +3,9 @@
  * plugin and the data explorer are; each block is one rule, written as the request and the exact status, code, shape or header (the ports repeat them).
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { sqliteConnection } from '@qodalis/server-plugin-databases';
+import { siteMigrations } from '../../plugins/site/sql-store';
 import { coerceRow } from '../../plugins/site/data';
 import { api, engine, publish, publishOnClient, startSite, STORES, PUBLIC, type Harness } from './site/site-test-helpers';
 
@@ -319,7 +322,7 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         expect(other).not.toBe(stamp);
     });
 
-    it('9.9 data sets: need the data explorer (409 no_data_explorer); site:admin; id [a-z0-9-]{1,64}, source known (unknown_source), query up to 20000, keyField among the fields, 1 to 64 fields; the test endpoint returns columns and 20 rows', async () => {
+    it('9.9 data sets: need the data explorer (409 no_data_explorer); site:admin; id [a-z0-9-]{1,32}, source known (unknown_source), query up to 20000, keyField among the fields, 1 to 64 fields; the test endpoint returns columns and 20 rows', async () => {
         const a = await start({ explorer: false });
         for (const res of [await a.get('/datasets'), await a.post('/datasets', {}), await a.post('/datasets/test', {})]) expect([res.status, res.body.code]).toEqual([409, 'no_data_explorer']);
         await h.dispose();
@@ -430,5 +433,247 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         expect(coerceRow({ t: 'x', n: 1.5, b: false, l: ['a', 'b'] }, fields as any)).toEqual({ t: 'x', n: 1.5, b: false, l: ['a', 'b'] });
         expect(coerceRow(null, fields as any)).toEqual({ t: null, n: null, b: null, l: null });
         expect(coerceRow({ n: Infinity }, fields as any).n).toBeNull();
+    });
+});
+
+/**
+ * Part 12: the rules of the review of the dynamic data. 12a to 12h run with the data cache on (`cache` 30) as well as off where the rule is not about the cache itself.
+ */
+describe.each(STORES)('site contract: dynamic data, review rules (%s)', (kind) => {
+    let h: Harness;
+    let f: ReturnType<typeof fakes>;
+    afterEach(async () => h?.dispose());
+    const start = async (opts: { cache?: number; canQuery?: (source: string) => boolean } = {}) => {
+        f = fakes();
+        if (opts.canQuery) f.explorer.canQuery = opts.canQuery as any;
+        f.names.set('data-explorer', f.explorer);
+        h = await startSite(kind, { configure: (b) => b.useServices(f.services as any).dataCacheSeconds(opts.cache ?? 0) });
+        return api(h);
+    };
+    const allow = async (a: ReturnType<typeof api>, siteId: string, list: string[] = ['fake/posts']) => {
+        const res = await a.put(`/sites/${siteId}`, { dataCollections: list });
+        if (res.status !== 200) throw new Error(JSON.stringify(res.body));
+    };
+    const get = (path: string) => h.http().get(path);
+    const dataset = { id: 'people', name: 'People', source: 'db', query: 'select name, age, id from people', keyField: 'id', fields: [{ name: 'name', type: 'text' }, { name: 'age', type: 'number' }, { name: 'id', type: 'number' }] };
+    /** Home, a Blog with an item page under it and a list on the blog page. */
+    const blogSite = async (a: ReturnType<typeof api>) => {
+        const site = await a.site();
+        await allow(a, site.id);
+        const blog = await a.page(site.id, { title: 'Blog', slug: 'blog' });
+        const item = await a.page(site.id, { title: 'Post', slug: 'post', parentId: blog.id, kind: 'item', itemCollection: 'fake/posts', document: docOf({ id: 'r1', type: 'richText', settings: { body: 'Post {{title}}' } }) });
+        const upd = await a.put(`/pages/${blog.id}`, { revision: blog.revision, document: docOf(list({ linkTo: 'item', itemPage: { type: 'page', pageId: item.id } })) });
+        if (upd.status !== 200) throw new Error(JSON.stringify(upd.body));
+        await publish(a, site.id, [site.homePageId, blog.id, item.id]);
+        return { site, blog, item };
+    };
+
+    it.each([0, 30])('12a a data set is written and tested only on a source the caller may query (403 source_forbidden, field source); the data explorer is asked with the caller; visitors keep running as the system (cache %i)', async (cache) => {
+        const asked: Array<[unknown, string]> = [];
+        const a = await start({ cache, canQuery: (source) => source !== 'db' });
+        f.explorer.canQuery = ((caller: unknown, source: string) => (asked.push([caller, source]), source !== 'db')) as any;
+        for (const res of [await a.post('/datasets', dataset), await a.post('/datasets/test', { source: 'db', query: 'select 1' })]) expect([res.status, res.body.code, res.body.field]).toEqual([403, 'source_forbidden', 'source']);
+        expect(asked.length).toBeGreaterThan(1);
+        expect((await a.get('/datasets')).body.total).toBe(0);
+        // an unknown source is still 400 unknown_source
+        expect((await a.post('/datasets', { ...dataset, source: 'nope' })).body.code).toBe('unknown_source');
+        // allowed: created; then the right is taken away: updating to or with the source is refused, the stored data set still serves its rows (the right was checked when it was saved)
+        f.explorer.canQuery = (() => true) as any;
+        expect((await a.post('/datasets', dataset)).status).toBe(201);
+        const site = await a.site();
+        await allow(a, site.id, ['datasets/people']);
+        f.explorer.canQuery = (() => false) as any;
+        expect((await a.put('/datasets/people', { name: 'X' })).status).toBe(403);
+        const rows = await a.post(`/sites/${site.id}/data/rows`, { collection: 'datasets/people' });
+        expect(rows.status).toBe(200);
+        expect(f.state.lastRequest.caller).toBeUndefined();
+    });
+
+    it.each([0, 30])('12b the order of serving is file, static child, redirect, item, 404: /blog/old with a redirect is 301 even when /blog has an item page, a redirect wins over a row with the same key; an old slug without a redirect is 404 (cache %i)', async (cache) => {
+        const a = await start({ cache });
+        const { site } = await blogSite(a);
+        expect((await get('/demo/blog/alpha')).status).toBe(200);
+        expect((await get('/demo/blog/old-alpha')).status).toBe(404);
+        expect((await a.post(`/sites/${site.id}/redirects`, { fromPath: '/blog/old-alpha', toPath: '/blog/alpha' })).status).toBe(201);
+        expect((await a.post(`/sites/${site.id}/redirects`, { fromPath: '/blog/bravo', toPath: '/blog/alpha' })).status).toBe(201);
+        const old = await get('/demo/blog/old-alpha');
+        expect([old.status, old.headers.location]).toEqual([301, '/demo/blog/alpha']);
+        const shadow = await get('/demo/blog/bravo');
+        expect([shadow.status, shadow.headers.location]).toEqual([301, '/demo/blog/alpha']);
+        expect((await get('/demo/blog/charlie')).status).toBe(200);
+    });
+
+    it('12c single flight: twenty requests at once for a collection that is not cached make one call to the source (also with the cache time 0: the waiting requests share the fetch)', async () => {
+        for (const cache of [0, 30]) {
+            const a = await start({ cache });
+            await blogSite(a);
+            const calls = f.state.rowCalls;
+            const slow = f.services.get('site.sources:fake') as any;
+            const original = slow.rows.bind(slow);
+            slow.rows = async (...args: unknown[]) => (await new Promise((r) => setTimeout(r, 60)), original(...args));
+            if (cache) await h.cli.eventBus.publish('site:data-changed', {});
+            const before = f.state.rowCalls;
+            const responses = await Promise.all(Array.from({ length: 20 }, () => get('/demo/blog')));
+            expect(responses.map((r) => r.status)).toEqual(Array(20).fill(200));
+            expect([cache, f.state.rowCalls - before]).toEqual([cache, 1]);
+            expect(calls).toBeLessThanOrEqual(before);
+            await h.dispose();
+        }
+    });
+
+    it('12d what a site may use is worked out once for a request and kept for dataCacheSeconds: a file naming many collections, with warm caches, reads the store a fixed small number of times', async () => {
+        const a = await start({ cache: 30 });
+        const { site } = await blogSite(a);
+        const store = (h.plugin as any).service.store;
+        let reads = 0;
+        for (const name of ['allDatasets', 'listForms', 'getSite']) {
+            const original = store[name].bind(store);
+            store[name] = (...args: unknown[]) => (reads++, original(...args));
+        }
+        await get('/demo/blog');
+        reads = 0;
+        for (let i = 0; i < 5; i++) await get('/demo/blog');
+        for (let i = 0; i < 5; i++) await get('/demo/blog/alpha');
+        expect(reads).toBeLessThanOrEqual(10);
+        // changing the allow-list, a data set or a form shows at once
+        await allow(a, site.id, []);
+        expect((await get('/demo/blog')).text).toContain('qs-data-unavailable');
+        await allow(a, site.id, ['fake/posts']);
+        expect((await get('/demo/blog')).text).toContain('Alpha');
+    });
+
+    it('12e a drop of the cache during a fetch is not lost: rows fetched before the drop are not stored as fresh', async () => {
+        const a = await start({ cache: 30 });
+        await blogSite(a);
+        await h.cli.eventBus.publish('site:data-changed', {});
+        const source = f.services.get('site.sources:fake') as any;
+        const original = source.rows.bind(source);
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        source.rows = async (...args: unknown[]) => {
+            const old = await original(...args);
+            await gate;
+            return old;
+        };
+        const first = get('/demo/blog').then((r) => r);
+        await new Promise((r) => setTimeout(r, 30));
+        f.state.rows = [{ title: 'Zulu', slug: 'zulu', n: 9, publishedAt: '2026-02-01', tags: [] }];
+        await h.cli.eventBus.publish('site:data-changed', { source: 'fake', collection: 'posts' });
+        release();
+        await first;
+        source.rows = original;
+        const next = await get('/demo/blog');
+        expect(next.text).toContain('Zulu');
+        expect(next.text).not.toContain('Alpha');
+    });
+
+    it('12f a data set id is 1 to 32 characters (400 on the field id); 32 is fine', async () => {
+        const a = await start();
+        const bad = await a.post('/datasets', { ...dataset, id: 'a'.repeat(33) });
+        expect([bad.status, bad.body.field]).toEqual([400, 'id']);
+        expect((await a.post('/datasets', { ...dataset, id: 'a'.repeat(32) })).status).toBe(201);
+    });
+
+    it.each([0, 30])('12g item keys: . and .. and keys with other characters are 404 without reaching the source; a source `get` is cached like rows (a miss too); an item 404 is cached for min(cacheSeconds, dataCacheSeconds) (cache %i)', async (cache) => {
+        const a = await start({ cache });
+        const made = await blogSite(a);
+        const before = f.state.getCalls;
+        for (const key of ['%00', 'a%2Fb', 'x'.repeat(201)]) expect([key, (await h.http().get(`/demo/blog/${key}`)).status]).toEqual([key, 404]);
+        // a key of dots is a path segment: it never reaches a source (asked of the data layer, since an HTTP client cuts such a segment itself)
+        const site = (await h.plugin.service.store.getSite(made.site.id))!;
+        for (const key of ['.', '..', '', 'a\u0001b']) expect([key, await h.plugin.service.data.row(site, 'fake/posts', key)]).toEqual([key, null]);
+        expect(f.state.getCalls).toBe(before);
+        const miss = await get('/demo/blog/none');
+        expect([miss.status, miss.headers['cache-control']]).toEqual([404, `public, max-age=${cache}`]);
+        await get('/demo/blog/none');
+        await get('/demo/blog/alpha');
+        await get('/demo/blog/alpha');
+        expect(f.state.getCalls - before).toBe(cache ? 2 : 4);
+        if (cache) {
+            h.clock.now = new Date(h.clock.now.getTime() + 31_000);
+            await get('/demo/blog/alpha');
+            expect(f.state.getCalls - before).toBe(3);
+        }
+    });
+
+    it('12h expiry: with the cache on a list is fetched again after dataCacheSeconds, and site:data-changed (with and without a source and collection) drops it at once', async () => {
+        const a = await start({ cache: 30 });
+        await blogSite(a);
+        await get('/demo/blog');
+        const calls = f.state.rowCalls;
+        await get('/demo/blog');
+        expect(f.state.rowCalls).toBe(calls);
+        h.clock.now = new Date(h.clock.now.getTime() + 29_000);
+        await get('/demo/blog');
+        expect(f.state.rowCalls).toBe(calls);
+        h.clock.now = new Date(h.clock.now.getTime() + 2_000);
+        await get('/demo/blog');
+        expect(f.state.rowCalls).toBe(calls + 1);
+        for (const data of [{}, { source: 'fake' }, { source: 'fake', collection: 'posts' }]) {
+            const n = f.state.rowCalls;
+            await h.cli.eventBus.publish('site:data-changed', data);
+            await get('/demo/blog');
+            expect([JSON.stringify(data), f.state.rowCalls]).toEqual([JSON.stringify(data), n + 1]);
+        }
+        // another source's drop leaves it alone
+        const n = f.state.rowCalls;
+        await h.cli.eventBus.publish('site:data-changed', { source: 'other' });
+        await get('/demo/blog');
+        expect(f.state.rowCalls).toBe(n);
+    });
+
+    it('12i a data set query is one statement: one trailing ; is cut, any other ; is 400 on the field query (also inside a text); the same on the test endpoint', async () => {
+        const a = await start();
+        const made = await a.post('/datasets', { ...dataset, query: 'select 1;  ' });
+        expect([made.status, made.body.query]).toEqual([201, 'select 1']);
+        for (const query of ['select 1; select 2', "select ';' as x", ';']) {
+            const res = await a.post('/datasets', { ...dataset, id: 'two', query });
+            expect([query, res.status, res.body.field]).toEqual([query, 400, 'query']);
+        }
+        const test = await a.post('/datasets/test', { source: 'db', query: 'select 1; select 2' });
+        expect([test.status, test.body.field]).toEqual([400, 'query']);
+        expect((await a.post('/datasets/test', { source: 'db', query: 'select 1;' })).status).toBe(200);
+    });
+
+    it('12j a source that fails is logged (once a minute for each collection) and never shown to visitors', async () => {
+        const warnings: string[] = [];
+        f = fakes();
+        f.names.set('data-explorer', f.explorer);
+        h = await startSite(kind, { configure: (b) => b.useServices(f.services as any).dataCacheSeconds(0).setLogger({ warn: (m: string) => warnings.push(m), info() {}, error() {}, debug() {} } as any) });
+        const a = api(h);
+        await blogSite(a);
+        f.state.down = true;
+        for (let i = 0; i < 3; i++) {
+            const res = await get('/demo/blog');
+            expect(res.text).not.toContain('boom');
+        }
+        expect(warnings.filter((w) => w.includes('fake/posts'))).toHaveLength(1);
+        expect(warnings.join('\n')).toContain('boom');
+        h.clock.now = new Date(h.clock.now.getTime() + 61_000);
+        await get('/demo/blog');
+        expect(warnings.filter((w) => w.includes('fake/posts'))).toHaveLength(2);
+    });
+
+    it('12k migration step 2 can run again after a part-way failure: a column or table that is there stays, and a database of step 1 with rows is upgraded', async () => {
+        const db = new Database(':memory:');
+        try {
+            const connection = sqliteConnection(db);
+            const source = siteMigrations();
+            const steps = await source.load();
+            const [one, two] = steps;
+            await connection.session(async (session: any) => {
+                await one.up(session);
+                await two.up(session);
+                await two.up(session);
+                const columns = db.prepare('PRAGMA table_info(QdSitePages)').all().map((c: any) => c.name);
+                expect(columns.filter((c: string) => c === 'Kind')).toHaveLength(1);
+                expect(columns).toContain('ItemCollection');
+                await two.down!(session);
+                expect(db.prepare('PRAGMA table_info(QdSitePages)').all().map((c: any) => c.name)).not.toContain('Kind');
+                await two.up(session);
+            });
+        } finally {
+            db.close();
+        }
     });
 });

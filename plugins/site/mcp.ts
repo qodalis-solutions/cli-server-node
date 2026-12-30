@@ -1,6 +1,6 @@
 import { hasQdPermission } from '@qodalis/server-abstractions';
 import { SiteError, SitePermissions } from './model';
-import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+import { explorerCaller, SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
 
 // The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
 // (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
@@ -24,7 +24,7 @@ const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ t
 function callerOf(context: ToolContext): SiteCaller {
     const auth = context.auth;
     if (!auth) return SYSTEM_CALLER;
-    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasQdPermission(auth.permissions, p) };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasQdPermission(auth.permissions, p), explorer: explorerCaller(auth) };
 }
 
 const PAGING = { page: { type: 'integer', description: 'Page, from 1', default: 1 }, size: { type: 'integer', description: 'Items per page (1-100)', default: 20 } } as const;

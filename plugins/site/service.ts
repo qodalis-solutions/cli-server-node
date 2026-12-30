@@ -1,5 +1,6 @@
+import { hasQdPermission } from '@qodalis/server-abstractions';
 import { createHash } from 'crypto';
-import type { AuditEntry, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
+import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
 import { DATASETS_SOURCE, FORMS_SOURCE, SiteData, SourceUnavailableError } from './data';
@@ -71,9 +72,16 @@ export interface SiteCaller {
     can(permission: string): boolean;
     /** The client's address, for the form rate limit (hashed before it is stored). */
     ip?: string;
+    /** The caller as the data explorer service knows them (`canQuery`): data sets are written and tested only on sources this caller may query. Absent: the system. */
+    explorer?: DataExplorerCaller;
 }
 
 /** The caller of code (jobs, startup): may do everything. */
+/** The caller as the data explorer service knows them, from the signed-in account (what `canQuery` judges). */
+export function explorerCaller(auth: { userId?: string; userName?: string; permissions?: string[] }, remoteAddress?: string): DataExplorerCaller {
+    return { userId: auth.userId, userName: auth.userName, remoteAddress, hasPermission: (p: string) => hasQdPermission(auth.permissions, p) };
+}
+
 export const SYSTEM_CALLER: SiteCaller = { signedIn: false, can: () => true };
 
 export interface SiteServiceOptions {
@@ -111,7 +119,18 @@ export interface SiteServiceOptions {
 type Json = Record<string, unknown>;
 const ROUTING_TTL_MS = 5000;
 const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections'] as const;
-const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** At most 32 characters: the column of the id is 32 wide on every database. (A collection id may be longer, which is why a data set's id is the shorter.) */
+const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/**
+ * A data set's query is one statement: one trailing `;` is cut, any other `;` is refused (400, field `query`), also inside a string literal (the rule is textual,
+ * so the three servers agree).
+ */
+export function singleStatement(query: string): string {
+    const text = query.trim().replace(/;\s*$/, '');
+    if (text.includes(';')) throw new SiteError('a data set query is one statement: no semicolons (not even inside a text)', 400, 'query');
+    if (!text) throw new SiteError('query is required', 400, 'query');
+    return text;
+}
 const COLLECTION_ID = /^[a-z][a-z0-9-]{0,31}\/[a-z0-9][a-z0-9-]{0,63}$/;
 const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'theme'] as const;
 /** FROZEN (never rename): the prefix of the hash that identifies a visitor's address in stored submissions; a changed byte makes every stored hash unmatched. */
@@ -1521,10 +1540,16 @@ export class SiteService {
         return this.datasetJson(await this.requireDataset(id));
     }
 
-    private readDataset(body: Json, id: string, current?: DatasetRecord): DatasetRecord {
+    /** The source exists (400 `unknown_source`) and this caller may query it, as the data explorer says (403 `source_forbidden`, the code of the reports plugin). */
+    private requireSourceRight(explorer: IQdDataExplorerService, source: string, caller: SiteCaller): void {
+        if (!explorer.sources().some((s) => s.name === source)) throw new SiteError(`the data explorer has no source ${source}`, 400, 'source', 'unknown_source');
+        if (!explorer.canQuery(caller.explorer ?? {}, source)) throw new SiteError(`you may not use the source "${source}"`, 403, 'source', 'source_forbidden');
+    }
+
+    private readDataset(body: Json, id: string, caller: SiteCaller, current?: DatasetRecord): DatasetRecord {
         const explorer = this.requireExplorer();
         const source = v.text(body, 'source', 100, { required: !current || body.source !== undefined }) || current!.source;
-        if (!explorer.sources().some((s) => s.name === source)) throw new SiteError(`the data explorer has no source ${source}`, 400, 'source', 'unknown_source');
+        this.requireSourceRight(explorer, source, caller);
         const fieldsRaw = body.fields === undefined ? current?.fields : body.fields;
         if (!Array.isArray(fieldsRaw) || fieldsRaw.length < 1 || fieldsRaw.length > LIMITS.maxDatasetFields) throw new SiteError(`fields must be a list of 1 to ${LIMITS.maxDatasetFields} fields`, 400, 'fields');
         const names = new Set<string>();
@@ -1550,7 +1575,7 @@ export class SiteService {
             id,
             name: v.text(body, 'name', 100, { required: !current || body.name !== undefined }) || current!.name,
             source,
-            query: v.text(body, 'query', 20000, { required: !current || body.query !== undefined, keepWhitespace: true })?.trim() || current!.query,
+            query: singleStatement(v.text(body, 'query', 20000, { required: !current || body.query !== undefined, keepWhitespace: true })?.trim() || current!.query),
             keyField,
             fields,
             createdAt: current?.createdAt ?? now,
@@ -1563,8 +1588,8 @@ export class SiteService {
         this.require(caller, SitePermissions.Admin);
         this.requireExplorer();
         const id = v.text(body, 'id', 64, { required: true })!;
-        if (!DATASET_ID.test(id)) throw new SiteError('id must be 1 to 64 characters from a-z, 0-9 and hyphens, starting with a letter or digit', 400, 'id');
-        const dataset = this.readDataset(body, id);
+        if (!DATASET_ID.test(id)) throw new SiteError('id must be 1 to 32 characters from a-z, 0-9 and hyphens, starting with a letter or digit', 400, 'id');
+        const dataset = this.readDataset(body, id, caller);
         try {
             await this.store.saveDataset(dataset, { create: true });
         } catch (err) {
@@ -1581,7 +1606,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Admin);
         this.requireExplorer();
         const current = await this.requireDataset(id);
-        const dataset = this.readDataset(body, id, current);
+        const dataset = this.readDataset(body, id, caller, current);
         await this.store.saveDataset(dataset, { create: false });
         await this.dataChanged(DATASETS_SOURCE, id);
         await this.audit('site.dataset.update', caller, `dataset:${id}`, `Data set "${dataset.name}" changed`, {});
@@ -1605,9 +1630,9 @@ export class SiteService {
         const source = v.text(body, 'source', 100, { required: true })!;
         const query = v.text(body, 'query', 20000, { required: true, keepWhitespace: true })!.trim();
         if (!query) throw new SiteError('query is required', 400, 'query');
-        if (!explorer.sources().some((s) => s.name === source)) throw new SiteError(`the data explorer has no source ${source}`, 400, 'source', 'unknown_source');
+        this.requireSourceRight(explorer, source, caller);
         try {
-            return await this.data.testQuery(source, query, 20);
+            return await this.data.testQuery(source, singleStatement(query), 20);
         } catch (err) {
             if (err instanceof SourceUnavailableError) throw new SiteError(err.message, 400, 'query', 'query_failed');
             throw err;

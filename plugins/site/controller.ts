@@ -3,7 +3,7 @@ import multer from 'multer';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { SiteError, SitePermissions, StoreConflictError } from './model';
-import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+import { explorerCaller, SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
 
 export const SITE_PREFIX = '/api/v1/qd/site';
 
@@ -14,7 +14,7 @@ export function callerOf(req: Request): SiteCaller {
     const auth = (req as Request & { qdServerAuth?: AuthLike }).qdServerAuth;
     const ip = req.ip || req.socket?.remoteAddress || undefined;
     if (!auth) return { ...SYSTEM_CALLER, ip };
-    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (permission) => hasQdPermission(auth.permissions, permission), ip };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (permission) => hasQdPermission(auth.permissions, permission), ip, explorer: explorerCaller(auth, ip) };
 }
 
 /** Answers a {@link SiteError} as `{ error, code, field?, ...extra }`; a bad body as 400 or 413. */

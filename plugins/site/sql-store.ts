@@ -4,6 +4,7 @@ import {
     codeSource,
     quoteIdent,
     quoteTable,
+    columnExists,
     tableExists,
     type QdMigrationSource,
     type QdSqlConnection,
@@ -169,6 +170,8 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     const d = db.dialect;
                     const q = (name: string) => quoteIdent(d, name);
                     for (const [base, [name, kind, nullable, cs]] of STEP2_COLUMNS) {
+                        // Safe to run again after a failure part-way (MySQL commits DDL at once): a column that is there stays
+                        if (await columnExists(db, names[base], name, schema)) continue;
                         const type = cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind];
                         await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'postgres' || d === 'mysql' ? 'COLUMN ' : ''}${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`);
                     }
@@ -182,6 +185,9 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                 },
                 down: async (db) => {
                     if (await tableExists(db, names.SiteDatasets, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.SiteDatasets, schema)}`);
+                    for (const [base, [name]] of [...STEP2_COLUMNS].reverse()) {
+                        if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names[base], schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+                    }
                 },
             },
         ],

@@ -58,7 +58,7 @@ export function createContentSiteSource(service: ContentService): ContentSiteSou
             if (collection !== 'articles') return null;
             try {
                 const found = await service.publicArticleBySlug(key);
-                // An old address is not the article: the site redirects through its own redirect list
+                // An old slug is not the article: it answers no row (404). The site serves a redirect from its own list first (a manual redirect from the old address works); nothing creates one automatically
                 if ('redirect' in found) return null;
                 return row(found.article, await service.categoryNames());
             } catch {

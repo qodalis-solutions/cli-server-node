@@ -12,14 +12,14 @@ import {
     type ICliOutput,
 } from '@qodalis/server-abstractions';
 import { SiteError, SitePermissions } from './model';
-import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+import { explorerCaller, SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
 import { SITE_PREFIX } from './controller';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) one who may do everything. */
 export function terminalCaller(): SiteCaller {
     const caller = getQdCaller();
     if (!caller) return SYSTEM_CALLER;
-    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasQdPermission(caller.permissions, p) };
+    return { name: caller.userName, userId: caller.userId, signedIn: true, can: (p) => hasQdPermission(caller.permissions, p), explorer: explorerCaller(caller) };
 }
 
 const errorText = (err: unknown) => (err instanceof SiteError || err instanceof Error ? err.message : String(err));

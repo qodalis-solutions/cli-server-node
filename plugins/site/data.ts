@@ -35,6 +35,11 @@ export interface OfferedCollection {
 }
 
 /** A source failed, is gone, or the collection is not one the site may use: what a region shows as "unavailable" and an item page as 503. */
+/** A key that may reach a source: `[A-Za-z0-9._~-]{1,200}`, and not made only of dots (`.` and `..` are path segments). */
+export function isSiteKey(key: string): boolean {
+    return SITE_KEY_PATTERN.test(key) && !/^\.+$/.test(key);
+}
+
 export class SourceUnavailableError extends Error {
     constructor(message: string) {
         super(message);
@@ -102,18 +107,51 @@ interface CacheEntry<T> {
 export class SiteData {
     private readonly rowCache = new Map<string, CacheEntry<SiteRow[]>>();
     private readonly sourceCache = new Map<string, CacheEntry<SiteCollection[]>>();
+    /** Fetches under way, one per collection: requests that find the entry expired wait for the same promise. */
+    private readonly inflight = new Map<string, Promise<SiteRow[]>>();
+    /** One row by key (a miss too), at most {@link SiteData.MAX_ITEMS} entries, oldest out first. */
+    private readonly itemCache = new Map<string, CacheEntry<SiteRow | null>>();
+    /** What each site may use: the allow-list and what is offered, kept `dataCacheSeconds`. */
+    private readonly allowedCache = new Map<string, CacheEntry<Map<string, OfferedCollection>> & { signature: string }>();
+    /** Bumped by every drop of the cache: a fetch that started before a drop does not store its result as fresh. */
+    private epoch = 0;
+    private readonly generations = new Map<string, number>();
+    private readonly warned = new Map<string, number>();
+    static readonly MAX_ITEMS = 2000;
 
     constructor(private readonly options: SiteDataOptions) {}
 
-    /** Drops what is cached: everything, or only the entries of a source (and collection). */
+    /** Drops what is cached: everything, or only the entries of a source (and collection). A fetch under way is not joined by later requests and does not store its rows. */
     invalidate(source?: string, collection?: string): void {
+        this.allowedCache.clear();
         if (!source) {
+            this.epoch++;
             this.rowCache.clear();
             this.sourceCache.clear();
+            this.inflight.clear();
+            this.itemCache.clear();
             return;
         }
-        for (const key of [...this.rowCache.keys()]) if (key === `${source}/${collection}` || (!collection && key.startsWith(`${source}/`))) this.rowCache.delete(key);
+        const matches = (key: string) => (collection ? key === `${source}/${collection}` : key.startsWith(`${source}/`));
+        for (const map of [this.rowCache, this.inflight, this.itemCache] as Array<Map<string, unknown>>) for (const key of [...map.keys()]) if (matches(key.split('\u0000')[0])) map.delete(key);
+        // a fetch under way is told apart by its generation: it does not store what it fetched before the drop
+        const gen = collection ? `${source}/${collection}` : `${source}/`;
+        this.generations.set(gen, (this.generations.get(gen) ?? 0) + 1);
         this.sourceCache.delete(source);
+    }
+
+    private version(key: string): string {
+        const source = key.slice(0, key.indexOf('/') + 1);
+        return `${this.epoch}:${this.generations.get(key) ?? 0}:${this.generations.get(source) ?? 0}`;
+    }
+
+    /** A failure of a source is logged, at most once a minute for each collection; the visitor never sees it. */
+    private warnOnce(key: string, message: string): void {
+        const now = this.options.now();
+        if (now - (this.warned.get(key) ?? 0) < 60_000) return;
+        if (this.warned.size > 1000) this.warned.clear();
+        this.warned.set(key, now);
+        this.options.warn(message);
     }
 
     private fresh<T>(entry: CacheEntry<T> | undefined): entry is CacheEntry<T> {
@@ -130,7 +168,7 @@ export class SiteData {
             const raw = await source.collections();
             list = (Array.isArray(raw) ? raw : []).filter((c) => c && SITE_COLLECTION_ID_PATTERN.test(String(c.id)) && Array.isArray(c.fields)).map((c) => cleanCollection(c));
         } catch (err) {
-            this.options.warn(`site: the data source ${source.id} failed to list its collections: ${err instanceof Error ? err.message : String(err)}`);
+            this.warnOnce(`${source.id}/`, `site: the data source ${source.id} failed to list its collections: ${err instanceof Error ? err.message : String(err)}`);
         }
         this.sourceCache.set(source.id, { at: this.options.now(), value: list });
         return list;
@@ -188,11 +226,19 @@ export class SiteData {
         return out;
     }
 
-    /** What a site may use now: its allow-list intersected with what is offered, plus its own form collections. */
+    /**
+     * What a site may use now: its allow-list intersected with what is offered, plus its own form collections. Kept `dataCacheSeconds` per site (and dropped by every
+     * drop of the data cache and by a change of the site's list, which is part of the key), so a request works it out once, not once per collection.
+     */
     async allowed(site: SiteRecord): Promise<Map<string, OfferedCollection>> {
+        const signature = `${this.options.explorer() ? 1 : 0}|${site.dataCollections.join(',')}`;
+        const cached = this.allowedCache.get(site.id);
+        if (cached && cached.signature === signature && this.fresh(cached)) return cached.value;
+        const version = this.epoch;
         const list = new Set(site.dataCollections);
         const map = new Map<string, OfferedCollection>();
         for (const c of await this.offered(site.id)) if (c.source === FORMS_SOURCE || list.has(c.id)) map.set(c.id, c);
+        if (version === this.epoch && this.options.cacheSeconds() > 0) this.allowedCache.set(site.id, { at: this.options.now(), value: map, signature });
         return map;
     }
 
@@ -208,28 +254,40 @@ export class SiteData {
         return out;
     }
 
-    /** The rows of an allowed collection, coerced, at most `limit` (default and cap: `dataMaxRows`). Throws {@link SourceUnavailableError}. */
-    async rows(site: SiteRecord, collectionId: string, limit?: number): Promise<{ rows: SiteRow[]; collection: OfferedCollection }> {
-        const collection = (await this.allowed(site)).get(collectionId);
+    /** The rows of an allowed collection, coerced, at most `limit` (default and cap: `dataMaxRows`). `allowed` is what the request already worked out. Throws {@link SourceUnavailableError}. */
+    async rows(site: SiteRecord, collectionId: string, limit?: number, allowed?: Map<string, OfferedCollection>): Promise<{ rows: SiteRow[]; collection: OfferedCollection }> {
+        const collection = (allowed ?? (await this.allowed(site))).get(collectionId);
         if (!collection) throw new SourceUnavailableError(`the site may not use ${collectionId}`);
         const cap = Math.max(1, this.options.maxRows());
         const rows = await this.fetchRows(collection, cap);
         return { rows: limit === undefined ? rows : rows.slice(0, limit), collection };
     }
 
-    private async fetchRows(c: OfferedCollection, cap: number): Promise<SiteRow[]> {
+    /** One fetch per collection at a time: the others wait for it. Rows are stored only when no drop happened while they were fetched. */
+    private fetchRows(c: OfferedCollection, cap: number): Promise<SiteRow[]> {
         const cached = this.rowCache.get(c.id);
-        if (this.fresh(cached)) return cached.value;
-        let raw: unknown[];
-        try {
-            raw = await this.fetchRaw(c, cap);
-        } catch (err) {
-            if (err instanceof SourceUnavailableError) throw err;
-            throw new SourceUnavailableError(`${c.id}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        const rows = raw.slice(0, cap).map((r) => coerceRow(r, c.fields));
-        this.rowCache.set(c.id, { at: this.options.now(), value: rows });
-        return rows;
+        if (this.fresh(cached)) return Promise.resolve(cached.value);
+        const running = this.inflight.get(c.id);
+        if (running) return running;
+        const version = this.version(c.id);
+        const promise = (async () => {
+            let raw: unknown[];
+            try {
+                raw = await this.fetchRaw(c, cap);
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                this.warnOnce(c.id, `site: the collection ${c.id} is unavailable: ${message}`);
+                if (err instanceof SourceUnavailableError) throw err;
+                throw new SourceUnavailableError(`${c.id}: ${message}`);
+            }
+            const rows = raw.slice(0, cap).map((r) => coerceRow(r, c.fields));
+            if (this.version(c.id) === version) this.rowCache.set(c.id, { at: this.options.now(), value: rows });
+            return rows;
+        })().finally(() => {
+            if (this.inflight.get(c.id) === promise) this.inflight.delete(c.id);
+        });
+        this.inflight.set(c.id, promise);
+        return promise;
     }
 
     private async fetchRaw(c: OfferedCollection, cap: number): Promise<unknown[]> {
@@ -258,20 +316,37 @@ export class SiteData {
         });
     }
 
-    /** One row by key: the source's `get`, else the row whose key field matches. Null: no such row. */
-    async row(site: SiteRecord, collectionId: string, key: string): Promise<SiteRow | null> {
-        const collection = (await this.allowed(site)).get(collectionId);
+    /** One row by key: the source's `get`, else the row whose key field matches. Null: no such row. Kept like rows (a miss too). */
+    async row(site: SiteRecord, collectionId: string, key: string, allowed?: Map<string, OfferedCollection>): Promise<SiteRow | null> {
+        const collection = (allowed ?? (await this.allowed(site))).get(collectionId);
         if (!collection) throw new SourceUnavailableError(`the site may not use ${collectionId}`);
-        if (!collection.keyField || !SITE_KEY_PATTERN.test(key)) return null;
+        if (!collection.keyField || !isSiteKey(key)) return null;
+        const cacheKey = `${collectionId}\u0000${key}`;
+        const cached = this.itemCache.get(cacheKey);
+        if (this.fresh(cached)) return cached.value;
+        const version = this.version(collectionId);
+        let row: SiteRow | null;
+        try {
+            row = await this.lookup(collection, key);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.warnOnce(collectionId, `site: the collection ${collectionId} is unavailable: ${message}`);
+            if (err instanceof SourceUnavailableError) throw err;
+            throw new SourceUnavailableError(`${collectionId}: ${message}`);
+        }
+        if (this.version(collectionId) === version && this.options.cacheSeconds() > 0) {
+            if (this.itemCache.size >= SiteData.MAX_ITEMS) this.itemCache.delete(this.itemCache.keys().next().value!);
+            this.itemCache.set(cacheKey, { at: this.options.now(), value: row });
+        }
+        return row;
+    }
+
+    private async lookup(collection: OfferedCollection, key: string): Promise<SiteRow | null> {
         if (collection.source !== DATASETS_SOURCE && collection.source !== FORMS_SOURCE) {
             const source = this.externalSources().find((s) => s.id === collection.source);
             if (source?.get) {
-                try {
-                    const raw = await source.get(collection.collection, key);
-                    return raw ? coerceRow(raw, collection.fields) : null;
-                } catch (err) {
-                    throw new SourceUnavailableError(`${collectionId}: ${err instanceof Error ? err.message : String(err)}`);
-                }
+                const raw = await source.get(collection.collection, key);
+                return raw ? coerceRow(raw, collection.fields) : null;
             }
         }
         if (collection.source === FORMS_SOURCE) {

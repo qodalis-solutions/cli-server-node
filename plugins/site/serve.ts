@@ -1,8 +1,7 @@
 import { createHash } from 'crypto';
 import type { RequestHandler, Response } from 'express';
-import { SITE_KEY_PATTERN } from '@qodalis/server-abstractions';
 import { fillTemplate, type DataRow } from '@qodalis/site-engine';
-import { SourceUnavailableError } from './data';
+import { isSiteKey, SourceUnavailableError } from './data';
 import type { RoutingEntry, VersionFileRecord } from './model';
 import type { SiteService } from './service';
 
@@ -119,18 +118,6 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                 await sendFilled(service, site, file, collections, undefined, req, res);
                 return;
             }
-            if (!unsafe) {
-                const slash = rel.lastIndexOf('/');
-                const key = rel.slice(slash + 1);
-                const template = slash >= 0 && SITE_KEY_PATTERN.test(key) ? await service.store.getVersionFile(site.activeVersionId, `${rel.slice(0, slash)}/[key]`) : undefined;
-                if (template) {
-                    const collections = regionCollections(template);
-                    if (collections) {
-                        await sendFilled(service, site, template, collections, key, req, res);
-                        return;
-                    }
-                }
-            }
             const redirect = unsafe ? undefined : await service.store.findRedirect(site.siteId, rel);
             if (redirect) {
                 const location = redirect.toPath.startsWith('/') ? `${site.pathPrefix}${redirect.toPath}` : redirect.toPath;
@@ -138,6 +125,18 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                     baseHeaders(res, maxAge);
                     res.redirect(301, location);
                     return;
+                }
+            }
+            if (!unsafe) {
+                const slash = rel.lastIndexOf('/');
+                const key = rel.slice(slash + 1);
+                const template = slash >= 0 && isSiteKey(key) ? await service.store.getVersionFile(site.activeVersionId, `${rel.slice(0, slash)}/[key]`) : undefined;
+                if (template) {
+                    const collections = regionCollections(template);
+                    if (collections) {
+                        await sendFilled(service, site, template, collections, key, req, res);
+                        return;
+                    }
                 }
             }
             if (site.pathPrefix === '' && site.hosts.length === 0) return next();
@@ -163,8 +162,9 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
     const site = await service.store.getSite(entry.siteId);
     const text = Buffer.isBuffer(file.content) ? file.content.toString('utf8') : String(file.content);
     const fetched = new Map<string, { rows: DataRow[]; fields: string[] } | null>();
-    if (site) {
-        const allowed = await service.data.allowed(site);
+    const allowedMap = site ? await service.data.allowed(site) : undefined;
+    if (site && allowedMap) {
+        const allowed = allowedMap;
         for (const id of collections) {
             const c = allowed.get(id);
             if (!c) {
@@ -172,7 +172,7 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
                 continue;
             }
             try {
-                const { rows } = await service.data.rows(site, id);
+                const { rows } = await service.data.rows(site, id, undefined, allowed);
                 fetched.set(id, { rows: rows as DataRow[], fields: c.fields.map((f) => f.name) });
             } catch (err) {
                 if (!(err instanceof SourceUnavailableError)) throw err;
@@ -193,7 +193,7 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
         let down = !site || !id || fetched.get(id) === null;
         if (!down) {
             try {
-                found = (await service.data.row(site!, id, key)) as DataRow | null;
+                found = (await service.data.row(site!, id, key, allowedMap)) as DataRow | null;
             } catch (err) {
                 if (!(err instanceof SourceUnavailableError)) throw err;
                 down = true;
@@ -201,7 +201,7 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
         }
         if (down || !found) {
             const notFound = await service.store.getVersionFile(entry.activeVersionId, '/404');
-            baseHeaders(res, down ? 'no-store' : `public, max-age=${service.cacheSeconds}`);
+            baseHeaders(res, down ? 'no-store' : `public, max-age=${Math.min(service.cacheSeconds, service.dataCacheSeconds)}`);
             if (down) res.set('Retry-After', '30');
             res.status(down ? 503 : 404).type('text/html; charset=utf-8');
             res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? (down ? 'Unavailable' : 'Not found')));
