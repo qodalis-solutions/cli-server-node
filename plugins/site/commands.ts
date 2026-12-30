@@ -419,6 +419,63 @@ class MediaProcessor extends CliCommandProcessor {
     }
 }
 
+class DataCollectionsProcessor extends SiteProcessor {
+    command = 'collections';
+    description = 'Lists the collections the server offers a site, and whether the site may use them: site data collections <site>';
+    acceptsValue = true;
+    requiredPermissions = [SitePermissions.Read];
+    parameters = [jsonParam, ...QdPaging.parameters()];
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.run(out, async () => {
+            const siteId = this.one(command, 'name the site: site data collections <site>');
+            const { page, query } = this.paging(command);
+            const { items, total } = await this.service.listCollections(siteId, query, terminalCaller());
+            if (command.args?.json) return void out.text(JSON.stringify({ items, total }, null, 2));
+            if (!items.length) return void out.info('No collections.');
+            out.table(
+                items.map((c) => [c.id, c.label, c.keyField ?? '', c.fields.map((f) => f.name).join(', '), c.allowed ? 'yes' : 'no']),
+                [col.code('Collection'), col.text('Label'), col.text('Key'), col.text('Fields'), col.text('Allowed')],
+                { page, total },
+            );
+        });
+    }
+}
+
+class DataSetsProcessor extends SiteProcessor {
+    command = 'sets';
+    description = 'Lists the data sets (collections made of a query of the data explorer): site data sets';
+    requiredPermissions = [SitePermissions.Admin];
+    parameters = [jsonParam, ...QdPaging.parameters()];
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.run(out, async () => {
+            const { page, query } = this.paging(command);
+            const { items, total } = await this.service.listDatasets(query, terminalCaller());
+            if (command.args?.json) return void out.text(JSON.stringify({ items, total }, null, 2));
+            if (!items.length) return void out.info('No data sets.');
+            out.table(
+                items.map((d) => [d.id, d.name, d.source, d.keyField ?? '', String(d.fields.length)]),
+                [col.code('Id'), col.text('Name'), col.text('Source'), col.text('Key'), col.text('Fields')],
+                { page, total },
+            );
+        });
+    }
+}
+
+class DataProcessor extends CliCommandProcessor {
+    command = 'data';
+    description = 'Dynamic data: collections of a site, data sets';
+    processors: ICliCommandProcessor[];
+    private readonly collections: DataCollectionsProcessor;
+    constructor(service: SiteService) {
+        super();
+        this.collections = new DataCollectionsProcessor(service);
+        this.processors = [this.collections, new DataSetsProcessor(service)];
+    }
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.collections.handleOutputAsync(command, out);
+    }
+}
+
 class ExportProcessor extends SiteProcessor {
     command = 'export';
     description = 'Prints the address that downloads the live version of a site as a zip';
@@ -433,7 +490,7 @@ class ExportProcessor extends SiteProcessor {
     }
 }
 
-/** `site`: `sites list`, `pages list|publish|unpublish|rm`, `publish`, `versions list|activate`, `redirects list|add|rm`, `forms list|submissions`, `media list|rm`, `export`. */
+/** `site`: `sites list`, `pages list|publish|unpublish|rm`, `publish`, `versions list|activate`, `redirects list|add|rm`, `forms list|submissions`, `media list|rm`, `data collections|sets`, `export`. */
 export class CliSiteCommandProcessor extends CliCommandProcessor {
     command = 'site';
     description = 'Site builder: sites, pages, publishing, versions, redirects, forms and uploads';
@@ -453,6 +510,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
             new RedirectsProcessor(service),
             new FormsProcessor(service),
             new MediaProcessor(service),
+            new DataProcessor(service),
             new ExportProcessor(service),
         ];
     }

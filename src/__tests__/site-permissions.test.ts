@@ -56,6 +56,7 @@ function different(current: any, key: string, extra: { menuId?: string; mediaId?
     counter++;
     switch (key) {
         case 'indexable': return !current[key];
+        case 'dataCollections': return [`src/c${counter}`];
         case 'hosts': return [`h${counter}.example.com`];
         case 'baseUrl': return `https://x${counter}.example.com/demo`;
         case 'pathPrefix': return `/p${counter}`;
@@ -116,6 +117,14 @@ describe('site permissions', () => {
             ['get', `/media/${media.id}`, undefined, read],
             ['get', `/media/${media.id}/usage`, undefined, read],
             ['get', `/sites/${site.id}/redirects`, undefined, read],
+            ['get', `/sites/${site.id}/data/collections`, undefined, read],
+            ['post', `/sites/${site.id}/data/rows`, { collection: 'fake/none' }, read],
+            ['get', '/datasets', undefined, admin],
+            ['get', '/datasets/x', undefined, admin],
+            ['post', '/datasets', {}, admin],
+            ['post', '/datasets/test', {}, admin],
+            ['put', '/datasets/x', {}, admin],
+            ['delete', '/datasets/x', undefined, admin],
             ['get', `/forms/${form.id}/submissions`, undefined, forms],
             ['get', `/forms/${form.id}/submissions/export`, undefined, forms],
             ['get', `/versions/${version.id}/export`, undefined, admin],
@@ -176,7 +185,7 @@ describe('site permissions', () => {
         }
         expect((await call('put', `/sites/${site.id}`, tokens.designer, { language: 'ro' })).status).toBe(200);
         expect((await call('put', `/sites/${site.id}`, tokens.admin, { language: 'de' })).status).toBe(403);
-        for (const key of ['pathPrefix', 'hosts', 'baseUrl', 'indexable']) {
+        for (const key of ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections']) {
             const designer = await put('designer', key);
             expect([key, designer.status, designer.body.field]).toEqual([key, 403, key]);
             expect([key, (await put('editor', key)).status]).toEqual([key, 403]);

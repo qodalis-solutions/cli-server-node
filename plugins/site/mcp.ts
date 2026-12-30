@@ -156,9 +156,31 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_data_collections',
+                description: 'The collections of data the server offers a site (articles of the content plugin, data sets, forms with public fields, other plugins): id <source>/<collection>, key field, fields with types, and whether the site may use it (allowed). Only allowed collections work in data-list blocks and item pages',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' }, ...PAGING }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const result = await s.listCollections(String(args.siteId ?? ''), paging(args), caller);
+                    return json({ ...result }, result.items.map((c) => `${c.id} ${c.allowed ? 'allowed' : 'not allowed'} key=${c.keyField ?? '-'} fields=${c.fields.map((f) => `${f.name}:${f.type}`).join(',')}`).join('\n') || 'No collections');
+                }),
+            },
+            {
+                name: 'site_datasets_list',
+                description: 'The data sets: collections made of a query of the data explorer (id, name, source, key field, fields). A site uses one as datasets/<id> once its data collections allow it',
+                inputSchema: schema({ ...PAGING }),
+                requiredPermissions: [SitePermissions.Admin],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const result = await s.listDatasets(paging(args), caller);
+                    return json({ ...result }, result.items.map((d) => `${d.id} ${d.name} source=${d.source} fields=${d.fields.map((f) => f.name).join(',')}`).join('\n') || 'No data sets');
+                }),
+            },
+            {
                 name: 'site_form_submissions_list',
-                description: 'The submissions of a form, newest first: time, status (new, read, spam), page and the data. Filter by status',
-                inputSchema: schema({ formId: { type: 'string', description: 'The form id' }, status: { type: 'string', description: 'new, read or spam' }, ...PAGING }, ['formId']),
+                description: 'The submissions of a form, newest first: time, status (new, read, spam, approved), page and the data. Filter by status',
+                inputSchema: schema({ formId: { type: 'string', description: 'The form id' }, status: { type: 'string', description: 'new, read, spam or approved' }, ...PAGING }, ['formId']),
                 requiredPermissions: [SitePermissions.Forms],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => {
