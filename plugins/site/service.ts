@@ -1,5 +1,6 @@
 import { hasQdPermission } from '@qodalis/server-abstractions';
 import { createHash } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
@@ -487,7 +488,41 @@ export class SiteService {
         }
     }
 
+    private readonly staging = new AsyncLocalStorage<{ audits: Array<() => Promise<void>>; undo: Array<() => Promise<void>> }>();
+
+    /**
+     * Runs a change that writes several things as one: what it audits waits until it succeeds (then goes out in order), and when it throws, what it made (parts, forms, media
+     * rows and their files, pages) is taken back in reverse order. Nested calls join the outer one. Nothing audited for a change that did not happen.
+     */
+    private async staged<T>(fn: () => Promise<T>): Promise<T> {
+        if (this.staging.getStore()) return fn();
+        const stage = { audits: [] as Array<() => Promise<void>>, undo: [] as Array<() => Promise<void>> };
+        let result: T;
+        try {
+            result = await this.staging.run(stage, fn);
+        } catch (err) {
+            for (const undo of stage.undo.reverse()) await undo().catch((e) => this.options.logger?.warn(`site: taking back a change failed: ${String(e)}`));
+            throw err;
+        }
+        for (const audit of stage.audits) await audit();
+        return result;
+    }
+
+    /** What to do to take back a write when the staged change fails (nothing outside one). */
+    private onUndo(undo: () => Promise<void>): void {
+        this.staging.getStore()?.undo.push(undo);
+    }
+
     private async audit(event: string, caller: SiteCaller, target: string, details: string, properties: Record<string, unknown> & { siteId?: string } = {}): Promise<void> {
+        const stage = this.staging.getStore();
+        if (stage) {
+            stage.audits.push(() => this.auditNow(event, caller, target, details, properties));
+            return;
+        }
+        await this.auditNow(event, caller, target, details, properties);
+    }
+
+    private async auditNow(event: string, caller: SiteCaller, target: string, details: string, properties: Record<string, unknown> & { siteId?: string }): Promise<void> {
         this.invalidateRouting();
         try {
             await this.options.changed?.(event, properties);
@@ -746,7 +781,7 @@ export class SiteService {
         let withTheme = site;
         if (fromTheme) {
             try {
-                ({ site: withTheme, warnings } = await this.startFromTheme(site, fromTheme, caller));
+                ({ site: withTheme, warnings } = await this.staged(() => this.startFromTheme(site, fromTheme, caller)));
             } catch (err) {
                 // A site that could not be made from its theme is not left half made
                 await this.store.deleteSite(site.id).catch(() => undefined);
@@ -1016,7 +1051,7 @@ export class SiteService {
         }
         const sectionDocs: PageDocument[] = sections.map((s) => ({ version: 1, blocks: s.json.blocks! }) as PageDocument);
         // No lock around the whole: the pictures and the form are made through routes that take the site's lock themselves (a page that appears meanwhile with the same address is a 409 from the store)
-        return (async () => {
+        return this.staged(async () => {
             const everyone: SiteCaller = { ...caller, can: () => true };
             const existing = await this.store.listPages(siteId);
             if (existing.length + pages.length > LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
@@ -1055,6 +1090,7 @@ export class SiteService {
                     createdBy: actorName(caller), updatedBy: actorName(caller),
                 };
                 await this.store.savePage(record, { create: true, revision: { pageId: id, revision: 1, snapshot: snapshotOf(record), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
+                this.onUndo(() => this.store.deletePage(id));
                 await this.audit('site.page.create', caller, `page:${id}`, `Page "${record.title}" added from the theme "${themeId}"`, { siteId, pageId: id, themeId });
                 made.push(record);
             }
@@ -1071,7 +1107,7 @@ export class SiteService {
                 addedParts.push({ id: part.id, name });
             }
             return { pages: made.map((p) => ({ id: p.id, title: p.title, slug: p.slug })), parts: addedParts, warnings };
-        })();
+        });
     }
 
     /** The first path segments a page at the root of this site cannot take: the fixed ones, the server's own (Console, other plugins' mounts and public prefixes) and, for a site at `/`, the prefixes of the other sites. */
@@ -1116,7 +1152,8 @@ export class SiteService {
                 if (found) pageLinks.set(id, found);
             }
         }
-        const make = async (kind: 'header' | 'footer', name: string | undefined): Promise<string | null> => {
+        // Both parts are read and checked before either is written, so a footer that fails leaves no header behind
+        const make = async (kind: 'header' | 'footer', name: string | undefined): Promise<PartRecord | null> => {
             if (!name || themeId === BASE_THEME_ID) return null;
             const json = await this.themes.readJson<{ name?: string; kind?: string; document?: PageDocument }>(themeId, 'parts', name);
             if (!json?.document || json.kind !== kind) {
@@ -1125,21 +1162,25 @@ export class SiteService {
             }
             const mapped = mapMenus(remapDocument(json.document, new Map(), pageLinks), { header: site.headerMenuId, footer: site.footerMenuId });
             if (mapped.dropped) warnings.push(`menu_missing: the ${kind} of the theme has ${mapped.dropped} menu block(s) that were left out because the site has no ${kind === 'header' ? 'header' : 'footer'} menu`);
-            const all = await this.store.listParts(site.id);
+            const all = [...(await this.store.listParts(site.id)), ...prepared.map((p) => ({ ...p }))];
             if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
             const now = this.iso();
             const part: PartRecord = {
                 id: newId(), siteId: site.id, kind, name: this.freePartName(all, kind, `${manifest.name}: ${json.name ?? name}`), document: await this.checkPartDocument(site.id, kind, mapped.document, catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null)),
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
-            await this.writePart(part, { create: true });
-            await this.audit('site.part.create', caller, `part:${part.id}`, `Part "${part.name}" (${kind}) created from theme ${themeId}`, { siteId: site.id, partId: part.id, kind, themeId });
-            added.push({ id: part.id, kind, name: part.name });
-            return part.id;
+            prepared.push(part);
+            return part;
         };
+        const prepared: PartRecord[] = [];
         const header = await make('header', manifest.defaults?.header);
         const footer = await make('footer', manifest.defaults?.footer);
-        return { header, footer, added, warnings };
+        for (const part of prepared) {
+            await this.writePart(part, { create: true });
+            await this.audit('site.part.create', caller, `part:${part.id}`, `Part "${part.name}" (${part.kind}) created from theme ${themeId}`, { siteId: site.id, partId: part.id, kind: part.kind, themeId });
+            added.push({ id: part.id, kind: part.kind, name: part.name });
+        }
+        return { header: header?.id ?? null, footer: footer?.id ?? null, added, warnings };
     }
 
     /**
@@ -1148,10 +1189,11 @@ export class SiteService {
      * what changed, the warnings, and `undo`, which the same route takes back as `restore`.
      */
     async applyTheme(siteId: string, body: unknown, caller: SiteCaller) {
-        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Design);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         await this.requireSite(siteId);
-        const result = await this.lockSite(siteId, async () => {
+        // All or nothing: the parts it adds, the site and their audit entries go together (a failure takes the parts back and audits nothing)
+        const result = await this.staged(() => this.lockSite(siteId, async () => {
             const site = await this.requireSite(siteId);
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
             if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
@@ -1174,12 +1216,23 @@ export class SiteService {
                 if (!tokens) throw new SiteError('restore needs the tokens of the earlier look', 400, 'restore', 'invalid_restore');
                 next.themeId = r.themeId === BASE_THEME_ID ? null : r.themeId;
                 next.themeVersion = record?.version ?? null;
-                next.themeScheme = typeof r.scheme === 'string' ? r.scheme : null;
+                // The undo is held by the client: every value is checked as a request would be
+                const wanted = r.scheme === undefined || r.scheme === null || r.scheme === '' ? null : r.scheme;
+                if (wanted !== null && (typeof wanted !== 'string' || wanted.length > 40 || !(await this.themes.manifestOf(r.themeId))?.schemes?.some((x) => x.id === wanted))) throw new SiteError(`the theme "${r.themeId}" has no colour scheme "${String(wanted).slice(0, 40)}"`, 400, 'restore', 'invalid_restore');
+                next.themeScheme = wanted;
                 next.theme = tokens;
                 for (const key of ['header', 'footer'] as const) {
-                    const id = typeof r[key] === 'string' && r[key] ? (r[key] as string) : null;
-                    if (id && !(await this.store.getPart(id))) warnings.push(`part_missing: the earlier ${key} no longer exists; the built-in one is used`);
-                    next[key] = id && (await this.store.getPart(id)) ? id : null;
+                    const given = r[key];
+                    if (given !== undefined && given !== null && given !== '' && (typeof given !== 'string' || given.length > 40)) throw new SiteError(`restore.${key} must be a part id or null`, 400, 'restore', 'invalid_restore');
+                    const id = typeof given === 'string' && given ? given : null;
+                    const part = id ? await this.store.getPart(id) : undefined;
+                    if (id && !part) warnings.push(`part_missing: the earlier ${key} no longer exists; the built-in one is used`);
+                    // a part of another site, or of the wrong kind, would stop the site from publishing
+                    if (part) {
+                        const errors = part.siteId === site.id ? validateChrome({ [key]: part.id }, await this.partsMap(site.id), { site: true }) : [{ message: 'the part belongs to another site' }];
+                        if (errors.length) throw new SiteError(`restore.${key}: ${errors[0].message}`, 400, 'restore', 'invalid_restore');
+                    }
+                    next[key] = part ? part.id : null;
                 }
                 tokensChanged = canonicalJson(next.theme) !== canonicalJson(site.theme);
                 chromeChanged = next.header !== site.header || next.footer !== site.footer;
@@ -1233,7 +1286,7 @@ export class SiteService {
                 throw err;
             }
             return { site, next, undo, warnings, added, tokensChanged, chromeChanged, mode };
-        });
+        }));
         const { next, undo, warnings, added, tokensChanged, chromeChanged, mode } = result;
         await this.audit('site.theme.apply', caller, `site:${siteId}`, `Theme "${next.themeId ?? BASE_THEME_ID}" ${mode === 'restore' ? 'restored on' : 'applied to'} "${next.name}"`, { siteId, themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme });
         await this.emit('site:theme-applied', next, { themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme, change: mode === 'restore' ? 'restore' : 'apply' });
@@ -1256,8 +1309,8 @@ export class SiteService {
      * theme has scripts the server does not run: `notes` says so) or `none`. A page over 8 MB (large pictures inline) is 413 `preview_too_large`.
      */
     async previewPage(siteId: string, body: unknown, caller: SiteCaller, origin?: string): Promise<{ html: string; csp: string; sandbox: string; scripts: 'run' | 'off' | 'none'; notes: string[] }> {
-        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Read);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         const site = await this.requireSite(siteId);
         const pageId = v.text(body, 'pageId', 40, { required: true })!;
         let preview: { theme?: BundleTheme; tokens: ThemeTokens } | undefined;
@@ -1304,9 +1357,9 @@ export class SiteService {
      * `export` (download it like any theme). Needs `site:design` and `site:themes` (403 first). The answer is the installed theme with the `warnings` of the export.
      */
     async exportTheme(siteId: string, body: unknown, caller: SiteCaller): Promise<{ theme: Record<string, unknown>; created: boolean }> {
-        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Design);
         this.require(caller, SitePermissions.Themes);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         const site = await this.requireSite(siteId);
         const id = v.text(body, 'id', 40, { required: true })!;
         if (!THEME_ID_PATTERN.test(id) || id === BASE_THEME_ID) throw new SiteError('id must be 2 to 40 characters from a-z, 0-9 and hyphens, starting with a letter, and not "base"', 400, 'id', 'invalid_id');
@@ -2566,6 +2619,7 @@ export class SiteService {
     private async writePart(part: PartRecord, options: { create: boolean; expectedRevision?: number }): Promise<void> {
         try {
             await this.store.savePart(part, options);
+            if (options.create) this.onUndo(() => this.store.deletePart(part.id));
         } catch (err) {
             if (err instanceof RevisionConflictError) throw new SiteError('the part was changed by someone else; reload it', 409, 'revision', 'conflict');
             if (err instanceof StoreConflictError) throw new SiteError(`the part could not be saved: a ${err.what} exists already`, 409, undefined, 'conflict');
@@ -2743,6 +2797,7 @@ export class SiteService {
         const formFields = this.readFormFields(body.fields);
         const form: FormRecord = { id: newId(), siteId, ...this.readFormFlat(body), fields: formFields, publicFields: this.readPublicFields(body, formFields), updatedAt: this.iso() };
         await this.store.saveForm(form, { create: true });
+        this.onUndo(() => this.store.deleteForm(form.id));
         if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.form.create', caller, `form:${form.id}`, `Form "${form.name}" created`, { siteId });
         return this.formJson(form);
@@ -3208,6 +3263,7 @@ export class SiteService {
                 width: this.readDimension(body, 'width', checked.type), height: this.readDimension(body, 'height', checked.type), alt, decorative: decorative === true, createdAt: this.iso(), createdBy: actorName(caller),
             };
             await this.store.saveMedia(media, { create: true });
+            this.onUndo(() => this.store.deleteMedia(media.id));
             await this.audit('site.media.link', caller, `media:${media.id}`, `File "${path}" linked`, { siteId });
             return { item: this.mediaJson(media, 'ok'), created: true };
         });
@@ -3263,6 +3319,10 @@ export class SiteService {
                 createdAt: this.iso(), createdBy: actorName(caller),
             };
             await this.store.saveMedia(media, { create: true });
+            this.onUndo(async () => {
+                await this.store.deleteMedia(media.id);
+                await this.fileApi().remove?.(media.path);
+            });
             await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
             return { item: this.mediaJson(media, 'ok'), created: true };
         });

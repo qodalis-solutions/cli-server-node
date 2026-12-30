@@ -14,6 +14,8 @@ export interface SiteFiles {
         files: Array<{ name: string; size: number; stream(): Readable }>,
         conflict: 'fail' | 'replace' | 'rename',
     ): Promise<{ status: number; results: Array<{ from: string; path?: string; size?: number; etag?: string; error?: string; code?: string }> }>;
+    /** Removes a file (used to take back an upload of a change that failed); a file service without it leaves the file. */
+    remove?(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<unknown>;
     ops: { readRange(path: string, start: number, end: number): Promise<Readable> };
 }
 

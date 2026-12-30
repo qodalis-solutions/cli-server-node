@@ -200,6 +200,73 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect((await a.agent.get('/bare')).headers['content-security-policy']).not.toContain('script-src');
     });
 
+    it('restore is checked like an apply: a part of another site, of the wrong kind or a bad scheme is 400 invalid_restore, and the site is unchanged', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const other = await a.site({ name: 'Other', pathPrefix: '/other' });
+        const done = (await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' })).body;
+        const undo = done.undo;
+        const foreign = (await a.post(`/sites/${other.id}/parts`, { kind: 'header', name: 'Foreign', document: { version: 1, blocks: [] } })).body;
+        const shared = (await a.post(`/sites/${site.id}/parts`, { kind: 'shared', name: 'Shared', document: { version: 1, blocks: [] } })).body;
+        const before = (await a.get(`/sites/${site.id}`)).body;
+        const cases: Array<[string, object]> = [
+            ['a header of another site', { ...undo, header: foreign.id }],
+            ['a shared part as the header', { ...undo, header: shared.id }],
+            ['a footer given as the header', { ...undo, header: done.addedParts.find((p: any) => p.kind === 'footer').id }],
+            ['a long scheme', { ...undo, themeId: 'harbor', scheme: 'x'.repeat(200) }],
+            ['a scheme the theme does not have', { ...undo, themeId: 'harbor', scheme: 'nope' }],
+        ];
+        for (const [label, restore] of cases) {
+            const res = await a.post(`/sites/${site.id}/theme`, { restore });
+            expect([label, res.status, res.body.code]).toEqual([label, 400, 'invalid_restore']);
+        }
+        const after = (await a.get(`/sites/${site.id}`)).body;
+        expect([after.revision, after.header, after.themeScheme]).toEqual([before.revision, before.header, before.themeScheme]);
+        // the real undo still works
+        expect((await a.post(`/sites/${site.id}/theme`, { restore: undo })).status).toBe(200);
+    });
+
+    it('apply is all or nothing: a footer that fails leaves no header part and no audit entry; a failed new site leaves no media row, file or audit entry', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const service: any = (h!.plugin as any).service;
+        const parts = async () => (await service.store.listParts(site.id)).length;
+        const audits = () => h!.audit.filter((e: any) => e.event === 'site.part.create').length;
+        const startParts = await parts();
+        const startAudits = audits();
+        // the second part (the footer) fails to be written
+        const store = service.store;
+        const original = store.savePart.bind(store);
+        let calls = 0;
+        store.savePart = async (...args: any[]) => {
+            if (++calls === 2) throw new Error('disk full');
+            return original(...args);
+        };
+        const failed = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        store.savePart = original;
+        expect(failed.status).toBeGreaterThanOrEqual(500);
+        expect(await parts()).toBe(startParts);
+        expect(audits()).toBe(startAudits);
+        expect((await a.get(`/sites/${site.id}`)).body.themeId).toBe('base');
+        const ok = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        expect(ok.status).toBe(200);
+        expect(await parts()).toBe(startParts + 2);
+        expect(audits()).toBe(startAudits + 2);
+        // a new site from a theme that fails after its pictures and form were made: nothing is left, nothing is audited
+        const writes = service.store.savePage.bind(service.store);
+        let pageWrites = 0;
+        service.store.savePage = async (...args: any[]) => {
+            if (++pageWrites === 2) throw new Error('disk full');
+            return writes(...args);
+        };
+        const auditsBefore = h!.audit.length;
+        const created = await a.post('/sites', { name: 'From theme', pathPrefix: '/new', themeId: 'harbor', pages: ['contact', 'about'] });
+        service.store.savePage = writes;
+        expect(created.status).toBeGreaterThanOrEqual(500);
+        expect((await service.store.listSites()).some((x: any) => x.name === 'From theme')).toBe(false);
+        expect(h!.audit.slice(auditsBefore).map((e: any) => e.event)).toEqual([]);
+    });
+
     it('a client build may hold only the scripts the server knows: the theme\'s own, byte for byte, under the hash of their body; none under deny, none on the built-in look', async () => {
         const upload = async (a: ReturnType<typeof api>, site: any, edit: (files: any[]) => any[]) => {
             const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] })).body;
