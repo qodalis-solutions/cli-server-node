@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { readFileSync } from 'fs';
+import { createRequire } from 'module';
 import { join } from 'path';
 import request from 'supertest';
 import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
@@ -119,4 +120,16 @@ export function upload(a: ReturnType<typeof api>, siteId: string, bytes: Buffer,
     const req = a.agent.post(`${ADMIN}/sites/${siteId}/media`);
     for (const [k, val] of Object.entries(fields)) req.field(k, val);
     return req.attach('file', bytes, { filename: fileName, contentType: 'application/octet-stream' });
+}
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+export const engine: typeof import('@qodalis/site-engine') = createRequire(join(__dirname, '..', '..', '..', 'plugins', 'site', 'package.json'))('@qodalis/site-engine');
+
+/** The client path of publishing: bundle, build with the engine, upload. Returns the response of `POST /versions`. */
+export async function publishOnClient(a: ReturnType<typeof api>, siteId: string, pages: string[] = [], unpublish: string[] = [], note?: string) {
+    const bundleRes = await a.post(`/sites/${siteId}/bundle`, { publish: pages, unpublish });
+    if (bundleRes.status !== 200) throw new Error(`bundle: ${bundleRes.status} ${JSON.stringify(bundleRes.body)}`);
+    const { bundle, stamp } = bundleRes.body;
+    const built = engine.buildSite(bundle);
+    return a.post(`/sites/${siteId}/versions`, { stamp, publish: pages, unpublish, ...(note ? { note } : {}), files: built.files, routes: built.routes });
 }

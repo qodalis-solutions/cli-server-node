@@ -836,8 +836,13 @@ export class SiteService {
         this.require(caller, SitePermissions.Publish);
         if (this.render !== 'server') throw new SiteError('this server does not render sites; build in the Console or with site-engine publish and upload with /versions', 409, undefined, 'render_on_client');
         return this.publishWith(siteId, body, caller, (bundle) => {
-            const built = buildSite(bundle);
-            return { files: built.files, routes: built.routes };
+            // The engine throws for a bundle it cannot build (spec: a publish that makes the engine throw answers 400 invalid_build)
+            try {
+                const built = buildSite(bundle);
+                return { files: built.files, routes: built.routes };
+            } catch (err) {
+                throw new SiteError(`the site cannot be built: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
+            }
         });
     }
 

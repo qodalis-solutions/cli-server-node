@@ -659,8 +659,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     const readsItsOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/messaging\/send\/?$/.test(req.path) || /^\/api\/qd\/flows\/hooks\//.test(req.path));
     // The tasks router reads its own body (2 MB, after authentication) and answers a body that is not JSON in its own error shape (`invalid_json`, `too_large`)
     const tasksOwnBody = (req: express.Request) => /^\/api\/v1\/qd\/tasks(\/|$)/.test(req.path);
+    // An uploaded site build (client rendering: every file of the site, up to 20 MB) is read by the site router itself (26 MB), after authentication
+    const siteOwnBody = (req: express.Request) => req.method === 'POST' && /^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/.test(req.path);
     app.use((req, res, next) => {
-        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req)) {
+        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req) || siteOwnBody(req)) {
             next();
             return;
         }
