@@ -82,6 +82,7 @@ function writeAccountUsage(out: ICliOutput, name: string, usage: PublicApiAccoun
 
 class ApiUsageProcessor extends CliCommandProcessor {
     command = 'usage';
+    readOnly = true;
     description = 'Shows the public API requests of an account per token and day, with its quota (your own unless --user)';
     parameters = [
         new CliCommandParameterDescriptor('user', `Another account, by name or id (needs ${TOKENS_READ_PERMISSION})`, false, 'string'),
@@ -147,6 +148,7 @@ class ApiUsageProcessor extends CliCommandProcessor {
  */
 export class CliApiCommandProcessor extends CliCommandProcessor {
     command = 'api';
+    readOnly = true;
     description = 'Public API: requests per token and day, and the quota';
     module = 'public-api';
     icon = '🔌';

@@ -46,6 +46,7 @@ function detailOf(e: PluginDependencyGraphEdge): string {
  */
 export class AdminPluginsDepsProcessor extends CliCommandProcessor {
     command = 'deps';
+    readOnly = true;
     aliases = ['dependencies'];
     description = 'Plugin dependencies: what a plugin requires (with the status of each) and what requires it; without an id, every plugin with dependencies and the problems';
     acceptsValue = true;

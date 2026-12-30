@@ -60,6 +60,7 @@ export function formatBytes(bytes: number): string {
 /** Sub-processor that lists S3 buckets or objects within a bucket. */
 class S3LsProcessor extends CliCommandProcessor {
     command = 'ls';
+    readOnly = true;
     description = 'List S3 buckets or objects in a bucket';
     valueRequired = false;
     acceptsValue = true;
@@ -200,6 +201,7 @@ class S3CpProcessor extends CliCommandProcessor {
 /** Sub-processor that deletes an S3 object, with optional dry-run support. */
 class S3RmProcessor extends CliCommandProcessor {
     command = 'rm';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Delete an S3 object';
     valueRequired = true;
@@ -286,6 +288,7 @@ class S3MbProcessor extends CliCommandProcessor {
 /** Sub-processor that deletes an S3 bucket, with optional dry-run support. */
 class S3RbProcessor extends CliCommandProcessor {
     command = 'rb';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Delete an S3 bucket';
     valueRequired = true;

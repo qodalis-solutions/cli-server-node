@@ -23,6 +23,7 @@ import { errorText, isoDate, regionOf, withProgress, writeError, writeList, writ
 /** Sub-processor that lists Lambda functions. */
 class LambdaListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'List Lambda functions';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -135,6 +136,7 @@ class LambdaInvokeProcessor extends CliCommandProcessor {
 /** Sub-processor that fetches recent CloudWatch logs for a Lambda function. */
 class LambdaLogsProcessor extends CliCommandProcessor {
     command = 'logs';
+    readOnly = true;
     description = 'View recent logs for a Lambda function';
     valueRequired = true;
     parameters = [

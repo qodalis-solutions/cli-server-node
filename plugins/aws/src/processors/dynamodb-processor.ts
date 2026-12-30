@@ -20,6 +20,7 @@ import { DYNAMODB_TABLE_TONES, errorText, isoDate, regionOf, withProgress, write
 /** Sub-processor that lists DynamoDB tables. */
 class DynamoDbTablesProcessor extends CliCommandProcessor {
     command = 'tables';
+    readOnly = true;
     description = 'List DynamoDB tables';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -59,6 +60,7 @@ class DynamoDbTablesProcessor extends CliCommandProcessor {
 /** Sub-processor that describes a DynamoDB table's metadata (key schema, item count, etc.). */
 class DynamoDbDescribeProcessor extends CliCommandProcessor {
     command = 'describe';
+    readOnly = true;
     description = 'Describe a DynamoDB table';
     valueRequired = true;
     parameters = [
@@ -113,6 +115,7 @@ class DynamoDbDescribeProcessor extends CliCommandProcessor {
 /** Sub-processor that scans items from a DynamoDB table. */
 class DynamoDbScanProcessor extends CliCommandProcessor {
     command = 'scan';
+    readOnly = true;
     description = 'Scan items from a DynamoDB table';
     valueRequired = true;
     parameters = [
@@ -150,6 +153,7 @@ class DynamoDbScanProcessor extends CliCommandProcessor {
 /** Sub-processor that queries items from a DynamoDB table using a key condition expression. */
 class DynamoDbQueryProcessor extends CliCommandProcessor {
     command = 'query';
+    readOnly = true;
     description = 'Query items from a DynamoDB table';
     valueRequired = true;
     parameters = [
@@ -199,6 +203,7 @@ class DynamoDbQueryProcessor extends CliCommandProcessor {
 /** Parent processor for DynamoDB sub-commands (tables, describe, scan, query). */
 export class AwsDynamoDbProcessor extends CliCommandProcessor {
     command = 'dynamodb';
+    readOnly = true;
     description = 'AWS DynamoDB operations — tables, describe, scan, query';
     processors: ICliCommandProcessor[];
 

@@ -84,6 +84,7 @@ export const ATTENTION_TONES = { error: 'error', warning: 'warning' } as const;
  */
 export class AttentionProcessor extends CliCommandProcessor {
     command = 'attention';
+    readOnly = true;
     description = 'Lists what needs attention: failing outside services and jobs, and the host\'s own checks';
     module = ADMIN_MODULE_NAME;
     icon = '🛠️';
@@ -160,6 +161,7 @@ export function formatMemoryLine(status: { memoryUsageMb: number; systemMemoryTo
 
 class AdminStatusProcessor extends CliCommandProcessor {
     command = 'status';
+    readOnly = true;
     description = 'Shows the server status: version, uptime, platform, memory, CPU, connections; --history summarizes the recent samples';
     parameters = [
         new CliCommandParameterDescriptor('history', 'Summarize the samples of the last minutes instead (count, min/avg/max memory and CPU)', false, 'boolean'),
@@ -244,6 +246,7 @@ class AdminStatusProcessor extends CliCommandProcessor {
 
 class AdminPluginsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     aliases = ['ls'];
     description = 'Lists the command modules: id, name, version, enabled or disabled, commands';
     parameters = [jsonParam];
@@ -277,6 +280,7 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
         private readonly enable: boolean,
     ) {
         super();
+        this.readOnly = false;
         this.command = enable ? 'enable' : 'disable';
         this.description = enable
             ? 'Enables a command module (its commands run again)'
@@ -326,6 +330,7 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
 
 class AdminPluginsProcessor extends CliCommandProcessor {
     command = 'plugins';
+    readOnly = true;
     aliases = ['modules'];
     description =
         'Plugins and command modules: list them, show one, enable or disable one; plugin dependencies (deps); server plugins from the plugin store: search, info, installed, install, update, remove';
@@ -360,6 +365,7 @@ class AdminPluginsProcessor extends CliCommandProcessor {
 
 class AdminClientsProcessor extends CliCommandProcessor {
     command = 'clients';
+    readOnly = true;
     description = 'Lists the connected WebSocket clients: id, type, connected since, address';
     /** Identity and network details of whoever is connected: the same permission as `GET /events/connections`. */
     requiredPermissions = ['events:admin'];
@@ -422,6 +428,7 @@ const LEVEL_NAMES = new Set<string>(LOG_LEVELS);
 
 class AdminLogsProcessor extends CliCommandProcessor {
     command = 'logs';
+    readOnly = true;
     description = 'Shows the latest server log entries (oldest first), filtered by level, text, source and time';
     requiredPermissions = [LOGS_READ_PERMISSION];
     parameters = [

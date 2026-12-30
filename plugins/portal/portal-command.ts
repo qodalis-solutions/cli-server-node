@@ -107,6 +107,7 @@ function writePortalStatus(out: ICliOutput, status: PortalStatus): void {
 
 class PortalStatusProcessor extends CliCommandProcessor {
     command = 'status';
+    readOnly = true;
     description = 'The portal: its path, the site, the sections and the branding';
     parameters = [jsonParam];
     examples = [
@@ -133,6 +134,7 @@ class PortalStatusProcessor extends CliCommandProcessor {
  */
 export class CliPortalCommandProcessor extends CliCommandProcessor {
     command = 'portal';
+    readOnly = true;
     description = `Documentation portal: path, site, sections and branding. ${PORTAL_BRANDING_HINT}`;
     module = 'portal';
     icon = '🌐';

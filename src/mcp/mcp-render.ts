@@ -20,7 +20,7 @@ export function renderOutputsAsText(outputs: readonly (CliStructuredOutput | Cli
 /** Tool result of a command response (`structured` when the outputs are exactly one json object). */
 export function commandResult(response: CliServerResponse): McpToolResult {
     const outputs = response.outputs ?? [];
-    const result: McpToolResult = { text: renderOutputsAsText(outputs), isError: response.exitCode !== 0 };
+    const result: McpToolResult = { text: renderOutputsAsText(outputs), blocks: outputs as CliOutputBlock[], isError: response.exitCode !== 0 };
     if (outputs.length === 1 && outputs[0].type === 'json') {
         const value = outputs[0].value;
         if (value !== null && typeof value === 'object' && !Array.isArray(value)) {

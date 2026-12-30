@@ -82,6 +82,7 @@ const audienceLabel = (a: unknown): string => (typeof a === 'string' ? a : [(a a
 
 class EventsCatalogProcessor extends CliCommandProcessor {
     command = 'catalog';
+    readOnly = true;
     description = 'Lists the event types the server and its plugins publish, sorted by type';
     requiredPermissions = [READ];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the type or the description', false, 'string'), ...pageParams, jsonParam];
@@ -190,6 +191,7 @@ function line(event: QdEvent, data: Record<string, unknown>): string {
 
 class EventsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'The events this server saw last (up to 1,000), newest first, for what the caller may see';
     requiredPermissions = [READ];
     parameters = [
@@ -240,6 +242,7 @@ class EventsListProcessor extends CliCommandProcessor {
 
 export class EventsTailProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {
     command = 'tail';
+    readOnly = true;
     description = 'Prints events as they happen, until stopped (events tail [pattern...]; default every event the caller may see)';
     acceptsValue = true;
     requiredPermissions = [READ];
@@ -312,6 +315,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
 
 class EventsTransportProcessor extends CliCommandProcessor {
     command = 'transport';
+    readOnly = true;
     description = 'The events transport and its groups: pending, in flight and dead letters';
     requiredPermissions = [READ];
     parameters = [jsonParam];
@@ -341,6 +345,7 @@ class EventsTransportProcessor extends CliCommandProcessor {
 
 class EventsConnectionsProcessor extends CliCommandProcessor {
     command = 'connections';
+    readOnly = true;
     description = 'The open events sockets: protocol, user, address, subscriptions, frames sent and events dropped';
     requiredPermissions = [ADMIN];
     parameters = [...pageParams, jsonParam];
@@ -373,6 +378,7 @@ class EventsConnectionsProcessor extends CliCommandProcessor {
 
 class EventsSubscribersProcessor extends CliCommandProcessor {
     command = 'subscribers';
+    readOnly = true;
     description = 'Who reacts to events: flows, jobs, handlers and sockets (events subscribers [--type <type>] [--kind <kind>])';
     requiredPermissions = [ADMIN];
     parameters = [
@@ -413,6 +419,7 @@ class EventsSubscribersProcessor extends CliCommandProcessor {
 
 class EventsStatsProcessor extends CliCommandProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'Numbers of the events: totals, the busiest types and subscribers (events stats [--type <type>] [--subscriber <key>])';
     requiredPermissions = [ADMIN];
     parameters = [
@@ -481,6 +488,7 @@ class EventsStatsProcessor extends CliCommandProcessor {
 
 class EventsTypesProcessor extends CliCommandProcessor {
     command = 'types';
+    readOnly = true;
     description = 'Custom event types: events types [add|update|remove <type>]';
     requiredPermissions = [READ];
     acceptsValue = true;
@@ -548,6 +556,7 @@ class EventsTypesProcessor extends CliCommandProcessor {
 
 class EventsDeadLettersProcessor extends CliCommandProcessor {
     command = 'dead-letters';
+    readOnly = true;
     description = 'The dead letters of a group: events its handlers failed on';
     requiredPermissions = [ADMIN];
     parameters = [groupParam, ...pageParams, jsonParam];
@@ -604,6 +613,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
+        this.destructive = command === 'discard';
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -648,6 +658,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
 /** The queues: the groups with their state, depth and limits (contract 28.3). */
 class EventsGroupsProcessor extends CliCommandProcessor {
     command = 'groups';
+    readOnly = true;
     description = 'The event groups, which are the queues: state, depth and limits';
     requiredPermissions = [ADMIN];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the group, pattern or title', false, 'string'), ...pageParams, jsonParam];
@@ -698,6 +709,7 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
+        this.destructive = command === 'purge' || command === 'discard-all';
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -765,6 +777,7 @@ class EventsGroupProcessor extends CliCommandProcessor {
 /** The delayed events waiting for their time (contract 28.1). */
 class EventsScheduledProcessor extends CliCommandProcessor {
     command = 'scheduled';
+    readOnly = true;
     description = 'The delayed events waiting for their time (events scheduled [--type <pattern>])';
     requiredPermissions = [ADMIN];
     parameters = [new CliCommandParameterDescriptor('type', 'An event type, `ns:*` or `*`', false, 'string'), ...pageParams, jsonParam];
@@ -811,6 +824,7 @@ class EventsScheduledProcessor extends CliCommandProcessor {
 
 class EventsCancelProcessor extends CliCommandProcessor {
     command = 'cancel';
+    destructive = true;
     description = 'Cancels a scheduled event (events cancel <id>)';
     acceptsValue = true;
     valueRequired = true;

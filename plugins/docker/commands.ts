@@ -221,6 +221,7 @@ function writeHosts(out: ICliOutput, hosts: Awaited<ReturnType<DockerService['ho
 
 class HostsProcessor extends DockerProcessor {
     command = 'hosts';
+    readOnly = true;
     description = 'Lists the Docker hosts and whether they answer';
     parameters = [jsonParam];
     /** Output v2: a table Name, Endpoint, State (status), Version, Containers (number); a warning line per unreachable host. `--json`: the route's answer. */
@@ -235,6 +236,7 @@ class HostsProcessor extends DockerProcessor {
 
 class PsProcessor extends DockerProcessor {
     command = 'ps';
+    readOnly = true;
     description = 'Lists containers (the running ones; --all for every one)';
     aliases = ['ls'];
     parameters = [hostParam, new CliCommandParameterDescriptor('all', 'Include stopped containers', false, 'boolean', ['a']), new CliCommandParameterDescriptor('stack', 'Only this compose stack', false, 'string'), jsonParam];
@@ -256,6 +258,7 @@ class PsProcessor extends DockerProcessor {
 
 class InspectProcessor extends DockerProcessor {
     command = 'inspect';
+    readOnly = true;
     description = 'Shows a container in detail';
     acceptsValue = true;
     valueRequired = true;
@@ -311,6 +314,7 @@ class InspectProcessor extends DockerProcessor {
 
 class LogsProcessor extends DockerProcessor {
     command = 'logs';
+    readOnly = true;
     description = 'Shows the log of a container';
     acceptsValue = true;
     valueRequired = true;
@@ -374,6 +378,7 @@ class LogsProcessor extends DockerProcessor {
 
 class StatsProcessor extends DockerProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'Shows CPU, memory, network and block I/O of the running containers';
     acceptsValue = true;
     parameters = [hostParam, new CliCommandParameterDescriptor('watch', 'Refresh every 2 seconds until stopped', false, 'boolean', ['w']), jsonParam];
@@ -424,6 +429,8 @@ class ActionProcessor extends DockerProcessor {
         private readonly action: ContainerAction,
     ) {
         super(service);
+        this.destructive = action === 'stop' || action === 'restart' || action === 'kill';
+        if (!this.destructive) this.readOnly = false;
         this.command = action;
         this.description = `${action[0].toUpperCase()}${action.slice(1)}s one or more containers`;
         this.examples = [{ command: `docker ${action} web db` }];
@@ -450,6 +457,7 @@ class ActionProcessor extends DockerProcessor {
 
 class RmProcessor extends DockerProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes one or more containers';
     acceptsValue = true;
     valueRequired = true;
@@ -550,6 +558,7 @@ function fromParsedArgs(command: CliProcessCommand): ExecInvocation {
 
 class ExecProcessor extends DockerProcessor {
     command = 'exec';
+    destructive = true;
     description = 'Runs a command in a running container and prints its output';
     documentation =
         'docker exec [options] <container> [command...]. Options (-i, -t, -it, --interactive, --tty, --user/-u, --workdir/-w, --timeout, --host) go BEFORE the container; ' +
@@ -661,6 +670,7 @@ abstract class CreateProcessor extends DockerProcessor {
 
 class RunProcessor extends CreateProcessor {
     command = 'run';
+    readOnly = false;
     description = 'Creates and starts a container from an image';
     documentation =
         'docker run [options] <image> [command...]. Options (as the docker CLI spells them: --name, -p, -e, -v, --network, --restart, -m, --cpus, ...) go BEFORE the image; everything after it is the command. ' +
@@ -675,6 +685,7 @@ class RunProcessor extends CreateProcessor {
 
 class CreateContainerProcessor extends CreateProcessor {
     command = 'create';
+    readOnly = false;
     description = 'Creates a container from an image without starting it';
     documentation = 'docker create [options] <image> [command...]: the same options as docker run; the container is created and left stopped.';
     examples = [{ command: 'docker create --name web -p 8080:80 nginx:1.27' }];
@@ -683,6 +694,7 @@ class CreateContainerProcessor extends CreateProcessor {
 
 class UpdateProcessor extends DockerProcessor {
     command = 'update';
+    readOnly = false;
     description = 'Changes the restart policy and resource limits of a container in place';
     documentation = 'docker update [--restart <policy>[:<n>]] [--memory <size>] [--memory-reservation <size>] [--memory-swap <size>] [--cpus <n>] [--cpu-shares <n>] [--cpuset-cpus <list>] [--pids-limit <n>] <container>. An in-place change only; nothing is recreated.';
     acceptsValue = true;
@@ -721,6 +733,7 @@ class UpdateProcessor extends DockerProcessor {
 
 class ImagesPruneProcessor extends DockerProcessor {
     command = 'prune';
+    destructive = true;
     description = 'Removes dangling images (--all: every unused image)';
     requiredPermissions = [DockerPermissions.Admin];
     parameters = [hostParam, new CliCommandParameterDescriptor('all', 'Every unused image, not only dangling ones', false, 'boolean', ['a']), yesParam];
@@ -741,6 +754,7 @@ class ImagesPruneProcessor extends DockerProcessor {
 
 class ImagesProcessor extends DockerProcessor {
     command = 'images';
+    readOnly = true;
     description = 'Lists images (images prune removes unused ones)';
     parameters = [hostParam, jsonParam];
     processors: ICliCommandProcessor[];
@@ -767,6 +781,7 @@ class ImagesProcessor extends DockerProcessor {
 
 class PullProcessor extends DockerProcessor {
     command = 'pull';
+    readOnly = false;
     description = 'Pulls an image';
     acceptsValue = true;
     valueRequired = true;
@@ -786,6 +801,7 @@ class PullProcessor extends DockerProcessor {
 
 class RmiProcessor extends DockerProcessor {
     command = 'rmi';
+    destructive = true;
     description = 'Removes one or more images';
     acceptsValue = true;
     valueRequired = true;
@@ -822,6 +838,7 @@ class RmiProcessor extends DockerProcessor {
 
 class StacksShowProcessor extends DockerProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows the containers of a stack and its compose file';
     acceptsValue = true;
     valueRequired = true;
@@ -852,6 +869,8 @@ class StackActionProcessor extends DockerProcessor {
         aliases: string[] = [],
     ) {
         super(service);
+        this.destructive = action === 'stop' || action === 'restart';
+        if (!this.destructive) this.readOnly = false;
         this.command = action;
         this.aliases = aliases.length ? aliases : undefined;
         this.description = `${action[0].toUpperCase()}${action.slice(1)}s the containers of a stack`;
@@ -873,6 +892,7 @@ class StackActionProcessor extends DockerProcessor {
 
 class StackPullProcessor extends DockerProcessor {
     command = 'pull';
+    readOnly = false;
     description = 'Pulls the images of a stack';
     acceptsValue = true;
     valueRequired = true;
@@ -890,6 +910,7 @@ class StackPullProcessor extends DockerProcessor {
 
 class StackDownProcessor extends DockerProcessor {
     command = 'down';
+    destructive = true;
     description = 'Stops and removes the containers and networks of a stack (volumes stay unless --volumes)';
     acceptsValue = true;
     valueRequired = true;
@@ -919,6 +940,7 @@ class StackDownProcessor extends DockerProcessor {
 
 class StackUpProcessor extends DockerProcessor {
     command = 'up';
+    readOnly = false;
     description = 'Deploys a stack from its compose file (docker compose up -d)';
     acceptsValue = true;
     valueRequired = true;
@@ -946,6 +968,7 @@ class StackUpProcessor extends DockerProcessor {
 
 class StackRmProcessor extends DockerProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Deletes the compose file of a stack that is down';
     acceptsValue = true;
     valueRequired = true;
@@ -969,6 +992,7 @@ class StackRmProcessor extends DockerProcessor {
 
 class StacksProcessor extends DockerProcessor {
     command = 'stacks';
+    readOnly = true;
     description = 'Lists the compose stacks (the containers with a compose project label)';
     aliases = ['stack', 'compose'];
     parameters = [hostParam, jsonParam];
@@ -1010,6 +1034,7 @@ class StacksProcessor extends DockerProcessor {
 
 class VolumesInspectProcessor extends DockerProcessor {
     command = 'inspect';
+    readOnly = true;
     description = 'Shows a volume';
     acceptsValue = true;
     valueRequired = true;
@@ -1038,6 +1063,7 @@ class VolumesInspectProcessor extends DockerProcessor {
 
 class VolumesCreateProcessor extends DockerProcessor {
     command = 'create';
+    readOnly = false;
     description = 'Creates a volume';
     acceptsValue = true;
     valueRequired = true;
@@ -1057,6 +1083,7 @@ class VolumesCreateProcessor extends DockerProcessor {
 
 class VolumesRmProcessor extends DockerProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes one or more volumes';
     acceptsValue = true;
     valueRequired = true;
@@ -1089,6 +1116,7 @@ class VolumesRmProcessor extends DockerProcessor {
 
 class VolumesPruneProcessor extends DockerProcessor {
     command = 'prune';
+    destructive = true;
     description = 'Removes the unused volumes';
     requiredPermissions = [DockerPermissions.Admin];
     parameters = [hostParam, yesParam];
@@ -1108,6 +1136,7 @@ class VolumesPruneProcessor extends DockerProcessor {
 
 class VolumesProcessor extends DockerProcessor {
     command = 'volumes';
+    readOnly = true;
     description = 'Lists volumes';
     aliases = ['volume'];
     parameters = [hostParam, jsonParam];
@@ -1136,6 +1165,7 @@ class VolumesProcessor extends DockerProcessor {
 
 class NetworksInspectProcessor extends DockerProcessor {
     command = 'inspect';
+    readOnly = true;
     description = 'Shows a network and the containers attached to it';
     acceptsValue = true;
     valueRequired = true;
@@ -1166,6 +1196,7 @@ class NetworksInspectProcessor extends DockerProcessor {
 
 class NetworksCreateProcessor extends DockerProcessor {
     command = 'create';
+    readOnly = false;
     description = 'Creates a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1197,6 +1228,7 @@ function listArg(command: CliProcessCommand, name: string): string[] {
 
 class NetworksConnectProcessor extends DockerProcessor {
     command = 'connect';
+    readOnly = false;
     description = 'Connects a container to a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1216,6 +1248,7 @@ class NetworksConnectProcessor extends DockerProcessor {
 
 class NetworksDisconnectProcessor extends DockerProcessor {
     command = 'disconnect';
+    readOnly = false;
     description = 'Disconnects a container from a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1234,6 +1267,7 @@ class NetworksDisconnectProcessor extends DockerProcessor {
 
 class NetworksRmProcessor extends DockerProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes one or more networks';
     acceptsValue = true;
     valueRequired = true;
@@ -1266,6 +1300,7 @@ class NetworksRmProcessor extends DockerProcessor {
 
 class NetworksPruneProcessor extends DockerProcessor {
     command = 'prune';
+    destructive = true;
     description = 'Removes the unused networks';
     requiredPermissions = [DockerPermissions.Admin];
     parameters = [hostParam, yesParam];
@@ -1285,6 +1320,7 @@ class NetworksPruneProcessor extends DockerProcessor {
 
 class NetworksProcessor extends DockerProcessor {
     command = 'networks';
+    readOnly = true;
     description = 'Lists networks';
     aliases = ['network'];
     parameters = [hostParam, jsonParam];
@@ -1313,6 +1349,7 @@ class NetworksProcessor extends DockerProcessor {
 
 class SystemInfoProcessor extends DockerProcessor {
     command = 'info';
+    readOnly = true;
     description = 'Shows the Docker engine';
     parameters = [hostParam, jsonParam];
     /** Output v2: a key-value Host, Engine, API version, OS, Kernel, Architecture, CPUs (number), Memory (bytes), Name, Storage driver, Root directory, Containers (`<running> running, <paused> paused, <stopped> stopped`), Images (number). */
@@ -1341,6 +1378,7 @@ class SystemInfoProcessor extends DockerProcessor {
 
 class SystemDfProcessor extends DockerProcessor {
     command = 'df';
+    readOnly = true;
     description = 'Shows the disk usage of Docker and what can be reclaimed';
     parameters = [hostParam, jsonParam];
     /** Output v2: a table Type (Images, Containers, Volumes, Build cache), Count (number), Size (bytes), Reclaimable (bytes). */
@@ -1358,6 +1396,7 @@ class SystemDfProcessor extends DockerProcessor {
 
 class SystemEventsProcessor extends DockerProcessor {
     command = 'events';
+    readOnly = true;
     description = 'Shows the recent Docker events (--follow keeps streaming)';
     parameters = [
         hostParam,
@@ -1390,6 +1429,7 @@ class SystemEventsProcessor extends DockerProcessor {
 
 class SystemProcessor extends DockerProcessor {
     command = 'system';
+    readOnly = true;
     description = 'The Docker engine: info, disk usage, events';
     processors: ICliCommandProcessor[];
     constructor(service: DockerService) {
@@ -1409,6 +1449,7 @@ class SystemProcessor extends DockerProcessor {
 
 class RegistriesProcessor extends DockerProcessor {
     command = 'registries';
+    readOnly = true;
     description = 'Lists the registry logins';
     aliases = ['registry'];
     requiredPermissions = [DockerPermissions.Admin];
@@ -1432,6 +1473,7 @@ class RegistriesProcessor extends DockerProcessor {
 
 class LoginProcessor extends DockerProcessor {
     command = 'login';
+    readOnly = false;
     description = 'Saves the login to a private registry (the password is asked)';
     acceptsValue = true;
     valueRequired = true;
@@ -1463,6 +1505,7 @@ class LoginProcessor extends DockerProcessor {
 
 class LogoutProcessor extends DockerProcessor {
     command = 'logout';
+    readOnly = false;
     description = 'Removes the login to a registry';
     acceptsValue = true;
     valueRequired = true;
@@ -1492,6 +1535,7 @@ class LogoutProcessor extends DockerProcessor {
 
 class DockerRootProcessor extends DockerProcessor {
     command = 'docker';
+    readOnly = true;
     description = 'Docker containers, images, stacks, volumes and networks';
     module = 'docker';
     icon = '🐳';

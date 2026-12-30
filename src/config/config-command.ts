@@ -132,6 +132,7 @@ function writeError(out: ICliOutput, err: unknown): number {
 
 class ConfigListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the config providers, the store each saves changes to, and their sections';
     requiredPermissions = [QdConfigPermissions.Read];
 
@@ -176,6 +177,7 @@ class ConfigListProcessor extends CliCommandProcessor {
 
 class ConfigGetProcessor extends CliCommandProcessor {
     command = 'get';
+    readOnly = true;
     description = 'Shows a provider, a section or one setting: config get <provider>[.<section>[.<key>]]';
     acceptsValue = true;
     valueRequired = true;

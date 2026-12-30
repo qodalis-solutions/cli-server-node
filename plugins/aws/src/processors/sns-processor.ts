@@ -21,6 +21,7 @@ import { errorText, regionOf, withProgress, writeError, writeList, writeSubComma
 /** Sub-processor that lists SNS topics. */
 class SnsTopicsProcessor extends CliCommandProcessor {
     command = 'topics';
+    readOnly = true;
     description = 'List SNS topics';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -101,6 +102,7 @@ class SnsPublishProcessor extends CliCommandProcessor {
 /** Sub-processor that lists SNS subscriptions, optionally filtered by topic ARN. */
 class SnsSubscriptionsProcessor extends CliCommandProcessor {
     command = 'subscriptions';
+    readOnly = true;
     acceptsValue = true;
     description = 'List SNS subscriptions (optionally filtered by topic ARN)';
     parameters = [

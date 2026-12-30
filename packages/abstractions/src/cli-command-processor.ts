@@ -48,6 +48,16 @@ export interface ICliCommandProcessor {
      * dedicated tools for the same work (the tasks plugin's `tasks_*`) keeps the two families from differing in what they can do.
      */
     exposeToMcp?: boolean;
+    /**
+     * True when the command (and its sub-commands, unless they set their own mark) changes nothing: lists, gets, shows,
+     * searches, status, logs. The commands tool provider turns it into `readOnlyHint`. Unmarked means the command changes something.
+     */
+    readOnly?: boolean;
+    /**
+     * True when the command (and its sub-commands, unless they set their own mark) deletes or cannot be undone. The commands tool
+     * provider turns it into `destructiveHint`. A command cannot be both `readOnly` and `destructive`.
+     */
+    destructive?: boolean;
     /** Semantic version of this processor. */
     version: string;
     /** Nested sub-command processors. */
@@ -109,6 +119,8 @@ export abstract class CliCommandProcessor implements ICliCommandProcessor {
     valueRequired?: boolean;
     acceptsValue?: boolean;
     exposeToMcp?: boolean;
+    readOnly?: boolean;
+    destructive?: boolean;
     version: string = '1.0.0';
     processors?: ICliCommandProcessor[];
     parameters?: ICliCommandParameterDescriptor[];

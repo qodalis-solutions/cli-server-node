@@ -65,6 +65,7 @@ abstract class DefinitionsProcessor extends CliCommandProcessor {
 
 class ListProcessor extends DefinitionsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the jobs defined at runtime: name, kind, origin and state';
     requiredPermissions = [JobsPermissions.read];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the name, title or description', false, 'string'), jsonParam, ...QdPaging.parameters()];
@@ -96,6 +97,7 @@ class ListProcessor extends DefinitionsProcessor {
 
 class ShowProcessor extends DefinitionsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'One job defined at runtime (--yaml prints its YAML)';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.read];
@@ -179,6 +181,7 @@ class UpdateProcessor extends DefinitionsProcessor {
 
 class DeleteProcessor extends DefinitionsProcessor {
     command = 'delete';
+    destructive = true;
     description = 'Deletes a job defined at runtime (needs --yes); its run history stays';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.edit];
@@ -223,6 +226,7 @@ class TestProcessor extends DefinitionsProcessor {
 
 class VersionsProcessor extends DefinitionsProcessor {
     command = 'versions';
+    readOnly = true;
     description = 'The saved versions of a job, newest first';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.read];
@@ -271,6 +275,7 @@ class RestoreProcessor extends DefinitionsProcessor {
 
 class CheckProcessor extends DefinitionsProcessor {
     command = 'check';
+    readOnly = true;
     description = 'Checks YAML text and lists the problems as line:column code message; nothing is saved (exit 1 when there are any)';
     requiredPermissions = [JobsPermissions.read];
     parameters = [definitionParam, jsonParam];
@@ -312,6 +317,7 @@ class ImportProcessor extends DefinitionsProcessor {
 
 class ExportProcessor extends DefinitionsProcessor {
     command = 'export';
+    readOnly = true;
     description = 'Prints a job as YAML (--json: { yaml })';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.read];
@@ -380,6 +386,7 @@ class JobsTriggerProcessor extends CliCommandProcessor {
 
 class JobsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists every job of the scheduler: id, state, schedule and last run';
     requiredPermissions = [JobsPermissions.read];
     parameters = [jsonParam];

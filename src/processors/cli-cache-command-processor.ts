@@ -42,6 +42,7 @@ const percent = (hits: number, misses: number): string => (hits + misses === 0 ?
 
 class CacheStatsProcessor extends CliCommandProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'The cache: backend, size and the counters of each namespace';
     requiredPermissions = [READ];
     parameters = [namespaceParam, storeParam];
@@ -75,6 +76,7 @@ class CacheStatsProcessor extends CliCommandProcessor {
 
 class CacheKeysProcessor extends CliCommandProcessor {
     command = 'keys';
+    readOnly = true;
     description = 'Lists cache keys (sorted, paged)';
     requiredPermissions = [READ];
     parameters = [
@@ -108,6 +110,7 @@ class CacheKeysProcessor extends CliCommandProcessor {
 
 class CacheGetProcessor extends CliCommandProcessor {
     command = 'get';
+    readOnly = true;
     description = 'Shows one cache entry with its value (needs cache:manage)';
     requiredPermissions = [MANAGE];
     parameters = [new CliCommandParameterDescriptor('key', 'The key', true, 'string'), storeParam];
@@ -136,6 +139,7 @@ class CacheGetProcessor extends CliCommandProcessor {
 
 class CacheClearProcessor extends CliCommandProcessor {
     command = 'clear';
+    destructive = true;
     description = 'Deletes cache entries: one key, a tag, a namespace or everything';
     requiredPermissions = [MANAGE];
     parameters = [

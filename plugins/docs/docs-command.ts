@@ -16,6 +16,7 @@ const groupParam = new CliCommandParameterDescriptor('group', 'Only the pages of
 
 class DocsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     aliases = ['ls'];
     description = 'Lists the documentation pages by group: slug and title';
     parameters = [groupParam, jsonParam];
@@ -66,6 +67,7 @@ class DocsListProcessor extends CliCommandProcessor {
 
 class DocsReadProcessor extends CliCommandProcessor {
     command = 'read';
+    readOnly = true;
     aliases = ['show', 'cat'];
     description = 'Prints a documentation page as markdown, variables replaced';
     acceptsValue = true;
@@ -105,6 +107,7 @@ class DocsReadProcessor extends CliCommandProcessor {
 /** `docs` (= `docs list`), `docs list [--group <g>] [--json]`, `docs read <slug> [--json]`: public like the pages. */
 export class CliDocsCommandProcessor extends CliCommandProcessor {
     command = 'docs';
+    readOnly = true;
     description = 'Documentation pages: list them, read one as markdown';
     module = 'docs';
     icon = '📖';

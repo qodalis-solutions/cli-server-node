@@ -99,6 +99,7 @@ class SendProcessor extends MessagingProcessor {
 
 class LogProcessor extends MessagingProcessor {
     command = 'log';
+    readOnly = true;
     description = 'The delivery log: status, channel, recipient, provider and time';
     requiredPermissions = [MessagingPermissions.Read];
     parameters = [
@@ -138,6 +139,7 @@ class LogProcessor extends MessagingProcessor {
 
 class ShowProcessor extends MessagingProcessor {
     command = 'show';
+    readOnly = true;
     description = 'One message with its timeline';
     acceptsValue = true;
     requiredPermissions = [MessagingPermissions.Read];
@@ -194,6 +196,7 @@ class RetryProcessor extends MessagingProcessor {
 
 class ProvidersListProcessor extends MessagingProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the providers: type, channels, order, state';
     requiredPermissions = [MessagingPermissions.Admin];
     parameters = [jsonParam, ...QdPaging.parameters()];
@@ -224,6 +227,7 @@ class ProvidersListProcessor extends MessagingProcessor {
 
 class ProvidersTestProcessor extends MessagingProcessor {
     command = 'test';
+    readOnly = true;
     description = "Checks a provider's credentials";
     acceptsValue = true;
     requiredPermissions = [MessagingPermissions.Admin];
@@ -262,6 +266,7 @@ class ProvidersProcessor extends CliCommandProcessor {
 
 class TemplatesListProcessor extends MessagingProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the templates (defaults and overrides)';
     requiredPermissions = [MessagingPermissions.Manage];
     parameters = [jsonParam, ...QdPaging.parameters()];
@@ -288,6 +293,7 @@ class TemplatesListProcessor extends MessagingProcessor {
 
 class TemplatesPreviewProcessor extends MessagingProcessor {
     command = 'preview';
+    readOnly = true;
     description = 'Renders a template with data';
     acceptsValue = true;
     requiredPermissions = [MessagingPermissions.Manage];
@@ -338,6 +344,7 @@ class TemplatesProcessor extends CliCommandProcessor {
 
 class SuppressListProcessor extends MessagingProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the suppressed addresses';
     requiredPermissions = [MessagingPermissions.Admin];
     parameters = [new CliCommandParameterDescriptor('channel', 'email, sms, push or chat', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the address', false, 'string'), jsonParam, ...QdPaging.parameters()];
@@ -389,6 +396,7 @@ class SuppressAddProcessor extends MessagingProcessor {
 
 class SuppressRemoveProcessor extends MessagingProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes an address from the suppression list';
     acceptsValue = true;
     requiredPermissions = [MessagingPermissions.Admin];

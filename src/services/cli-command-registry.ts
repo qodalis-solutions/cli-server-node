@@ -23,6 +23,16 @@ export interface ICliCommandRegistry {
     findProcessor(command: string, chainCommands?: string[]): ICliCommandProcessor | undefined;
 }
 
+/** Throws when a processor of the tree is marked both `readOnly` and `destructive`. */
+export function assertCommandMarks(processor: ICliCommandProcessor, path: string[]): void {
+    if (processor.readOnly === true && processor.destructive === true) {
+        throw new Error(`a command cannot be both readOnly and destructive: ${path.join(' ')}`);
+    }
+    for (const child of processor.processors ?? []) {
+        if (child?.command) assertCommandMarks(child, [...path, child.command]);
+    }
+}
+
 /** Default in-memory implementation of {@link ICliCommandRegistry}. */
 export class CliCommandRegistry implements ICliCommandRegistry {
     private _processors: Map<string, ICliCommandProcessor> = new Map();
@@ -33,6 +43,7 @@ export class CliCommandRegistry implements ICliCommandRegistry {
     }
 
     register(processor: ICliCommandProcessor, module?: string): void {
+        assertCommandMarks(processor, [processor.command]);
         this._processors.set(processor.command.toLowerCase(), processor);
         if (module?.trim()) this._modules.set(processor, module);
         else this._modules.delete(processor);

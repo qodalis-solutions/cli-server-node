@@ -57,6 +57,7 @@ function writeResult(result: QdUpdatesResult, out: ICliOutput): void {
 
 class AdminUpdatesCheckProcessor extends CliCommandProcessor {
     command = 'check';
+    readOnly = true;
     description = 'Checks the plugin store (and npm for the server package) for updates now, then lists them';
     parameters = [jsonParam];
 
@@ -96,6 +97,7 @@ class AdminUpdatesCheckProcessor extends CliCommandProcessor {
  */
 export class AdminUpdatesProcessor extends CliCommandProcessor {
     command = 'updates';
+    readOnly = true;
     description = 'The available updates: server and Console plugins, plugins added in code, the server package; updates check checks now';
     parameters = [jsonParam];
     processors: ICliCommandProcessor[];

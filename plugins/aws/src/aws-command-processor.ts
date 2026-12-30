@@ -81,6 +81,7 @@ class AwsConfigureSetProcessor extends CliCommandProcessor {
 /** Sub-processor that displays the current AWS configuration (secrets masked) via `aws configure get`. */
 class AwsConfigureGetProcessor extends CliCommandProcessor {
     command = 'get';
+    readOnly = true;
     description = 'Show current AWS configuration (secrets masked)';
 
     constructor(private readonly configService: AwsConfigService) {
@@ -103,6 +104,7 @@ class AwsConfigureGetProcessor extends CliCommandProcessor {
 /** Sub-processor that lists available AWS profiles from ~/.aws/credentials and ~/.aws/config. */
 class AwsConfigureProfilesProcessor extends CliCommandProcessor {
     command = 'profiles';
+    readOnly = true;
     description = 'List available AWS profiles from ~/.aws/credentials and ~/.aws/config';
 
     /** Output v2: a table Profile (text), one row per profile, sorted. */
@@ -171,6 +173,7 @@ class AwsConfigureProcessor extends CliCommandProcessor {
 /** Sub-processor that tests AWS connectivity via STS GetCallerIdentity. */
 class AwsStatusProcessor extends CliCommandProcessor {
     command = 'status';
+    readOnly = true;
     description = 'Test AWS connectivity using STS GetCallerIdentity';
 
     constructor(private readonly credentialManager: AwsCredentialManager) {

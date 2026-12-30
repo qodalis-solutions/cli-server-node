@@ -131,6 +131,7 @@ const askParam = new CliCommandParameterDescriptor('ask', 'A secret field to ask
 
 class ConnectionsListProcessor extends ConnectionsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the connections: name, type, kind, origin and which one is the default of its kind';
     requiredPermissions = [CONNECTIONS_READ];
     parameters = [new CliCommandParameterDescriptor('kind', 'Only this kind (sql, redis, ...)', false, 'string')];
@@ -151,6 +152,7 @@ class ConnectionsListProcessor extends ConnectionsProcessor {
 
 class ConnectionsShowProcessor extends ConnectionsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows a connection and where it is used (never a secret value)';
     requiredPermissions = [CONNECTIONS_READ];
     acceptsValue = true;
@@ -242,6 +244,7 @@ class ConnectionsSetProcessor extends ConnectionsProcessor {
 
 class ConnectionsRmProcessor extends ConnectionsProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Deletes a connection (refused while a setting or source uses it, unless --force)';
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
@@ -264,6 +267,7 @@ class ConnectionsRmProcessor extends ConnectionsProcessor {
 
 class ConnectionsTestProcessor extends ConnectionsProcessor {
     command = 'test';
+    readOnly = true;
     description = 'Tries a connection: with its plugin\'s driver, else only whether the host answers';
     requiredPermissions = [CONNECTIONS_WRITE];
     acceptsValue = true;
@@ -307,6 +311,7 @@ class ConnectionsDefaultProcessor extends ConnectionsProcessor {
 
 class ConnectionsTypesProcessor extends ConnectionsProcessor {
     command = 'types';
+    readOnly = true;
     description = 'Lists the connection types and their fields (a field marked * is a secret)';
     requiredPermissions = [CONNECTIONS_READ];
     async run(_command: CliProcessCommand, out: ICliOutput, options: QdConnectionsApiOptions): Promise<number> {

@@ -59,6 +59,8 @@ export class DockerMcpToolProvider {
             description: text,
             inputSchema: schema({ ...containerProp, ...hostProp }, ['container']),
             requiredPermissions: [DockerPermissions.Manage],
+            // Stopping and restarting interrupt what runs in the container
+            ...(name === 'start' ? {} : { annotations: { destructiveHint: true } }),
             call: action(name),
         });
         return [

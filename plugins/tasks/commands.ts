@@ -131,6 +131,7 @@ const TASK_COLUMNS = () => [col.code('Ref'), col.text('Title'), col.text('Status
 
 class LsProcessor extends TodoProcessor {
     command = 'ls';
+    readOnly = true;
     aliases = ['list'];
     description = 'My open tasks (--all: every task of the projects you see); filters: --project KEY, --status, --label, --assignee @user, --pending, --completed, --overdue';
     protected spec = LIST_SPEC;
@@ -292,6 +293,7 @@ class ToggleProcessor extends TodoProcessor {
 
 class RmProcessor extends TodoProcessor {
     command = 'rm';
+    destructive = true;
     aliases = ['delete', 'remove'];
     description = 'Deletes a task (kept 30 days, then removed); needs --yes and the project role admin';
     protected spec = REF_SPEC;
@@ -308,6 +310,7 @@ class RmProcessor extends TodoProcessor {
 
 class ShowProcessor extends TodoProcessor {
     command = 'show';
+    readOnly = true;
     aliases = ['get'];
     description = 'One task: its fields, description and comments';
     protected spec = REF_SPEC;
@@ -394,6 +397,7 @@ class CommentProcessor extends TodoProcessor {
 
 class BoardProcessor extends TodoProcessor {
     command = 'board';
+    readOnly = true;
     description = 'The board of a project, a table per status (the first 50 tasks of each): todo board [KEY]';
     protected spec = BOARD_SPEC;
     parameters = [param('project', 'The project key (default: your only project)', ['p']), jsonParam];
@@ -422,6 +426,7 @@ class BoardProcessor extends TodoProcessor {
 
 class ProjectsProcessor extends TodoProcessor {
     command = 'projects';
+    readOnly = true;
     description = 'The projects you see: key, name, your role, open and all tasks';
     protected spec = PROJECTS_SPEC;
     parameters = [flagParam('archived', 'Include archived projects'), ...pageParams(), jsonParam];

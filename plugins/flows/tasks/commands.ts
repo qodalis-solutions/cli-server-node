@@ -29,6 +29,7 @@ abstract class TaskProcessor extends CliCommandProcessor {
 
 class ListProcessor extends TaskProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Your open tasks (those for you and those you claimed); --all lists every task (flows:admin); --status open|completed|cancelled|expired';
     requiredPermissions = [TASKS_PERMISSION];
     parameters = [new CliCommandParameterDescriptor('all', 'Every task of every flow (flows:admin)', false, 'boolean'), new CliCommandParameterDescriptor('status', 'open, completed, cancelled or expired (a list with commas)', false, 'string'), jsonParam, ...QdPaging.parameters()];
@@ -54,6 +55,7 @@ class ListProcessor extends TaskProcessor {
 
 class ShowProcessor extends TaskProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows a task: its description, form and outcomes';
     acceptsValue = true;
     requiredPermissions = [TASKS_PERMISSION];
@@ -91,6 +93,7 @@ class ClaimProcessor extends TaskProcessor {
 
     constructor(tasks: FlowTasksService, private readonly verb: 'claim' | 'release') {
         super(tasks);
+        this.readOnly = false;
         this.command = verb;
         this.description = verb === 'claim' ? 'Takes a task: nobody else can complete it until you release it' : 'Gives your claim on a task up';
     }
@@ -110,6 +113,7 @@ class ClaimProcessor extends TaskProcessor {
 
 class CompleteProcessor extends TaskProcessor {
     command = 'complete';
+    readOnly = false;
     description = 'Completes a task with an outcome: --outcome <name> [--values <json>] [--comment <text>]';
     acceptsValue = true;
     requiredPermissions = [TASKS_PERMISSION];
@@ -145,6 +149,7 @@ class CompleteProcessor extends TaskProcessor {
 /** `flows tasks [--all]`, `show <id>`, `claim <id>`, `release <id>`, `complete <id> --outcome <name>`. */
 export class FlowsTasksProcessor extends CliCommandProcessor {
     command = 'tasks';
+    readOnly = true;
     description = 'Tasks for people in flows: your open tasks (default), show, claim, release, complete';
     requiredPermissions = [TASKS_PERMISSION];
     processors: ICliCommandProcessor[];

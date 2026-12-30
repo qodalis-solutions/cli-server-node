@@ -35,6 +35,7 @@ import {
 /** Sub-processor that lists all EC2 instances. */
 class Ec2ListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'List all EC2 instances';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -90,6 +91,7 @@ class Ec2ListProcessor extends CliCommandProcessor {
 /** Sub-processor that describes a single EC2 instance in detail. */
 class Ec2DescribeProcessor extends CliCommandProcessor {
     command = 'describe';
+    readOnly = true;
     description = 'Describe an EC2 instance';
     valueRequired = true;
     parameters = [
@@ -192,6 +194,7 @@ class Ec2StartProcessor extends CliCommandProcessor {
 /** Sub-processor that stops an EC2 instance, with optional dry-run support. */
 class Ec2StopProcessor extends CliCommandProcessor {
     command = 'stop';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Stop an EC2 instance';
     valueRequired = true;
@@ -237,6 +240,7 @@ class Ec2StopProcessor extends CliCommandProcessor {
 /** Sub-processor that reboots an EC2 instance, with optional dry-run support. */
 class Ec2RebootProcessor extends CliCommandProcessor {
     command = 'reboot';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Reboot an EC2 instance';
     valueRequired = true;
@@ -276,6 +280,7 @@ class Ec2RebootProcessor extends CliCommandProcessor {
 /** Sub-processor that lists all EC2 security groups. */
 class Ec2SgListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'List all security groups';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),

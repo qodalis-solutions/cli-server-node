@@ -33,6 +33,7 @@ const requiresText = (requires: Record<string, string> | undefined) =>
  */
 export class AdminPluginsShowProcessor extends CliCommandProcessor {
     command = 'show';
+    readOnly = true;
     aliases = ['get'];
     description = 'Shows a plugin: version, source, status, commands, dependencies, its settings provider; actions to configure, enable or disable it';
     acceptsValue = true;

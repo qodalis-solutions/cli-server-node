@@ -8,6 +8,7 @@ import type { ICliOutput } from '@qodalis/server-abstractions';
 /** Sub-processor that performs HTTP GET requests. */
 class HttpGetProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {
     command = 'get';
+    readOnly = true;
     acceptsValue = true;
     description = 'Performs an HTTP GET request';
     parameters = [
