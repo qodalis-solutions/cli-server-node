@@ -1,0 +1,40 @@
+import { createHash } from 'crypto';
+import { engineScripts, siteScriptFiles, siteScriptPresets, type SiteScript } from '@qodalis/site-engine';
+
+/** The outside hosts the owner's scripts talk to: the host of an `external` address, what a preset always uses and the host of the address a preset is given (a self-hosted Matomo). */
+export function scriptHostsOf(scripts: readonly SiteScript[]): Set<string> {
+    const out = new Set<string>();
+    const hostOf = (address: unknown): void => {
+        if (typeof address !== 'string') return;
+        try {
+            const url = new URL(address);
+            if (url.protocol === 'https:') out.add(url.host);
+        } catch {
+            // not an address: the engine's validation says so
+        }
+    };
+    for (const s of scripts) {
+        if (!s.enabled) continue;
+        if (s.kind === 'external') hostOf(s.src);
+        if (s.kind === 'preset') {
+            const preset = (siteScriptPresets as Array<{ id: string; hosts: string[]; hostFrom?: string; external?: { src: string } }>).find((p) => p.id === s.preset);
+            for (const h of preset?.hosts ?? []) out.add(h);
+            if (preset?.hostFrom) hostOf(s.values?.[preset.hostFrom]);
+        }
+    }
+    return out;
+}
+
+/** The files a site's scripts may be built into, by address (without the site's prefix) with their exact body: the owner's own and the two files of the engine (consent, forms). */
+export function siteScriptBodies(scripts: readonly SiteScript[] | undefined): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const f of siteScriptFiles({ scripts: [...(scripts ?? [])] })) out.set(f.address, f.body);
+    for (const e of Object.values(engineScripts)) out.set(e.address, e.body);
+    return out;
+}
+
+/** What an audit entry says about a script: its name, kind, state and a hash of what it runs, never the code. */
+export function scriptSummary(s: SiteScript): Record<string, unknown> {
+    const what = s.kind === 'code' ? s.code ?? '' : s.kind === 'external' ? s.src ?? '' : JSON.stringify({ preset: s.preset, values: s.values ?? {} });
+    return { id: s.id, name: s.name, kind: s.kind, enabled: s.enabled, placement: s.placement, consent: s.consent, hash: createHash('sha256').update(what).digest('hex').slice(0, 16) };
+}

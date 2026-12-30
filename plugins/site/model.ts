@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import type { PageDocument, ThemeTokens, FormField, MenuItem, ThemeManifest } from '@qodalis/site-engine';
+import type { PageDocument, ThemeTokens, FormField, MenuItem, ThemeManifest, SiteScript, SiteConsentTexts } from '@qodalis/site-engine';
 
 /** Permissions of the site plugin (the API, the terminal commands and the MCP tools check them). */
 export const SitePermissions = {
@@ -11,6 +11,8 @@ export const SitePermissions = {
     Admin: 'site:admin',
     /** Installing, uploading, removing, downloading and exporting themes (a theme can carry scripts). */
     Themes: 'site:themes',
+    /** Adding, changing and removing the owner's own scripts (analytics, widgets, code): whoever has it runs code in every visitor's browser. */
+    Scripts: 'site:scripts',
 } as const;
 
 /** Limits of the spec ("Data model", "Publishing"), shared by the service and the tests. */
@@ -140,6 +142,10 @@ export interface SiteRecord {
     maintenance?: { message: string } | null;
     /** Named texts any text field can show (`{ bind: { text: '<name>' } }`), at most 100 of at most 2000 characters; changed by a person or by the step `site.setting.set`. */
     texts?: Record<string, string>;
+    /** The owner's own scripts (at most 20), versioned and published with the site; changed only with `site:scripts`. */
+    scripts?: SiteScript[];
+    /** The banner texts of the consent script (absent: the engine's defaults in the site's language). */
+    consent?: SiteConsentTexts;
     activeVersionId: string | null;
     revision: number;
     createdAt: string;
@@ -314,6 +320,8 @@ export interface VersionRecord {
     /** The theme (id and version) the version was built with; absent for the built-in look and for a version of before themes. */
     themeId?: string;
     themeVersion?: string;
+    /** The outside hosts the site's scripts of this version use: its Content-Security-Policy adds them. Absent: none. */
+    scriptHosts?: string[];
 }
 
 export const THEME_SOURCES = ['bundled', 'store', 'upload', 'export'] as const;

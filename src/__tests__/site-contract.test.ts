@@ -98,7 +98,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'mediaFolder', 'mediaFolderResolved', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'themeId', 'themeScheme', 'themeVersion', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'consent', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'mediaFolder', 'mediaFolderResolved', 'name', 'pageCount', 'pathPrefix', 'revision', 'scripts', 'theme', 'themeId', 'themeScheme', 'themeScripts', 'themeVersion', 'title', 'updatedAt', 'url']),
         );
         expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
@@ -616,7 +616,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
     it('8. the permissions are site:read, site:edit, site:publish, site:design, site:forms, site:admin', async () => {
         const a = await start();
         const names = h.cli.builder.permissions.all().filter((p: any) => p.group === 'Site').map((p: any) => p.name);
-        expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin', 'site:themes']);
+        expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin', 'site:scripts', 'site:themes']);
         expect(a).toBeDefined();
     });
 });

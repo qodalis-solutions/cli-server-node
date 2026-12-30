@@ -356,6 +356,12 @@ export function createSiteController(service: SiteService): Router {
         const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
         res.status(created ? 201 : 200).json(theme);
     }));
+    router.get('/script-presets', wrap(async (_req, res) => {
+        res.json(service.scriptPresets());
+    }));
+    router.get('/sites/:id/scripts', wrap(async (req, res) => {
+        res.json(await service.listScripts(req.params.id, caller(req)));
+    }));
     router.get('/sites/:id/texts', wrap(async (req, res) => {
         res.json(await service.listTexts(req.params.id, req.query, caller(req)));
     }));
@@ -428,5 +434,6 @@ export const SITE_PERMISSION_ENTRIES = [
     { name: SitePermissions.Design, description: 'Change a site\'s name, texts, logo, favicon, header and footer menus and theme', group: 'Site' },
     { name: SitePermissions.Forms, description: 'Read, mark, delete and export form submissions', group: 'Site' },
     { name: SitePermissions.Admin, description: 'Create and delete sites, set their address, delete versions, export a version', group: 'Site' },
+    { name: SitePermissions.Scripts, description: 'Add, change and remove the scripts of a site (analytics, widgets, its own code) and the consent banner texts: they run in every visitor\'s browser', group: 'Site' },
     { name: SitePermissions.Themes, description: 'Install, upload, update, download and remove themes (a theme can run its own scripts on the pages of a site)', group: 'Site' },
 ];

@@ -140,6 +140,37 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_scripts_list',
+                description: 'The owner\'s own scripts of a site (analytics presets, external scripts, own code), the consent banner texts and whether the theme\'s script runs. Nothing runs until the site is published',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' } }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const result = await s.listScripts(String(args.siteId ?? ''), caller);
+                    return json({ ...result }, result.scripts.map((x) => `${x.id} ${x.name} (${x.kind}, ${x.enabled ? 'on' : 'off'})`).join('\n') || 'No scripts');
+                }),
+            },
+            {
+                name: 'site_script_set',
+                description: 'Adds a script to a site, or replaces the one with the same id (other scripts are kept). kind preset (id of a preset with its values), external (an https src) or code (JavaScript). Needs site:scripts; publish the site afterwards',
+                inputSchema: schema(
+                    {
+                        siteId: { type: 'string', description: 'The site id' },
+                        script: { type: 'object', description: 'The script: { id, name, enabled, kind, preset?, values?, src?, attributes?, code?, placement: head|bodyEnd, pages: all|{only:[ids]}|{except:[ids]}, consent: none|analytics|marketing|preferences }' },
+                    },
+                    ['siteId', 'script'],
+                ),
+                requiredPermissions: [SitePermissions.Scripts],
+                call: guarded(async (args, caller) => {
+                    const siteId = String(args.siteId ?? '');
+                    const script = args.script as { id?: unknown } | undefined;
+                    const { scripts } = await s.listScripts(siteId, caller);
+                    const next = [...scripts.filter((x) => x.id !== script?.id), script as never];
+                    const site = await s.updateSite(siteId, { scripts: next }, caller);
+                    return json({ scripts: site.scripts }, `Saved script ${String(script?.id)}; ${site.scripts.length} in all (not published)`);
+                }),
+            },
+            {
                 name: 'site_blocks_catalog',
                 description: 'The block catalogue: every block type with its category, whether it holds other blocks, and its settings (name, type, required, limits, options). A page document is `{ version: 1, blocks: [{ id, type, settings, children? }] }`',
                 inputSchema: schema({}),

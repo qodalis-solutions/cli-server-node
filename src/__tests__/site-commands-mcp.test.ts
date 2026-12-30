@@ -158,12 +158,12 @@ describe('site MCP tools', () => {
         return { h, a, site, about, tools, call };
     }
 
-    it('lists the fourteen tools; the reading ones are read-only, the writing ones are not', async () => {
+    it('lists the sixteen tools; the reading ones are read-only, the writing ones are not', async () => {
         const { tools } = await mcp();
         const list = await tools();
-        expect(list.map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_publish', 'site_sites_list', 'site_theme_apply', 'site_themes_list']);
+        expect(list.map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_publish', 'site_script_set', 'site_scripts_list', 'site_sites_list', 'site_theme_apply', 'site_themes_list']);
         const hint = (name: string) => list.find((t) => t.name === name).annotations;
-        for (const name of ['site_sites_list', 'site_pages_list', 'site_page_get', 'site_parts_list', 'site_part_get', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_themes_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
+        for (const name of ['site_sites_list', 'site_scripts_list', 'site_pages_list', 'site_page_get', 'site_parts_list', 'site_part_get', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_themes_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
         for (const name of ['site_page_create', 'site_page_update', 'site_publish', 'site_theme_apply']) expect(hint(name)?.readOnlyHint).toBeUndefined();
     });
 
@@ -239,8 +239,8 @@ describe('site MCP tools', () => {
             forms: ['commands:execute', 'site:forms'],
         });
         disposables.push(() => plugin.dispose());
-        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list', 'site_themes_list']);
-        expect((await tools(tokens.editor)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list', 'site_themes_list']);
+        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_scripts_list', 'site_sites_list', 'site_themes_list']);
+        expect((await tools(tokens.editor)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_scripts_list', 'site_sites_list', 'site_themes_list']);
         expect((await tools(tokens.publisher)).map((t) => t.name)).toContain('site_publish');
         expect((await tools(tokens.forms)).map((t) => t.name)).toEqual(['site_form_submissions_list']);
         const refused = await call('site_page_update', { id: about.id, revision: 1, title: 'x' }, tokens.reader);
@@ -256,6 +256,6 @@ describe('site MCP tools', () => {
         harnesses.push(h);
         const res = await request(h.cli.app).post(MCP).set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
         const names: string[] = res.body.result.tools.map((t: any) => t.name).filter((n: string) => n.startsWith('site_'));
-        expect(names.sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list', 'site_themes_list']);
+        expect(names.sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_scripts_list', 'site_sites_list', 'site_themes_list']);
     });
 });

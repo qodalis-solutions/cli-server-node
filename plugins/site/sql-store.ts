@@ -1,4 +1,5 @@
 import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
+import type { SiteScript, SiteConsentTexts } from '@qodalis/site-engine';
 import {
     QdMigrationRunner,
     codeSource,
@@ -198,6 +199,11 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteSites', ['Maintenance', 'long', true]],
     // the site's named texts (JSON); null: none
     ['SiteSites', ['Texts', 'long', true]],
+    // the owner's own scripts and the consent banner texts (JSON); null: none
+    ['SiteSites', ['Scripts', 'long', true]],
+    ['SiteSites', ['Consent', 'long', true]],
+    // the outside hosts the scripts of a version use (JSON list); null: none
+    ['SiteVersions', ['ScriptHosts', 'long', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
@@ -561,14 +567,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
-            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['Texts', s.texts && Object.keys(s.texts).length ? JSON.stringify(s.texts) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['Texts', s.texts && Object.keys(s.texts).length ? JSON.stringify(s.texts) : null], ['Scripts', s.scripts && s.scripts.length ? JSON.stringify(s.scripts) : null], ['Consent', s.consent && Object.keys(s.consent).length ? JSON.stringify(s.consent) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, scripts: r.Scripts ? json<SiteScript[]>(r.Scripts, []) : [], consent: r.Consent ? json<SiteConsentTexts>(r.Consent, {}) : {}, activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -612,6 +618,7 @@ export class SqlSiteStore implements SiteStore {
         routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''), warnings: json<string[]>(r.Warnings, []),
         ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
         ...(r.ThemeId === null || r.ThemeId === undefined ? {} : { themeId: String(r.ThemeId), themeVersion: String(r.ThemeVersion ?? '') }),
+        ...(r.ScriptHosts ? { scriptHosts: json<string[]>(r.ScriptHosts, []) } : {}),
     });
     private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag), ...(r.Encoding === 'base64' ? { encoding: 'base64' as const } : {}) });
     private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
@@ -1064,7 +1071,7 @@ export class SqlSiteStore implements SiteStore {
                 const v = commit.version;
                 await this.insert(c, 'SiteVersions', [
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
-                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null],
+                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null],
                 ]);
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);

@@ -24,6 +24,11 @@ import {
     validateDocument,
     validateTheme,
     validateSiteTexts,
+    engineScripts,
+    siteScriptPresets,
+    validateSiteScripts,
+    type SiteScript,
+    type SiteConsentTexts,
     type BundlePart,
     type Catalog,
     type BlockNode,
@@ -41,6 +46,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
+import { scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
 import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -93,7 +99,7 @@ import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
 import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
-import { hostnameOf, pickSite } from './serve';
+import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
 
 /** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
@@ -191,7 +197,7 @@ export function itemAddress(path: string): string {
 }
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is 16 to 64 hex characters of its SHA-256). */
-export const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
+export const THEME_ASSET = /^\/assets\/(?:(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)|site\.[0-9a-f]{20}\.(js))$/;
 const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
 /** Built files that hold bytes, not text: sent and stored as base64. */
 const isBinaryType = (type: string) => /^(image\/(png|jpeg|webp|gif|avif)|font\/woff2)$/.test(type);
@@ -201,7 +207,7 @@ const isBinaryType = (type: string) => /^(image\/(png|jpeg|webp|gif|avif)|font\/
  */
 export function expectedContentType(path: string): string | undefined {
     const asset = THEME_ASSET.exec(path);
-    if (asset) return ASSET_TYPES[asset[1]];
+    if (asset) return ASSET_TYPES[asset[1] ?? asset[2]];
     const last = path.slice(path.lastIndexOf('/') + 1);
     if (!last.includes('.')) return 'text/html';
     if (last.endsWith('.css')) return 'text/css';
@@ -602,7 +608,7 @@ export class SiteService {
         return {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
-            theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             themeId: s.themeId ?? 'base', themeVersion: s.themeVersion, themeScheme: s.themeScheme, pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
     }
@@ -639,7 +645,7 @@ export class SiteService {
 
     async getSite(id: string) {
         const site = await this.requireSite(id);
-        return { ...(await this.siteJson(site)), mediaFolderResolved: await this.mediaFolderResolved(site) };
+        return { ...(await this.siteJson(site)), mediaFolderResolved: await this.mediaFolderResolved(site), themeScripts: await this.themeScriptState(site) };
     }
 
     /** The folder uploads go to right now (read-only, for `GET /sites/{id}`): `null` without the Files service or a writable root. */
@@ -810,6 +816,9 @@ export class SiteService {
             if (canonicalJson(raw) === canonicalJson(first[key])) continue;
             this.requireField(caller, (ADMIN_FIELDS as readonly string[]).includes(key) ? SitePermissions.Admin : SitePermissions.Design, key);
         }
+        // The owner's own scripts run in every visitor's browser: changing them (or the consent banner texts) needs `site:scripts`, whatever else the request holds
+        if (body.scripts !== undefined && canonicalJson(body.scripts) !== canonicalJson(first.scripts ?? [])) this.requireField(caller, SitePermissions.Scripts, 'scripts');
+        if (body.consent !== undefined && canonicalJson(body.consent) !== canonicalJson(first.consent ?? {})) this.requireField(caller, SitePermissions.Scripts, 'consent');
         const { site, next, touched, version, rebuildNeeded } = await this.lockSite(id, async () => {
             const site = await this.requireSite(id);
             const next: SiteRecord = { ...site, hosts: [...site.hosts] };
@@ -833,6 +842,8 @@ export class SiteService {
             set('footer', this.readSiteChrome(body, 'footer'));
             set('dataCollections', this.readDataCollections(body));
             set('mediaFolder', this.readMediaFolder(body));
+            set('scripts', await this.readScripts(body, site.id));
+            set('consent', this.readConsent(body));
             for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
                 if (body[key] === undefined) continue;
                 if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
@@ -894,6 +905,10 @@ export class SiteService {
         });
         if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
+        if (touched.has('scripts')) {
+            // the entries' names and kinds and a hash of what they run, never the code
+            await this.audit('site.scripts.change', caller, `site:${site.id}`, `Scripts of "${next.name}" changed (${(next.scripts ?? []).length})`, { siteId: site.id, scripts: (next.scripts ?? []).map(scriptSummary) });
+        }
         if (touched.has('theme')) await this.emit('site:theme-applied', next, { themeId: next.themeId ?? 'base', themeVersion: next.themeVersion, scheme: next.themeScheme, change: 'tokens' });
         if (touched.has('pathPrefix') || touched.has('hosts')) {
             await this.emit('site:address-changed', next, { pathPrefix: next.pathPrefix, hosts: next.hosts, previousPathPrefix: site.pathPrefix, previousHosts: site.hosts, rebuilt: !!version });
@@ -1345,6 +1360,18 @@ export class SiteService {
     // ---------------------------------------------------------------- site texts
 
     /** `GET /sites/{id}/texts`: the named texts of a site, by name, paged. Needs `site:read`. */
+    /** The owner's scripts of a site (code included: it is the owner's own), the consent banner texts and whether the theme's own script runs (and why not). Needs `site:read`. */
+    async listScripts(siteId: string, caller: SiteCaller) {
+        this.requirePermission(caller, SitePermissions.Read);
+        const site = await this.requireSite(siteId);
+        return { scripts: site.scripts ?? [], consent: site.consent ?? {}, themeScripts: await this.themeScriptState(site) };
+    }
+
+    /** The catalogue of script presets (analytics and the like) the engine knows, for the Console and the commands. */
+    scriptPresets() {
+        return { items: siteScriptPresets };
+    }
+
     async listTexts(siteId: string, query: Json, caller: SiteCaller) {
         this.require(caller, SitePermissions.Read);
         const site = await this.requireSite(siteId);
@@ -1723,13 +1750,37 @@ export class SiteService {
     }
 
     /** The engine's build of a bundle; it throws for a bundle it cannot build (400 `invalid_build`). */
-    private buildOrThrow(bundle: SiteBundle): { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] } {
+    private buildOrThrow(bundle: SiteBundle): { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; scriptHosts: string[] } {
         try {
             const built = buildSite(bundle);
-            return { files: built.files, routes: built.routes, warnings: built.warnings };
+            return { files: built.files, routes: built.routes, warnings: built.warnings, scriptHosts: built.scriptHosts ?? [] };
         } catch (err) {
             throw new SiteError(`the site cannot be built: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
         }
+    }
+
+    /** `scripts`: the owner's own scripts (at most 20), checked by the engine; absent: unchanged. 400 `invalid_scripts` with the engine's list of problems. */
+    private async readScripts(body: Json, siteId: string): Promise<SiteScript[] | undefined> {
+        if (body.scripts === undefined) return undefined;
+        const errors = validateSiteScripts(body.scripts, { pageIds: (await this.store.listPages(siteId)).map((p) => p.id) });
+        if (errors.length) throw new SiteError(`the scripts are not valid: ${errors[0].message}`, 400, 'scripts', 'invalid_scripts', { errors });
+        return structuredClone(body.scripts) as SiteScript[];
+    }
+
+    /** `consent`: the banner texts `{ text?, accept?, reject? }` (each at most 300 characters); absent: unchanged. */
+    private readConsent(body: Json): SiteConsentTexts | undefined {
+        if (body.consent === undefined) return undefined;
+        if (!v.isObject(body.consent)) throw new SiteError('consent must be an object: text, accept, reject', 400, 'consent');
+        const out: SiteConsentTexts = {};
+        for (const key of ['text', 'accept', 'reject'] as const) {
+            const value = body.consent[key];
+            if (value === undefined || value === null || value === '') continue;
+            if (typeof value !== 'string' || [...value].length > 300 || /[\u0000-\u001f]/.test(value)) throw new SiteError(`consent.${key} must be text of at most 300 characters`, 400, `consent.${key}`);
+            out[key] = value;
+        }
+        const extra = Object.keys(body.consent).find((k) => !['text', 'accept', 'reject'].includes(k));
+        if (extra) throw new SiteError(`consent has an unknown key: ${extra}`, 400, 'consent');
+        return out;
     }
 
     /** `dataCollections`: a list of `<source>/<collection>` (at most 100, no repeats); what the sources offer is not checked here, a source may load later. */
@@ -2312,6 +2363,8 @@ export class SiteService {
                 id: site.id, name: site.name, language: site.language, baseUrl: site.baseUrl, basePath: site.pathPrefix, title: site.title, description: site.description, logoMediaId: site.logoMediaId,
                 faviconMediaId: site.faviconMediaId, headerMenuId: site.headerMenuId, footerMenuId: site.footerMenuId, footerText: site.footerText, indexable: site.indexable, theme: site.theme, homePageId: site.homePageId, header: site.header, footer: site.footer,
                 ...(site.texts && Object.keys(site.texts).length ? { texts: site.texts } : {}),
+                ...(site.scripts && site.scripts.length ? { scripts: site.scripts } : {}),
+                ...(site.consent && Object.keys(site.consent).length ? { consent: site.consent } : {}),
             },
             pages: bundlePages,
             menus: menus.map((m) => ({ id: m.id, name: m.name, items: keep(m.items) })),
@@ -2356,7 +2409,7 @@ export class SiteService {
         const stamp = v.text(body, 'stamp', 100, { required: true })!;
         return this.publishWith(siteId, body, caller, (bundle) => {
             if (stampOf(bundle) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
-            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings), uploaded: true };
+            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings), uploaded: true, scriptHosts: this.readUploadedHosts(body.scriptHosts, bundle) };
         });
     }
 
@@ -2376,6 +2429,19 @@ export class SiteService {
         return cleanWarnings(value as string[]);
     }
 
+    /**
+     * The `scriptHosts` of a client's build: absent means none. A host is accepted only when the site's own scripts name it (the host of an `external` address, or one a preset
+     * talks to), so that a person with `site:publish` cannot widen the Content-Security-Policy of the site.
+     */
+    private readUploadedHosts(value: unknown, bundle: SiteBundle): string[] {
+        if (value === undefined || value === null) return [];
+        if (!Array.isArray(value) || value.some((h) => typeof h !== 'string')) throw new SiteError('scriptHosts must be a list of host names', 400, 'scriptHosts', 'invalid_build');
+        const known = scriptHostsOf(bundle.site.scripts ?? []);
+        const unknown = (value as string[]).find((h) => !known.has(h));
+        if (unknown !== undefined) throw new SiteError(`the host ${unknown.slice(0, 100)} is not used by the site's scripts`, 400, 'scriptHosts', 'invalid_build');
+        return [...new Set(value as string[])].sort();
+    }
+
     private readUploadedRoutes(value: unknown): Array<{ pageId: string; path: string }> {
         if (!Array.isArray(value)) throw new SiteError('routes must be a list', 400, 'routes', 'invalid_build');
         return value.map((r) => {
@@ -2392,24 +2458,69 @@ export class SiteService {
     }
 
     /**
-     * Of the script addresses a page of a version links (`<prefix>/assets/theme.<hash>.js`, `.../pack.<id>.<hash>.js`), the ones the current setting `themeScripts` lets run:
-     * none under `deny`; a theme script only while the theme it was built with still has active scripts (so an uploaded theme's scripts stop under `official`); a pack script
-     * otherwise. Read at serve time, so a change of the setting is effective at once.
+     * The Content-Security-Policy of an HTML page of a version, decided when it is served (so a change of `themeScripts` is effective at once), or undefined for the plain site policy.
+     * The scripts the page links are sorted: the engine's own files (forms, consent banner) always run; a pack's too (server plugin code); a theme's only while its setting lets
+     * it run; the owner's own scripts (an `https` address, or a file `/assets/site.<hash>.js` that is not the engine's) always, and a page that has one never runs an untrusted
+     * theme's script (a theme that is not bundled or from the Plugin store): the owner's scripts need the real origin (cookies, `localStorage`), which the sandbox of an untrusted
+     * theme's page takes away. A page that runs an untrusted theme's script (and none of the owner's) is sandboxed: see `scriptPageCsp`.
      */
-    async runnableScripts(versionId: string, linked: string[]): Promise<string[]> {
-        if (!linked.length || (this.options.themeScripts ?? 'allow') === 'deny') return [];
+    async pagePolicy(site: { pathPrefix: string }, versionId: string, html: string, origin: string): Promise<{ csp: string } | undefined> {
+        if (!html.includes('<script')) return undefined;
+        const unescape = (text: string) => text.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+        const linked: string[] = [];
+        for (const tag of html.matchAll(/<script\b([^>]*)>/g)) {
+            const m = /\b(?:data-)?src="([^"]+)"/.exec(tag[1]);
+            if (m) linked.push(unescape(m[1]));
+        }
+        if (!linked.length) return undefined;
+        const engineAddresses = new Set(Object.values(engineScripts).map((e) => e.address));
+        const base = `${site.pathPrefix}/assets/`;
+        const own: string[] = [];
+        const engine: string[] = [];
+        const packs: string[] = [];
+        const themed: string[] = [];
+        for (const address of linked) {
+            if (/^https:\/\//.test(address)) own.push(address);
+            else if (address.startsWith(base)) {
+                const name = address.slice(base.length);
+                if (/^site\.[0-9a-f]{20}\.js$/.test(name)) (engineAddresses.has(`/assets/${name}`) ? engine : own).push(address);
+                else if (name.startsWith('pack.')) packs.push(address);
+                else if (name.startsWith('theme.')) themed.push(address);
+            }
+        }
+        const mode = this.options.themeScripts ?? 'allow';
         let themeId = this.versionThemes.get(versionId);
+        let hosts: string[] = [];
         if (themeId === undefined) {
-            themeId = (await this.store.getVersion(versionId))?.themeId ?? null;
+            const version = await this.store.getVersion(versionId);
+            themeId = version?.themeId ?? null;
             if (this.versionThemes.size > 500) this.versionThemes.clear();
             this.versionThemes.set(versionId, themeId);
+            this.versionHosts.set(versionId, version?.scriptHosts ?? []);
         }
+        hosts = this.versionHosts.get(versionId) ?? [];
         const record = themeId ? await this.store.getTheme(themeId) : undefined;
-        const themeRuns = !!record && this.themes.scriptsActive(record);
-        return linked.filter((address) => {
-            const name = address.slice(address.lastIndexOf('/') + 1);
-            return name.startsWith('theme.') ? themeRuns : name.startsWith('pack.');
-        });
+        const themeRuns = mode !== 'deny' && !!record && this.themes.scriptsActive(record);
+        const trusted = !!record && (record.source === 'bundled' || record.source === 'store');
+        const runThemed = themeRuns && (own.length === 0 || trusted) ? themed : [];
+        const runPacks = mode === 'deny' ? [] : packs;
+        const scripts = [...engine, ...runPacks, ...runThemed, ...own.filter((a) => !/^https:/.test(a))];
+        const exact = scripts.map((a) => `${origin}${a}`);
+        if (!exact.length && !own.length) return undefined;
+        if (runThemed.length && !trusted && own.length === 0) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts) };
+        return { csp: trustedPageCsp(exact, [...new Set([...hosts, ...own.filter((a) => /^https:/.test(a)).map((a) => new URL(a).host)])]) };
+    }
+
+    private readonly versionHosts = new Map<string, string[]>();
+
+    /** Whether the scripts of the site's theme run on its pages now, and why not: `site_scripts` (the owner's own scripts are on and the theme is not trusted), `policy` (the server's `themeScripts`), or `none` (the theme has none). For the Console. */
+    async themeScriptState(site: SiteRecord): Promise<{ runs: boolean; reason: 'none' | 'policy' | 'site_scripts' | null }> {
+        const record = site.themeId ? await this.store.getTheme(site.themeId) : undefined;
+        if (!record?.hasScripts) return { runs: false, reason: 'none' };
+        if (!this.themes.scriptsActive(record)) return { runs: false, reason: 'policy' };
+        const ownOn = (site.scripts ?? []).some((s) => s.enabled);
+        if (ownOn && record.source !== 'bundled' && record.source !== 'store') return { runs: false, reason: 'site_scripts' };
+        return { runs: true, reason: null };
     }
 
     /**
@@ -2421,6 +2532,8 @@ export class SiteService {
         const out = new Map<string, string>();
         const hash = (body: string) => createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 20);
         for (const js of bundle.theme?.js ?? []) out.set(`/assets/theme.${hash(js.content)}.js`, js.content);
+        // the owner's own scripts (one file per script with code, exactly its body) and the two files of the engine (consent banner, forms)
+        for (const [address, body] of siteScriptBodies(bundle.site.scripts)) out.set(address, body);
         for (const pack of bundle.packs ?? []) {
             for (const path of pack.js ?? []) {
                 const file = pack.files.find((f) => f.path === path);
@@ -2440,7 +2553,7 @@ export class SiteService {
         let bytes = 0;
         const paths = new Set<string>();
         const known = uploaded ? this.knownSiteScripts(bundle) : undefined;
-        const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path));
+        const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+|site)\.[0-9a-f]+\.js$/.test(f.path));
         for (const f of files) {
             const type = f.contentType.split(';')[0].trim().toLowerCase();
             if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
@@ -2477,6 +2590,7 @@ export class SiteService {
         }
         if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
         // The one script form a page may have: `<script src="<built theme or pack script>" defer></script>`; anything else (an inline script, an event attribute, javascript:, ...) fails the build
+        // (the site's own files, `site.<hash>.js`, are not listed: the engine checks their tags against the plan of the page)
         const allowed = files.filter((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path) && (!known || known.has(f.path))).map((f) => `${bundle.site.basePath}${f.path}`);
         for (const f of files) {
             if (expectedContentType(f.path) !== 'text/html') continue;
@@ -2504,7 +2618,7 @@ export class SiteService {
         siteId: string,
         body: Json,
         caller: SiteCaller,
-        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean },
+        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean; scriptHosts?: string[] },
         /** An address change that is rebuilt: the site as it will be, saved right before the version is committed, and put back when the commit fails. */
         change?: { site: SiteRecord; save: () => Promise<void>; revert: () => Promise<void> },
     ) {
@@ -2522,7 +2636,7 @@ export class SiteService {
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = change?.site ?? (await this.requireSite(siteId));
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
-            const { files, routes, warnings, uploaded } = produce(bundle);
+            const { files, routes, warnings, uploaded, scriptHosts } = produce(bundle);
             this.checkBuild(files, routes, bundle, uploaded === true);
             const now = this.iso();
             const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
@@ -2551,7 +2665,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}) };
             const byPage = bundledPages;
             const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
             await change?.save();

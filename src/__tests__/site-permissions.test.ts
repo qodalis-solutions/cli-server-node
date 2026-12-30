@@ -71,7 +71,7 @@ function different(current: any, key: string, extra: { menuId?: string; mediaId?
 }
 
 describe('site permissions', () => {
-    it('the seven permissions are in the catalog, group Site, with their texts', async () => {
+    it('the eight permissions are in the catalog, group Site, with their texts', async () => {
         const h = await startSite('memory');
         harnesses.push(h);
         const entries = h.cli.builder.permissions.all().filter((p: any) => p.group === 'Site');
@@ -82,6 +82,7 @@ describe('site permissions', () => {
             ['site:design', 'cli'],
             ['site:forms', 'cli'],
             ['site:admin', 'cli'],
+            ['site:scripts', 'cli'],
             ['site:themes', 'cli'],
         ]);
         expect(entries.every((p: any) => p.description.length > 10)).toBe(true);

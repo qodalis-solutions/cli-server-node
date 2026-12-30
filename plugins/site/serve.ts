@@ -91,14 +91,29 @@ export function scriptPageCsp(origin: string, prefix: string, scripts: string[])
 }
 
 /**
- * The Content-Security-Policy of an HTML response, computed now (not when the version was made): the scripts the page links, and among them the ones the current setting
- * `themeScripts` lets run for the theme the version was built with. None: the plain site policy (`script-src 'none'`), so switching the setting to `deny` takes effect at once.
+ * The policy of a page that runs only trusted scripts (the engine's forms and consent files, a pack's, a bundled theme's, the owner's own): no sandbox, the scripts only from
+ * their exact addresses and the outside hosts the site's scripts name (`scriptHosts` of the version), which may also be connected to.
  */
+export function trustedPageCsp(scripts: string[], hosts: string[]): string {
+    const outside = hosts.map((h) => `https://${h}`);
+    return [
+        "default-src 'none'",
+        `script-src ${[...scripts, ...outside].join(' ')}`,
+        "style-src 'self'",
+        `img-src 'self' data: https: ${outside.join(' ')}`.trim(),
+        "font-src 'self'",
+        `connect-src 'self' ${outside.join(' ')}`.trim(),
+        'frame-src https://www.youtube-nocookie.com https://player.vimeo.com',
+        "form-action 'self'",
+        "base-uri 'none'",
+        "frame-ancestors 'self'",
+    ].join('; ');
+}
+
+/** The Content-Security-Policy of an HTML response, decided when it is served from the scripts the page links and the current settings (see `SiteService.pagePolicy`). */
 async function applyPagePolicy(service: SiteService, site: RoutingEntry, versionId: string, html: string, req: import('express').Request, res: Response): Promise<void> {
-    if (!html.includes('<script')) return;
-    const linked = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map((m) => m[1]);
-    const allowed = await service.runnableScripts(versionId, linked);
-    if (allowed.length) res.set('Content-Security-Policy', scriptPageCsp(`${req.protocol}://${req.get('host') ?? ''}`, site.pathPrefix, allowed));
+    const policy = await service.pagePolicy(site, versionId, html, `${req.protocol}://${req.get('host') ?? ''}`);
+    if (policy) res.set('Content-Security-Policy', policy.csp);
 }
 
 const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

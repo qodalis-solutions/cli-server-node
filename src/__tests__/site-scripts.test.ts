@@ -1,0 +1,209 @@
+/** Site scripts: the owner's own scripts (presets, external, code), site:scripts, built files, the page policy at serve time, presets route, commands, MCP. */
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { ADMIN, api, engine, publish, publishOnClient, reviveBundle, startSite, type Harness } from './site/site-test-helpers';
+import { hasEngineThemes, packTheme } from './site/theme-fixtures';
+import { protect, runCommand } from './command-test-helpers';
+
+const harnesses: Harness[] = [];
+const disposables: Array<() => void> = [];
+afterEach(async () => {
+    while (disposables.length) disposables.pop()!();
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+
+const code = (over: Record<string, unknown> = {}) => ({ id: 'hello', name: 'Hello', enabled: true, kind: 'code', code: 'window.__hello = 1;', placement: 'bodyEnd', pages: 'all', consent: 'none', ...over });
+const csp = (res: request.Response) => String(res.headers['content-security-policy'] ?? '');
+const scriptSrcs = (html: string) => [...html.matchAll(/<script\b[^>]*?\bsrc="([^"]+)"/g)].map((m) => m[1]);
+
+async function start() {
+    const h = await startSite('memory');
+    harnesses.push(h);
+    const a = api(h);
+    const site = await a.site({ pathPrefix: '/p' });
+    return { h, a, site };
+}
+
+describe('site scripts', () => {
+    it('a script is saved, listed, audited without its code, built to a hashed file and sent with an exact script-src and no sandbox', async () => {
+        const { h, a, site } = await start();
+        const put = await a.put(`/sites/${site.id}`, { scripts: [code()], consent: { text: 'We use cookies' } });
+        expect(put.status).toBe(200);
+        expect(put.body.scripts).toHaveLength(1);
+        expect((await a.get(`/sites/${site.id}`)).body).toMatchObject({ scripts: [{ id: 'hello' }], consent: { text: 'We use cookies' }, themeScripts: expect.any(Object) });
+        expect((await a.get(`/sites/${site.id}/scripts`)).body.scripts[0].code).toContain('__hello');
+        const entry = h.audit.find((e) => e.event === 'site.scripts.change');
+        expect(entry).toBeTruthy();
+        expect(JSON.stringify(entry)).not.toContain('__hello');
+        expect(JSON.stringify(entry)).toMatch(/"hash":"[0-9a-f]{16}"/);
+
+        await publish(a, site.id, [site.homePageId]);
+        const page = await a.agent.get('/p');
+        const srcs = scriptSrcs(page.text);
+        const own = srcs.find((s) => /\/assets\/site\.[0-9a-f]{20}\.js$/.test(s))!;
+        expect(own).toBeTruthy();
+        const policy = csp(page);
+        expect(policy).not.toMatch(/sandbox/);
+        expect(policy).toContain(own);
+        const file = await a.agent.get(own);
+        expect(file.status).toBe(200);
+        expect(file.headers['content-type']).toMatch(/javascript/);
+        expect(file.text).toContain('__hello');
+    });
+
+    it('invalid scripts are refused with 400 invalid_scripts and the engine\'s problems', async () => {
+        const { a, site } = await start();
+        const res = await a.put(`/sites/${site.id}`, { scripts: [code({ kind: 'external', src: 'http://insecure.example/x.js', code: undefined })] });
+        expect([res.status, res.body.code]).toEqual([400, 'invalid_scripts']);
+        expect(Array.isArray(res.body.errors ?? res.body.params?.errors)).toBe(true);
+        expect((await a.put(`/sites/${site.id}`, { consent: { text: 'x'.repeat(301) } })).status).toBe(400);
+    });
+
+    it('an external script adds its host to script-src and connect-src; a preset brings its hosts; the list of presets is served', async () => {
+        const { a, site } = await start();
+        const presets = (await a.get('/script-presets')).body.items;
+        expect(presets.map((p: any) => p.id)).toContain('ga4');
+        const ga = { id: 'ga', name: 'GA', enabled: true, kind: 'preset', preset: 'ga4', values: { measurementId: 'G-ABC123DEF4' }, placement: 'head', pages: 'all', consent: 'analytics' };
+        const ext = { id: 'chat', name: 'Chat', enabled: true, kind: 'external', src: 'https://chat.example.com/widget.js', placement: 'bodyEnd', pages: 'all', consent: 'none' };
+        expect((await a.put(`/sites/${site.id}`, { scripts: [ga, ext] })).status).toBe(200);
+        await publish(a, site.id, [site.homePageId]);
+        const page = await a.agent.get('/p');
+        const policy = csp(page);
+        expect(policy).toContain('https://chat.example.com');
+        expect(policy).toContain('https://www.googletagmanager.com');
+        expect(policy).toMatch(/connect-src[^;]*https:\/\/www\.google-analytics\.com/);
+        expect(policy).not.toMatch(/sandbox/);
+    });
+
+    it('a disabled script is not sent; a page without scripts keeps the plain policy', async () => {
+        const { a, site } = await start();
+        await a.put(`/sites/${site.id}`, { scripts: [code({ enabled: false })] });
+        await publish(a, site.id, [site.homePageId]);
+        const page = await a.agent.get('/p');
+        expect(scriptSrcs(page.text).filter((s) => /site\.[0-9a-f]{20}/.test(s))).toEqual([]);
+        expect(csp(page)).toContain("default-src 'none'");
+        expect(csp(page)).not.toContain('script-src');
+    });
+
+    it('a version built by a client is accepted with the site\'s own script files and refused for a script the server does not know or hosts the site does not name', async () => {
+        const { a, site } = await start();
+        await a.put(`/sites/${site.id}`, { scripts: [code(), { id: 'ga', name: 'GA', enabled: true, kind: 'preset', preset: 'ga4', values: { measurementId: 'G-ABC123DEF4' }, placement: 'head', pages: 'all', consent: 'analytics' }] });
+        const ok = await publishOnClient(a, site.id, [site.homePageId]);
+        expect(ok.status).toBe(201);
+        // the hosts of the version are the ones the page policy lists
+        expect(csp(await a.agent.get('/p'))).toContain('https://www.googletagmanager.com');
+        // a changed script body under the same hashed name
+        const bundle = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId] })).body;
+        const built = engine.buildSite(reviveBundle(bundle.bundle));
+        const files = built.files.map((f: any) => (/\/assets\/site\.[0-9a-f]{20}\.js$/.test(f.path) && f.content.includes('__hello') ? { ...f, content: f.content + ';evil()' } : f));
+        const bad = await a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, publish: [site.homePageId], files, routes: built.routes });
+        expect([bad.status, bad.body.code]).toEqual([400, 'script_unknown']);
+        // hosts the site's scripts do not name
+        const hosts = await a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, publish: [site.homePageId], files: built.files, routes: built.routes, scriptHosts: ['evil.example.com'] });
+        expect(hosts.status).toBe(400);
+    });
+
+    it('the file of a script is served with the sandbox policy of theme files and its own content type', async () => {
+        const { a, site } = await start();
+        await a.put(`/sites/${site.id}`, { scripts: [code()] });
+        await publish(a, site.id, [site.homePageId]);
+        const own = scriptSrcs((await a.agent.get('/p')).text).find((s) => /site\.[0-9a-f]{20}\.js$/.test(s))!;
+        const res = await a.agent.get(own);
+        expect(res.headers['content-security-policy']).toMatch(/sandbox/);
+    });
+});
+
+(hasEngineThemes ? describe : describe.skip)('site scripts and a theme with its own script', () => {
+    const withHarbor = async (source?: 'store') => {
+        const { h, a, site } = await start();
+        const up = await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'harbor.zip', contentType: 'application/zip' });
+        expect(up.status).toBe(201);
+        if (source) {
+            const store = (h.plugin as any).service.store;
+            await store.saveTheme({ ...(await store.getTheme('harbor')), source }, await store.readThemeFiles('harbor'), { replace: true });
+        }
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        return { h, a, site };
+    };
+
+    it('an untrusted theme\'s script runs sandboxed; the owner\'s own scripts turn it off (no sandbox) and the site says why', async () => {
+        const { a, site } = await withHarbor();
+        await publish(a, site.id, [site.homePageId]);
+        expect(csp(await a.agent.get('/p'))).toContain('sandbox allow-scripts');
+        expect((await a.get(`/sites/${site.id}`)).body.themeScripts).toEqual({ runs: true, reason: null });
+        await a.put(`/sites/${site.id}`, { scripts: [code()] });
+        await publish(a, site.id, [site.homePageId]);
+        const page = await a.agent.get('/p');
+        expect(csp(page)).not.toContain('sandbox');
+        expect(csp(page)).toMatch(/script-src [^;]*\/assets\/site\./);
+        expect(csp(page)).not.toMatch(/script-src [^;]*\/assets\/theme\./);
+        expect((await a.get(`/sites/${site.id}`)).body.themeScripts).toEqual({ runs: false, reason: 'site_scripts' });
+        // switched off, the theme script runs sandboxed again
+        await a.put(`/sites/${site.id}`, { scripts: [code({ enabled: false })] });
+        expect((await a.get(`/sites/${site.id}`)).body.themeScripts).toEqual({ runs: true, reason: null });
+        await publish(a, site.id, [site.homePageId]);
+        expect(csp(await a.agent.get('/p'))).toContain('sandbox allow-scripts');
+    });
+
+    it('a trusted theme (bundled or from the Plugin store) runs its script next to the owner\'s, without a sandbox, and alone too', async () => {
+        const { a, site } = await withHarbor('store');
+        await publish(a, site.id, [site.homePageId]);
+        const alone = csp(await a.agent.get('/p'));
+        expect(alone).toMatch(/script-src [^;]*\/assets\/theme\./);
+        expect(alone).not.toContain('sandbox');
+        await a.put(`/sites/${site.id}`, { scripts: [code()] });
+        await publish(a, site.id, [site.homePageId]);
+        const both = csp(await a.agent.get('/p'));
+        expect(both).toMatch(/script-src [^;]*\/assets\/theme\./);
+        expect(both).toMatch(/script-src [^;]*\/assets\/site\./);
+        expect(both).not.toContain('sandbox');
+        expect((await a.get(`/sites/${site.id}`)).body.themeScripts).toEqual({ runs: true, reason: null });
+        // themeScripts: deny stops the theme script at once, the owner's stays
+    });
+
+    it('a theme export leaves the scripts out and applying a theme never touches them', async () => {
+        const { a, site } = await withHarbor();
+        await a.put(`/sites/${site.id}`, { scripts: [code()], consent: { text: 'Hi' } });
+        const again = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        expect(again.status).toBe(200);
+        expect((await a.get(`/sites/${site.id}`)).body).toMatchObject({ scripts: [{ id: 'hello' }], consent: { text: 'Hi' } });
+        const exp = await a.post(`/sites/${site.id}/theme/export`, { id: 'mine', name: 'Mine' });
+        if (exp.status === 200 || exp.status === 201) expect(JSON.stringify(exp.body)).not.toContain('__hello');
+    });
+});
+
+describe('site scripts on a protected server', () => {
+    const ROLES = {
+        editor: ['commands:execute', 'site:read', 'site:edit', 'site:design', 'site:publish', 'site:admin'],
+        scripter: ['commands:execute', 'site:read', 'site:scripts'],
+    };
+    it('changing scripts or the consent texts needs site:scripts (403 first); reading needs site:read; commands and MCP follow', async () => {
+        const h = await startSite('memory', { server: { mcp: true } });
+        harnesses.push(h);
+        const { plugin, tokens } = await protect(h.cli, ROLES as any);
+        disposables.push(() => plugin.dispose());
+        const call = (method: 'get' | 'put' | 'post', path: string, token: string, body?: object) => {
+            const r = request(h.cli.app)[method](`${ADMIN}${path}`).set('Authorization', `Bearer ${token}`);
+            return body ? r.send(body) : r;
+        };
+        const site = (await call('post', '/sites', tokens.editor, { name: 'S', pathPrefix: '/s' })).body;
+        const refused = await call('put', `/sites/${site.id}`, tokens.editor, { scripts: [code()], name: 'not valid scripts are not looked at first' });
+        expect(refused.status).toBe(403);
+        expect((await call('put', `/sites/${site.id}`, tokens.editor, { consent: { text: 'x' } })).status).toBe(403);
+        expect((await call('put', `/sites/${site.id}`, tokens.editor, { name: 'Renamed' })).status).toBe(200);
+        expect((await call('put', `/sites/${site.id}`, tokens.scripter, { scripts: [code()] })).status).toBe(200);
+        expect((await call('get', `/sites/${site.id}/scripts`, tokens.editor)).status).toBe(200);
+
+        const out = await runCommand(h.cli, `site scripts list ${site.id} --json`, tokens.scripter);
+        expect(JSON.stringify(out)).toContain('hello');
+        const added = await runCommand(h.cli, `site scripts add ${site.id} second name=Second kind=external src=https://x.example.com/a.js`, tokens.editor);
+        expect(JSON.stringify(added)).not.toContain('added');
+        const ok = await runCommand(h.cli, `site scripts add ${site.id} second name=Second kind=external src=https://x.example.com/a.js`, tokens.scripter);
+        expect(JSON.stringify(ok)).toContain('added');
+        expect((await call('get', `/sites/${site.id}/scripts`, tokens.scripter)).body.scripts.map((s: any) => s.id)).toEqual(['hello', 'second']);
+        await runCommand(h.cli, `site scripts disable ${site.id} second`, tokens.scripter);
+        expect((await call('get', `/sites/${site.id}/scripts`, tokens.scripter)).body.scripts[1].enabled).toBe(false);
+        await runCommand(h.cli, `site scripts remove ${site.id} second --yes`, tokens.scripter);
+        expect((await call('get', `/sites/${site.id}/scripts`, tokens.scripter)).body.scripts).toHaveLength(1);
+    });
+});

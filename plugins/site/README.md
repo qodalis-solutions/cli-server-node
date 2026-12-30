@@ -340,6 +340,10 @@ docker rm -f qd-site-verify-pg qd-site-verify-mysql qd-site-verify-mssql
 
 Run the files one after the other (`--no-file-parallelism`) against SQL Server in a container that is emulated (an arm64 host runs the amd64 image): many files at once overload it and fail with timeouts or `socket hang up`, not with a wrong result.
 
+## Site scripts
+
+A site holds the owner's own scripts (analytics presets such as Google Analytics 4, an external `https` script, or code up to 64 KB) and the texts of the consent banner. They are saved in `PUT /sites/{id}` (`scripts`, `consent`) and need the permission `site:scripts`; `GET /sites/{id}/scripts` reads them and `GET /script-presets` lists the engine's presets. Each script is built to a file `/assets/site.<hash>.js` and linked from the pages; nothing is inline. The Content-Security-Policy of a page is decided when it is served: a page with owner scripts lists their exact addresses and the outside hosts of the version (`scriptHosts`) and is never sandboxed; an untrusted theme's script (a theme that is neither bundled nor from the Plugin store) does not run on such a page (`themeScripts.reason: "site_scripts"` in `GET /sites/{id}`). Commands: `site scripts list|presets|add|set|enable|disable|remove`; MCP: `site_scripts_list`, `site_script_set`. See `CHOICES.md`, "Site scripts rules", for the rules a port must copy.
+
 ## Console
 
 The Site page (`@qodalis/console-module-site`) is copied into the package at build time (`npm run copy-console`, looking in
