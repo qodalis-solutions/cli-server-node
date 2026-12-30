@@ -48,7 +48,7 @@ describe('site terminal commands', () => {
         expect(list.plain).toMatch(/\/about/);
         expect((await runCommand(h.cli, `site pages list ${site.id} --state published`)).plain).toContain('No pages');
         expect(json((await runCommand(h.cli, `site pages list ${site.id} --json --take 1`)).text).items).toHaveLength(1);
-        expect((await runCommand(h.cli, 'site pages list')).plain).toMatch(/name the site/);
+        expect((await runCommand(h.cli, 'site pages list')).plain).toMatch(/usage: site (pages|parts) list <site>/);
         expect((await runCommand(h.cli, `site data collections ${site.id}`)).plain).toContain('No collections');
         expect((await runCommand(h.cli, 'site data sets')).plain).toMatch(/data explorer/);
         expect((await runCommand(h.cli, 'site pages list nope')).plain).toMatch(/Error: site not found/);
@@ -65,11 +65,11 @@ describe('site terminal commands', () => {
         expect(ok.exitCode).toBe(0);
         expect(ok.plain).toMatch(/Published 2 page\(s\): version 1 is live/);
         expect((await a.agent.get('/demo/about')).status).toBe(200);
-        expect((await runCommand(h.cli, `site pages unpublish ${about.id}`)).plain).toMatch(/Unpublished 1 page\(s\): version 2/);
+        expect((await runCommand(h.cli, `site pages unpublish ${about.id} --yes`)).plain).toMatch(/Unpublished 1 page\(s\): version 2/);
         expect((await a.agent.get('/demo/about')).status).toBe(404);
-        expect((await runCommand(h.cli, `site pages rm ${about.id}`)).plain).toMatch(/Deleted 1 page/);
-        expect((await runCommand(h.cli, 'site pages rm nope')).plain).toMatch(/Error: page not found/);
-        expect((await runCommand(h.cli, 'site pages publish')).plain).toMatch(/name the pages/);
+        expect((await runCommand(h.cli, `site pages rm ${about.id} --yes`)).plain).toMatch(/Deleted 1 page/);
+        expect((await runCommand(h.cli, 'site pages rm nope --yes')).plain).toMatch(/Error: page not found/);
+        expect((await runCommand(h.cli, 'site pages publish')).plain).toMatch(/usage: site pages publish/);
     });
 
     it('publish, versions list/activate', async () => {
@@ -79,9 +79,9 @@ describe('site terminal commands', () => {
         const versions = await runCommand(h.cli, `site versions list ${site.id}`);
         expect(versions.plain).toMatch(/live/);
         const first = (await a.get(`/sites/${site.id}/versions`)).body.items.find((v: any) => v.number === 1);
-        expect((await runCommand(h.cli, `site versions activate ${first.id}`)).plain).toMatch(/Version 1 is live/);
+        expect((await runCommand(h.cli, `site versions activate ${first.id} --yes`)).plain).toMatch(/Version 1 is live/);
         expect((await a.get(`/sites/${site.id}`)).body.activeVersionId).toBe(first.id);
-        expect((await runCommand(h.cli, 'site versions activate nope')).plain).toMatch(/Error: version not found/);
+        expect((await runCommand(h.cli, 'site versions activate nope --yes')).plain).toMatch(/Error: version not found/);
         expect(json((await runCommand(h.cli, `site versions list ${site.id} --json`)).text).total).toBe(2);
     });
 
@@ -92,13 +92,13 @@ describe('site terminal commands', () => {
         expect((await runCommand(h.cli, `site parts list ${site.id}`)).plain).toMatch(/Top bar/);
         expect(json((await runCommand(h.cli, `site parts list ${site.id} --kind shared --json`)).text).items.map((p: any) => p.name)).toEqual(['Signup']);
         expect(json((await runCommand(h.cli, `site parts list ${site.id} --q top --json`)).text).total).toBe(1);
-        expect((await runCommand(h.cli, 'site parts list')).plain).toMatch(/name the site/);
+        expect((await runCommand(h.cli, 'site parts list')).plain).toMatch(/usage: site (pages|parts) list <site>/);
         await a.put(`/sites/${site.id}`, { header: header.id });
         const shown = await runCommand(h.cli, `site parts show ${header.id}`);
         expect(shown.plain).toMatch(/Top bar \(header\)/);
         expect(shown.plain).toMatch(/site header/);
-        expect((await runCommand(h.cli, `site parts rm ${header.id}`)).plain).toMatch(/in use/);
-        expect((await runCommand(h.cli, `site parts rm ${shared.id}`)).plain).toMatch(/Deleted 1/);
+        expect((await runCommand(h.cli, `site parts rm ${header.id} --yes`)).plain).toMatch(/in use/);
+        expect((await runCommand(h.cli, `site parts rm ${shared.id} --yes`)).plain).toMatch(/Deleted 1/);
     });
 
     it('redirects list, add and rm; forms list and submissions; media list and rm; export', async () => {
@@ -109,7 +109,7 @@ describe('site terminal commands', () => {
         expect((await runCommand(h.cli, `site redirects list ${site.id}`)).plain).toMatch(/\/old/);
         expect((await runCommand(h.cli, `site redirects add ${site.id} /x`)).plain).toMatch(/usage: site redirects add/);
         expect((await runCommand(h.cli, `site redirects add ${site.id} /old /again`)).exitCode).toBe(1);
-        expect((await runCommand(h.cli, `site redirects rm ${red.id}`)).plain).toMatch(/Redirect deleted/);
+        expect((await runCommand(h.cli, `site redirects rm ${red.id} --yes`)).plain).toMatch(/Redirect deleted/);
 
         const form = (await a.post(`/sites/${site.id}/forms`, { name: 'Contact', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
         expect((await runCommand(h.cli, `site forms list ${site.id}`)).plain).toMatch(/Contact/);
@@ -121,7 +121,7 @@ describe('site terminal commands', () => {
         const media = (await upload(a, site.id, PNG, 'pic.png')).body;
         expect((await runCommand(h.cli, `site media list ${site.id}`)).plain).toMatch(/pic\.png/);
         expect((await runCommand(h.cli, `site media list ${site.id} --q nothing`)).plain).toContain('No files linked');
-        expect((await runCommand(h.cli, `site media rm ${media.id}`)).plain).toMatch(/Unlinked 1 file/);
+        expect((await runCommand(h.cli, `site media rm ${media.id} --yes`)).plain).toMatch(/Unlinked 1 file/);
 
         expect((await runCommand(h.cli, `site export ${site.id}`)).plain).toMatch(/has no live version/);
         await publish(a, site.id, [site.homePageId, about.id]);
@@ -131,7 +131,7 @@ describe('site terminal commands', () => {
 
     it('on a server that cannot render, the publishing commands end with 1 and say where to publish', async () => {
         const { h, site, about } = await start({ render: 'client' });
-        for (const line of [`site publish ${site.id}`, `site pages publish ${about.id}`, `site pages unpublish ${about.id}`]) {
+        for (const line of [`site publish ${site.id}`, `site pages publish ${about.id}`, `site pages unpublish ${about.id} --yes`]) {
             const res = await runCommand(h.cli, line);
             expect([line, res.exitCode]).toEqual([line, 1]);
             expect(res.plain).toMatch(/publish from the Console or with `site-engine publish`/);
