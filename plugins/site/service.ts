@@ -538,7 +538,18 @@ export class SiteService {
     }
 
     async getSite(id: string) {
-        return this.siteJson(await this.requireSite(id));
+        const site = await this.requireSite(id);
+        return { ...(await this.siteJson(site)), mediaFolderResolved: await this.mediaFolderResolved(site) };
+    }
+
+    /** The folder uploads go to right now (read-only, for `GET /sites/{id}`): `null` without the Files service or a writable root. */
+    private async mediaFolderResolved(site: SiteRecord): Promise<string | null> {
+        if (site.mediaFolder) return site.mediaFolder;
+        try {
+            return await this.mediaFolderOf(site);
+        } catch {
+            return null;
+        }
     }
 
     private readPrefix(body: Json): string | undefined {

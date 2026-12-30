@@ -450,6 +450,32 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await link(a, site.id, { path: '/a.png', alt: 'x' })).status).toBe(503);
     });
 
+    it('GET /sites/{id} has the read-only mediaFolderResolved: the set folder, the default, null without a writable root or without Files; never written, never in the list or the bundle', async () => {
+        const { a, site } = await start();
+        const got = async () => (await a.get(`/sites/${site.id}`)).body;
+        expect((await got()).mediaFolderResolved).toBe('/site-media/demo');
+        const set = await a.put(`/sites/${site.id}`, { mediaFolder: '/brand/assets', mediaFolderResolved: '/evil' });
+        expect([set.status, set.body.mediaFolder]).toEqual([200, '/brand/assets']);
+        expect((await got()).mediaFolderResolved).toBe('/brand/assets');
+        await a.put(`/sites/${site.id}`, { mediaFolder: '' });
+        expect((await got()).mediaFolderResolved).toBe('/site-media/demo');
+        expect((await a.get('/sites')).body.items[0]).not.toHaveProperty('mediaFolderResolved');
+        const bundle = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId] })).body.bundle;
+        expect(JSON.stringify(bundle)).not.toContain('mediaFolderResolved');
+    });
+
+    it('mediaFolderResolved is null with no writable root and without the Files service', async () => {
+        const seed = new InMemoryFileStorageProvider();
+        let a = api(await (async () => { h = await startSite(kind, { server: { configure: (b) => b.setFileStorageProvider(readOnlyFileStorage(seed)) } }); return h; })());
+        let site = await a.site();
+        expect((await a.get(`/sites/${site.id}`)).body.mediaFolderResolved).toBeNull();
+        await h.dispose();
+        h = await startSite(kind, { configure: (b) => b.useFiles(() => undefined) });
+        a = api(h);
+        site = await a.site();
+        expect((await a.get(`/sites/${site.id}`)).body.mediaFolderResolved).toBeNull();
+    });
+
     it('audits upload, link, update and unlink', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG)).body;

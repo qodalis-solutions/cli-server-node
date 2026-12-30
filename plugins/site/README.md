@@ -128,7 +128,7 @@ and `Referrer-Policy: strict-origin-when-cross-origin`; `Cache-Control` is `publ
 The site plugin **requires the filesystem plugin** (`requires: { filesystem: '*' }`; a file storage set in code counts). A site's media are
 **links** to files of Files, never copies: `{ id, siteId, path, name, mime, size, width?, height?, alt, etag, status }`. The site setting
 `mediaFolder` (an absolute path in Files; empty: `<first writable root>/site-media/<slug of the site name>`, made on the first upload) is
-where uploads from the site editor go; `POST /sites/{id}/media` with `{ path, alt? }` links an existing file (201, or 200 and the same
+where uploads from the site editor go (`GET /sites/{id}` also answers the read-only `mediaFolderResolved`: the folder uploads go to now, `null` when there is none); `POST /sites/{id}/media` with `{ path, alt? }` links an existing file (201, or 200 and the same
 id when the file is linked already). `status` is computed when media are listed, read or validated: `missing` (gone, a folder, no longer
 an accepted type), `changed` (overwritten outside Files' API: the link was refreshed, shown once) or `ok`. A page or the theme that
 uses a missing file fails validation as an unknown media. Moves, renames and overwrites made through Files' API are followed (the
