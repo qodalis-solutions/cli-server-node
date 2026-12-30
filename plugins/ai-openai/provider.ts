@@ -10,6 +10,7 @@ import {
     AiCapabilityError,
     AiProviderError,
     type AiChatEvent,
+    type AiCapabilities,
     type AiChatRequest,
     type AiMessage,
     type AiModelInfo,
@@ -151,7 +152,9 @@ export function toOpenAiBody(request: AiChatRequest, options: OpenAiBodyOptions 
         body.stream = true;
         body.stream_options = { include_usage: true };
     }
-    if (request.effort) body.reasoning_effort = request.effort;
+    // GPT-6 Sol and Luna take function calling in Chat Completions only with the reasoning off
+    if (request.tools.length > 0 && modelCapabilities(request.model)?.toolsNeedNoReasoning) body.reasoning_effort = 'none';
+    else if (request.effort) body.reasoning_effort = request.effort;
     if (request.responseSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'response', schema: request.responseSchema, strict: isStrictSchema(request.responseSchema) } };
     if (request.tools.length > 0) {
         body.tools = request.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
@@ -334,12 +337,16 @@ class Answer {
         const usage = this.usage;
         if (!usage) return { type: 'usage', input: 0, output: 0 };
         const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-        const cached = num((usage.prompt_tokens_details as Json | undefined)?.cached_tokens);
+        const details = usage.prompt_tokens_details as Json | undefined;
+        const cached = num(details?.cached_tokens);
+        // GPT-5.6 and later write the cache by default; ordinary input is the prompt without what was read from and written to the cache
+        const written = num(details?.cache_write_tokens);
         return {
             type: 'usage',
-            input: Math.max(0, (num(usage.prompt_tokens) ?? 0) - (cached ?? 0)),
+            input: Math.max(0, (num(usage.prompt_tokens) ?? 0) - (cached ?? 0) - (written ?? 0)),
             output: num(usage.completion_tokens) ?? 0,
             ...(cached !== undefined ? { cacheRead: cached } : {}),
+            ...(written !== undefined ? { cacheWrite: written } : {}),
         };
     }
 }
@@ -432,6 +439,8 @@ async function* readLines(response: Response, signal: AbortSignal): AsyncGenerat
 export interface OpenAiProviderOptions {
     /** The `fetch` to use (tests); default the global one. */
     fetch?: typeof fetch;
+    /** The capabilities of a model id (tests); default the table. */
+    capabilities?: (modelId: string) => AiCapabilities | undefined;
 }
 
 const setting = (connection: QdResolvedConnection, name: string): string | undefined => {
@@ -514,7 +523,7 @@ export function openAiProvider(options: OpenAiProviderOptions = {}): IQdAiProvid
         async *chat(request: AiChatRequest, connection: QdResolvedConnection, signal: AbortSignal): AsyncGenerator<AiChatEvent> {
             const key = keyOf(connection);
             const url = urlOf(connection, '/chat/completions');
-            const streaming = modelCapabilities(request.model)?.streaming !== false;
+            const streaming = (options.capabilities ?? modelCapabilities)(request.model)?.streaming !== false;
             const body = JSON.stringify(toOpenAiBody(request, { stream: streaming }));
             let response: Response;
             try {
