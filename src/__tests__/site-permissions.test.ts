@@ -264,4 +264,13 @@ describe('site permissions', () => {
         const res = await request(h.cli.app).post(`${PUBLIC}/forms/${form.id}`).type('form').send({ a: 'x', _page: '/contact', _block: 'cf' }).redirects(0);
         expect([res.status, res.headers.location]).toEqual([303, '/demo/contact#cf-sent']);
     });
+
+    it('a build upload checks site:publish before its body is read: a reader gets 403 for a body far over the limit, a publisher would get 413', async () => {
+        const { h, tokens, site } = await protectedServer();
+        const big = JSON.stringify({ stamp: 'x', files: [], routes: [], pad: 'a'.repeat(28 * 1024 * 1024) });
+        const post = (token: string) => request(h.cli.app).post(`${ADMIN}/sites/${site.id}/versions`).set('Authorization', `Bearer ${token}`).set('Content-Type', 'application/json').send(big);
+        const reader = await post(tokens.reader);
+        expect([reader.status, reader.body.code]).toEqual([403, 'forbidden']);
+        expect((await post(tokens.publisher)).status).toBe(413);
+    }, 30_000);
 });

@@ -67,7 +67,15 @@ export function createSiteController(service: SiteService): Router {
     const q = (req: Request) => req.query as Record<string, unknown>;
 
     // A build upload is larger than any other body
-    router.post('/sites/:id/versions', json({ limit: '26mb' }), wrap(async (req, res) => {
+    router.post('/sites/:id/versions', (req, _res, next) => {
+        // The permission first: a caller without site:publish gets 403 and the body is never read
+        try {
+            service.requirePermission(caller(req), SitePermissions.Publish);
+            next();
+        } catch (err) {
+            next(err);
+        }
+    }, json({ limit: '26mb' }), wrap(async (req, res) => {
         res.status(201).json(await service.createVersion(req.params.id, req.body, caller(req)));
     }));
     router.use(json({ limit: '2mb' }));

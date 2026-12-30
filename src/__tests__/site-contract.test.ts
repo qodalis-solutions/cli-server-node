@@ -341,6 +341,128 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect([limited.status, limited.body.code]).toEqual([429, 'too_many_requests']);
     });
 
+    // ------------------------------------------------------------------ 6d. review fixes: redirects stay on this server, publish records what it built, build checks
+
+    it('9a. a request path that could mean another host is never redirected: after one decode it starts with // or /\\, or it has a backslash or a control character', async () => {
+        const a = await start();
+        const site = await a.site({ name: 'Plain', pathPrefix: '' });
+        await publish(a, site.id, [site.homePageId]);
+        const hostile = ['//evil.com/', '/\\evil.com/', '///evil.com//', '/%5Cevil.com/', '/%2F%2Fevil.com/', '/%2f%5cevil.com/', '/a%5Cb/', '/%00x/', '//evil.com', '/%ZZ/'];
+        for (const path of hostile) {
+            const res = await a.agent.get(path).redirects(0);
+            expect([path, res.status === 301 || res.status === 302 || res.status === 303, res.headers.location]).toEqual([path, false, undefined]);
+        }
+        // a hosted site answers its own 404 (with the CSP) instead of passing the request on
+        const hosted = await a.site({ name: 'Hosted', pathPrefix: '/h', hosts: ['demo.example.com'] });
+        await publish(a, hosted.id, [hosted.homePageId]);
+        for (const path of ['/h/%5Cevil.com/', '/h/a%5Cb/']) {
+            const res = await a.agent.get(path).set('Host', 'demo.example.com').redirects(0);
+            expect([path, res.status, res.headers.location, res.headers['content-security-policy']]).toEqual([path, 404, undefined, CSP]);
+        }
+        // the normal case is still a 301 to one slash and a name
+        const ok = await a.agent.get('/h/x/').set('Host', 'demo.example.com').redirects(0);
+        expect([ok.status, ok.headers.location]).toEqual([301, '/h/x']);
+    });
+
+    it('9b. every Location of an internal target is / or one / followed by a character that is not /, \\ or a control character; stored redirects are the same (a bad toPath is 400 and is never followed)', async () => {
+        const a = await start();
+        const site = await a.site({ name: 'Plain', pathPrefix: '' });
+        await publish(a, site.id, [site.homePageId]);
+        for (const toPath of ['/\\evil.com', '//evil.com', '/a//b', '/a\\b', '/a\tb', '/a b', '/a\u0001b', '/a\u007fb', 'evil.com', 'javascript:alert(1)', '']) {
+            const res = await a.post(`/sites/${site.id}/redirects`, { fromPath: '/old', toPath });
+            expect([JSON.stringify(toPath), res.status, res.body.field]).toEqual([JSON.stringify(toPath), 400, 'toPath']);
+        }
+        expect((await a.post(`/sites/${site.id}/redirects`, { fromPath: '/ok', toPath: '/new?x=1#top' })).status).toBe(201);
+        expect((await a.post(`/sites/${site.id}/redirects`, { fromPath: '/ext', toPath: 'https://example.com/x' })).status).toBe(201);
+        // a row written behind the API's back (an old version of the plugin, a restored backup) is still not followed
+        await h.plugin.service.store.saveRedirect({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', siteId: site.id, fromPath: '/bad', toPath: '//evil.com', auto: false, createdAt: new Date().toISOString() });
+        const bad = await a.agent.get('/bad').redirects(0);
+        expect([bad.status === 301, bad.headers.location]).toEqual([false, undefined]);
+        expect((await a.agent.get('/ok').redirects(0)).headers.location).toBe('/new?x=1#top');
+        expect((await a.agent.get('/ext').redirects(0)).headers.location).toBe('https://example.com/x');
+        // the form redirect: prefix + a path of the live version, else the root
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const res = await a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').redirects(0).send({ a: 'x', _page: '//evil.com', _block: 'b1' });
+        expect([res.status, res.headers.location]).toEqual([303, '/#b1-sent']);
+    });
+
+    it('9c. a publish records the revisions it built from: a page saved while the publish runs is changed, not published, and the live page is the old one', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'About', slug: 'about', document: doc(['t1', 'Old text']) });
+        const store = h.plugin.service.store;
+        const original = store.commitPublish.bind(store);
+        let saved = false;
+        store.commitPublish = async (commit: any) => {
+            if (!saved) {
+                saved = true;
+                const put = await a.put(`/pages/${page.id}`, { revision: page.revision, document: doc(['t1', 'New text']) });
+                expect(put.status).toBe(200);
+            }
+            return original(commit);
+        };
+        await publish(a, site.id, [site.homePageId, page.id]);
+        store.commitPublish = original;
+        const after = (await a.get(`/pages/${page.id}`)).body;
+        expect([after.state, after.publishedRevision, after.revision]).toEqual(['changed', page.revision, page.revision + 1]);
+        const live = await a.agent.get('/demo/about');
+        expect(live.text).toContain('Old text');
+        expect(live.text).not.toContain('New text');
+        await publish(a, site.id, [page.id]);
+        expect((await a.agent.get('/demo/about')).text).toContain('New text');
+        expect((await a.get(`/pages/${page.id}`)).body).toMatchObject({ state: 'published', publishedRevision: page.revision + 1 });
+    });
+
+    it('9d. an uploaded build is checked: the content type is the one the path implies, and the HTML has no script, http-equiv, base, javascript: address or iframe outside the two video hosts (400 invalid_build)', async () => {
+        const a = await start();
+        const site = await a.site();
+        const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId] })).body;
+        const built = engine.buildSite(bundle);
+        const upload = (files: any[]) => a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId], files, routes: built.routes });
+        const withHome = (extra: string) => built.files.map((f: any) => (f.path === '/' ? { ...f, content: f.content.replace('</body>', `${extra}</body>`) } : f));
+        const add = (file: any) => [...built.files, file];
+        const refused: Array<[string, any[]]> = [
+            ['a page as text/plain', built.files.map((f: any) => (f.path === '/' ? { ...f, contentType: 'text/plain' } : f))],
+            ['a .css as text/html', add({ path: '/assets/a.css', contentType: 'text/html', content: 'a{}' })],
+            ['a .txt as text/css', add({ path: '/x.txt', contentType: 'text/css', content: 'x' })],
+            ['an .xml as text/plain', add({ path: '/x.xml', contentType: 'text/plain', content: '<a/>' })],
+            ['a file with another extension', add({ path: '/x.png', contentType: 'text/plain', content: 'x' })],
+            ['a file with a dot in a page path', add({ path: '/a.b', contentType: 'text/html', content: 'x' })],
+            ['<script', withHome('<script>alert(1)</script>')],
+            ['<SCRIPT upper case', withHome('<SCRIPT src=/x.js></SCRIPT>')],
+            ['http-equiv', withHome('<meta http-equiv="refresh" content="0;url=https://evil.com">')],
+            ['<base', withHome('<base href="https://evil.com/">')],
+            ['javascript: address', withHome('<a href="JavaScript:alert(1)">x</a>')],
+            ['javascript: unquoted', withHome('<a href=javascript:alert(1)>x</a>')],
+            ['an iframe on another host', withHome('<iframe src="https://evil.com/x"></iframe>')],
+            ['an iframe without src', withHome('<iframe></iframe>')],
+            ['an iframe on a look-alike host', withHome('<iframe src="https://www.youtube-nocookie.com.evil.com/x"></iframe>')],
+        ];
+        for (const [label, files] of refused) {
+            const res = await upload(files);
+            expect([label, res.status, res.body.code]).toEqual([label, 400, 'invalid_build']);
+        }
+        // the video hosts, text that merely names these things, and the engine's own files are fine
+        const fine = withHome('<iframe src="https://www.youtube-nocookie.com/embed/x"></iframe><iframe src="https://player.vimeo.com/video/1"></iframe><p>about &lt;script&gt; and javascript: in text</p>');
+        expect((await upload(fine)).status).toBe(201);
+    });
+
+    it('9e. a form export has the _consent column only when the form asks for consent; the rate limit counts and saves in one step', async () => {
+        const a = await start();
+        const site = await a.site();
+        const plain = (await a.post(`/sites/${site.id}/forms`, { name: 'Plain', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const consent = (await a.post(`/sites/${site.id}/forms`, { name: 'Consent', consentLabel: 'I agree', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        await a.agent.post(`${PUBLIC}/forms/${plain.id}`).type('form').send({ a: 'x' });
+        await a.agent.post(`${PUBLIC}/forms/${consent.id}`).type('form').send({ a: 'x', _consent: 'on' });
+        const header = async (id: string) => (await a.agent.get(`${ADMIN}/forms/${id}/submissions/export`)).text.split('\r\n')[0];
+        expect(await header(plain.id)).toBe('id,createdAt,status,pagePath,a');
+        expect(await header(consent.id)).toBe('id,createdAt,status,pagePath,a,_consent');
+        // 25 posts at once: exactly submissionsPerHour (10) are stored, the rest are 429
+        const results = await Promise.all(Array.from({ length: 25 }, () => a.agent.post(`${PUBLIC}/forms/${plain.id}`).type('form').set('Accept', 'application/json').send({ a: 'y' })));
+        expect(results.filter((r) => r.status === 201).length).toBe(9); // one was already stored above
+        expect(results.filter((r) => r.status === 429).length).toBe(16);
+    });
+
     // ------------------------------------------------------------------ 7. limits
 
     it('7. the limits and constants', () => {

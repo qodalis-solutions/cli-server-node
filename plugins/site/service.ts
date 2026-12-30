@@ -103,6 +103,38 @@ const SITE_IP_HASH_PREFIX = 'qd-site:';
 const PREFIX_PATTERN = /^(\/[a-z0-9][a-z0-9-]{0,62}){1,3}$/;
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+/**
+ * The content type a build file's path implies (what the engine emits): `.css` is text/css, `.xml` application/xml, `.txt` text/plain, a path whose last
+ * segment has no dot (a page path, `/`, `/404`) text/html; anything else is not a file of a site (undefined).
+ */
+export function expectedContentType(path: string): string | undefined {
+    const last = path.slice(path.lastIndexOf('/') + 1);
+    if (!last.includes('.')) return 'text/html';
+    if (last.endsWith('.css')) return 'text/css';
+    if (last.endsWith('.xml')) return 'application/xml';
+    if (last.endsWith('.txt')) return 'text/plain';
+    return undefined;
+}
+
+const VIDEO_FRAME_SOURCES = ['https://www.youtube-nocookie.com/', 'https://player.vimeo.com/'];
+
+/**
+ * What the HTML of a build never contains (case-insensitive), whoever made it: a `<script` tag, a `<meta http-equiv`, a `<base` tag, a `javascript:` address as
+ * the value of an attribute, an `<iframe` whose `src` is not on one of the two video hosts of the site's CSP. Returns what was found, or undefined.
+ */
+export function unsafeHtml(html: string): string | undefined {
+    if (/<script[\s>/]/i.test(html) || /<script$/i.test(html)) return '<script>';
+    if (/<meta\b[^>]*\bhttp-equiv/i.test(html)) return 'http-equiv';
+    if (/<base[\s>/]/i.test(html)) return '<base>';
+    if (/\b[\w:-]+\s*=\s*["']?\s*javascript:/i.test(html)) return 'a javascript: address';
+    for (const m of html.matchAll(/<iframe\b[^>]*>/gi)) {
+        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[0]);
+        const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
+        if (!VIDEO_FRAME_SOURCES.some((p) => value.toLowerCase().startsWith(p))) return 'an <iframe> outside the video hosts';
+    }
+    return undefined;
+}
+
 const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -182,6 +214,11 @@ export class SiteService {
         } catch (err) {
             this.options.logger?.warn(`site: audit failed: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** Throws 403 when the caller lacks the permission (the controller checks `site:publish` before it reads a build upload). */
+    requirePermission(caller: SiteCaller, permission: string): void {
+        this.require(caller, permission);
     }
 
     private require(caller: SiteCaller, permission: string): void {
@@ -749,7 +786,7 @@ export class SiteService {
      * revision, the other published ones at their published revision), or with `draft` every page at its current revision. Menus, forms, the
      * theme and uploads are taken as they are. The one place both publishing paths (server and client render) make the bundle.
      */
-    private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean }): Promise<{ bundle: SiteBundle; pageIds: Set<string> }> {
+    private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean }): Promise<{ bundle: SiteBundle; pageIds: Set<string>; revisions: Map<string, number>; pages: Map<string, PageRecord> }> {
         const pages = await this.store.listPages(site.id);
         const known = new Set(pages.map((p) => p.id));
         for (const field of ['publish', 'unpublish'] as const) {
@@ -759,13 +796,13 @@ export class SiteService {
         if (input.publish.some((id) => input.unpublish.includes(id))) throw new SiteError('a page cannot be in both publish and unpublish', 400, 'unpublish');
         const publishSet = new Set(input.publish);
         const unpublishSet = new Set(input.unpublish);
-        const chosen = new Map<string, { page: PageRecord; snapshot: PageSnapshot; updatedAt: string }>();
+        const chosen = new Map<string, { page: PageRecord; snapshot: PageSnapshot; updatedAt: string; revision: number }>();
         for (const p of pages) {
             const include = input.draft || publishSet.has(p.id) || (p.status === 'published' && !unpublishSet.has(p.id));
             if (!include) continue;
             const current = input.draft || publishSet.has(p.id) || p.publishedRevision === null || p.publishedRevision === p.revision;
             const revision = current ? undefined : await this.store.getRevision(p.id, p.publishedRevision!);
-            chosen.set(p.id, revision ? { page: p, snapshot: revision.snapshot, updatedAt: revision.createdAt } : { page: p, snapshot: snapshotOf(p), updatedAt: p.updatedAt });
+            chosen.set(p.id, revision ? { page: p, snapshot: revision.snapshot, updatedAt: revision.createdAt, revision: p.publishedRevision! } : { page: p, snapshot: snapshotOf(p), updatedAt: p.updatedAt, revision: p.revision });
         }
         if (!input.draft && !chosen.has(site.homePageId)) throw new SiteError('the home page must be published', 409, undefined, 'home_not_published');
         const paths = this.pathsOf(pages, (p) => chosen.get(p.id)?.snapshot.slug ?? p.slug);
@@ -814,7 +851,10 @@ export class SiteService {
             forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
             media: bundleMedia,
         };
-        return { bundle, pageIds: new Set(chosen.keys()) };
+        // The revision each page was bundled at (the snapshot's own): what a publish records as published, never a re-read
+        const revisions = new Map<string, number>();
+        for (const [id, c] of chosen) revisions.set(id, c.revision);
+        return { bundle, pageIds: new Set(chosen.keys()), revisions, pages: new Map(pages.map((p) => [p.id, p])) };
     }
 
     /** `POST /sites/{id}/bundle`: the bundle a client renders (with its stamp), or with `draft` the whole site at the current revisions (no stamp). */
@@ -885,6 +925,13 @@ export class SiteService {
             paths.add(f.path);
             const type = f.contentType.split(';')[0].trim().toLowerCase();
             if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
+            const expected = expectedContentType(f.path);
+            if (expected === undefined) throw bad(`the file ${f.path} is not a kind of file a site has (a page, /404, .css, .xml or .txt)`);
+            if (type !== expected) throw bad(`the content type of ${f.path} must be ${expected}`);
+            if (expected === 'text/html') {
+                const problem = unsafeHtml(f.content);
+                if (problem) throw bad(`the page ${f.path} contains ${problem}, which a site never has`);
+            }
             if (f.status !== undefined && (f.status !== 404 || f.path !== '/404')) throw bad(`status is only allowed as 404 on /404 (${f.path})`);
             bytes += Buffer.byteLength(f.content, 'utf8');
         }
@@ -903,10 +950,9 @@ export class SiteService {
         const note = v.text(body, 'note', 500) ?? '';
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = await this.requireSite(siteId);
-            const { bundle, pageIds } = await this.makeBundle(site, { publish, unpublish, draft: false });
+            const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
             const { files, routes } = produce(bundle);
             this.checkBuild(files, routes, bundle);
-            const pages = await this.store.listPages(siteId);
             const now = this.iso();
             const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
             const redirects = await this.store.allRedirects(siteId);
@@ -935,13 +981,13 @@ export class SiteService {
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
             const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note };
-            const byPage = new Map(pages.map((p) => [p.id, p]));
+            const byPage = bundledPages;
             try {
                 const pruned = await this.store.commitPublish({
                     siteId,
                     version,
                     files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: f.contentType, status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
-                    publish: publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== byPage.get(id)!.revision).map((id) => ({ pageId: id, revision: byPage.get(id)!.revision, at: now })),
+                    publish: publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id)).map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],
                     redirectIdsToDelete: [...toDelete].filter((id) => ![...toSave.values()].some((r) => r.id === id)),
@@ -1286,7 +1332,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Forms);
         const form = await this.requireForm(formId);
         const rows = await this.store.allSubmissions(formId);
-        const names = [...form.fields.map((f) => f.name), '_consent'];
+        const names = [...form.fields.map((f) => f.name), ...(form.consentLabel ? ['_consent'] : [])];
         const cell = (value: unknown): string => {
             let text = value === undefined || value === null ? '' : String(value);
             if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
@@ -1403,7 +1449,7 @@ export class SiteService {
         const fromPath = v.text(body, 'fromPath', LIMITS.maxPathLength, { required: true })!;
         const toPath = v.text(body, 'toPath', 700, { required: true })!;
         if (!BUILD_PATH.test(fromPath) || fromPath === '/' || fromPath.includes('//') || fromPath.endsWith('/') || fromPath.split('/').includes('..')) throw new SiteError('fromPath must be a path like /old-page', 400, 'fromPath');
-        const internal = toPath.startsWith('/') && !toPath.startsWith('//') && !/[\s\u0000-\u001f]/.test(toPath);
+        const internal = toPath.startsWith('/') && !toPath.includes('//') && !/[\\\s\u0000-\u001f\u007f]/.test(toPath);
         if (!internal && !v.isAbsoluteHttpUrl(toPath)) throw new SiteError('toPath must be a path starting with / or an absolute http(s) URL', 400, 'toPath');
         if (toPath === fromPath) throw new SiteError('a redirect cannot point at itself', 400, 'toPath');
         const redirect: RedirectRecord = { id: newId(), siteId, fromPath, toPath, auto: false, createdAt: this.iso() };
@@ -1487,26 +1533,30 @@ export class SiteService {
         const ipHash = this.hashIp(ip);
         const spam = typeof body.website === 'string' && body.website.trim() !== '';
         const now = this.now();
-        if (ipHash) {
-            const since = new Date(now.getTime() - 3_600_000).toISOString();
-            if ((await this.store.countSubmissionsByIp(form.id, ipHash, since)) >= (this.options.submissionsPerHour ?? 10)) throw new SiteError('too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
-        }
-        const data: Record<string, string | boolean> = {};
-        if (spam) {
-            for (const f of form.fields) if (typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
-        } else {
-            for (const f of form.fields) {
-                const value = this.readSubmitted(f, body[f.name]);
-                if (value !== undefined) data[f.name] = value;
+        let submission!: SubmissionRecord;
+        // The count and the save are one step per form and address, so a burst cannot all pass the count
+        await this.locked(`form:${form.id}:${ipHash}`, async () => {
+            if (ipHash) {
+                const since = new Date(now.getTime() - 3_600_000).toISOString();
+                if ((await this.store.countSubmissionsByIp(form.id, ipHash, since)) >= (this.options.submissionsPerHour ?? 10)) throw new SiteError('too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
             }
-            if (form.consentLabel !== null) {
-                const c = body._consent;
-                if (!(c === true || (typeof c === 'string' && ['on', 'true', '1', 'yes'].includes(c.toLowerCase())))) throw new SiteError('consent is required', 400, '_consent', 'required');
-                data._consent = true;
+            const data: Record<string, string | boolean> = {};
+            if (spam) {
+                for (const f of form.fields) if (typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
+            } else {
+                for (const f of form.fields) {
+                    const value = this.readSubmitted(f, body[f.name]);
+                    if (value !== undefined) data[f.name] = value;
+                }
+                if (form.consentLabel !== null) {
+                    const c = body._consent;
+                    if (!(c === true || (typeof c === 'string' && ['on', 'true', '1', 'yes'].includes(c.toLowerCase())))) throw new SiteError('consent is required', 400, '_consent', 'required');
+                    data._consent = true;
+                }
             }
-        }
-        const submission: SubmissionRecord = { id: newId(), formId: form.id, siteId: site.id, createdAt: now.toISOString(), data, pagePath, ipHash, status: spam ? 'spam' : 'new' };
-        await this.store.saveSubmission(submission);
+            submission = { id: newId(), formId: form.id, siteId: site.id, createdAt: now.toISOString(), data, pagePath, ipHash, status: spam ? 'spam' : 'new' };
+            await this.store.saveSubmission(submission);
+        });
         if (!spam) {
             try {
                 await this.options.publishEvent?.('site:form-submitted', { siteId: site.id, formId: form.id, submissionId: submission.id });

@@ -8,6 +8,7 @@ import { canonicalJson, collectRefs, stampOf } from '../../plugins/site/bundle';
 import { crc32, unzip, zip } from '../../plugins/site/zip';
 import { safeFileName, sniffMediaType } from '../../plugins/site/media-type';
 import { slugify, uniqueSlug } from '../../plugins/site/slug';
+import { expectedContentType, unsafeHtml } from '../../plugins/site/service';
 import { api, engine, engineVector, startSite, type Harness } from './site/site-test-helpers';
 
 const vectors: Array<{ name: string; document: unknown; errors: Array<{ path: string; code: string }>; catalog?: any; refs?: any }> = engineVector('validation.json');
@@ -44,6 +45,30 @@ describe('engine validation vectors', () => {
                 checked++;
             }
             expect(checked).toBeGreaterThan(40);
+        });
+
+        it('the engine output of every valid vector document passes the build checks (content types by path, no script, base, http-equiv, javascript: or foreign iframe)', async () => {
+            h = await startSite('memory');
+            const a = api(h);
+            const site = await a.site();
+            const ids: string[] = [];
+            for (const v of vectors) {
+                if (v.catalog || v.refs) continue;
+                const res = await a.post(`/sites/${site.id}/pages`, { title: `Vector ${ids.length}`, document: v.document });
+                if (res.status === 201) ids.push(res.body.id);
+            }
+            expect(ids.length).toBeGreaterThan(20);
+            const published = await a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId, ...ids] });
+            expect([published.status, published.body.code]).toEqual([201, undefined]);
+            // and the same files through the client path
+            const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, ...ids] })).body;
+            const built = engine.buildSite(bundle);
+            for (const f of built.files) {
+                expect([f.path, expectedContentType(f.path)]).toEqual([f.path, f.contentType]);
+                if (f.contentType === 'text/html') expect([f.path, unsafeHtml(f.content)]).toEqual([f.path, undefined]);
+            }
+            const client = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, ...ids], files: built.files, routes: built.routes });
+            expect(client.status).toBe(201);
         });
 
         it('the anchor field type and the 512 KB limit: invalid_anchor, duplicate_anchor and too_long at path "" are 400 invalid_document', async () => {

@@ -13,6 +13,25 @@ export function hostnameOf(value: string): string {
     return v.replace(/:\d*$/, '');
 }
 
+/**
+ * An internal redirect target must stay on this server: `/` or one `/` followed by a character that is not `/`, `\` or a control character. A browser reads
+ * `//host` and `/\host` as another host, so such a Location is never sent.
+ */
+export function isSafeInternalLocation(location: string): boolean {
+    return location === '/' || /^\/[^/\\\u0000-\u001f\u007f]/.test(location);
+}
+
+/** A request path that is never redirected: after one decode it starts with `//` or `/\`, or it holds a backslash or a control character (raw or decoded). */
+export function isUnsafeRequestPath(path: string): boolean {
+    let decoded = path;
+    try {
+        decoded = decodeURIComponent(path);
+    } catch {
+        return true;
+    }
+    return [path, decoded].some((p) => p.startsWith('//') || p.startsWith('/\\') || /[\\\u0000-\u001f\u007f]/.test(p));
+}
+
 const RESERVED = /^\/(api|ws|qd)(\/|$)/;
 
 /** The site of a request: among the sites whose prefix matches, one that lists the host wins over one with no hosts, then the longest prefix. */
@@ -42,13 +61,17 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             if (!site) return next();
             const maxAge = `public, max-age=${service.cacheSeconds}`;
             const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-            if (path.length > 1 && path.endsWith('/')) {
-                baseHeaders(res, maxAge);
-                res.redirect(301, `${path.replace(/\/+$/, '') || '/'}${search}`);
-                return;
+            const unsafe = isUnsafeRequestPath(path);
+            if (!unsafe && path.length > 1 && path.endsWith('/')) {
+                const location = `${path.replace(/\/+$/, '') || '/'}${search}`;
+                if (isSafeInternalLocation(location)) {
+                    baseHeaders(res, maxAge);
+                    res.redirect(301, location);
+                    return;
+                }
             }
             const rel = path.slice(site.pathPrefix.length) || '/';
-            const file = await service.store.getVersionFile(site.activeVersionId, rel);
+            const file = unsafe ? undefined : await service.store.getVersionFile(site.activeVersionId, rel);
             if (file) {
                 baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
                 res.set('ETag', file.etag);
@@ -61,11 +84,14 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                 res.send(req.method === 'HEAD' ? undefined : file.content);
                 return;
             }
-            const redirect = await service.store.findRedirect(site.siteId, rel);
+            const redirect = unsafe ? undefined : await service.store.findRedirect(site.siteId, rel);
             if (redirect) {
-                baseHeaders(res, maxAge);
-                res.redirect(301, redirect.toPath.startsWith('/') ? `${site.pathPrefix}${redirect.toPath}` : redirect.toPath);
-                return;
+                const location = redirect.toPath.startsWith('/') ? `${site.pathPrefix}${redirect.toPath}` : redirect.toPath;
+                if (redirect.toPath.startsWith('/') ? isSafeInternalLocation(location) : /^https?:\/\//i.test(location)) {
+                    baseHeaders(res, maxAge);
+                    res.redirect(301, location);
+                    return;
+                }
             }
             if (site.pathPrefix === '' && site.hosts.length === 0) return next();
             const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');

@@ -66,3 +66,22 @@ For the Python and .NET ports: these are what the Node plugin does, pinned by th
 
 - `src/create-qd-server.ts`: `POST /api/v1/qd/site/sites/{id}/versions` reads its own body (26 MB, after authentication), as the
   messaging send does; the server's global JSON parser (1 MB) would refuse a build of up to 20 MB.
+
+## Review rules (every server must have them; pinned by `site-contract.test.ts` tests 9a-9e)
+
+1. **Redirects stay on this server.** A request path is *unsafe* when, raw or after one URL decode (an undecodable path is unsafe), it starts with `//` or `/\`, or contains a backslash
+   or a control character (U+0000-U+001F, U+007F). An unsafe path is never redirected and never matches a file or a stored redirect: the site answers its own 404 (a site with no prefix and
+   no hosts passes the request on, as for any unknown path). Every `Location` the plugin emits for an internal target (the trailing-slash 301, a stored redirect, the form 303) must be `/` or
+   one `/` followed by a character that is not `/`, `\` or a control character; otherwise it is not sent (404 / the form goes to `/`). A stored redirect to an external address is sent only
+   when it starts with `http://` or `https://`.
+2. **A publish records what it built.** The bundle is made from one read of the pages and returns the revision each page was bundled at; the commit writes exactly those as `publishedRevision`
+   and never reads the pages again. A page saved while a publish runs ends `changed` (published at the bundled revision, current revision higher) and the live page is the bundled one.
+3. **Build checks of an upload** (`POST /versions`, and also what the server builds; the engine's own output passes them, tested against every valid engine validation vector), all 400 `invalid_build`:
+   (a) the content type, with parameters removed and lower-cased, is the one the path implies: a path whose last segment has no `.` (pages, `/`, `/404`) is `text/html`, `.css` is `text/css`,
+   `.xml` is `application/xml`, `.txt` is `text/plain`; any other extension is refused; (b) the HTML of a page (`text/html`) contains, case-insensitively, no `<script` tag, no `<meta ... http-equiv`,
+   no `<base` tag, no attribute value starting with `javascript:` (`name=javascript:`, quoted or not, spaces allowed), and every `<iframe` has a `src` that starts with
+   `https://www.youtube-nocookie.com/` or `https://player.vimeo.com/` (no `src` is refused). Text that merely mentions these words is escaped by the engine and does not match (`&lt;script&gt;`, `javascript:` not in an attribute value).
+4. **Redirect `toPath`**: an internal one starts with `/` and has no `//`, no `\`, no whitespace and no control character (so `/\evil.com`, `//evil.com` and `/a//b` are 400 field `toPath`); otherwise an absolute `http(s)` URL.
+5. **`POST /sites/{id}/versions` checks `site:publish` before the body is read** (a reader gets 403 for a 28 MB body, never 413 or a parse). Pinned in `site-permissions.test.ts` (it needs a protected server).
+6. **Form rate limit**: the count of the last hour and the save of the submission run inside one lock per `form:<formId>:<ipHash>` (in a SQL store of several processes, any equivalent atomic step), so a burst cannot all pass the count.
+7. **CSV export** has the `_consent` column only when the form has a consent label.
