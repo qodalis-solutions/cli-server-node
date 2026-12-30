@@ -26,7 +26,7 @@ import type { PluginSetupCaller, PluginSetupService } from '../services/plugin-s
  * - `DELETE /installed/{name}?force=true` — 202, the removed plugin; 409 `has-dependents` with them unless `force`
  * - `GET /installed/{name}/setup` — the setup wizard's plan and state (`plugins:install`); 404 `no-setup` for a plugin without setup
  * - `PUT /installed/{name}/setup` `{ values?, grants?, finish? }` — saves the answers and grants of a step; `finish` marks it done
- *   (400 `missing` with the keys while a required setting has no value); 400 with `errors` per key; 409 `needs-load` / `vault-read-only`
+ *   (400 `setup-incomplete` with the top-level `missing` keys while a required setting has no value); 400 with `errors` per key; 409 `needs-load` / `vault-read-only`
  * - `POST /installed/{name}/setup/skip` — marks the wizard skipped
  */
 export function createServerMarketplaceController(marketplace: ServerPluginMarketplace, setup?: PluginSetupService): Router {

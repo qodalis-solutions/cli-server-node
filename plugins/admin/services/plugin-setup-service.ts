@@ -285,7 +285,7 @@ export class PluginSetupService {
             if (input.finish) {
                 if (view.missing.length > 0) {
                     await this.audit(caller, record, changedKeys, granted, false);
-                    throw new ConsoleMarketplaceError(400, 'setup-incomplete', undefined, { missing: view.missing });
+                    throw new ConsoleMarketplaceError(400, 'setup-incomplete', undefined, { code: 'setup-incomplete', missing: view.missing });
                 }
                 if (record.setup!.state !== 'done') await this.setState(record, 'done', caller);
                 view = { ...view, state: 'done' };
@@ -370,7 +370,6 @@ export class PluginSetupService {
             if (entry.connection?.kind && record.kind !== entry.connection.kind) return `${value} is a ${record.kind} connection, this setting needs a ${entry.connection.kind} one`;
             if (entry.connection?.types?.length && !entry.connection.types.includes(record.type)) return `${value} is a ${record.type} connection, this setting needs ${entry.connection.types.join(' or ')}`;
         }
-        if (entry.type === 'connection' && value === 'none' && !entry.connection?.optional) return 'a connection is needed here';
         return undefined;
     }
 
