@@ -136,7 +136,8 @@ export function storageOps(provider: IFileStorageProvider): StorageOps {
             if (typeof provider.etag === 'function') return provider.etag(path);
             const stat = await provider.stat(path);
             if (stat.type === 'directory') throw new IsADirectoryError(path);
-            return defaultEtag(stat.size, stat.modified);
+            // a storage that fills `FileStat.etag` without an `etag` member is still asked the same thing everywhere
+            return stat.etag ?? defaultEtag(stat.size, stat.modified);
         },
         readRange: async (path, start, end) => {
             if (typeof provider.readRange === 'function') return provider.readRange(path, start, end);

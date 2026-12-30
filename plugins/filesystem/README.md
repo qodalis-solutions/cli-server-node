@@ -70,9 +70,79 @@ All providers implement the `IFileStorageProvider` interface:
 | `getDownloadStream(path)` | Get a readable stream for file download |
 | `uploadFile(path, content)` | Upload raw bytes to a file path |
 
+### Optional members
+
+The members below are optional: a storage with only the ones above keeps working, the filesystem API takes the defaults from one helper,
+`storageOps(provider)` (`provider-defaults.ts`). Implement one when your storage can do it cheaper than the default. A storage that
+implements `etag` must put the same value in the `etag` of its `list` entries and `stat`.
+
+| Method | Default when missing |
+|---|---|
+| `roots()` | one writable root `/` |
+| `etag(path)` | `stat.etag`, else hex SHA-256 of `"<size>:<modified ISO>"`, first 32 characters (never a hash of the content; S3 uses the object's own ETag) |
+| `readRange(path, start, end)` (inclusive) | the full stream, skipped and cut |
+| `readBytes(path, max)` | the first bytes of the stream |
+| `writeFileIf(path, content, { ifMatch?, ifNoneMatch? })` | compare the etag, then write, under a per-path lock of this process; throws `WriteConflictError` or `FileExistsError` (S3 uses its own `If-Match` / `If-None-Match`) |
+| `search(root, q, { limit, maxVisited, timeoutMs })` | a bounded breadth-first walk over `list` that never enters an entry marked `symlink` |
+
+`FileEntry` and `FileStat` have `etag` and `mime` (files only; the mime type comes from the extension, one table, `mimeOf` / `MIME_TABLE`,
+unknown: `application/octet-stream`) and `FileEntry.symlink`. Bytes that are not text are stored unchanged by every built-in storage.
+
+## HTTP API (`/api/qd/fs`)
+
+Every route goes through the storage's path validation, the permission (`files:read` or `files:write` on a protected server) and
+publishes `fs:changed` for changes. Errors are `{ error, code }` with a stable `code`. The exact behaviour, every case and the limits are in
+[`CONTRACT.md`](./CONTRACT.md) (the Python and .NET servers are ported from it; the tests are `src/__tests__/fs-contract*.test.ts`).
+
+| Route | Does |
+|---|---|
+| `GET /roots` | the top-level folders `{ items: [{ path, name, writable }] }` |
+| `GET /ls?path` | `{ entries }`; with `page`/`size`: `{ items, total }`, `q`, `sort=name\|size\|modified\|type`, `dir`, `kind=all\|file\|directory\|image\|video\|audio\|font\|document`, `hidden=0\|1` (folders first) |
+| `GET /stat?path`, `GET /cat?path` | metadata with `etag` and `mime`; text (413 over `maxTextBytes`, 415 not UTF-8), both with an `ETag` header |
+| `PUT /write?path` | raw bytes or `{ content }`; `If-Match: "<etag>"` (412 `conflict`) or `If-None-Match: *` (409 `exists`); neither: 428 |
+| `POST /rename`, `POST /move`, `POST /copy` | `{ path, name }`; `{ from[], to, overwrite? }` with per item results |
+| `GET /download?path[&inline=1]` | `ETag`, `Accept-Ranges`, one `Range` (206 / 416), `If-None-Match` (304), `If-Range`; `inline=1` is `inline` with `nosniff` and a sandbox CSP |
+| `POST /upload` | several `file` parts, `path` = folder, `conflict=fail\|replace\|rename`, `relativePath` per file for folder uploads; one file with no `conflict` is the old form |
+| `POST /zip` | `{ paths, name? }`, streams a zip (limits checked before the first byte; symbolic links are never followed) |
+| `GET /search?path&q&page&size` | recursive name search, `{ items, total, truncated }` (stops at `maxVisited` entries or 5 s) |
+| `POST /usage` | `{ paths }` → where each file is used by other plugins |
+| `DELETE /rm?path`, `POST /rm` | delete; a used file is 409 `in_use` unless `force=1` |
+| `POST /mkdir` | create a folder (and parents) |
+
+Settings (`config get filesystem`, live): `maxUploadBytes` (100 MiB), `maxTextBytes` (2 MiB), `maxUploadFiles` (50), `maxZipEntries`
+(10 000), `maxZipBytes` (1 GiB), `maxVisited` (20 000), `searchTimeoutMs` (5000). In code: `setFileStorageProvider(provider, { ...limits })`.
+
+The logic is one `FileService` (`src/filesystem/file-service.ts` of `@qodalis/server-node`), shared by the routes and the MCP tools
+(`fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_usage`, `fs_write` with `ifMatch` / `createOnly`, `fs_mkdir`, `fs_delete` with `force`,
+`fs_rename`, `fs_move`, `fs_copy`); plugins get it as the service `filesystem.files`.
+
+## File usage (for plugins that link to files)
+
+A plugin that keeps links to files (a site's media, an article's cover) registers a usage provider, so Files can warn before breaking a used
+file and the links follow a move or a rename:
+
+```typescript
+import { registerFileUsageProvider } from '@qodalis/server-plugin-filesystem';
+
+const unregister = registerFileUsageProvider({
+    plugin: 'site',
+    // where each of these files is used (leave out the unused ones)
+    usages: async (paths) => new Map([['/media/a.png', [{ plugin: 'site', label: 'Site Blog: 3 pages', link: '/sites/1/media' }]]]),
+    // optional: every used file below a folder (else the API walks the folder and calls `usages`)
+    usagesUnder: async (folder) => new Map(),
+    onMoved: async (from, to) => { /* follow the file */ },
+    onRemoved: async (path) => { /* mark the link missing */ },
+    onChanged: async (path) => { /* refresh the link */ },
+});
+```
+
+`DELETE /rm`, `POST /rm`, `move`, `rename` and overwriting writes consult it. A provider that throws never blocks an operation: it goes
+through with `warning: 'usage_unknown'`. The registry is also the plugin service `filesystem.usage`. Changes made outside the API (someone
+edits the disk or the bucket) are not seen.
+
 ## Custom Providers
 
-Implement `IFileStorageProvider` to create your own storage backend. See the companion packages for examples:
+Implement `IFileStorageProvider` to create your own storage backend (the original members are enough, see Optional members). See the companion packages for examples:
 
 - `@qodalis/server-plugin-filesystem-json` -- JSON file persistence
 - `@qodalis/server-plugin-filesystem-s3` -- Amazon S3 storage
@@ -87,7 +157,7 @@ users with `files:read`. The server registers it when a file storage provider is
 
 ## Terminal commands
 
-No server-side command: the web CLI drives `/api/qd/fs/*` (`files:read` for reading, `files:write` for changes on a
+No server-side command: the web CLI drives `/api/qd/fs/*` (the MCP `fs_*` tools and a future command use the same `FileService`) (`files:read` for reading, `files:write` for changes on a
 protected server) through [`@qodalis/cli-scp`](https://www.npmjs.com/package/@qodalis/cli-scp):
 
 | Command | Permission | Does |
