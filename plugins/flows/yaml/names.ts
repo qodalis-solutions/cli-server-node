@@ -53,7 +53,7 @@ export { camelToSnake, snakeToCamel } from '@qodalis/server-abstractions';
 export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'lane', 'type', 'with', 'next', 'then', 'else', 'cases', 'default', 'retry', 'timeout', 'on_error'];
 
 /** The keys of a document, in the order they are written. */
-export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'runners', 'variables', 'limits', 'trigger', 'steps', 'layout'];
+export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'runners', 'scope', 'variables', 'limits', 'trigger', 'steps', 'layout'];
 
 /**
  * Steps whose ports are not the usual `out`: the key that wires the primary port (the one that defaults to the following step

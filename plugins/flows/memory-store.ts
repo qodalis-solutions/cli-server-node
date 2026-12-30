@@ -221,6 +221,7 @@ export class MemoryFlowsStore implements FlowsStore {
         const rows = [...this.flows.values()]
             .filter((f) => !needle || f.name.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle))
             .filter((f) => query.enabled === undefined || f.enabled === query.enabled)
+            .filter((f) => !query.scope || (f.scope?.plugin === query.scope.plugin && f.scope?.id === query.scope.id))
             .filter((f) => !query.origin || (query.origin === 'ui' || query.origin === 'code' ? f.origin === query.origin : f.originSource === query.origin))
             .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
             .map(listRow);
@@ -290,6 +291,7 @@ export class MemoryFlowsStore implements FlowsStore {
         if (patch.trigger !== undefined) flow.trigger = copy(patch.trigger);
         if (patch.limits !== undefined) flow.limits = { ...patch.limits };
         if (patch.runners !== undefined) flow.runners = patch.runners ? copy(patch.runners) : null;
+        if (patch.scope !== undefined) flow.scope = patch.scope ? copy(patch.scope) : null;
         if (patch.contentHash !== undefined) flow.contentHash = patch.contentHash;
         if (patch.origin !== undefined) flow.origin = patch.origin;
         if (patch.originSource !== undefined) flow.originSource = patch.originSource;

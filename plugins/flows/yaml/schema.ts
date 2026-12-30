@@ -104,6 +104,7 @@ export function buildFlowYamlSchema(registry: FlowStepRegistry): Json {
             enabled: { type: 'boolean', description: 'Read by file sources and import' },
             permissions: { type: 'array', items: { type: 'string' }, description: 'The permissions the flow runs with' },
             runners: { type: 'object', additionalProperties: false, description: 'Who may start the flow by hand (empty: anyone with flows:run); triggers are not checked', properties: { users: { type: 'array', items: { type: 'string' } }, groups: { type: 'array', items: { type: 'string' } }, permission: { type: 'string' } } },
+            scope: { type: 'object', additionalProperties: false, description: 'What the flow belongs to (a plugin and its id, e.g. a site)', required: ['plugin', 'id'], properties: { plugin: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,39}$' }, id: { type: 'string', minLength: 1, maxLength: 100 } } },
             variables: { type: 'object', description: 'The initial vars' },
             limits: {
                 type: 'object',

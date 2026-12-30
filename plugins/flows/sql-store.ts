@@ -305,6 +305,23 @@ export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSou
                 await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.Flows, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'LastTriggerErrorJson')}`);
             },
         },
+        {
+            id: '12',
+            name: 'the scope of a flow (what it belongs to)',
+            up: async (db) => {
+                const d = db.dialect;
+                const add = (column: string) => `ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, column)} ${TYPES[d].short} NULL`;
+                await db.exec(add('ScopePlugin'));
+                await db.exec(add('ScopeId'));
+                await db.exec(`CREATE INDEX ${quoteIdent(d, `IX_${names.Flows}_Scope`)} ON ${quoteTable(d, names.Flows, schema)} (${quoteIdent(d, 'ScopePlugin')}, ${quoteIdent(d, 'ScopeId')})`);
+            },
+            down: async (db) => {
+                const d = db.dialect;
+                await db.exec(`DROP INDEX ${quoteIdent(d, `IX_${names.Flows}_Scope`)}${d === 'mysql' || d === 'mssql' ? ` ON ${quoteTable(d, names.Flows, schema)}` : ''}`);
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} DROP COLUMN ${quoteIdent(d, 'ScopeId')}`);
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} DROP COLUMN ${quoteIdent(d, 'ScopePlugin')}`);
+            },
+        },
     ], { tables: Object.values(names) });
 }
 
@@ -344,7 +361,7 @@ const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
 
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
-    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'Origin', 'OriginSource', 'OriginDetail',
+    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'ScopePlugin', 'ScopeId', 'Origin', 'OriginSource', 'OriginDetail',
     'ContentHash', 'Missing', 'EnabledBySource', 'LastTriggerErrorJson', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
@@ -443,6 +460,7 @@ export class SqlFlowsStore implements FlowsStore {
             },
             limits: SqlFlowsStore.limits(r),
             runners: json<FlowActors | null>(r.RunnersJson, null),
+            scope: str(r.ScopePlugin) && str(r.ScopeId) ? { plugin: String(r.ScopePlugin), id: String(r.ScopeId) } : null,
             origin: String(r.Origin) === 'code' ? 'code' : 'ui',
             originSource: str(r.OriginSource),
             originDetail: str(r.OriginDetail),
@@ -474,7 +492,7 @@ export class SqlFlowsStore implements FlowsStore {
     private static flowFields(f: FlowRecord): Array<[string, unknown]> {
         return [
             ['Name', f.name], ['Title', f.title], ['Description', f.description], ['Enabled', bit(f.enabled)], ['DraftJson', JSON.stringify(f.draft)], ['PublishedVersion', f.publishedVersion],
-            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['RunnersJson', f.runners ? JSON.stringify(f.runners) : null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
+            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['RunnersJson', f.runners ? JSON.stringify(f.runners) : null], ['ScopePlugin', f.scope?.plugin ?? null], ['ScopeId', f.scope?.id ?? null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
             ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
             ['UpdatedAt', f.updatedAt], ['UpdatedBy', f.updatedBy],
         ];
@@ -497,6 +515,10 @@ export class SqlFlowsStore implements FlowsStore {
                 if (query.origin === 'ui' || query.origin === 'code') where.push(`${q('Origin')} = ?`);
                 else where.push(`${q('OriginSource')} = ?`);
                 params.push(query.origin);
+            }
+            if (query.scope) {
+                where.push(`${q('ScopePlugin')} = ? AND ${q('ScopeId')} = ?`);
+                params.push(query.scope.plugin, query.scope.id);
             }
             const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Flows')}${clause}`, params))[0]?.N);
@@ -865,6 +887,7 @@ export class SqlFlowsStore implements FlowsStore {
         if (patch.trigger !== undefined) sets.push(['TriggerType', patch.trigger.type], ['TriggerEvent', patch.trigger.event ?? null], ['TriggerFilter', patch.trigger.filter ?? null], ['TriggerCron', patch.trigger.cron ?? null], ['TriggerTimeZone', patch.trigger.timeZone ?? null]);
         if (patch.limits !== undefined) sets.push(['MaxConcurrentRuns', patch.limits.maxConcurrentRuns], ['Overlap', patch.limits.overlap], ['MaxQueued', patch.limits.maxQueued]);
         if (patch.runners !== undefined) sets.push(['RunnersJson', patch.runners ? JSON.stringify(patch.runners) : null]);
+        if (patch.scope !== undefined) sets.push(['ScopePlugin', patch.scope?.plugin ?? null], ['ScopeId', patch.scope?.id ?? null]);
         if (patch.contentHash !== undefined) sets.push(['ContentHash', patch.contentHash]);
         if (patch.origin !== undefined) sets.push(['Origin', patch.origin]);
         if (patch.originSource !== undefined) sets.push(['OriginSource', patch.originSource]);

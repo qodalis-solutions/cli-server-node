@@ -2,6 +2,7 @@ import * as yamlLib from 'yaml';
 import { isAlias, isMap, isScalar, isSeq } from 'yaml';
 import { YamlTreeReader, type FlowActors, type YamlProblem } from '@qodalis/server-abstractions';
 import { DEFAULT_OUTCOMES } from '../tasks/model';
+import type { FlowScope } from '../model';
 import {
     FLOW_NAME_PATTERN,
     RESERVED_FLOW_NAMES,
@@ -171,6 +172,11 @@ class Reader extends YamlTreeReader {
             const value = this.toJs(runners.value);
             if (!isMap(runners.value)) this.error(this.at(runners.value), 'invalid_type', 'runners must be a map: users, groups, permission');
             else definition.runners = value as FlowActors;
+        }
+        const scope = get('scope');
+        if (scope) {
+            if (!isMap(scope.value)) this.error(this.at(scope.value), 'invalid_type', 'scope must be a map: plugin, id');
+            else definition.scope = this.toJs(scope.value) as FlowScope;
         }
         const variables = get('variables');
         if (variables) {

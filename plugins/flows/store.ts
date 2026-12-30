@@ -2,7 +2,7 @@ import type { FlowSignalResult, PageRequest } from '@qodalis/server-abstractions
 import type { ActionDefinition } from './actions/model';
 import type { FlowActors } from '@qodalis/server-abstractions';
 import type { FlowTaskRecord, FlowTaskStatus } from './tasks/model';
-import type { FlowDefinition } from './model';
+import type { FlowDefinition, FlowScope } from './model';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Records
@@ -56,6 +56,8 @@ export interface FlowListRow {
     limits: FlowLimitColumns;
     /** Who may start the flow by hand (the published version's, else the draft's); null: anyone with `flows:run`. */
     runners: FlowActors | null;
+    /** What the flow belongs to (the draft's `scope`); null: nothing. */
+    scope: FlowScope | null;
     origin: FlowOrigin;
     originSource: string | null;
     originDetail: string | null;
@@ -267,6 +269,8 @@ export interface FlowListQuery {
     enabled?: boolean;
     /** `ui`, `code` or a source id. */
     origin?: string;
+    /** Only the flows whose scope is this one. */
+    scope?: FlowScope;
     paging: PageRequest;
 }
 
@@ -348,6 +352,7 @@ export interface FlowStatePatch {
     trigger?: FlowTrigger;
     limits?: FlowLimitColumns;
     runners?: FlowActors | null;
+    scope?: FlowScope | null;
     contentHash?: string | null;
     origin?: FlowOrigin;
     originSource?: string | null;

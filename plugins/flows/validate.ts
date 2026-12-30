@@ -10,6 +10,7 @@ import {
     RETRY_STRATEGIES,
     TRIGGER_NODE_ID,
     parseDuration,
+    scopeProblem,
     type FlowDefinition,
     type FlowEdge,
     type FlowIssue,
@@ -216,6 +217,10 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
     // Flow-level fields
     if (definition.variables !== undefined && definition.variables !== null && !isObject(definition.variables)) {
         out.push(problem('invalid_field', 'variables must be an object', { field: 'variables' }));
+    }
+    if (definition.scope !== undefined && definition.scope !== null) {
+        const message = scopeProblem(definition.scope);
+        if (message) out.push(problem('invalid_field', message, { field: 'scope' }));
     }
     if (definition.runners !== undefined && definition.runners !== null) {
         for (const i of validateActors(definition.runners, 'runners')) out.push(problem('invalid_field', i.message, { field: i.field }));

@@ -35,8 +35,10 @@ import {
     TRIGGER_NODE_ID,
     canonicalize,
     parseDuration,
+    scopeProblem,
     type FlowDefinition,
     type FlowIssue,
+    type FlowScope,
 } from './model';
 import { readFlowYaml, type FlowYamlError } from './yaml/read';
 import { writeFlowYaml } from './yaml/write';
@@ -231,6 +233,9 @@ export function triggerOf(definition: FlowDefinition): FlowTrigger {
 
 /** Who may start the flow: the definition's `runners`, null when it names nobody. */
 export const runnersOf = (definition: FlowDefinition): FlowActors | null => (definition.runners && !actorsEmpty(definition.runners) ? definition.runners : null);
+
+/** What the flow belongs to: the definition's `scope`, null when it has none (or a malformed one, which validation refuses). */
+export const scopeOf = (definition: FlowDefinition): FlowScope | null => (definition.scope && !scopeProblem(definition.scope) ? { plugin: definition.scope.plugin, id: definition.scope.id } : null);
 
 /** The limits of a definition as the columns keep them (defaults filled in). */
 export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
@@ -524,7 +529,14 @@ export class FlowsService {
         }
         const q = typeof query.q === 'string' && query.q ? query.q : undefined;
         const origin = typeof query.origin === 'string' && query.origin ? query.origin : undefined;
-        const page = await this.store.listFlows({ q, enabled, origin, paging });
+        let scope: FlowScope | undefined;
+        if (query.scope !== undefined && query.scope !== '') {
+            const text = typeof query.scope === 'string' ? query.scope : '';
+            const colon = text.indexOf(':');
+            scope = colon > 0 ? { plugin: text.slice(0, colon), id: text.slice(colon + 1) } : undefined;
+            if (!scope || scopeProblem(scope)) throw FlowsError.invalidField('scope', 'scope must be <plugin>:<id>');
+        }
+        const page = await this.store.listFlows({ q, enabled, origin, scope, paging });
         return { ...page, items: await Promise.all(page.items.map(async (row) => ({ ...this.titled(row), canRun: await this.canRun(caller, row.runners) }))) };
     }
 
@@ -558,6 +570,7 @@ export class FlowsService {
             trigger: triggerOf(draft),
             limits: limitsOf(draft),
             runners: runnersOf(draft),
+            scope: scopeOf(draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -609,6 +622,7 @@ export class FlowsService {
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
             limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
             runners: flow.publishedVersion === null ? runnersOf(draft) : flow.runners,
+            scope: scopeOf(draft),
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -663,6 +677,7 @@ export class FlowsService {
             trigger: triggerOf(source.draft),
             limits: limitsOf(source.draft),
             runners: runnersOf(source.draft),
+            scope: scopeOf(source.draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -730,6 +745,25 @@ export class FlowsService {
         return { ...FlowsService.row(flow), enabled, updatedAt: now, updatedBy: this.actor(caller) };
     }
 
+    /**
+     * Disables every enabled flow of a scope (what a plugin does when the thing the flows belong to is deleted); the flows stay, so they can be moved or read. A flow a
+     * definition source switches by its file (`enabledBySource`) is left alone. Done by the plugin on its own account (`by` names who asked); answers how many were disabled.
+     */
+    async disableScope(scope: FlowScope, by: string): Promise<number> {
+        let disabled = 0;
+        for (let page = 1; ; page++) {
+            const rows = await this.store.listFlows({ scope, enabled: true, paging: { page, size: 200, skip: (page - 1) * 200 } });
+            for (const row of rows.items) {
+                if (row.enabledBySource) continue;
+                await this.store.setFlowState(row.id, { enabled: false }, { updatedAt: this.now(), updatedBy: by });
+                await this.audit('flows.disable', SYSTEM_CALLER, `flow:${row.name}`, `Disabled flow ${row.name}: ${scope.plugin} ${scope.id} was deleted`, { flowId: row.id, scope });
+                await this.emit('flow:disabled', row as FlowRecord);
+                disabled++;
+            }
+            if (page * 200 >= rows.total) return disabled;
+        }
+    }
+
     async versions(caller: FlowsCaller, idOrName: string, query: Record<string, unknown> = {}) {
         this.require(caller, FlowsPermissions.read);
         const flow = await this.load(idOrName);
@@ -759,6 +793,7 @@ export class FlowsService {
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
             limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
             runners: flow.publishedVersion === null ? runnersOf(draft) : flow.runners,
+            scope: scopeOf(draft),
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -1409,6 +1444,7 @@ export class FlowsService {
                 trigger: triggerOf(definition),
                 limits: limitsOf(definition),
                 runners: runnersOf(definition),
+                scope: scopeOf(definition),
                 origin: 'code',
                 originSource: input.source,
                 originDetail: input.detail,
@@ -1444,7 +1480,7 @@ export class FlowsService {
         }
         await this.store.setFlowState(
             existing.id,
-            { publishedVersion: version, draftChanged: false, trigger: triggerOf(definition), limits: limitsOf(definition), runners: runnersOf(definition), contentHash: input.hash, origin: 'code', originSource: input.source, originDetail: input.detail, missing: false, enabledBySource, enabled },
+            { publishedVersion: version, draftChanged: false, trigger: triggerOf(definition), limits: limitsOf(definition), runners: runnersOf(definition), scope: scopeOf(definition), contentHash: input.hash, origin: 'code', originSource: input.source, originDetail: input.detail, missing: false, enabledBySource, enabled },
             { updatedAt: now, updatedBy: by },
         );
         if (version !== existing.publishedVersion) await this.emit('flow:published', existing, { version });

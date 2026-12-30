@@ -40,6 +40,7 @@ function flow(over: Partial<FlowRecord> = {}): FlowRecord {
         trigger: { type: 'trigger.manual' },
         limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 },
         runners: null,
+        scope: null,
         origin: 'ui',
         originSource: null,
         originDetail: null,
@@ -410,6 +411,31 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(page.items[1]).toEqual({ flowId: f.id, version: 2, note: null, publishedAt: at(2), publishedBy: 'root' });
             expect(Object.keys(page.items[0])).not.toContain('definition');
             await expect(store.insertVersion({ flowId: f.id, version: 5, definition: definition(), note: null, publishedAt: at(9), publishedBy: null })).rejects.toThrow();
+            await done();
+        });
+
+        it('listFlows filters by scope (plugin and id), setFlowState sets and clears it, and the row carries it', async () => {
+            await fresh();
+            await store.insertFlow(flow({ name: 'a', scope: { plugin: 'site', id: 's1' } }));
+            await store.insertFlow(flow({ name: 'b', scope: { plugin: 'site', id: 's1' }, enabled: true }));
+            await store.insertFlow(flow({ name: 'c', scope: { plugin: 'site', id: 's2' } }));
+            await store.insertFlow(flow({ name: 'd', scope: { plugin: 'other', id: 's1' } }));
+            await store.insertFlow(flow({ name: 'e' }));
+            const names = async (q: Partial<Parameters<FlowsStore['listFlows']>[0]>) => (await store.listFlows({ paging: paging(), ...q })).items.map((f) => f.name);
+            expect(await names({ scope: { plugin: 'site', id: 's1' } })).toEqual(['a', 'b']);
+            expect(await names({ scope: { plugin: 'site', id: 's1' }, enabled: true })).toEqual(['b']);
+            expect(await names({ scope: { plugin: 'other', id: 's1' } })).toEqual(['d']);
+            expect(await names({ scope: { plugin: 'site', id: 'nope' } })).toEqual([]);
+            const page = await store.listFlows({ scope: { plugin: 'site', id: 's1' }, paging: paging(2, 1) });
+            expect([page.total, page.items.map((f) => f.name)]).toEqual([2, ['b']]);
+            const all = (await store.listFlows({ paging: paging() })).items;
+            expect(all.find((f) => f.name === 'e')?.scope).toBeNull();
+            expect(all.find((f) => f.name === 'c')?.scope).toEqual({ plugin: 'site', id: 's2' });
+            const c = all.find((f) => f.name === 'c')!;
+            await store.setFlowState(c.id, { scope: null }, { updatedAt: at(5) });
+            expect((await store.getFlow(c.id))?.scope).toBeNull();
+            await store.setFlowState(c.id, { scope: { plugin: 'site', id: 's1' } }, { updatedAt: at(6) });
+            expect(await names({ scope: { plugin: 'site', id: 's1' } })).toEqual(['a', 'b', 'c']);
             await done();
         });
 

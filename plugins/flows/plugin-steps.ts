@@ -5,6 +5,8 @@ import type { FlowStepRegistry } from './steps/registry';
 export const RESERVED_STEP_PREFIXES: readonly string[] = ['trigger', 'control', 'action', 'cache'];
 const PLUGIN_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const STEP_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;
+/** The name of a plugin's step: one to three segments joined by dots (`publish`, `page.unpublish`, `data.add`), each as {@link STEP_NAME}. A trigger type keeps the single segment. */
+const PLUGIN_STEP_NAME = /^[a-z][a-zA-Z0-9_]{0,39}(\.[a-z][a-zA-Z0-9_]{0,39}){0,2}$/;
 
 /** The built-in trigger types: a plugin's trigger type may not take their names. */
 const BUILT_IN_TRIGGERS = new Set(['trigger.manual', 'trigger.event', 'trigger.schedule', 'trigger.webhook']);
@@ -24,7 +26,7 @@ export function stepNameProblem(type: string, pluginId?: string, step?: Pick<Flo
     }
     if (RESERVED_STEP_PREFIXES.includes(prefix)) return `the step type ${type} uses the reserved prefix ${prefix}.`;
     if (!PLUGIN_ID.test(prefix)) return `the step type ${type} has an invalid prefix`;
-    if (!STEP_NAME.test(name)) return `the step type ${type} has an invalid name (a letter, then letters, digits and _, at most 40)`;
+    if (!PLUGIN_STEP_NAME.test(name)) return `the step type ${type} has an invalid name (up to three parts joined by dots, each a letter, then letters, digits and _, at most 40)`;
     if (pluginId !== undefined && prefix !== pluginId) return `the step type ${type} must start with ${pluginId}.`;
     return undefined;
 }

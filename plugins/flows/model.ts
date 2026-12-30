@@ -47,6 +47,14 @@ export interface FlowDefinition {
     limits?: FlowLimits;
     /** Who may start the flow by hand: empty means anyone with `flows:run`. */
     runners?: FlowActors;
+    /** What the flow belongs to, for any plugin to use (`{ plugin: 'site', id: '<site id>' }`): listed and filtered by `GET /flows?scope=<plugin>:<id>`. Optional; no other meaning. */
+    scope?: FlowScope;
+}
+
+/** The thing a flow belongs to: the id of a plugin and an id of that plugin's (a site). */
+export interface FlowScope {
+    plugin: string;
+    id: string;
 }
 
 export interface FlowIssue {
@@ -62,6 +70,9 @@ export const TRIGGER_NODE_ID = 'trigger';
 export const FLOW_NAME_PATTERN = /^[a-z][a-z0-9-]{0,59}$/;
 /** Names a flow may not have: each is a route of the flows API (`/flows/<name>` would clash) or of the webhook address. */
 export const RESERVED_FLOW_NAMES: readonly string[] = ['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'stats', 'actions', 'tasks', 'hooks', 'validate'];
+export const SCOPE_PLUGIN_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+/** An id of a scope: 1 to 100 characters, no white space or control character. */
+export const SCOPE_ID_PATTERN = /^[^\s\u0000-\u001f\u007f]{1,100}$/;
 export const NODE_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
 
 export const MAX_NODES = 200;
@@ -157,12 +168,26 @@ export function canonicalize(definition: FlowDefinition, registry: FlowStepRegis
     if (Array.isArray(source.permissions) && source.permissions.length > 0) result.permissions = source.permissions;
     const limits = canonicalLimits(source.limits);
     if (limits) result.limits = limits;
+    if (source.scope !== undefined && source.scope !== null) {
+        // A malformed value is kept as written, so validation can name it
+        result.scope = scopeProblem(source.scope) ? (source.scope as FlowScope) : { plugin: (source.scope as FlowScope).plugin, id: (source.scope as FlowScope).id };
+    }
     if (source.runners !== undefined && source.runners !== null) {
         // A malformed value is kept as written, so validation can name it
         if (!isObject(source.runners) || validateActors(source.runners, 'runners').length > 0) result.runners = source.runners as FlowActors;
         else if (!actorsEmpty(source.runners as FlowActors)) result.runners = canonicalActors(source.runners as FlowActors);
     }
     return result;
+}
+
+/** Why a value is not a scope (`{ plugin, id }`, nothing else), or undefined. */
+export function scopeProblem(scope: unknown): string | undefined {
+    if (!isObject(scope)) return 'scope must be an object: plugin, id';
+    const extra = Object.keys(scope).find((k) => k !== 'plugin' && k !== 'id');
+    if (extra !== undefined) return `scope has an unknown key: ${extra}`;
+    if (typeof scope.plugin !== 'string' || !SCOPE_PLUGIN_PATTERN.test(scope.plugin)) return 'scope.plugin must be a plugin id (a letter, then letters, digits and -, at most 40)';
+    if (typeof scope.id !== 'string' || !SCOPE_ID_PATTERN.test(scope.id)) return 'scope.id must be 1 to 100 characters without white space';
+    return undefined;
 }
 
 function canonicalPolicy(node: FlowNode, errorEdge: boolean): FlowPolicy | undefined {

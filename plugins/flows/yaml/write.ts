@@ -127,6 +127,7 @@ function documentMap(flow: FlowYamlInput, registry?: FlowStepRegistry): Ordered 
     if (flow.enabled !== undefined) doc.set('enabled', flow.enabled);
     if (definition.permissions && definition.permissions.length > 0) doc.set('permissions', definition.permissions);
     if (definition.runners && !actorsEmpty(definition.runners)) doc.set('runners', canonicalActors(definition.runners));
+    if (definition.scope && typeof definition.scope === 'object') doc.set('scope', new Map<string, unknown>([['plugin', definition.scope.plugin], ['id', definition.scope.id]]));
     if (definition.variables && Object.keys(definition.variables).length > 0) doc.set('variables', definition.variables);
     const limits = definition.limits;
     if (limits && Object.keys(limits).length > 0) {

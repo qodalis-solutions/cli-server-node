@@ -131,7 +131,7 @@ steps:
 ```
 
 - **Keys of a document**, in this order when written: `name`, `title`, `description`, `enabled`, `permissions`,
-  `variables`, `limits` (`max_concurrent_runs`, `overlap`, `max_queued`), `trigger`, `steps`, `layout`.
+  `runners`, `scope`, `variables`, `limits` (`max_concurrent_runs`, `overlap`, `max_queued`), `trigger`, `steps`, `layout`.
 - **Types**: the built-in ones have short names (`set`, `if`, `switch`, `wait`, `command`, `http`, `publish_event`,
   `notify`, `end`, `fail`, `task`, `log`, `check`, `loop`, `wait_for_event`, `run_flow`; triggers `manual`, `event`, `schedule`, `webhook`); the full names (`control.if`) are read too. A plugin's
   step keeps its full name.
@@ -154,6 +154,17 @@ a flow made in the Console; a flow of a file or of code is never overwritten). B
 **Terminal**: `flows check --definition <yaml>`, `flows export <name> [--json]`, `flows show <name> --yaml`,
 `flows import --definition <yaml|json> [--overwrite]`. **MCP**: `flows_schema`, `flows_check_yaml`, `flows_import`,
 `flows_export`, and `flows_save_draft` accepts `yaml` instead of `definition`.
+
+## Scope: what a flow belongs to
+
+A definition may carry `scope: { plugin, id }` (optional, no other meaning for the flows plugin): the plugin that owns the thing the flow is about and that thing's id (the site plugin writes `{ plugin: 'site', id: '<site id>' }` on the flows it makes for a site). Rules, shared by every server:
+
+- **Canonical form**: `scope` is kept as `{ plugin, id }` (those two keys only, in this order), written after `limits` and before `runners` in the canonical JSON, and omitted when there is none (a definition without it is unchanged, so no existing hash or vector moves). A malformed value is kept as written so validation can name it.
+- **Validation**: `plugin` matches `^[a-z][a-z0-9-]{0,39}$`; `id` is 1 to 100 characters with no white space or control character; nothing else is allowed. Otherwise the issue is `invalid_field` with `field: "scope"` (an error; the flow cannot be published).
+- **YAML**: a `scope` map with `plugin` and `id`, written after `runners` and before `variables`; a value that is not a map is a read error.
+- **List**: every list row carries `scope` (`{ plugin, id }` or `null`); `GET /flows?scope=<plugin>:<id>` keeps the flows of that scope (split at the first colon; paged like the list; a value that is not `<plugin>:<id>`, or whose parts break the rules above, answers 400 `invalid_field` on `scope`). It combines with `q`, `enabled` and `origin`.
+- **Store**: the flow row holds it in two nullable columns (SQL migration `12`: `ScopePlugin`, `ScopeId`, and an index on both); the row is set whenever the draft is saved, copied, restored, imported or read from a code source, so it follows the draft.
+- **Service for plugins**: `disableScope({ plugin, id }, by)` (the shared service `flows`) disables every enabled flow of a scope that a person switches (flows a definition source switches by its file are left) and answers how many. The site plugin calls it when a site is deleted.
 
 ## Parameters
 
