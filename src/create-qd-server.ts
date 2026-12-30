@@ -79,6 +79,7 @@ import {
     createMcpPreGate,
     resolveMcpOptions,
 } from './mcp';
+import { createQdTools, QD_TOOLS_SERVICE } from './tools/qd-tools';
 import type { QdJobScheduler } from '@qodalis/server-plugin-jobs';
 import { JOB_FILTERS } from '@qodalis/server-plugin-jobs';
 import {
@@ -1137,6 +1138,9 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     const mcpFeatureProviders: McpToolProvider[] = [];
     // The `config` command is served by the config_* tools instead, and a command that says `exposeToMcp = false` (the tasks plugin's `todo`) by its own tools
     const commandsMcpProvider = new CommandsMcpToolProvider(registry, executor, eventBus, (root) => root instanceof CliConfigCommandProcessor || root.exposeToMcp === false);
+    // The tool service: what the MCP endpoint and in-process callers (the assistant) list and call; it works with the endpoint off
+    const qdTools = createQdTools({ providers: () => [...mcpFeatureProviders, ...builder.mcpToolProviders, commandsMcpProvider], getAuth: () => serverAuth });
+    builder.pluginServices.set(QD_TOOLS_SERVICE, qdTools);
     const mcpFeatures = new Set<string>(['commands']);
     // The lists settings pick from (the core's; plugins add theirs with `addChoiceProvider`)
     builder.choices.add('permissions', ({ caller }) =>
@@ -1226,6 +1230,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             mcpPath,
             createMcpController({
                 providers: () => [...mcpFeatureProviders, ...builder.mcpToolProviders, commandsMcpProvider],
+                tools: qdTools,
                 mcp: mcpOptions,
                 getAuth: () => serverAuth,
                 allowedOrigins,
@@ -1364,7 +1369,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
                 new DataExplorerMcpToolProvider(
                     deBuilder.registry,
                     deExecutor,
-                    (context) => dataCaller(context.auth, clientAddress(context.request, trustProxy)),
+                    (context) => dataCaller(context.auth, context.request ? clientAddress(context.request, trustProxy) : undefined),
                     // The same saved queries as the routes (the tools `data_saved_*` appear while the store exists)
                     { store: () => builder.pluginServices.get<DataExplorerSavedQueryStore>(DATA_EXPLORER_SAVED_QUERIES_SERVICE), audit: dataAudit },
                 ),

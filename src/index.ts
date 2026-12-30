@@ -118,6 +118,9 @@ export {
     anonymousAdminRefusal,
 } from './auth';
 
+// Tool service (in process)
+export { createQdTools, QD_TOOLS_SERVICE, QdToolNotFoundError, QdTools, QdToolInfo, QdToolClass, QdToolOrigin } from './tools/qd-tools';
+
 // MCP endpoint
 export {
     QdMcpOptions,
@@ -128,6 +131,7 @@ export {
     createMcpPreGate,
     resolveMcpOptions,
     collectMcpTools,
+    collectMcpToolEntries,
     isMcpToolAllowed,
     McpTool,
     McpToolProvider,

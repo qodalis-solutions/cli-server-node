@@ -1,5 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/** Where a tool call comes from when it is not a person's own request: the assistant passes `{ kind: 'ai', id: conversationId }`. */
+export interface QdToolOrigin {
+    kind: string;
+    id?: string;
+}
+
 /** The signed-in caller of a CLI request (the server's `QdServerAuthContext`). */
 export interface QdCaller {
     userId: string;
@@ -15,6 +21,11 @@ export interface QdCaller {
      * membership, its name, one more level of depth. `hops` is how deep the run is; `correlationId` is the run's.
      */
     flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string };
+    /**
+     * Set while a tool runs on behalf of something other than the person's own request (the assistant): the audit sink copies it into every
+     * entry written during the call as `metadata.via` and `metadata.viaId`.
+     */
+    origin?: QdToolOrigin;
 }
 
 // One store per process, even when the server and a plugin load different copies of this package

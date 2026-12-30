@@ -1,3 +1,4 @@
+import { getQdCaller } from '@qodalis/server-abstractions';
 import type { IQdCacheStore } from '@qodalis/server-abstractions';
 import { ICliCommandProcessor, ICliModule, IDataExplorerProvider, DataExplorerProviderOptions } from '../abstractions';
 import { QdSelfServiceRoutes } from '../auth/server-access';
@@ -322,6 +323,17 @@ export class QdBuilder {
      * when there is neither.
      */
     get auditSink(): ((entry: AuditEntry) => Promise<void>) | undefined {
+        const sink = this.rawAuditSink();
+        if (!sink) return undefined;
+        // Every entry written while a tool call with an origin runs (the assistant's) says so: `metadata.via` and `metadata.viaId`
+        return (entry) => {
+            const origin = getQdCaller()?.origin;
+            if (!origin) return sink(entry);
+            return sink({ ...entry, metadata: { ...entry.metadata, via: origin.kind, ...(origin.id !== undefined ? { viaId: origin.id } : {}) } });
+        };
+    }
+
+    private rawAuditSink(): ((entry: AuditEntry) => Promise<void>) | undefined {
         if (this._configAuditStore) {
             const store = this._configAuditStore;
             return (entry) => store.log(entry);

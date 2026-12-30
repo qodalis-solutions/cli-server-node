@@ -241,7 +241,7 @@ export {
 } from './console-module';
 export * from './table-names';
 export * from './cache';
-export { QdCaller, getQdCaller, isFlowCaller, markFlowCaller, runAsQdCaller } from './qd-caller';
+export { QdCaller, QdToolOrigin, getQdCaller, isFlowCaller, markFlowCaller, runAsQdCaller } from './qd-caller';
 export { getRequestOrigin, runWithRequestOrigin } from './request-origin';
 export * from './config';
 export {
