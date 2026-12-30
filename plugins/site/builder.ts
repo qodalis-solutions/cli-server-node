@@ -92,6 +92,7 @@ export class QdSiteBuilder {
     private scheduler?: SiteJobScheduler;
     private consoleDir?: string | false;
     private filesLookup: () => SiteFiles | undefined = () => undefined;
+    private filesGiven = false;
     private backgroundWork = true;
     private notificationsFn?: () => IQdNotifications | undefined;
 
@@ -135,6 +136,7 @@ export class QdSiteBuilder {
      */
     useFiles(files: SiteFiles | (() => SiteFiles | undefined)): this {
         this.filesLookup = typeof files === 'function' ? files : () => files;
+        this.filesGiven = true;
         return this;
     }
 
@@ -176,7 +178,7 @@ export class QdSiteBuilder {
 
     /** The server's plugin services: where the data sources other plugins share (`site.sources:<id>`) and the data explorer are found, on every use. */
     useServices(services: IQdPluginServices | undefined): this {
-        this.filesLookup = () => services?.get<SiteFiles>('filesystem.files');
+        if (!this.filesGiven) this.filesLookup = () => services?.get<SiteFiles>('filesystem.files');
         this.serviceOptions.sources = sourcesOf(services);
         this.serviceOptions.explorer = explorerOf(services);
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
@@ -305,6 +307,8 @@ export class QdSiteBuilder {
             ready,
             // The server hands its services over when the plugin is mounted: the host check of the address check comes from them
             setServices: (services) => {
+                // The file service of the filesystem plugin, unless the host gave one with `useFiles`
+                if (!this.filesGiven) this.filesLookup = () => services.get<SiteFiles>('filesystem.files');
                 service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
                 service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');
                 // A live site at the root wins over the Console redirect of `/` (whatever the order the plugins are mounted in)

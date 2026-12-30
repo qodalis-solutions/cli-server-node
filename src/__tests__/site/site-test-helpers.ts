@@ -5,6 +5,7 @@ import { join } from 'path';
 import request from 'supertest';
 import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
 import { QdSiteBuilder, type QdSitePluginResult } from '../../../plugins/site/index';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { createQdServer, type QdServerResult } from '../../create-qd-server';
 
 export const ADMIN = '/api/v1/qd/site';
@@ -65,7 +66,8 @@ export interface HarnessOptions {
 
 /** A server with the site plugin on the store of `kind`, a controllable clock, a recording audit and notifications. */
 export async function startSite(kind: StoreKind, options: HarnessOptions = {}): Promise<Harness> {
-    const cli = createQdServer(options.server ?? {});
+    // The media of a site are files of Files: every test server has a file storage (in memory, writable) unless the test brings its own
+    const cli = createQdServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()), ...(options.server ?? {}) });
     const clock = { now: new Date() };
     const audit: Array<Record<string, any>> = [];
     const notes = { notify: [] as any[] };

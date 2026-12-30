@@ -1,8 +1,7 @@
-/** Uploads (type by bytes, size, alt, names, disk), the public file route, usage and in-use deletes; menus. */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+/** Media = files of Files linked to a site: link and upload, status, usage and follow-up with the filesystem plugin, the public route, in-use unlinks; menus. */
 import { afterEach, describe, expect, it } from 'vitest';
+import { readOnlyFileStorage, InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import type { FileService } from '../filesystem/file-service';
 import { PUBLIC, PNG, api, doc, imageBlock, publish, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
 
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32)]);
@@ -11,27 +10,49 @@ const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)]);
 const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(20)]);
 const AVIF = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypavif'), Buffer.from([0, 0, 0, 0]), Buffer.from('mif1avif')]);
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+const FS = '/api/qd/fs';
+
+const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => {
+    const chunks: Buffer[] = [];
+    r.on('data', (c: Buffer) => chunks.push(c));
+    r.on('end', () => cb(null, Buffer.concat(chunks)));
+};
 
 describe.each(STORES)('site: media (%s)', (kind) => {
     let h: Harness;
-    const dirs: string[] = [];
     afterEach(async () => {
         await h?.dispose();
-        while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
     });
     const start = async (configure?: Parameters<typeof startSite>[1]) => {
         h = await startSite(kind, configure);
         const a = api(h);
         return { a, site: await a.site() };
     };
+    /** The file service of the server (the one the routes use): files are put in and read back through it. */
+    const files = (): FileService => h.cli.builder.pluginServices.get('filesystem.files') as FileService;
+    /** Writes straight into the storage, as someone editing the disk or the bucket would: the usage hooks of the API do not run. */
+    const put = async (path: string, bytes: Buffer) => {
+        await new Promise((r) => setTimeout(r, 4)); // the etag of the storages is size + modified time
+        await files().provider.mkdir(path.slice(0, path.lastIndexOf('/')) || '/', true);
+        await files().provider.writeFile(path, bytes);
+    };
+    const drop = (path: string) => files().provider.remove(path);
+    const link = (a: ReturnType<typeof api>, siteId: string, body: Record<string, unknown>) => a.post(`/sites/${siteId}/media`, body);
 
-    it('uploads a PNG: the answer has the shape of the spec, the url is the public route', async () => {
+    it('uploads a PNG into the default media folder: the answer has the shape of the spec, the url is the public route', async () => {
         const { a, site } = await start();
         const res = await upload(a, site.id, PNG, 'My Photo (1).png', { alt: 'A photo', width: '1', height: '1' });
         expect(res.status).toBe(201);
-        expect(res.body).toMatchObject({ siteId: site.id, fileName: 'My-Photo-1.png', contentType: 'image/png', size: PNG.length, width: 1, height: 1, alt: 'A photo' });
+        expect(res.body).toMatchObject({ siteId: site.id, path: '/site-media/demo/My-Photo-1.png', name: 'My-Photo-1.png', mime: 'image/png', size: PNG.length, width: 1, height: 1, alt: 'A photo', status: 'ok' });
         expect(res.body.url).toBe(`/api/qd/site/public/media/${res.body.id}/My-Photo-1.png`);
-        expect(Object.keys(res.body).sort()).toEqual(['alt', 'contentType', 'createdAt', 'createdBy', 'fileName', 'height', 'id', 'siteId', 'size', 'url', 'width']);
+        expect(Object.keys(res.body).sort()).toEqual(['alt', 'createdAt', 'createdBy', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']);
+        // the bytes are in Files, with the etag Files gives them
+        const stat = await files().stat(res.body.path);
+        expect([stat.size, stat.etag]).toEqual([PNG.length, res.body.etag]);
+        // a second upload of the same name is renamed by Files
+        const again = await upload(a, site.id, PNG, 'My Photo (1).png', { alt: 'Again' });
+        expect([again.body.path, again.body.id === res.body.id]).toEqual(['/site-media/demo/My-Photo-1 (2).png', false]);
+        expect(again.body.url).toBe(`/api/qd/site/public/media/${again.body.id}/My-Photo-1-2.png`);
     });
 
     it.each([
@@ -44,7 +65,7 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         const { a, site } = await start();
         const res = await upload(a, site.id, bytes, 'whatever.txt', { alt: 'x' });
         expect(res.status).toBe(201);
-        expect([res.body.contentType, res.body.fileName]).toEqual([type, `whatever.${ext}`]);
+        expect([res.body.mime, res.body.name]).toEqual([type, `whatever.${ext}`]);
     });
 
     it('a PDF needs no alt and has no dimensions; an image needs an alt (1 to 500)', async () => {
@@ -58,7 +79,7 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await upload(a, site.id, PNG, 'a.png', { alt: 'x'.repeat(500) })).status).toBe(201);
     });
 
-    it('refuses SVG, HTML, text and an empty file with 415 unsupported_type, whatever the declared type', async () => {
+    it('refuses SVG, HTML, text and an empty file with 415 unsupported_type, whatever the declared type; nothing is stored', async () => {
         const { a, site } = await start();
         for (const [bytes, name] of [[SVG, 'a.svg'], [Buffer.from('<html></html>'), 'a.png'], [Buffer.from('hello'), 'a.pdf'], [Buffer.alloc(0), 'a.png']] as const) {
             const res = await a.agent
@@ -67,9 +88,10 @@ describe.each(STORES)('site: media (%s)', (kind) => {
                 .attach('file', bytes, { filename: name, contentType: 'image/png' });
             expect([name, res.status, res.body.code]).toEqual([name, 415, 'unsupported_type']);
         }
+        await expect(files().stat('/site-media')).rejects.toThrow();
     });
 
-    it('a request without a file is 400; width and height must be whole numbers', async () => {
+    it('a multipart request without a file is 400; width and height must be whole numbers', async () => {
         const { a, site } = await start();
         const none = await a.agent.post(`/api/v1/qd/site/sites/${site.id}/media`).field('alt', 'x');
         expect([none.status, none.body.field]).toEqual([400, 'file']);
@@ -79,12 +101,25 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         }
     });
 
-    it('a file over maxUploadMb is 413 too_large', async () => {
+    it('a file over maxUploadMb is 413 too_large, uploaded or linked', async () => {
         const { a, site } = await start({ configure: (b) => b.maxUploadMb(1) });
         const big = Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]);
         const res = await upload(a, site.id, big, 'big.png');
         expect([res.status, res.body.code]).toEqual([413, 'too_large']);
         expect((await upload(a, site.id, Buffer.concat([PNG, Buffer.alloc(1024)]), 'ok.png')).status).toBe(201);
+        await put('/in/big.png', big);
+        const linked = await link(a, site.id, { path: '/in/big.png', alt: 'x' });
+        expect([linked.status, linked.body.code]).toEqual([413, 'too_large']);
+    });
+
+    it('a font over 2 MB is 413; a woff2 font is accepted', async () => {
+        const { a, site } = await start({ configure: (b) => b.maxUploadMb(10) });
+        const woff2 = (n: number) => Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(n)]);
+        expect((await upload(a, site.id, woff2(100), 'f.woff2', {})).body.mime).toBe('font/woff2');
+        const big = await upload(a, site.id, woff2(2 * 1024 * 1024), 'f.woff2', {});
+        expect([big.status, big.body.code]).toEqual([413, 'too_large']);
+        await put('/in/f.woff2', woff2(2 * 1024 * 1024));
+        expect((await link(a, site.id, { path: '/in/f.woff2' })).status).toBe(413);
     });
 
     it('an upload to a site that does not exist is 404', async () => {
@@ -108,39 +143,205 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await a.get('/media/nope')).status).toBe(404);
     });
 
-    it('the public route serves the bytes with the spec headers; 304 on If-None-Match; HEAD; an unknown id is 404', async () => {
+    it('links an existing file: 201 with the item, 200 and the same id the second time (idempotent per site and path), alt updated when given', async () => {
+        const { a, site } = await start();
+        await put('/photos/trip/beach.png', PNG);
+        const first = await link(a, site.id, { path: '/photos/trip/beach.png', alt: 'Beach', width: 1, height: 1 });
+        expect(first.status).toBe(201);
+        expect(first.body).toMatchObject({ siteId: site.id, path: '/photos/trip/beach.png', name: 'beach.png', mime: 'image/png', size: PNG.length, width: 1, height: 1, alt: 'Beach', status: 'ok' });
+        const again = await link(a, site.id, { path: '/photos//trip/./beach.png' });
+        expect([again.status, again.body.id, again.body.alt]).toEqual([200, first.body.id, 'Beach']);
+        const renamed = await link(a, site.id, { path: '/photos/trip/beach.png', alt: 'Sandy beach' });
+        expect([renamed.status, renamed.body.id, renamed.body.alt]).toEqual([200, first.body.id, 'Sandy beach']);
+        expect((await a.get(`/sites/${site.id}/media`)).body.total).toBe(1);
+        // another site links the same file: its own item
+        const other = await a.site({ name: 'Other', pathPrefix: '/other' });
+        const second = await link(a, other.id, { path: '/photos/trip/beach.png', alt: 'Beach' });
+        expect([second.status, second.body.id === first.body.id]).toEqual([201, false]);
+    });
+
+    it.each([
+        ['a file that is not there', { path: '/nope/x.png', alt: 'x' }, 404, 'not_found'],
+        ['a folder', { path: '/photos', alt: 'x' }, 400, 'not_a_file'],
+        ['a file of a type a site refuses', { path: '/photos/note.txt', alt: 'x' }, 415, 'unsupported_type'],
+        ['an image without alt', { path: '/photos/a.png' }, 400, undefined],
+        ['a relative path', { path: 'photos/a.png', alt: 'x' }, 400, undefined],
+        ['a path with ..', { path: '/photos/../photos/a.png', alt: 'x' }, 400, undefined],
+        ['no path', { alt: 'x' }, 400, undefined],
+        ['the root', { path: '/', alt: 'x' }, 400, undefined],
+    ])('refuses to link %s', async (_l, body, status, code) => {
+        const { a, site } = await start();
+        await put('/photos/a.png', PNG);
+        await put('/photos/note.txt', Buffer.from('hello'));
+        const res = await link(a, site.id, body);
+        expect(res.status).toBe(status);
+        if (code) expect(res.body.code).toBe(code);
+    });
+
+    it('a PDF is linked without alt', async () => {
+        const { a, site } = await start();
+        await put('/docs/a.pdf', PDF);
+        const res = await link(a, site.id, { path: '/docs/a.pdf' });
+        expect([res.status, res.body.mime, res.body.alt]).toEqual([201, 'application/pdf', '']);
+    });
+
+    it('status: overwritten is `changed` once (refreshed), then ok; deleted is `missing`; back again refreshes', async () => {
+        const { a, site } = await start();
+        await put('/p/a.png', PNG);
+        const item = (await link(a, site.id, { path: '/p/a.png', alt: 'x', width: 1, height: 1 })).body;
+        // same size and type, new etag: still the same facts, dimensions kept
+        await put('/p/a.png', Buffer.concat([PNG.subarray(0, PNG.length - 1), Buffer.from([1])]));
+        const changed = (await a.get(`/sites/${site.id}/media`)).body.items[0];
+        expect([changed.status, changed.etag === item.etag, changed.size, changed.width]).toEqual(['changed', false, PNG.length, 1]);
+        expect((await a.get(`/media/${item.id}`)).body).toMatchObject({ status: 'ok', etag: changed.etag });
+        // a bigger file: size refreshed, dimensions unknown again
+        await put('/p/a.png', Buffer.concat([PNG, Buffer.alloc(100)]));
+        const bigger = (await a.get(`/media/${item.id}`)).body;
+        expect([bigger.status, bigger.size, bigger.width]).toEqual(['changed', PNG.length + 100, null]);
+        // no longer a picture: missing, nothing changed in the item
+        await put('/p/a.png', Buffer.from('plain text'));
+        expect((await a.get(`/media/${item.id}`)).body).toMatchObject({ status: 'missing', size: PNG.length + 100, mime: 'image/png' });
+        // gone
+        await drop('/p/a.png');
+        expect((await a.get(`/media/${item.id}`)).body.status).toBe('missing');
+        // a picture again
+        await put('/p/a.png', PNG);
+        expect((await a.get(`/media/${item.id}`)).body).toMatchObject({ status: 'changed', size: PNG.length });
+    });
+
+    it('a missing file fails validation: a page that uses it is invalid (unknown media), a logo cannot point at it; changed ones still work', async () => {
+        const { a, site } = await start();
+        await put('/p/a.png', PNG);
+        const item = (await link(a, site.id, { path: '/p/a.png', alt: 'x' })).body;
+        const page = await a.page(site.id, { title: 'Pics', slug: 'pics', document: { version: 1, blocks: [imageBlock('img1', item.id)] } });
+        await put('/p/a.png', Buffer.concat([PNG, Buffer.alloc(10)]));
+        expect((await a.put(`/pages/${page.id}`, { revision: 1, title: 'Pics 2' })).status).toBe(200);
+        expect((await a.put(`/sites/${site.id}`, { logoMediaId: item.id })).status).toBe(200);
+        await drop('/p/a.png');
+        const doc2 = { version: 1, blocks: [imageBlock('img1', item.id), { id: 't', type: 'richText', settings: { body: 'x' } }] };
+        const res = await a.put(`/pages/${page.id}`, { revision: 2, document: doc2 });
+        expect([res.status, res.body.code]).toEqual([400, 'invalid_document']);
+        const create = await a.post(`/sites/${site.id}/pages`, { title: 'New', document: { version: 1, blocks: [imageBlock('i', item.id)] } });
+        expect([create.status, create.body.code]).toEqual([400, 'invalid_document']);
+        const other = await a.site({ name: 'Other', pathPrefix: '/other' });
+        await put('/p/b.png', PNG);
+        const b = (await link(a, other.id, { path: '/p/b.png', alt: 'b' })).body;
+        await drop('/p/b.png');
+        const logo = await a.put(`/sites/${other.id}`, { logoMediaId: b.id });
+        expect([logo.status, logo.body.code, logo.body.field]).toEqual([400, 'unknown_media', 'logoMediaId']);
+    });
+
+    it('a rename or a move in Files is followed: path and name change, the id and the public address stay', async () => {
+        const { a, site } = await start();
+        await put('/pics/trip/a.png', PNG);
+        await put('/pics/trip/deep/b.png', PNG);
+        const one = (await link(a, site.id, { path: '/pics/trip/a.png', alt: 'a' })).body;
+        const two = (await link(a, site.id, { path: '/pics/trip/deep/b.png', alt: 'b' })).body;
+        const rename = await h.cli.app && (await (await import('supertest')).default(h.cli.app).post(`${FS}/rename`).send({ path: '/pics/trip/a.png', name: 'renamed.png' }));
+        expect(rename.status).toBe(200);
+        expect((await a.get(`/media/${one.id}`)).body).toMatchObject({ path: '/pics/trip/renamed.png', name: 'renamed.png', status: 'ok' });
+        const sup = (await import('supertest')).default(h.cli.app);
+        await files().mkdir('/archive');
+        const move = await sup.post(`${FS}/move`).send({ from: ['/pics/trip'], to: '/archive' });
+        expect(move.status).toBe(200);
+        expect((await a.get(`/media/${one.id}`)).body).toMatchObject({ path: '/archive/trip/renamed.png', status: 'ok' });
+        expect((await a.get(`/media/${two.id}`)).body).toMatchObject({ path: '/archive/trip/deep/b.png', name: 'b.png', status: 'ok' });
+        const bytes = await a.agent.get(`${PUBLIC}/media/${one.id}/a.png`).buffer(true).parse(binary);
+        expect([bytes.status, Buffer.compare(bytes.body, PNG)]).toEqual([200, 0]);
+    });
+
+    it('Files knows where a file is used: POST /usage, the delete guard (409 in_use, force), folder queries', async () => {
+        const { a, site } = await start();
+        const sup = (await import('supertest')).default(h.cli.app);
+        await put('/pics/a.png', PNG);
+        await put('/pics/free.png', PNG);
+        const item = (await link(a, site.id, { path: '/pics/a.png', alt: 'a' })).body;
+        const page = await a.page(site.id, { title: 'Pics', slug: 'pics', document: { version: 1, blocks: [imageBlock('img1', item.id)] } });
+        const usage = await sup.post(`${FS}/usage`).send({ paths: ['/pics/a.png', '/pics/free.png'] });
+        expect(usage.body.items).toEqual([
+            { path: '/pics/a.png', usages: [{ plugin: 'site', label: 'Site Demo: 1 page', link: `/qd/modules/site?site=${site.id}&tab=media` }] },
+            { path: '/pics/free.png', usages: [] },
+        ]);
+        expect((await sup.post(`${FS}/usage`).send({ paths: ['/pics'] })).body.items[0].usages).toHaveLength(1);
+        await a.put(`/pages/${page.id}`, { revision: 1, document: doc(['t', 'No image']) });
+        expect((await sup.post(`${FS}/usage`).send({ paths: ['/pics/a.png'] })).body.items[0].usages[0].label).toBe('Site Demo: 0 pages');
+        const refused = await sup.delete(`${FS}/rm`).query({ path: '/pics/a.png' });
+        expect([refused.status, refused.body.code]).toEqual([409, 'in_use']);
+        expect((await sup.delete(`${FS}/rm`).query({ path: '/pics/free.png' })).status).toBeLessThan(300);
+        const forced = await sup.delete(`${FS}/rm`).query({ path: '/pics/a.png', force: '1' });
+        expect(forced.status).toBeLessThan(300);
+        expect((await a.get(`/media/${item.id}`)).body.status).toBe('missing');
+    });
+
+    it('an overwrite through Files refreshes the link (onChanged)', async () => {
+        const { a, site } = await start();
+        const sup = (await import('supertest')).default(h.cli.app);
+        await put('/pics/a.png', PNG);
+        const item = (await link(a, site.id, { path: '/pics/a.png', alt: 'a', width: 1, height: 1 })).body;
+        const bigger = Buffer.concat([PNG, Buffer.alloc(7)]);
+        const res = await sup.put(`${FS}/write`).query({ path: '/pics/a.png' }).set('If-Match', '*').set('Content-Type', 'application/octet-stream').send(bigger);
+        expect(res.status).toBeLessThan(300);
+        // already refreshed by the hook: the listing shows the new facts as ok
+        expect((await a.get(`/media/${item.id}`)).body).toMatchObject({ status: 'ok', size: bigger.length, width: null });
+    });
+
+    it('the public route reads the file from Files: spec headers, ETag, 304, HEAD, ranges, cache rules by ?v; unknown id and missing file are 404', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG)).body;
-        const res = await a.agent.get(m.url).buffer(true).parse((r, cb) => {
-            const chunks: Buffer[] = [];
-            r.on('data', (c: Buffer) => chunks.push(c));
-            r.on('end', () => cb(null, Buffer.concat(chunks)));
-        });
+        const res = await a.agent.get(m.url).buffer(true).parse(binary);
         expect(res.status).toBe(200);
         expect(Buffer.compare(res.body, PNG)).toBe(0);
         expect(res.headers['content-type']).toBe('image/png');
-        expect(res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect(res.headers['cache-control']).toBe('public, max-age=300');
+        expect(res.headers['accept-ranges']).toBe('bytes');
         expect(res.headers['x-content-type-options']).toBe('nosniff');
         expect(res.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+        expect(res.headers.etag).toBe(`"${m.etag}"`);
+        const v = m.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 8);
+        expect((await a.agent.get(`${m.url}?v=${v}`)).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect((await a.agent.get(`${m.url}?v=stale000`)).headers['cache-control']).toBe('public, max-age=300');
         expect((await a.agent.get(m.url).set('If-None-Match', res.headers.etag)).status).toBe(304);
-        expect((await a.agent.head(m.url)).status).toBe(200);
+        const head = await a.agent.head(m.url);
+        expect([head.status, head.headers['content-length']]).toEqual([200, String(PNG.length)]);
+        const range = await a.agent.get(m.url).set('Range', 'bytes=2-5').buffer(true).parse(binary);
+        expect([range.status, range.headers['content-range'], Buffer.compare(range.body, PNG.subarray(2, 6))]).toEqual([206, `bytes 2-5/${PNG.length}`, 0]);
+        expect((await a.agent.get(m.url).set('Range', 'bytes=-4').buffer(true).parse(binary)).body.length).toBe(4);
+        const bad = await a.agent.get(m.url).set('Range', `bytes=${PNG.length + 5}-`);
+        expect([bad.status, bad.headers['content-range']]).toEqual([416, `bytes */${PNG.length}`]);
+        const stale = await a.agent.get(m.url).set('Range', 'bytes=2-5').set('If-Range', '"other"').buffer(true).parse(binary);
+        expect([stale.status, stale.body.length]).toEqual([200, PNG.length]);
         expect((await a.agent.get(`${PUBLIC}/media/01ARZ3NDEKTSV4RRFFQ69G5FAV/x.png`)).status).toBe(404);
         expect((await a.agent.get(`${PUBLIC}/media/not-an-id/x.png`)).status).toBe(404);
+        // overwritten: the new bytes and etag are served, the old ?v= is no longer immutable
+        const newer = Buffer.concat([PNG, Buffer.alloc(3)]);
+        await put(m.path, newer);
+        const fresh = await a.agent.get(`${m.url}?v=${v}`).buffer(true).parse(binary);
+        expect([Buffer.compare(fresh.body, newer), fresh.headers['cache-control']]).toEqual([0, 'public, max-age=300']);
+        // gone
+        await drop(m.path);
+        expect((await a.agent.get(m.url)).status).toBe(404);
     });
 
-    it('the page and the bundle carry the same media url; the published page shows the image with its alt', async () => {
+    it('the page and the bundle carry the media url with ?v=; the published page shows the image with its alt', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG, 'hero.png', { alt: 'Hero alt', width: '1', height: '1' })).body;
         const page = await a.page(site.id, { title: 'Pics', slug: 'pics', document: { version: 1, blocks: [imageBlock('img1', m.id)] } });
         const bundle = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id] })).body.bundle;
-        expect(bundle.media[m.id]).toMatchObject({ url: m.url, alt: 'Hero alt', width: 1, height: 1, contentType: 'image/png' });
+        const versioned = `${m.url}?v=${m.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`;
+        expect(bundle.media[m.id]).toMatchObject({ url: versioned, alt: 'Hero alt', width: 1, height: 1, contentType: 'image/png' });
         await publish(a, site.id, [site.homePageId, page.id]);
         const html = (await a.agent.get('/demo/pics')).text;
         expect(html).toContain(m.url);
+        expect(html).toContain(`v=${m.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`);
         expect(html).toContain('alt="Hero alt"');
+        // the version's zip export carries the file
+        const versions = (await a.get(`/sites/${site.id}/versions`)).body.items;
+        const zip = await a.agent.get(`/api/v1/qd/site/versions/${versions[0].id}/export`).buffer(true).parse(binary);
+        expect(zip.status).toBe(200);
+        expect(zip.body.includes(Buffer.from(`media/${m.id}/hero.png`))).toBe(true);
     });
 
-    it('usage and deleting: a file used by a page (draft or published revision), as a logo, favicon or og image is 409 in_use with the usage', async () => {
+    it('usage and unlinking: a file used by a page (draft or published revision), as a logo, favicon or og image is 409 in_use; unlinking leaves the file in Files', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG, 'u.png')).body;
         expect((await a.get(`/media/${m.id}/usage`)).body).toEqual({ pages: [], parts: [], siteFields: [] });
@@ -167,6 +368,9 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         await publish(a, site.id, [page.id]);
         expect((await a.del(`/media/${m.id}`)).status).toBe(204);
         expect((await a.get(m.url)).status).toBe(404);
+        // only the link went
+        expect((await files().stat(m.path)).type).toBe('file');
+        expect((await link(a, site.id, { path: m.path, alt: 'again' })).status).toBe(201);
     });
 
     it('the logo must be an image of the site', async () => {
@@ -187,25 +391,58 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect([res.status, res.body.code]).toEqual([400, 'invalid_document']);
     });
 
-    it('keeps the bytes on disk under mediaDir, one file per media id, and removes them with the media and the site', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'qd-site-media-'));
-        dirs.push(dir);
-        const { a, site } = await start({ configure: (b) => b.mediaDir(dir) });
-        const m1 = (await upload(a, site.id, PNG, 'one.png')).body;
-        const m2 = (await upload(a, site.id, JPEG, 'two.jpg')).body;
-        expect(readdirSync(dir).sort()).toEqual([m1.id, m2.id].sort());
-        await a.del(`/media/${m1.id}`);
-        expect(existsSync(join(dir, m1.id))).toBe(false);
-        await a.del(`/sites/${site.id}`);
-        expect(readdirSync(dir)).toEqual([]);
+    it('mediaFolder: uploads go there (created on the first upload); only a site admin changes it; it must be an absolute path without ..', async () => {
+        const { a, site } = await start();
+        expect(site.mediaFolder).toBe('');
+        for (const bad of ['relative/dir', '/a/../b']) {
+            const res = await a.put(`/sites/${site.id}`, { mediaFolder: bad });
+            expect([bad, res.status, res.body.field]).toEqual([bad, 400, 'mediaFolder']);
+        }
+        const set = await a.put(`/sites/${site.id}`, { mediaFolder: '/brand//assets/' });
+        expect([set.status, set.body.mediaFolder]).toEqual([200, '/brand/assets']);
+        await expect(files().stat('/brand')).rejects.toThrow();
+        const up = await upload(a, site.id, PNG, 'logo.png', { alt: 'Logo' });
+        expect(up.body.path).toBe('/brand/assets/logo.png');
+        expect((await files().stat('/brand/assets/logo.png')).type).toBe('file');
+        expect((await a.put(`/sites/${site.id}`, { mediaFolder: '' })).body.mediaFolder).toBe('');
     });
 
-    it('audits upload, update and delete', async () => {
+    it('the default media folder is `<first writable root>/site-media/<slug of the name>`; with no writable root an upload is 409 no_writable_root, linking still works', async () => {
+        const seed = new InMemoryFileStorageProvider();
+        await seed.mkdir('/ro', true);
+        await seed.writeFile('/ro/a.png', PNG);
+        const { a, site } = await start({ server: { configure: (b) => b.setFileStorageProvider(readOnlyFileStorage(seed)) } });
+        const up = await upload(a, site.id, PNG, 'x.png');
+        expect([up.status, up.body.code, up.body.field]).toEqual([409, 'no_writable_root', 'mediaFolder']);
+        expect((await link(a, site.id, { path: '/ro/a.png', alt: 'a' })).status).toBe(201);
+        // an explicit folder on a read-only storage: the file service refuses
+        await a.put(`/sites/${site.id}`, { mediaFolder: '/ro/up' });
+        expect((await upload(a, site.id, PNG, 'y.png')).status).toBeGreaterThanOrEqual(400);
+    });
+
+    it('deleting a site removes its links, never the files', async () => {
+        const { a, site } = await start();
+        const m = (await upload(a, site.id, PNG, 'one.png')).body;
+        await a.del(`/sites/${site.id}`);
+        expect((await files().stat(m.path)).type).toBe('file');
+        expect((await a.get(`/media/${m.id}`)).status).toBe(404);
+    });
+
+    it('without the filesystem service the media routes answer 503 files_unavailable and nothing is missing-marked by accident', async () => {
+        const { a, site } = await start({ configure: (b) => b.useFiles(() => undefined) });
+        const res = await upload(a, site.id, PNG);
+        expect([res.status, res.body.code]).toEqual([503, 'files_unavailable']);
+        expect((await link(a, site.id, { path: '/a.png', alt: 'x' })).status).toBe(503);
+    });
+
+    it('audits upload, link, update and unlink', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG)).body;
+        await put('/x/l.png', PNG);
+        await link(a, site.id, { path: '/x/l.png', alt: 'l' });
         await a.put(`/media/${m.id}`, { alt: 'new' });
         await a.del(`/media/${m.id}`);
-        expect(h.audit.map((e) => e.event)).toEqual(expect.arrayContaining(['site.media.upload', 'site.media.update', 'site.media.delete']));
+        expect(h.audit.map((e) => e.event)).toEqual(expect.arrayContaining(['site.media.upload', 'site.media.link', 'site.media.update', 'site.media.delete']));
     });
 });
 

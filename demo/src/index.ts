@@ -638,12 +638,12 @@ mountPlugin(contentPlugin);
 // -----------------------------------------------------------
 // Site: a site builder in the demo SQLite database (tables QdSite*, migration source qd-site); the Console's Site page,
 // `site` commands and MCP tools; published sites are served by the server itself. One site is seeded and published at
-// /site (the engine renders it in this process); uploads are kept under the demo's data folder.
+// /site (the engine renders it in this process); the media of a site are files of Files (the demo's file storage, found through the
+// `filesystem.files` service), uploaded into /site-media/<site> by default. QD_DEMO_SITE_MEDIA (the uploads folder of earlier builds) is ignored.
 // -----------------------------------------------------------
 const sitePlugin = new QdSiteBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .useServices(builder.pluginServices)
-    .mediaDir(path.join(process.env.QD_DEMO_SITE_MEDIA ?? path.join(os.tmpdir(), 'qd-demo-site-media')))
     .useJobs(jobsPlugin.scheduler)
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
     .setNotifications(() => builder.notifications)
