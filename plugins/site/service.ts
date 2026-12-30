@@ -474,7 +474,9 @@ export class SiteService {
 
     async listSites(query: Json) {
         const { skip, size } = v.pageParams(query);
-        const all = await this.store.listSites();
+        const q = v.queryString(query, 'q')?.trim().toLowerCase();
+        const every = await this.store.listSites();
+        const all = q ? every.filter((s) => [s.name, s.pathPrefix, ...s.hosts].some((text) => text.toLowerCase().includes(q))) : every;
         return { items: await Promise.all(all.slice(skip, skip + size).map((s) => this.siteJson(s))), total: all.length };
     }
 

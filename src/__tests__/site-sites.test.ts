@@ -32,6 +32,22 @@ describe.each(STORES)('site: sites (%s)', (kind) => {
         );
     });
 
+    it('the list can be searched by name, path or host (q, case-insensitive, any part), and the total is of the matches', async () => {
+        const a = await start();
+        await a.site({ name: 'Docs', pathPrefix: '/docs' });
+        await a.site({ name: 'Shop', pathPrefix: '/shop', hosts: ['store.example.com'] });
+        await a.site({ name: 'Blog', pathPrefix: '/news' });
+        const names = async (q: string) => ((await a.get(`/sites?q=${encodeURIComponent(q)}`)).body.items as any[]).map((s) => s.name).sort();
+        expect(await names('DOC')).toEqual(['Docs']);
+        expect(await names('news')).toEqual(['Blog']);
+        expect(await names('store.example')).toEqual(['Shop']);
+        expect(await names('')).toEqual(['Blog', 'Docs', 'Shop']);
+        expect(await names('zzz')).toEqual([]);
+        const paged = await a.get('/sites?q=o&size=1');
+        expect(paged.body.total).toBe(3);
+        expect(paged.body.items).toHaveLength(1);
+    });
+
     it.each([['page=0'], ['page=x'], ['size=0'], ['size=101'], ['size=abc'], ['page=-1']])('a bad paging query (%s) is 400 and never clamped', async (query) => {
         const a = await start();
         const res = await a.get(`/sites?${query}`);
