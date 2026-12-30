@@ -86,6 +86,7 @@ jobs:
           cd ../ai && npx tsc
           cd ../ai-anthropic && npx tsc
           cd ../ai-openai && npx tsc
+          cd ../ai-ollama && npx tsc
           cd ../messaging && npx tsc
           cd ../messaging-smtp && npx tsc
           cd ../messaging-resend && npx tsc

@@ -44,6 +44,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/ai-openai/index.ts',
             ),
+            '@qodalis/server-plugin-ai-ollama': path.resolve(
+                __dirname,
+                'plugins/ai-ollama/index.ts',
+            ),
             '@qodalis/server-plugin-content': path.resolve(
                 __dirname,
                 'plugins/content/index.ts',
