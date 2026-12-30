@@ -1315,6 +1315,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Read);
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         const site = await this.requireSite(siteId);
+        const mode = v.oneOf(body, 'mode', ['light', 'dark', 'auto'] as const);
         const pageId = v.text(body, 'pageId', 40, { required: true })!;
         let preview: { theme?: BundleTheme; tokens: ThemeTokens } | undefined;
         if (body.themeId !== undefined && body.themeId !== null && body.themeId !== site.themeId) {
@@ -1325,9 +1326,11 @@ export class SiteService {
             if (scheme && !manifest.schemes?.some((x) => x.id === scheme)) throw new SiteError(`the theme "${themeId}" has no colour scheme "${scheme}"`, 400, 'scheme', 'unknown_scheme');
             preview = { theme: (await this.themes.bundleTheme(themeId))?.theme, tokens: keepSiteOwn(tokensOf(manifest, scheme), site.theme, await this.usedPalette(site)).tokens };
         }
+        // `mode` forces the colour scheme of the returned document (light, dark or the visitor's own)
+        if (mode) preview = { theme: preview ? preview.theme : (site.themeId ? (await this.themes.bundleTheme(site.themeId))?.theme : undefined), tokens: { ...(preview?.tokens ?? site.theme), scheme: mode } };
         const { bundle } = await this.makeBundle(site, { publish: [], unpublish: [], draft: true, preview });
         if (!bundle.pages.some((p) => p.id === pageId)) throw new SiteError('page not found', 404, 'pageId', 'not_found');
-        const themeId = preview ? (body.themeId as string) : site.themeId;
+        const themeId = body.themeId !== undefined && body.themeId !== null && body.themeId !== site.themeId ? (body.themeId as string) : site.themeId;
         const hashes = new Map<string, string>();
         if (origin && themeId && themeId !== BASE_THEME_ID) {
             for (const path of bundle.theme?.js?.map((j) => j.path) ?? []) {
@@ -1353,6 +1356,71 @@ export class SiteService {
         }
         if (Buffer.byteLength(rendered.html) > MAX_PREVIEW_BYTES) throw new SiteError(`the preview is larger than ${MAX_PREVIEW_BYTES / 1024 / 1024} MB (the pictures of the theme are inside the page)`, 413, undefined, 'preview_too_large');
         return { ...rendered, scripts: hashes.size && rendered.sandbox.includes('allow-scripts') ? 'run' : record?.hasScripts && !this.themes.scriptsActive(record) ? 'off' : 'none', notes };
+    }
+
+    /**
+     * `POST /themes/{id}/preview` `{ page, scheme?, mode? }`: a ready page of an installed theme as it looks, with no site (the Console's theme gallery). The answer has the shape of
+     * the site preview. The pictures of the package travel inside the page; links go nowhere (`#`); forms are not sent. Needs `site:read`.
+     */
+    async previewThemePage(themeId: string, body: unknown, caller: SiteCaller): Promise<{ html: string; csp: string; sandbox: string; scripts: 'none'; notes: string[] }> {
+        this.require(caller, SitePermissions.Read);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const manifest = await this.themes.manifestOf(themeId);
+        if (!manifest || themeId === BASE_THEME_ID) throw new SiteError(`the theme "${themeId}" is not installed`, 404, undefined, 'not_found');
+        const pageName = v.text(body, 'page', 64, { required: true })!;
+        const json = manifest.pages?.includes(pageName) ? await this.themes.readJson<ThemePageJson>(themeId, 'pages', pageName) : undefined;
+        if (!json?.document) throw new SiteError(`the theme "${themeId}" has no page "${pageName}"`, 404, 'page', 'unknown_theme_page');
+        const scheme = typeof body.scheme === 'string' && body.scheme ? body.scheme : null;
+        if (scheme && !manifest.schemes?.some((x) => x.id === scheme)) throw new SiteError(`the theme "${themeId}" has no colour scheme "${scheme}"`, 400, 'scheme', 'unknown_scheme');
+        const mode = v.oneOf(body, 'mode', ['light', 'dark', 'auto'] as const);
+        const theme = (await this.themes.bundleTheme(themeId))?.theme;
+        const catalog = catalogFor(theme ?? null);
+        // the pictures of the package become media of the bundle, inline
+        const media = new Map<string, string>();
+        const bundleMedia: SiteBundle['media'] = {};
+        const placeholders = new Map<string, string>();
+        for (const [path, alt] of packagePathsOf(json.document)) {
+            const bytes = await this.themes.fileBytes(themeId, path);
+            const type = bytes ? sniffMediaType(bytes) : undefined;
+            if (!bytes || !type || bytes.length > 2 * 1024 * 1024) continue;
+            const id = newId();
+            media.set(path, id);
+            // the engine takes only addresses as picture urls: a placeholder address per picture, swapped for the picture itself in the page afterwards
+            placeholders.set(`/theme-preview-media/${id}`, `data:${type.contentType};base64,${bytes.toString('base64')}`);
+            bundleMedia[id] = { url: `/theme-preview-media/${id}`, alt: alt ?? '', width: null, height: null, contentType: type.contentType };
+        }
+        const document = normalizeDocument(remapDocument(json.document, media, new Map()), catalog);
+        const parts: BundlePart[] = [];
+        const chrome: { header: string | null; footer: string | null } = { header: null, footer: null };
+        for (const kind of ['header', 'footer'] as const) {
+            const name = manifest.defaults?.[kind];
+            const part = name ? await this.themes.readJson<{ name?: string; kind?: string; document?: PageDocument }>(themeId, 'parts', name) : undefined;
+            if (part?.document && part.kind === kind) {
+                parts.push({ id: kind, kind, name: part.name ?? kind, document: normalizeDocument(remapDocument(part.document, media, new Map()), catalog) });
+                chrome[kind] = kind;
+            }
+        }
+        const tokens: ThemeTokens = { ...tokensOf(manifest, scheme), ...(mode ? { scheme: mode } : {}) };
+        const bundle: SiteBundle = {
+            engine: ENGINE,
+            site: { id: 'preview', name: manifest.name, language: 'en', baseUrl: '', basePath: '', title: json.name ?? manifest.name, description: '', logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', indexable: false, theme: tokens, homePageId: 'preview-page', header: chrome.header, footer: chrome.footer },
+            pages: [{ id: 'preview-page', path: '/', title: json.name ?? pageName, layout: 'default', document, seo: { title: json.seo?.title ?? '', description: json.seo?.description ?? '', ogImageMediaId: null, canonicalUrl: '', noindex: true }, inSitemap: false, updatedAt: this.iso(), kind: 'page', itemCollection: null, header: 'default', footer: 'default' }],
+            menus: [],
+            parts,
+            forms: [],
+            media: bundleMedia,
+            collections: {},
+            ...(theme ? { theme } : {}),
+        };
+        let rendered: { html: string; csp: string; sandbox: string };
+        try {
+            rendered = renderPreviewDocument(bundle, 'preview-page', { assets: () => null });
+        } catch (err) {
+            throw new SiteError(`the page cannot be previewed: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
+        }
+        for (const [placeholder, data] of placeholders) rendered.html = rendered.html.split(placeholder).join(data);
+        if (Buffer.byteLength(rendered.html) > MAX_PREVIEW_BYTES) throw new SiteError(`the preview is larger than ${MAX_PREVIEW_BYTES / 1024 / 1024} MB`, 413, undefined, 'preview_too_large');
+        return { ...rendered, scripts: 'none', notes: [] };
     }
 
     /**

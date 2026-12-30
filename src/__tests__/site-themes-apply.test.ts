@@ -267,6 +267,33 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(h!.audit.slice(auditsBefore).map((e: any) => e.event)).toEqual([]);
     });
 
+    it('the Console lists: schemes with colours on the list items, pagesList and sectionsList on the details, a theme page previewed with no site, and mode forced in previews', async () => {
+        const a = await start();
+        const list = (await a.get('/themes')).body.items.find((t: any) => t.id === 'harbor');
+        expect(list.schemes.find((x: any) => x.id === 'pine')).toMatchObject({ name: 'Pine', primary: expect.stringMatching(/^#/), background: '#fbfbf6' });
+        expect(list.schemes[0]).toMatchObject({ id: 'harbor-blue', primary: expect.stringMatching(/^#/) });
+        expect(list).toHaveProperty('cover');
+        const one = (await a.get('/themes/harbor')).body;
+        expect(one.pagesList).toContainEqual({ id: 'contact', title: expect.any(String), slug: expect.any(String) });
+        expect(one.sectionsList[0]).toMatchObject({ id: expect.any(String), title: expect.any(String) });
+        expect(one.pagesList.length).toBe(one.manifest.pages.length);
+        const shown = await a.post('/themes/harbor/preview', { page: 'about', scheme: 'pine', mode: 'dark' });
+        expect([shown.status, Object.keys(shown.body).sort()]).toEqual([200, ['csp', 'html', 'notes', 'sandbox', 'scripts']]);
+        expect(shown.body.html).toContain('data:image/svg+xml');
+        const light = await a.post('/themes/harbor/preview', { page: 'about', scheme: 'pine', mode: 'light' });
+        expect(light.body.html).toContain('#1f5a47');
+        expect(light.body.html).not.toBe(shown.body.html);
+        expect((await a.post('/themes/harbor/preview', { page: 'nope' })).status).toBe(404);
+        expect((await a.post('/themes/harbor/preview', { page: 'about', scheme: 'zzz' })).status).toBe(400);
+        expect((await a.post('/themes/nope/preview', { page: 'about' })).status).toBe(404);
+        // a site preview takes the mode too
+        const site = await a.site({ pathPrefix: '/demo' });
+        const dark = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, mode: 'dark' });
+        const lightSite = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, mode: 'light' });
+        expect(dark.status).toBe(200);
+        expect(dark.body.html).not.toBe(lightSite.body.html);
+    });
+
     it('a client build may hold only the scripts the server knows: the theme\'s own, byte for byte, under the hash of their body; none under deny, none on the built-in look', async () => {
         const upload = async (a: ReturnType<typeof api>, site: any, edit: (files: any[]) => any[]) => {
             const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] })).body;

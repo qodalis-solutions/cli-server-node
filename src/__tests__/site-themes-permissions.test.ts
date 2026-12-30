@@ -59,6 +59,7 @@ d('theme permissions', () => {
             ['post', `/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' }, ['designer', 'designThemes']],
             ['post', `/sites/${site.id}/theme`, { themeId: 'base', chrome: 'keep' }, ['designer', 'designThemes']],
             ['post', `/sites/${site.id}/theme/export`, { id: 'x-copy', name: 'X', version: '1.0.0', author: 'A' }, ['designThemes']],
+            ['post', '/themes/harbor/preview', { page: 'about' }, read],
             ['post', `/sites/${site.id}/theme/add`, { themeId: 'harbor', pages: ['contact'] }, []],
             ['post', '/sites', { name: 'From theme', pathPrefix: '/from', themeId: 'harbor', pages: ['contact'] }, ['admin']],
             ['post', '/themes/upload', undefined, themes, Buffer.from('x')],

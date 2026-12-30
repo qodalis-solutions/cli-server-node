@@ -336,8 +336,20 @@ export class SiteThemes {
             license: m.license ?? null, homepage: m.homepage ?? null, demo: m.demo ?? null, engine: m.engine, integrity: theme.integrity, package: theme.package, installedBy: theme.installedBy,
             contents: { pages: (m.pages ?? []).length, sections: (m.sections ?? []).length, parts: (m.parts ?? []).length, blocks: (m.blocks ?? []).length, schemes: (m.schemes ?? []).map((s) => ({ id: s.id, name: s.name })) },
             screenshots: files.filter((f) => f.path.startsWith('screenshots/')).map((f) => this.fileUrl(id, f.path)),
+            pagesList: await this.listed(id, 'pages', m.pages ?? []),
+            sectionsList: await this.listed(id, 'sections', m.sections ?? []),
             manifest: m, files, sites: sites.slice(0, 10), usedBy: sites.length,
         };
+    }
+
+    /** The ready pages or sections of a theme as the Console lists them: `{ id, title, slug? | description? }`, read from the package. */
+    private async listed(id: string, folder: 'pages' | 'sections', names: string[]): Promise<Array<Record<string, unknown>>> {
+        const out: Array<Record<string, unknown>> = [];
+        for (const name of names) {
+            const json = await this.readJson<{ name?: string; slug?: string; description?: string; category?: string }>(id, folder, name).catch(() => undefined);
+            out.push(folder === 'pages' ? { id: name, title: json?.name ?? name, slug: json?.slug ?? name } : { id: name, title: json?.name ?? name, ...(json?.description ? { description: json.description } : {}) });
+        }
+        return out;
     }
 
     /** `GET /themes/{id}/sites?page&size`: the sites that use the theme, paged. */
@@ -357,6 +369,10 @@ export class SiteThemes {
         const cover = files.find((f) => /^screenshots\/cover\.(png|jpg|webp)$/.test(f.path));
         return {
             id: theme.id, name: theme.name, version: theme.version, author: theme.author, description: theme.description, source: theme.source, builtin: theme.source === 'bundled',
+            schemes: (theme.manifest.schemes ?? []).map((s) => {
+                const colors = { ...(theme.manifest.tokens.colors as unknown as Record<string, string>), ...((s.tokens as { colors?: Record<string, string> }).colors ?? {}) };
+                return { id: s.id, name: s.name, primary: colors.primary ?? null, background: colors.background ?? null };
+            }),
             hasScripts: theme.hasScripts, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: null, size: theme.size, installedAt: theme.installedAt,
         };
     }
