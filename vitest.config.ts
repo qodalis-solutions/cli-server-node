@@ -32,6 +32,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/databases/index.ts',
             ),
+            '@qodalis/server-plugin-ai': path.resolve(
+                __dirname,
+                'plugins/ai/index.ts',
+            ),
             '@qodalis/server-plugin-content': path.resolve(
                 __dirname,
                 'plugins/content/index.ts',
