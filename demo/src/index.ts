@@ -718,7 +718,7 @@ const DEMO_SITE = {
     description: 'Harbor puts your team’s email, chat and contact forms in one calm shared inbox, so everyone sees who is answering what and nobody replies twice.',
 } as const;
 
-void sitePlugin.ready
+const siteSeeded = sitePlugin.ready
     .then(async () => {
         if ((await sitePlugin.store.countSites()) > 0) {
             // A demo database made before parts existed gets the header and footer once, and is published again
@@ -935,6 +935,138 @@ void Promise.all([tasksPlugin.ready, flowsPlugin.ready])
         if (wanted.length !== members.length || wanted.some((m, i) => m !== members[i])) await tasksPlugin.store.replaceMembers(project.id, wanted, new Date().toISOString());
     })
     .catch((err) => console.error('[demo] seeding the demo flow failed:', err));
+
+// -----------------------------------------------------------
+// Site + flows + tasks + messaging, to try the site's flows end to end. Made once, as ordinary records (editable in the Console; a record that
+// is there is left alone), after the site, the flows, the tasks and the messaging plugins are ready:
+//   - a "Contact" form (name, email, message, consent) on a Contact page that is in the main menu, beside the Guestbook;
+//   - three site flows built like the Console's starters (scope site:<id>, so they show in the site's Flows tab): a contact form submitted sends an
+//     email through the capture provider (see it at GET /api/v1/qd/messaging/capture) and opens a task in the project DEMO; a published page notifies
+//     the administrators; and a weekly "rebuild site" publishes the site again;
+//   - one example of each dynamic source: the content articles (Blog), a data set of the demo's SQLite table `customers` and the Guestbook's answers.
+// -----------------------------------------------------------
+void Promise.all([siteSeeded, flowsPlugin.ready, tasksPlugin.ready, usersPlugin.ready])
+    .then(async () => {
+        const service = sitePlugin.service;
+        const site = (await sitePlugin.store.listSites()).find((x) => x.pathPrefix === '/site');
+        if (!site) return;
+        const pages = await sitePlugin.store.listPages(site.id);
+        const forms = (await service.listForms(site.id, { size: 100 })).items as Array<{ id: string; name: string }>;
+        // The data sources the builder offers: the articles of Content, a data set of a table of the demo database and the answers of a form
+        if (!((await service.listDatasets({ size: 100 }, SITE_SYSTEM_CALLER)).items as Array<{ id: string }>).some((d) => d.id === 'customers')) {
+            await service.createDataset(
+                { id: 'customers', name: 'Customers', source: 'demo-sqlite', query: 'SELECT id, name, country, plan FROM customers ORDER BY name', keyField: 'id', fields: [{ name: 'id', type: 'number' }, { name: 'name', type: 'text' }, { name: 'country', type: 'text' }, { name: 'plan', type: 'text' }] },
+                SITE_SYSTEM_CALLER,
+            );
+        }
+        // The Contact form and its page, in the main menu
+        let contact = forms.find((f) => f.name === 'Contact');
+        if (!contact) {
+            contact = await service.createForm(
+                site.id,
+                {
+                    name: 'Contact',
+                    fields: [
+                        { name: 'name', label: 'Name', type: 'text', required: true },
+                        { name: 'email', label: 'Email', type: 'email', required: true },
+                        { name: 'message', label: 'Message', type: 'textarea', required: true },
+                    ],
+                    consentLabel: 'I agree that Harbor may answer me by email.',
+                    submitLabel: 'Send message',
+                    successMessage: 'Thank you, we will answer within one working day.',
+                },
+                SITE_SYSTEM_CALLER,
+            );
+        }
+        const existingPage = pages.find((p) => p.slug === 'contact' && p.parentId === '');
+        if (!existingPage) {
+            const page = await service.createPage(
+                site.id,
+                {
+                    title: 'Contact',
+                    slug: 'contact',
+                    document: {
+                        version: 1,
+                        blocks: [
+                            { id: 'contact-title', type: 'heading', settings: { text: 'Contact', level: '2', align: 'left' } },
+                            { id: 'contact-form', type: 'form', settings: { form: contact.id, title: 'Write to us', text: 'A submission starts the demo flows: an email in the capture inbox and a task in the project DEMO.' } },
+                        ],
+                    },
+                },
+                SITE_SYSTEM_CALLER,
+            );
+            const menu = (await service.listMenus(site.id, { size: 100 })).items.find((m: { name: string }) => m.name === 'Main');
+            if (menu && !menu.items.some((i: { link?: unknown }) => (i.link as { pageId?: string } | undefined)?.pageId === page.id)) {
+                await service.updateMenu(menu.id, { items: [...menu.items, { label: 'Contact', link: { type: 'page', pageId: page.id } }] }, SITE_SYSTEM_CALLER);
+            }
+            await service.publish(site.id, { publish: [page.id], note: 'Contact page of the demo' }, SITE_SYSTEM_CALLER);
+        }
+        // The three site flows (name `site-demo-...`: a fixed name keeps this idempotent; the Console's starters add four letters)
+        const scope = { plugin: 'site', id: site.id };
+        const chain = (...ids: string[]) => ids.slice(1).map((to, i) => ({ id: `e${i + 1}`, from: ids[i], to, port: 'out' }));
+        const demoFlows = [
+            {
+                name: 'site-demo-contact',
+                title: 'Contact form: email and task',
+                description: 'When the Contact form is submitted: an email through the capture provider and a task in the project DEMO.',
+                permissions: ['messaging:send', 'tasks:use'],
+                nodes: [
+                    { id: 'trigger', type: 'trigger.event', config: { event: 'site:form-submitted', filter: `data.siteId == '${site.id}' && data.formId == '${contact.id}'` } },
+                    { id: 'email_me', type: 'messaging.send', config: { channel: 'email', to: 'owner@harbor.example', subject: 'New message from {{ trigger.data.data.name }}', body: '{{ trigger.data.data.name }} <{{ trigger.data.data.email }}> wrote on {{ trigger.data.pagePath }}:\n\n{{ trigger.data.data.message }}' } },
+                    { id: 'make_task', type: 'tasks.create', config: { project: 'DEMO', title: 'Answer {{ trigger.data.data.name }} (contact form)', description: '{{ trigger.data.data.message }}\n\nFrom {{ trigger.data.data.email }}' } },
+                    { id: 'done', type: 'control.end', config: {} },
+                ],
+                edges: chain('trigger', 'email_me', 'make_task', 'done'),
+            },
+            {
+                name: 'site-demo-published',
+                title: 'Page published: notify the administrators',
+                description: 'When a page of the site is published, everyone with admin:access gets a notification in the Console.',
+                permissions: ['users:read'],
+                nodes: [
+                    { id: 'trigger', type: 'trigger.event', config: { event: 'site:page-published', filter: `data.siteId == '${site.id}'` } },
+                    { id: 'tell', type: 'users.notify', config: { actors: { permission: 'admin:access' }, title: 'Page published: {{ trigger.data.title }}', message: '{{ trigger.data.path }} is live (revision {{ trigger.data.revision }}).' } },
+                    { id: 'done', type: 'control.end', config: {} },
+                ],
+                edges: chain('trigger', 'tell', 'done'),
+            },
+            {
+                name: 'site-demo-rebuild',
+                title: 'Rebuild the site every Monday',
+                description: 'Every Monday at 03:00 the site is published again, so data lists (articles, customers, the guestbook) are fresh.',
+                permissions: ['site:publish'],
+                nodes: [
+                    { id: 'trigger', type: 'trigger.schedule', config: { cron: '0 3 * * 1' } },
+                    { id: 'publish', type: 'site.publish', config: { site: site.id, note: 'Weekly rebuild' } },
+                    { id: 'done', type: 'control.end', config: {} },
+                ],
+                edges: chain('trigger', 'publish', 'done'),
+            },
+        ];
+        for (const def of demoFlows) {
+            let flow = await flowsPlugin.store.getFlow(def.name);
+            if (!flow) {
+                const created = await flowsPlugin.service.create(FLOWS_SYSTEM_CALLER, {
+                    name: def.name,
+                    title: def.title,
+                    description: def.description,
+                    definition: { schema: 1, nodes: def.nodes, edges: def.edges, permissions: def.permissions, scope },
+                });
+                await flowsPlugin.service.publish(FLOWS_SYSTEM_CALLER, created.id, {});
+                await flowsPlugin.service.setEnabled(FLOWS_SYSTEM_CALLER, created.id, true);
+                flow = await flowsPlugin.store.getFlow(def.name);
+            }
+            // A flow that makes tasks is a member of the project (a project admin may remove it)
+            const project = await tasksPlugin.store.getProject({ key: 'DEMO' });
+            if (def.name === 'site-demo-contact' && flow && project) {
+                const members = await tasksPlugin.store.getMembers(project.id);
+                if (!members.some((m) => m.kind === 'flow' && m.subjectId === flow!.id)) {
+                    await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' }], new Date().toISOString());
+                }
+            }
+        }
+    })
+    .catch((err) => console.warn(`demo: seeding the site's contact form and flows failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`));
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);
 
 // -----------------------------------------------------------

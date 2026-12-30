@@ -1889,6 +1889,15 @@ cd demo && npm install && npm start   # full demo: all plugins, users (root / ro
 
 A demo that is not started with a variable behaves as before (events and cache in memory).
 
+### Site flows in the demo
+
+The demo's site Harbor (`/site`) has a Contact page (in the main menu, beside the Guestbook) with a "Contact" form (name, email, message, consent) and three enabled site flows, made once as ordinary flows (editable; the site's Flows tab lists them; a record that exists is left alone). Try:
+
+- Fill in the form at `/site/contact`: the flow `site-demo-contact` sends an email through the capture provider (`GET /api/v1/qd/messaging/capture`, or the Messaging page) and creates a task in the project DEMO.
+- Publish a page (Console, or `site publish`): `site-demo-published` notifies everyone with `admin:access`.
+- `site-demo-rebuild` publishes the site every Monday at 03:00: run it now from the flow with Run.
+- The dynamic sources: Blog (content articles), Customers (a data set of the demo's SQLite table `customers`) and Guestbook (the answers of a form).
+
 ### Flows and runtime jobs in the demo
 
 The demo loads read-only example files that follow their files (edit one and it reloads): `demo/flows/*.flow.yaml` (source `demo-flows`) and `demo/jobs/*.job.yaml` (source `demo-jobs`). They are byte-equal copies of the canonical examples in the web-cli spec; a test keeps the copies in step. Flows and runtime jobs are kept in the demo SQLite database, so runs and jobs created in the Console survive a restart. The HTTP step and HTTP jobs may call `api.open-meteo.com` and `cli.qodalis.com` only.

@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult, type FlowsCaller } from '../../plugins/flows/index';
+import { QdMessagingBuilder } from '../../plugins/messaging/index';
 import { api, doc, formBlock, publish, startSite, type Harness } from './site/site-test-helpers';
 
 const F = '/api/v1/qd/flows';
@@ -193,6 +194,49 @@ describe('site flows', () => {
         // a status other than read or spam is refused when the flow is saved for publishing
         const bad = await flows!.service.create(SYSTEM_CALLER, { name: 'mark-bad', definition: flowOf([['m', 'site.submission.mark', { submission: sub.id, status: 'approved' }]], ['site:forms']) });
         expect(bad.issues.map((i: any) => [i.code, i.field])).toContainEqual(['invalid_field', 'status']);
+    });
+
+    it('the demo\'s contact flow: a submission of the Contact form (only that form) starts a flow scoped to the site, and its email lands in the capture inbox with the submitted values', async () => {
+        const a = await start();
+        const messaging = new QdMessagingBuilder().useMemory().setConsoleDir(false).build();
+        messaging.service.addBuiltinProvider('capture');
+        h.cli.mountPlugin(messaging);
+        await messaging.ready;
+        const site = await a.site({ pathPrefix: '/p' });
+        const contact = (await a.post(`/sites/${site.id}/forms`, { name: 'Contact', fields: [{ name: 'name', label: 'Name', type: 'text' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'message', label: 'Message', type: 'textarea' }] })).body;
+        const other = (await a.post(`/sites/${site.id}/forms`, { name: 'Guestbook', fields: [{ name: 'message', label: 'Message', type: 'textarea' }] })).body;
+        const flow = await flows!.service.create(SYSTEM_CALLER, {
+            name: 'site-demo-contact',
+            definition: {
+                schema: 1,
+                permissions: ['messaging:send'],
+                scope: { plugin: 'site', id: site.id },
+                nodes: [
+                    { id: 'trigger', type: 'trigger.event', config: { event: 'site:form-submitted', filter: `data.siteId == '${site.id}' && data.formId == '${contact.id}'` } },
+                    { id: 'email_me', type: 'messaging.send', config: { channel: 'email', to: 'owner@harbor.example', subject: 'New message from {{ trigger.data.data.name }}', body: '{{ trigger.data.data.email }}: {{ trigger.data.data.message }}' } },
+                    { id: 'done', type: 'control.end', config: {} },
+                ],
+                edges: [{ id: 'e1', from: 'trigger', to: 'email_me', port: 'out' }, { id: 'e2', from: 'email_me', to: 'done', port: 'out' }],
+            },
+        });
+        await flows!.service.publish(SYSTEM_CALLER, flow.id, {});
+        await flows!.service.setEnabled(SYSTEM_CALLER, flow.id, true);
+        await h.cli.startEvents();
+        await new Promise((r) => setTimeout(r, 100));
+        await a.agent.post(`/api/qd/site/public/forms/${other.id}`).type('form').send({ message: 'not for the flow' }).redirects(0);
+        await a.agent.post(`/api/qd/site/public/forms/${contact.id}`).type('form').send({ name: 'Ada', email: 'ada@example.com', message: 'Hello Harbor' }).redirects(0);
+        let inbox: any[] = [];
+        for (let i = 0; i < 200 && inbox.length === 0; i++) {
+            await new Promise((r) => setTimeout(r, 25));
+            const res = await request(h.cli.app).get('/api/v1/qd/messaging/capture');
+            inbox = res.body.items ?? [];
+        }
+        expect(inbox.length).toBe(1);
+        expect(JSON.stringify(inbox[0])).toContain('New message from Ada');
+        expect(JSON.stringify(inbox[0])).toContain('ada@example.com: Hello Harbor');
+        const runs = (await request(h.cli.app).get(`${F}/runs?flow=${flow.id}`)).body.items;
+        expect(runs.length).toBe(1);
+        await messaging.dispose?.();
     });
 
     describe('flows scoped to a site', () => {
