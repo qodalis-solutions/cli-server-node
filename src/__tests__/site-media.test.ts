@@ -44,7 +44,7 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect(res.status).toBe(201);
         expect(res.body).toMatchObject({ siteId: site.id, path: '/site-media/demo/My-Photo-1.png', name: 'My-Photo-1.png', mime: 'image/png', size: PNG.length, width: 1, height: 1, alt: 'A photo', status: 'ok' });
         expect(res.body.url).toBe(`/api/qd/site/public/media/${res.body.id}/My-Photo-1.png`);
-        expect(Object.keys(res.body).sort()).toEqual(['alt', 'createdAt', 'createdBy', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']);
+        expect(Object.keys(res.body).sort()).toEqual(['alt', 'createdAt', 'createdBy', 'decorative', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']);
         // the bytes are in Files, with the etag Files gives them
         const stat = await files().stat(res.body.path);
         expect([stat.size, stat.etag]).toEqual([PNG.length, res.body.etag]);
