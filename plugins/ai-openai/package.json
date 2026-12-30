@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-ai-openai",
-    "version": "3.1.1",
+    "version": "3.2.0",
     "description": "The OpenAI-compatible model provider for the Qodalis server AI assistant: the Chat Completions API over plain fetch",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
