@@ -171,6 +171,12 @@ export class QdBuilder {
      */
     readonly notifications = new QdNotificationService();
 
+    /**
+     * Why the current caller may not use these permissions (an anonymous caller on a server without sign-in, unless `allowAnonymousAdmin`), or
+     * undefined: the rule the commands and `config_set` apply. Set by the server; tools of plugins that change the server call it.
+     */
+    anonymousRefusal?: (permissions: string[]) => string | undefined;
+
     private _secrets?: QdSecrets;
     /**
      * The secrets vault, unscoped (the host and the core use it; a plugin gets `context.secrets`, scoped to it). Undefined before the

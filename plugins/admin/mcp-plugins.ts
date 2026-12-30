@@ -75,7 +75,12 @@ function entryView(section: string, e: QdConfigEntry): Record<string, unknown> {
  * `admin plugins` command uses; the changes have a preview that shows the plan and installs nothing. A secret setting is read as `{ secret, set }` and
  * written only with a `secret://` reference.
  */
-export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?: IQdConfigService): { name: string; getTools(): AdminMcpTool[] } {
+export function pluginsMcpProvider(
+    marketplace: ServerPluginMarketplace,
+    config?: IQdConfigService,
+    /** The server's rule for anonymous callers on a server without sign-in (the one the commands and `config_set` apply). */
+    refuse: (permissions: string[]) => string | undefined = () => undefined,
+): { name: string; getTools(): AdminMcpTool[] } {
     const read = [ADMIN_ACCESS];
     const change = [ADMIN_ACCESS, PLUGINS_INSTALL_PERMISSION];
     const nameArg: Properties = { name: { type: 'string', description: 'The plugin: its name in the Plugin store (for example weather)' } };
@@ -86,6 +91,8 @@ export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?
 
     /** A preview: the plan as blocks; a refusal of the store becomes a callout, nothing is installed. */
     const preview = (action: 'install' | 'update' | 'remove', notes?: (args: Args) => string[]) => async (args: Args) => {
+        const refused = refuse([PLUGINS_INSTALL_PERMISSION]);
+        if (refused) return { blocks: [{ type: 'callout' as const, tone: 'danger' as const, title: 'Not allowed', value: refused }] };
         try {
             const plan = await planOf(action, args);
             return { blocks: planBlocks(plan, action === 'update' ? installedVersion(plan.plugin.name) : undefined, notes?.(args) ?? []) };
@@ -181,6 +188,8 @@ export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?
             preview: preview('install', (args) => (args.withDependencies === false ? ['withDependencies is false: only this plugin is installed, it waits for the plugins it requires.'] : [])),
             call: (args) =>
                 guarded(async () => {
+                    const refused = refuse([PLUGINS_INSTALL_PERMISSION]);
+                    if (refused) return { text: refused, isError: true };
                     const r = await marketplace.installPlugin(str(args.name), str(args.version), terminalActor(), { dependencies: args.withDependencies !== false });
                     const withIt = (r.installed ?? []).filter((i) => i.name !== r.name);
                     const text = `Installed ${r.name} ${r.version}${withIt.length ? ` with ${withIt.map((i) => `${i.name} ${i.version}`).join(', ')}` : ''}. ${r.restartRequired ? RESTART_TEXT : 'No restart needed.'}`;
@@ -196,6 +205,8 @@ export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?
             preview: preview('update'),
             call: (args) =>
                 guarded(async () => {
+                    const refused = refuse([PLUGINS_INSTALL_PERMISSION]);
+                    if (refused) return { text: refused, isError: true };
                     const r = await marketplace.updatePlugin(str(args.name), str(args.version), terminalActor(), { force: args.force === true });
                     if (r.changed === false) return done({ ...r }, `${r.name} is already at ${r.version}.`);
                     return done({ ...r }, `Updated ${r.name} from ${r.previousVersion} to ${r.version}. ${r.restartRequired ? RESTART_TEXT : 'No restart needed.'}`, r.restartRequired ? [{ type: 'callout', tone: 'warning', title: RESTART_TITLE, value: RESTART_TEXT }] : undefined);
@@ -210,6 +221,8 @@ export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?
             preview: preview('remove'),
             call: (args) =>
                 guarded(async () => {
+                    const refused = refuse([PLUGINS_INSTALL_PERMISSION]);
+                    if (refused) return { text: refused, isError: true };
                     const r = await marketplace.removePlugin(str(args.name), terminalActor(), { force: args.force === true });
                     return done({ ...r }, `Removed ${r.name} (${r.package}@${r.version}). ${r.restartRequired ? RESTART_TEXT : 'No restart needed.'}`, r.restartRequired ? [{ type: 'callout', tone: 'warning', title: RESTART_TITLE, value: RESTART_TEXT }] : undefined);
                 }),
@@ -252,6 +265,8 @@ export function pluginsMcpProvider(marketplace: ServerPluginMarketplace, config?
                 annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
                 call: (args, context) =>
                     guarded(async () => {
+                        const refused = refuse(['config:write']);
+                        if (refused) return { text: refused, isError: true };
                         const plugin = String(args.plugin);
                         const provider = await settingsProvider(plugin, context);
                         if (!provider) return { text: `${plugin} has no settings (not installed, not loaded, or it registers none)`, isError: true };

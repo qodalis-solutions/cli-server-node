@@ -36,7 +36,7 @@ function demoSettings() {
     });
 }
 
-async function host(extra: { users?: Record<string, string[]> } = {}): Promise<{ h: ServerHost; tools: QdTools }> {
+async function host(extra: { users?: Record<string, string[]>; allowAnonymousAdmin?: boolean } = {}): Promise<{ h: ServerHost; tools: QdTools }> {
     const h = await startServer({ net: seeded(), ...extra, configure: (cli) => cli.builder.addConfigProvider(demoSettings()) });
     return { h, tools: h.cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)! };
 }
@@ -203,5 +203,48 @@ describe('plugin tools: settings', () => {
         expect(r.isError).toBe(true);
         const got = await tools.call(root, 'plugins_settings_get', { plugin: 'demo' });
         expect(data(got).values['main.limit']).toBe(5);
+    });
+});
+
+describe('plugin tools: a server without sign-in', () => {
+    const REASON = /sign-in required: protect the server \(users plugin\) or set allowAnonymousAdmin: true/;
+
+    it('without allowAnonymousAdmin the four changes refuse an anonymous caller, with the reason, and change nothing', async () => {
+        const { h, tools } = await host({ allowAnonymousAdmin: false });
+        await h.cli.builder.secrets!.set('db-pass', 'vault-value-1');
+        const calls: Array<[string, Record<string, unknown>, string]> = [
+            ['plugins_install', { name: 'weather' }, 'plugins:install'],
+            ['plugins_update', { name: 'weather' }, 'plugins:install'],
+            ['plugins_remove', { name: 'weather' }, 'plugins:install'],
+            ['plugins_settings_set', { plugin: 'demo', values: { 'main.limit': 9, 'main.apiKey': 'secret://db-pass' } }, 'config:write'],
+        ];
+        for (const [name, args, permission] of calls) {
+            // No caller: the MCP endpoint without an auth provider and the assistant's call alike
+            const r = await h.cli.builder.pluginServices.get<any>(QD_TOOLS_SERVICE).call(undefined, name, args);
+            expect(r.isError, name).toBe(true);
+            expect(r.text, name).toMatch(REASON);
+            expect(r.text, name).toContain(permission);
+            // A preview does nothing, and for a refused tool says the same
+            const p = await h.cli.builder.pluginServices.get<any>(QD_TOOLS_SERVICE).preview(undefined, name, args);
+            if (p) expect(JSON.stringify(p), name).toMatch(/sign-in required|callout/);
+        }
+        expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
+        expect(h.net.calls.filter((u) => u.endsWith('.tgz'))).toEqual([]);
+        const got = await h.cli.builder.pluginServices.get<any>(QD_TOOLS_SERVICE).call(undefined, 'plugins_settings_get', { plugin: 'demo' });
+        expect(data(got).values['main.limit']).toBe(5);
+        // The reads keep working
+        expect((await h.cli.builder.pluginServices.get<any>(QD_TOOLS_SERVICE).call(undefined, 'plugins_search', { query: 'weather' })).isError).toBe(false);
+    });
+
+    it('with allowAnonymousAdmin they work', async () => {
+        const { tools } = await host({ allowAnonymousAdmin: true });
+        const r = await tools.call(root, 'plugins_install', { name: 'weather' });
+        expect(r.isError, r.text).toBe(false);
+    });
+
+    it('a caller with a name (a signed-in person) is not refused', async () => {
+        const { tools } = await host({ allowAnonymousAdmin: false });
+        const r = await tools.call(root, 'plugins_install', { name: 'weather' });
+        expect(r.isError, r.text).toBe(false);
     });
 });
