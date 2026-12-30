@@ -54,3 +54,6 @@ export function safeFileName(original: string, type: MediaType): string {
 export function typeOfContentType(contentType: string): MediaType | undefined {
     return [PNG, JPEG, GIF, WEBP, AVIF, PDF, WOFF2].find((t) => t.contentType === contentType);
 }
+
+/** The folder of the placeholder path migration step 6 gives a media row of before the media lived in Files: `/.unlinked/<id>/<FileName>`. Such a link has no file and always reads as `missing`. */
+export const UNLINKED_MEDIA_FOLDER = '/.unlinked/';

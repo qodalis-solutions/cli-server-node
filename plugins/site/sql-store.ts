@@ -11,6 +11,7 @@ import {
     type QdSqlDialect,
     type QdSqlSession,
 } from '@qodalis/server-plugin-databases';
+import { UNLINKED_MEDIA_FOLDER } from './media-type';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import {
     RevisionConflictError,
@@ -62,7 +63,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     SiteSites: {
         cols: [
             ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'ctype'], ['Title', 'title'], ['Description', 'title'],
-            ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['MediaFolder', 'path', true, true], ['Indexable', 'int'],
+            ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['Indexable', 'int'],
             ['Theme', 'long'], ['HomePageId', 'key'], ['ActiveVersionId', 'key', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
         ],
         pk: ['Id'],
@@ -94,11 +95,11 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
     SiteMedia: {
         cols: [
-            ['Id', 'key'], ['SiteId', 'key'], ['Path', 'path', false, true], ['FileName', 'short'], ['ContentType', 'ctype'], ['Etag', 'ctype'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
+            ['Id', 'key'], ['SiteId', 'key'], ['FileName', 'short'], ['ContentType', 'ctype'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
             ['CreatedAt', 'time'], ['CreatedBy', 'short', true],
         ],
         pk: ['Id'],
-        indexes: [{ name: 'SiteId_CreatedAt', cols: ['SiteId', 'CreatedAt'] }, { name: 'SiteId_Path', cols: ['SiteId', 'Path'], unique: true }, { name: 'Path', cols: ['Path'] }],
+        indexes: [{ name: 'SiteId_CreatedAt', cols: ['SiteId', 'CreatedAt'] }],
     },
     SiteVersions: {
         cols: [['Id', 'key'], ['SiteId', 'key'], ['Number', 'int'], ['CreatedAt', 'time'], ['CreatedBy', 'short', true], ['EngineVersion', 'key'], ['Routes', 'long'], ['FileCount', 'int'], ['Note', 'title']],
@@ -148,6 +149,34 @@ const STEP4_COLUMNS: Array<[TableBase, Col]> = [
 
 /** Columns the fifth migration step adds: the site's revision a version was built from. Nullable: a version of before reads without it. */
 const STEP5_COLUMNS: Array<[TableBase, Col]> = [['SiteVersions', ['SiteRevision', 'int', true]]];
+
+/**
+ * Columns the sixth migration step adds (media on Files). `[table, column, default]`: a NOT NULL column gets the default `''` so the rows of before can stay; step 6 then gives every old media row its placeholder path.
+ * `MediaFolder` is nullable (no default). On SQL Server a default is a named constraint (`DF_<table>_<column>`), dropped before the column.
+ */
+const STEP6_COLUMNS: Array<[TableBase, Col, string | undefined]> = [
+    ['SiteSites', ['MediaFolder', 'path', true, true], undefined],
+    ['SiteMedia', ['Path', 'path', false, true], "''"],
+    ['SiteMedia', ['Etag', 'ctype'], "''"],
+];
+/** Indexes of step 6, `[base, name, columns, unique]`; the database name is `UX_`/`IX_` + table + `_` + name. */
+const STEP6_INDEXES: Array<[TableBase, string, string[], boolean]> = [
+    ['SiteMedia', 'SiteId_Path', ['SiteId', 'Path'], true],
+    ['SiteMedia', 'Path', ['Path'], false],
+];
+
+async function indexExists(db: QdSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
+    switch (db.dialect) {
+        case 'postgres':
+            return (await db.query('SELECT 1 FROM pg_indexes WHERE tablename = ? AND indexname = ? AND schemaname = COALESCE(?, current_schema())', [table, index, schema ?? null])).length > 0;
+        case 'mysql':
+            return (await db.query('SELECT 1 FROM information_schema.statistics WHERE table_name = ? AND index_name = ? AND table_schema = DATABASE()', [table, index])).length > 0;
+        case 'mssql':
+            return (await db.query('SELECT 1 AS x FROM sys.indexes WHERE name = ? AND object_id = OBJECT_ID(?)', [index, schema ? `${schema}.${table}` : table])).length > 0;
+        case 'sqlite':
+            return (await db.query("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = ?", [index, table])).length > 0;
+    }
+}
 
 function tableNames(options: SiteTableOptions): Record<TableBase, string> {
     return Object.fromEntries(SITE_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
@@ -271,6 +300,44 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                 down: async (db) => {
                     for (const [base, [name]] of [...STEP5_COLUMNS].reverse()) {
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names[base], schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+                    }
+                },
+            },
+            {
+                id: '6',
+                name: 'media on Files: the path and etag of a link, the media folder of a site',
+                up: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    // Re-runnable after a failure part-way (MySQL commits DDL at once): a column or index that is there stays
+                    for (const [base, [name, kind, nullable, cs], dflt] of STEP6_COLUMNS) {
+                        if (await columnExists(db, names[base], name, schema)) continue;
+                        const type = cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind];
+                        const constraint = dflt === undefined ? '' : d === 'mssql' ? ` CONSTRAINT ${q(`DF_${names[base]}_${name}`)} DEFAULT ${dflt}` : ` DEFAULT ${dflt}`;
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'postgres' || d === 'mysql' ? 'COLUMN ' : ''}${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}${constraint}`);
+                    }
+                    // A row of before has no file in Files: a unique placeholder path, an empty etag (the default); it reads as `missing`
+                    const media = quoteTable(d, names.SiteMedia, schema);
+                    const placeholder = d === 'sqlite' ? `'${UNLINKED_MEDIA_FOLDER}' || ${q('Id')} || '/' || ${q('FileName')}` : `CONCAT('${UNLINKED_MEDIA_FOLDER}', ${q('Id')}, '/', ${q('FileName')})`;
+                    await db.exec(`UPDATE ${media} SET ${q('Path')} = ${placeholder} WHERE ${q('Path')} = ''`);
+                    for (const [base, name, cols, unique] of STEP6_INDEXES) {
+                        const indexName = `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`;
+                        if (await indexExists(db, names[base], indexName, schema)) continue;
+                        await db.exec(`CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(indexName)} ON ${quoteTable(d, names[base], schema)} (${cols.map(q).join(', ')})`);
+                    }
+                },
+                down: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    for (const [base, name, , unique] of [...STEP6_INDEXES].reverse()) {
+                        const indexName = `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`;
+                        if (!(await indexExists(db, names[base], indexName, schema))) continue;
+                        await db.exec(d === 'mysql' || d === 'mssql' ? `DROP INDEX ${q(indexName)} ON ${quoteTable(d, names[base], schema)}` : `DROP INDEX ${d === 'postgres' && schema ? `${q(schema)}.` : ''}${q(indexName)}`);
+                    }
+                    for (const [base, [name], dflt] of [...STEP6_COLUMNS].reverse()) {
+                        if (!(await columnExists(db, names[base], name, schema))) continue;
+                        if (d === 'mssql' && dflt !== undefined) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP CONSTRAINT ${q(`DF_${names[base]}_${name}`)}`);
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${q(name)}`);
                     }
                 },
             },

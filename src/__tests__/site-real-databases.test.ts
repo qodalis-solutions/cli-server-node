@@ -56,7 +56,7 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
         const stepwise = await open();
         for (const [r, one] of [[all, false], [stepwise, true]] as const) {
             const list = await steps(r);
-            expect(list.map((s: any) => s.id)).toEqual(['1', '2', '3', '4']);
+            expect(list.map((s: any) => s.id)).toEqual(['1', '2', '3', '4', '5', '6']);
             for (const step of list) for (let i = 0; i < 2; i++) await r.connection.session((s: any) => step.up(s));
             void one;
         }
@@ -84,6 +84,30 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
         for (let i = 0; i < 2; i++) for (const step of list.slice(1)) await r.connection.session((s: any) => step.up(s));
         const got = await rows(r, kind, `SELECT ${q('Name')} AS n FROM ${t('SiteSites')}`);
         expect(got[0].n ?? got[0].Name).toBe(`Old${EMOJI}`);
+    });
+
+    it('step 6: a database of step 5 with an old media row gets the placeholder path, an empty etag and the indexes (twice); down and up again; fresh equals upgraded', async () => {
+        const fresh = await open();
+        const r = await open();
+        for (const step of await steps(fresh)) await fresh.connection.session((s: any) => step.up(s));
+        const list = await steps(r);
+        for (const step of list.slice(0, 5)) await r.connection.session((s: any) => step.up(s));
+        const t = (base: string) => quote(kind, `${r.prefix}${base}`);
+        const q = (n: string) => quote(kind, n);
+        await run(r, kind, `INSERT INTO ${t('SiteSites')} (${['Id', 'Name', 'PathPrefix', 'Hosts', 'BaseUrl', 'Language', 'Title', 'Description', 'FooterText', 'Indexable', 'Theme', 'HomePageId', 'Revision', 'CreatedAt', 'UpdatedAt'].map(q).join(', ')}) VALUES ('s1', 'Old', '/old', '[]', '', 'en', 'T', 'D', '', 1, '{}', 'p1', 1, 'x', 'x')`);
+        for (const id of ['m1', 'm2']) {
+            await run(r, kind, `INSERT INTO ${t('SiteMedia')} (${['Id', 'SiteId', 'FileName', 'ContentType', 'Size', 'Alt', 'CreatedAt'].map(q).join(', ')}) VALUES ('${id}', 's1', 'logo.png', 'image/png', 68, 'alt', 'x')`);
+        }
+        const before = await columns(r, kind);
+        for (let i = 0; i < 2; i++) await r.connection.session((s: any) => list[5].up(s));
+        const got = await rows(r, kind, `SELECT ${q('Id')} AS i, ${q('Path')} AS p, ${q('Etag')} AS e FROM ${t('SiteMedia')} ORDER BY ${q('Id')}`);
+        expect(got.map((g) => [g.i ?? g.Id, g.p ?? g.Path, g.e ?? g.Etag])).toEqual([['m1', '/.unlinked/m1/logo.png', ''], ['m2', '/.unlinked/m2/logo.png', '']]);
+        const strip = (o: Record<string, any>, prefix: string) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k.replace(prefix, ''), v]));
+        expect(strip(await columns(r, kind), r.prefix)).toEqual(strip(await columns(fresh, kind), fresh.prefix));
+        await r.connection.session((s: any) => list[5].down!(s));
+        expect(Object.keys(await columns(r, kind)).sort()).toEqual(Object.keys(before).sort());
+        await r.connection.session((s: any) => list[5].up(s));
+        expect((await rows(r, kind, `SELECT COUNT(*) AS n FROM ${t('SiteMedia')}`))[0].n).toEqual(expect.anything());
     });
 
     it('step 4: down drops the parts table and the header, footer and warning columns, up brings them back (twice); a site and a page of step 3 keep their rows and read header and footer as null', async () => {

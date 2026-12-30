@@ -27,7 +27,7 @@ import {
     type ValidationError,
 } from '@qodalis/site-engine';
 import { canonicalJson, collectRefs, sha256, stampOf } from './bundle';
-import { MAX_FONT_BYTES, MEDIA_TYPES, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
+import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
 import { Readable } from 'stream';
 import { SITE_CONSOLE_PREFIX } from './console-page';
 import { baseName, isNotFound, normalizeFilePath, type SiteFiles } from './media-files';
@@ -2394,6 +2394,8 @@ export class SiteService {
     private async refreshLink(m: MediaRecord): Promise<{ media: MediaRecord; status: MediaStatus }> {
         const files = this.options.files();
         if (!files) return { media: m, status: 'missing' };
+        // A link of before the media lived in Files (migration step 6) has no file: Files is not asked about its placeholder path
+        if (m.path.startsWith(UNLINKED_MEDIA_FOLDER)) return { media: m, status: 'missing' };
         try {
             const stat = await files.stat(m.path);
             if (stat.type !== 'file') return { media: m, status: 'missing' };
