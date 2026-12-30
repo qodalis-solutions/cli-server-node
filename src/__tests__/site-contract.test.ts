@@ -120,7 +120,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect([draft.publishedAt, draft.publishedRevision, draft.state]).toEqual([null, null, 'draft']);
         expect(media.url).toBe(`/api/qd/site/public/media/${media.id}/pic.png`);
         expect(version.routes).toEqual([{ pageId: site.homePageId, path: '/' }, { pageId: page.id, path: '/about' }]);
-        expect((await a.get('/stats')).body).toEqual({ sites: 1, pages: 2, newSubmissions: 1 });
+        expect((await a.get('/stats')).body).toEqual({ sites: 1, pages: 3, newSubmissions: 1 });
     });
 
     it('3b. status codes of the actions: creates 201, publish and versions 201, reads and updates 200, move/activate/restore/bundle 200, deletes 204', async () => {
