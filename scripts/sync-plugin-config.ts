@@ -17,7 +17,7 @@ import {
 
 const root = join(__dirname, '..', 'plugins');
 const DEPENDENCY_KEYS = ['requires', 'optional', 'requiresCapability', 'provides'] as const;
-const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', ...DEPENDENCY_KEYS, 'autoInstall', 'autoInstallReason', 'title', 'icon', 'platforms', 'config'];
+const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', ...DEPENDENCY_KEYS, 'autoInstall', 'autoInstallReason', 'title', 'icon', 'platforms', 'setup', 'config'];
 
 /** The `qodalis` block a package should have, from its entry module. */
 export function expectedQodalisBlock(
