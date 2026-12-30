@@ -583,7 +583,7 @@ describe('site contract, phase 4: migration and vectors', () => {
         try {
             const connection = sqliteConnection(db);
             const steps = await siteMigrations().load();
-            expect(steps.map((s: any) => s.id)).toEqual(['1', '2', '3', '4']);
+            expect(steps.map((s: any) => s.id)).toEqual(['1', '2', '3', '4', '5']);
             await connection.session(async (session: any) => {
                 for (const step of steps.slice(0, 3)) await step.up(session);
                 db.exec("INSERT INTO QdSiteSites (Id, Name, PathPrefix, Hosts, BaseUrl, Language, Title, Description, FooterText, Indexable, Theme, HomePageId, Revision, CreatedAt, UpdatedAt) VALUES ('s1','Old','/old','[]','','en','T','D','',1,'{}','p1',1,'x','x')");

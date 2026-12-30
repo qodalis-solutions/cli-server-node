@@ -6,6 +6,20 @@ describe.each(STORES)('site: siteRevision of a version (%s)', (kind) => {
     let h: Harness;
     afterEach(async () => h?.dispose());
 
+    it('a version made before the field answers without it', async () => {
+        h = await startSite(kind);
+        const a = api(h);
+        const site = await a.site();
+        const v1 = await publish(a, site.id, [site.homePageId]);
+        // a version of before: no value stored (memory: the record loses the key; SQL: the column is NULL)
+        if (h.db) h.db.exec('UPDATE QdSiteVersions SET SiteRevision = NULL');
+        else delete ((h.plugin.service.store as any).versions.get(v1.id) as any).siteRevision;
+        const one = (await a.get(`/versions/${v1.id}`)).body;
+        expect('siteRevision' in one).toBe(false);
+        const list = (await a.get(`/sites/${site.id}/versions`)).body.items[0];
+        expect('siteRevision' in list).toBe(false);
+    });
+
     it('is the site revision at publish, listed and fetched, and activation leaves it alone', async () => {
         h = await startSite(kind);
         const a = api(h);
