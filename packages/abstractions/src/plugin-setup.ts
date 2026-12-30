@@ -4,7 +4,7 @@
  * `qodalis.setup` block; the same pure function runs on the three servers and is checked by shared vectors.
  */
 
-import { hasQdPermission } from './config/config-types';
+import { hasQdPermission, type QdConfigValue } from './config/config-types';
 
 /** The longest intro (characters). */
 export const QD_PLUGIN_SETUP_MAX_INTRO = 500;
@@ -167,3 +167,23 @@ export function pluginSetupPlan(qodalis: unknown, options: QdPluginSetupPlanOpti
     }
     return { hasSetup: true, steps };
 }
+
+/**
+ * An answer the server keeps for a plugin that has not loaded yet: a value, the name of a `setup:<id>:<key>` secret in
+ * the vault (a secret typed as a value: the file never holds it), or a reference to a saved secret.
+ */
+export type QdPluginSetupAnswer = { value: QdConfigValue } | { secret: string } | { secretRef: string };
+
+/** The kept answers (`<dataDir>/server-plugins/setup-answers.json`, mode 0600), by plugin id, each under its manifest key. */
+export interface IQdPluginSetupAnswers {
+    get(plugin: string): Record<string, QdPluginSetupAnswer>;
+    /** Adds the answers; a `null` removes that key. */
+    put(plugin: string, answers: Record<string, QdPluginSetupAnswer | null>): Promise<void>;
+    /** Removes the plugin's whole entry. */
+    delete(plugin: string): Promise<void>;
+}
+
+/** The name of the vault secret that holds a typed secret answer until its plugin loads. */
+export const qdPluginSetupSecretName = (plugin: string, key: string): string => `setup:${plugin}:${key}`;
+/** The prefix of every such secret of a plugin. */
+export const qdPluginSetupSecretPrefix = (plugin: string): string => `setup:${plugin}:`;
