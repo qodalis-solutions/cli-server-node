@@ -82,6 +82,22 @@ describe.each(['memory', 'sql'] as const)('AI store (%s)', (kind) => {
         expect(await store.conversations.update('missing', { title: 'x' })).toBe(false);
     });
 
+    it('update can require the owner too: a renewal by a stale owner answers false and writes nothing', async () => {
+        const { store } = await make(kind);
+        const c = conversation();
+        await store.conversations.create(c);
+        // nobody owns it: only an expectation of no owner passes
+        expect(await store.conversations.update(c.id, { leaseUntil: at(5) }, { status: 'idle', ownerId: 'A' })).toBe(false);
+        expect(await store.conversations.update(c.id, { status: 'running', ownerId: 'B', leaseUntil: at(60) }, { status: 'idle', ownerId: null })).toBe(true);
+        // copy A, whose lease ran out, renews: the owner is B now
+        expect(await store.conversations.update(c.id, { leaseUntil: at(120), ownerId: 'A' }, { status: 'running', ownerId: 'A' })).toBe(false);
+        expect(await store.conversations.get(c.id)).toMatchObject({ status: 'running', ownerId: 'B', leaseUntil: at(60) });
+        // 'no owner' does not match an owned conversation; the owner alone (no status) is enough
+        expect(await store.conversations.update(c.id, { title: 'x' }, { ownerId: null })).toBe(false);
+        expect(await store.conversations.update(c.id, { leaseUntil: at(120) }, { ownerId: 'B' })).toBe(true);
+        expect((await store.conversations.get(c.id))?.leaseUntil).toBe(at(120));
+    });
+
     it('decides an approval once: true, then false', async () => {
         const { store } = await make(kind);
         const c = conversation();

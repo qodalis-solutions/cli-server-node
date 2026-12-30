@@ -332,9 +332,11 @@ export class SqlAiStore implements AiStore {
         update: (id, patch, expect) =>
             this.tx(async ({ db, t, q }) => {
                 const lock = SqlAiStore.lock(db.dialect);
-                // Read under a lock with the expectation: a status changed meanwhile writes nothing
-                const rows = await db.query<Row>(`SELECT ${q('Status')} FROM ${t('Conversations')}${lock.hint} WHERE ${q('Id')} = ?${lock.suffix}`, [id]);
-                if (rows.length === 0 || (expect && String(rows[0].Status) !== expect.status)) return false;
+                // Read under a lock with the expectation: a status or an owner changed meanwhile writes nothing
+                const rows = await db.query<Row>(`SELECT ${q('Status')}, ${q('OwnerId')} FROM ${t('Conversations')}${lock.hint} WHERE ${q('Id')} = ?${lock.suffix}`, [id]);
+                if (rows.length === 0) return false;
+                if (expect?.status !== undefined && String(rows[0].Status) !== expect.status) return false;
+                if (expect?.ownerId !== undefined && (str(rows[0].OwnerId) ?? null) !== expect.ownerId) return false;
                 const fields = SqlAiStore.conversationFields(patch);
                 if (fields.length) await db.query(`UPDATE ${t('Conversations')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), id]);
                 return true;

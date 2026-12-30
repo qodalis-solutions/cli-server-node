@@ -31,11 +31,22 @@ export interface AiUsageTotals {
     billable: number;
 }
 
+/** What a write to a conversation requires of it first. */
+export interface AiExpect {
+    status?: AiConversation['status'];
+    /** The owner copy; `null`: no owner. */
+    ownerId?: string | null;
+}
+
 export interface AiConversationStore {
     create(conversation: AiConversation): Promise<void>;
     get(id: string): Promise<AiConversation | undefined>;
-    /** Writes the patch; with `expect`, only while the conversation has that status. False: not found, or the status did not match (nothing written). */
-    update(id: string, patch: AiConversationPatch, expect?: { status: AiConversation['status'] }): Promise<boolean>;
+    /**
+     * Writes the patch; with `expect`, only while the conversation has that status and that owner (`ownerId: null`: nobody owns it; a key left out is not
+     * checked), compared under the same lock as the write, so a copy that lost its lease cannot renew over the copy that took the conversation over.
+     * False: not found, or an expectation did not match (nothing written).
+     */
+    update(id: string, patch: AiConversationPatch, expect?: AiExpect): Promise<boolean>;
     /** One person's conversations, the most recently updated first; `q` matches the title (case-insensitive). */
     list(userId: string, paging: PageRequest, q?: string): Promise<Page<AiConversation>>;
     /** With its messages, approvals and events. */
