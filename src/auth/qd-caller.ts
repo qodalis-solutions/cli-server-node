@@ -17,3 +17,13 @@ export function getQdCaller(): QdServerAuthContext | undefined {
 export function runAsQdCaller<T>(caller: QdServerAuthContext, fn: () => T): T {
     return runAs(caller, fn);
 }
+
+/**
+ * `metadata` with `via` / `viaId` from the origin of the ambient caller (a tool call the assistant runs), so every audit entry written during
+ * the call says where it came from. A `via` already in `metadata` is kept; without an origin the metadata is returned as it is.
+ */
+export function withToolOrigin<M extends Record<string, unknown>>(metadata?: M): M | (M & { via?: string; viaId?: string }) | undefined {
+    const origin = getCaller()?.origin;
+    if (!origin || metadata?.via !== undefined) return metadata;
+    return { ...(metadata as M), via: origin.kind, ...(origin.id !== undefined ? { viaId: origin.id } : {}) };
+}
