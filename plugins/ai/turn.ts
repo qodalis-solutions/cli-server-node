@@ -38,6 +38,17 @@ import type { AiStore } from './store';
 import { filterVisible, selectTools, type AiToolInfo } from './tool-list';
 import { truncateMiddle } from './truncate';
 import type { QdResolvedConnection } from '@qodalis/server-abstractions';
+import { SENTENCES } from './sentences';
+import { EVENT_BLOCKS_LIMIT, EVENT_RESULT_LIMIT, MODEL_RESULT_LIMIT, STORED_RESULT_LIMIT, cutToBytes, isPlainObject, redactDeep } from './results';
+import type { CallOutcome, PendingCall, RawResult, ResolvedModel, Run, RunnerCtx } from './runner-context';
+import * as modelStep from './model-step';
+import * as ownership from './ownership';
+import * as results from './results';
+
+export { EVENT_RESULT_LIMIT, MODEL_RESULT_LIMIT, STORED_RESULT_LIMIT } from './results';
+
+/** A function that moved out of the runner, as the runner calls it: without its first parameter, the context. */
+type Bound<F> = F extends (c: never, ...a: infer R) => infer T ? (...a: R) => T : never;
 
 /** A failure of a request, with the HTTP status and the code of the API (spec section 4.6). */
 export class AiError extends Error {
@@ -164,64 +175,8 @@ export function defaultInstructions(i: InstructionsInput): string {
 
 /** The most turns one person may have running at once. */
 export const MAX_TURNS_PER_USER = 2;
-/** The characters of a tool result the model gets, the characters kept in the stored message, and the characters in a `tool-result` event. */
-export const MODEL_RESULT_LIMIT = 20_000;
-export const STORED_RESULT_LIMIT = 1024 * 1024;
-export const EVENT_RESULT_LIMIT = 4000;
-/** The most the blocks of a result may weigh (JSON text) in an event. */
-const EVENT_BLOCKS_LIMIT = 16 * 1024;
 const MAX_CONTEXT_BYTES = 2048;
-const MODEL_TRIES = 3;
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
-const MAX_OUTPUT_TOKENS = 16_384;
-const RETRYABLE = new Set(['rate_limited', 'overloaded', 'unavailable']);
-
-/** The sentences a person (or the model) reads that the spec does not give. */
-const SENTENCES = {
-    unknownTool: 'Unknown tool',
-    notAnObject: 'Invalid arguments: the arguments of a call must be an object',
-    duplicate: 'Duplicate call id: the call was not run.',
-    declined: 'The person declined this call.',
-    stopped: 'The turn was stopped before the call ran.',
-    superseded: 'The person wrote again before this call was decided; it did not run.',
-    supersededDecided: 'The person wrote again after deciding this call; it did not run.',
-    identityEndedCall: 'The session of the person ended before this call ran.',
-    interrupted: 'Interrupted before it finished; its outcome is unknown.',
-    restarted: 'The server restarted while this ran; check its outcome.',
-    identityEnded: 'The session of the person ended. Sign in again, then continue.',
-    interruptedTurn: 'The server stopped while this turn ran. Continue to go on.',
-    budgetUser: 'You have used your daily limit of assistant tokens. It resets at midnight UTC.',
-    budgetServer: 'The monthly limit of assistant tokens of this server is used up.',
-    auth: 'The model provider rejected the credentials of the assistant. Ask an administrator to check the connection.',
-    contextTooLong: 'The conversation is too long for the model.',
-    unavailable: 'The model provider is not available right now. Try again in a moment.',
-    timeout: 'The model provider did not answer in time.',
-    noEnd: 'The model provider ended its answer without saying why.',
-    providerError: 'The model provider reported an error.',
-    refused: 'The model declined to answer.',
-    internal: 'The assistant failed unexpectedly.',
-    notConfigured: 'The assistant is not configured.',
-} as const;
-
-interface Run {
-    conversationId: string;
-    userId: string;
-    turnId: string;
-    /** The person's identity for this turn: the stored one, read again before every call (`refresh`), read only through `callerOf`. */
-    caller: QdCaller;
-    controller: AbortController;
-    promise: Promise<void>;
-    /** Model calls made by this run. */
-    steps: number;
-    /** A graceful shutdown began: no new provider call or tool call starts, the turn is left `restarting`. Tool calls keep their own signal. */
-    halt: AbortController;
-    /** The shutdown grace ran out on a tool call: its outcome is not stored (the next copy says it is unknown). */
-    abandoned: boolean;
-    /** Another copy owns the conversation now: nothing is written. */
-    lost: boolean;
-    /** Stops the renewal of the lease. */
-    release?: () => void;
-}
 
 /** The identity of the turn ended (the session, the token or the access): the turn stops with `identity_ended`. */
 class IdentityEnded extends Error {
@@ -232,56 +187,13 @@ class IdentityEnded extends Error {
 }
 
 type EndStatus = 'completed' | 'stopped' | 'limit' | 'error';
-type CallOutcome = { kind: 'answer' } | { kind: 'calls'; calls: PendingCall[] } | { kind: 'stopped' } | { kind: 'halted' } | { kind: 'error'; code: string; message: string };
-interface PendingCall {
-    callId: string;
-    name: string;
-    args: unknown;
-    duplicate: boolean;
-}
-interface ResolvedModel {
-    provider: IQdAiProvider;
-    connection: QdResolvedConnection;
-    capabilities: AiCapabilities | undefined;
-}
-
-const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** The text cut in the middle to at most `limit` bytes of UTF-8. */
-function cutToBytes(text: string, limit: number): { text: string; truncated: boolean } {
-    if (Buffer.byteLength(text, 'utf8') <= limit) return { text, truncated: false };
-    let chars = limit;
-    let cut = truncateMiddle(text, chars);
-    // Multi-byte characters weigh more than one unit: shrink the room until the bytes fit
-    for (let i = 0; i < 20 && Buffer.byteLength(cut.text, 'utf8') > limit; i++) {
-        chars = Math.max(1, Math.floor((chars * limit) / Buffer.byteLength(cut.text, 'utf8')) - 8);
-        cut = truncateMiddle(text, chars);
-    }
-    return { text: cut.text, truncated: true };
-}
 const jsonSafe = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-/** The value with every registered secret masked in its strings (deep). */
-function redactDeep<T>(value: T): T {
-    if (typeof value === 'string') return redactSecretValues(value) as unknown as T;
-    if (Array.isArray(value)) return value.map(redactDeep) as unknown as T;
-    if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v)])) as unknown as T;
-    return value;
-}
 
 /** The description of a tool as one short line. */
 function titleOf(description: string): string {
     const line = description.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
     return line.length > 120 ? `${line.slice(0, 119)}…` : line;
-}
-
-/** What the person is told when a model call fails for good: a fixed sentence per code, never the provider's own message (it may name a URL). */
-function providerFailure(error: unknown): { code: string; message: string } {
-    if (error instanceof AiProviderError) {
-        if (error.code === 'auth') return { code: 'provider_auth', message: SENTENCES.auth };
-        if (error.code === 'context_too_long') return { code: 'context_too_long', message: SENTENCES.contextTooLong };
-    }
-    return { code: 'provider_unavailable', message: SENTENCES.unavailable };
 }
 
 /** The turn runner: one per plugin; every method works on the conversations of the store. */
@@ -300,12 +212,79 @@ export class AiTurnRunner {
         return this.halting || this.deps.lease?.closing === true;
     }
 
+
+    private readonly modelCall: Bound<typeof modelStep.modelCall> = (...a) => (modelStep.modelCall as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly afterCall: Bound<typeof modelStep.afterCall> = (...a) => (modelStep.afterCall as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly storeAssistant: Bound<typeof modelStep.storeAssistant> = (...a) => (modelStep.storeAssistant as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly stream: Bound<typeof modelStep.stream> = (...a) => (modelStep.stream as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly nextWithin: Bound<typeof modelStep.nextWithin> = (...a) => (modelStep.nextWithin as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly take: Bound<typeof modelStep.take> = (...a) => (modelStep.take as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly recordUsage: Bound<typeof modelStep.recordUsage> = (...a) => (modelStep.recordUsage as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly sleep: Bound<typeof modelStep.sleep> = (...a) => (modelStep.sleep as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly buildRequest: Bound<typeof modelStep.buildRequest> = (...a) => (modelStep.buildRequest as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly toModelMessages: Bound<typeof modelStep.toModelMessages> = (...a) => (modelStep.toModelMessages as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly notOurs: Bound<typeof ownership.notOurs> = (...a) => (ownership.notOurs as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly lose: Bound<typeof ownership.lose> = (...a) => (ownership.lose as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly suspend: Bound<typeof ownership.suspend> = (...a) => (ownership.suspend as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly halt: Bound<typeof ownership.halt> = (...a) => (ownership.halt as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly takenInterrupted: Bound<typeof ownership.takenInterrupted> = (...a) => (ownership.takenInterrupted as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly takenRestarted: Bound<typeof ownership.takenRestarted> = (...a) => (ownership.takenRestarted as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly endIdentity: Bound<typeof ownership.endIdentity> = (...a) => (ownership.endIdentity as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly storeResult: Bound<typeof results.storeResult> = (...a) => (results.storeResult as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly closeOpenCalls: Bound<typeof results.closeOpenCalls> = (...a) => (results.closeOpenCalls as (c: RunnerCtx, ...a: unknown[]) => never)(this.ctx, ...a) as never;
+    private readonly ctx: RunnerCtx;
+
     constructor(private readonly deps: AiTurnDeps) {
         this.now = deps.now ?? (() => new Date());
         this.idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
         this.guide = deps.guide ?? BUNDLED_GUIDE;
         this.identity =
             deps.identity ?? new AiIdentity({ anonymous: () => ({ userId: 'anonymous', userName: 'Anonymous', permissions: ['*'] }), now: this.now });
+        // The parts of the runner that live in their own files get what they need through this object (runner-context.ts)
+        const self = this;
+        this.ctx = {
+            deps,
+            runs: this.runs,
+            identity: this.identity,
+            idleTimeoutMs: this.idleTimeoutMs,
+            get halting() {
+                return self.halting;
+            },
+            set halting(value: boolean) {
+                self.halting = value;
+            },
+            stamp: () => this.stamp(),
+            emit: (id, type, data) => this.emit(id, type, data),
+            locked: (id, fn) => this.locked(id, fn),
+            halted: (run) => this.halted(run),
+            callerOf: (run) => this.callerOf(run),
+            owner: () => this.owner(),
+            letGo: () => this.letGo(),
+            release: (run) => this.release(run),
+            claim: (id, caller, limit) => this.claim(id, caller, limit),
+            launch: (run, resume) => this.launch(run, resume),
+            resolveModel: (settings) => this.resolveModel(settings),
+            visibleTools: (run) => this.visibleTools(run),
+            afterCall: this.afterCall,
+            buildRequest: this.buildRequest,
+            modelCall: this.modelCall,
+            nextWithin: this.nextWithin,
+            recordUsage: this.recordUsage,
+            sleep: this.sleep,
+            storeAssistant: this.storeAssistant,
+            stream: this.stream,
+            take: this.take,
+            toModelMessages: this.toModelMessages,
+            endIdentity: this.endIdentity,
+            halt: this.halt,
+            lose: this.lose,
+            notOurs: this.notOurs,
+            suspend: this.suspend,
+            takenInterrupted: this.takenInterrupted,
+            takenRestarted: this.takenRestarted,
+            closeOpenCalls: this.closeOpenCalls,
+            storeResult: this.storeResult,
+        };
         deps.lease?.bind({
             running: () => [...this.runs.keys()],
             lost: (id) => this.lose(id),
@@ -763,32 +742,6 @@ export class AiTurnRunner {
     }
 
     /**
-     * True when another copy owns the conversation now. Asked through a conditional write (the lease renewal, `expect.ownerId`), so the check and the
-     * proof of ownership are one atomic step of the store; a copy that finds it lost stops the run and logs once. Called before each batch of writes a
-     * run makes. What remains: the writes of the batch itself are separate calls, so a lease that passes to another copy between this check and a later
-     * write of the same batch can still land that write (a few milliseconds; the lease is 60 s and renewed every 15).
-     */
-    private async notOurs(run: Run): Promise<boolean> {
-        if (run.lost) return true;
-        const lease = this.deps.lease;
-        if (!lease) return false;
-        if (await this.deps.store.conversations.update(run.conversationId, { leaseUntil: lease.fields().leaseUntil }, lease.expect())) return false;
-        this.deps.logger?.error(`ai: conversation ${run.conversationId} belongs to another copy of the server now; this copy stops its turn and writes nothing more`);
-        this.lose(run.conversationId);
-        return true;
-    }
-
-    /** The lease of a conversation passed to another copy: the turn stops and writes nothing more. */
-    private lose(conversationId: string): void {
-        const run = this.runs.get(conversationId);
-        if (!run) return;
-        run.lost = true;
-        run.controller.abort();
-        run.halt.abort();
-        this.release(run);
-    }
-
-    /**
      * Waits when an approval of the batch is pending. A decision another copy made between the read of the pending approvals and the write of
      * `waiting_approval` found the status `running` and could not resume: look again once the status is written, and go on when nothing is pending.
      */
@@ -813,85 +766,7 @@ export class AiTurnRunner {
         });
     }
 
-    /** The identity ended: calls that nobody decided are closed, the decided and the pending ones wait for **Continue**; the commands the conversation started stop. */
-    private async endIdentity(run: Run): Promise<void> {
-        await this.locked(run.conversationId, async () => {
-            if (await this.notOurs(run)) return;
-            await this.closeOpenCalls(run.conversationId, SENTENCES.identityEndedCall, { keep: (a) => a !== undefined });
-            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) return this.lose(run.conversationId);
-            await this.emit(run.conversationId, 'done', { status: 'error', code: 'identity_ended', message: SENTENCES.identityEnded });
-            this.release(run);
-        });
-        await this.deps.shell?.stopStartedBy({ kind: 'ai', id: run.conversationId }).catch(() => undefined);
-    }
-
-    /** A graceful shutdown: the turn is left `restarting` with its lease over, for another copy to take it. */
-    private async suspend(run: Run): Promise<void> {
-        await this.locked(run.conversationId, async () => {
-            if (await this.notOurs(run)) return;
-            const lease = this.deps.lease;
-            const patch = lease ? lease.expired() : {};
-            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'restarting', ...patch, updatedAt: this.stamp() }, this.owner()))) return this.lose(run.conversationId);
-            await this.emit(run.conversationId, 'restarting', {});
-            this.release(run);
-        });
-    }
-
     // ---- ownership: what the lease asks of the turn -----------------------------------------------------------------------------------------------
-
-    /** Graceful shutdown: provider calls stop at once, tool calls get the grace, then every turn this copy owns is `restarting`. */
-    private async halt(): Promise<void> {
-        this.halting = true;
-        const runs = [...this.runs.values()];
-        for (const run of runs) run.halt.abort();
-        const grace = this.deps.shutdownGraceMs ?? 10_000;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([Promise.all(runs.map((r) => r.promise)), new Promise((resolve) => (timer = setTimeout(resolve, grace)))]);
-        clearTimeout(timer);
-        const rest = runs.filter((r) => this.runs.get(r.conversationId) === r);
-        for (const run of rest) {
-            run.abandoned = true;
-            run.controller.abort();
-        }
-        await Promise.all(rest.map((r) => r.promise));
-    }
-
-    /** A turn a crash left `running` (this copy took it over): its open calls are answered and it ends as `interrupted`. */
-    private takenInterrupted(conversation: AiConversation): Promise<void> {
-        return this.locked(conversation.id, async () => {
-            await this.closeOpenCalls(conversation.id, SENTENCES.interrupted, { keep: (a) => a?.status === 'pending' });
-            if (!(await this.deps.store.conversations.update(conversation.id, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) return;
-            await this.emit(conversation.id, 'done', { status: 'error', code: 'interrupted', message: SENTENCES.interruptedTurn });
-        });
-    }
-
-    /** A turn a graceful shutdown left `restarting`: its open calls are answered and it goes on by itself while the identity still revalidates. */
-    private async takenRestarted(conversation: AiConversation): Promise<void> {
-        const run = await this.locked(conversation.id, async () => {
-            await this.closeOpenCalls(conversation.id, SENTENCES.restarted, { keep: (a) => a?.status === 'pending' });
-            const stored = conversation.auth;
-            const caller = AiIdentity.isStored(stored) ? await this.identity.current(stored).catch(() => undefined) : undefined;
-            if (!caller) {
-                await this.deps.store.conversations.update(conversation.id, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner());
-                await this.emit(conversation.id, 'done', { status: 'error', code: 'identity_ended', message: SENTENCES.identityEnded });
-                return undefined;
-            }
-            let taken: Run;
-            try {
-                taken = this.claim(conversation.id, caller, false);
-            } catch {
-                return undefined;
-            }
-            if (!(await this.deps.store.conversations.update(conversation.id, { status: 'running', updatedAt: this.stamp() }, { ...this.owner()!, status: 'restarting' }))) {
-                this.release(taken);
-                return undefined;
-            }
-            return taken;
-        });
-        if (!run) return;
-        await this.emit(conversation.id, 'turn', { turnId: run.turnId });
-        this.launch(run, true);
-    }
 
     // ---- budgets -----------------------------------------------------------------------------------------------------------------------------------
 
@@ -916,246 +791,6 @@ export class AiTurnRunner {
     private async visibleTools(run: Run): Promise<AiToolInfo[]> {
         const settings = this.deps.settings();
         return filterVisible(await this.deps.tools.list(this.callerOf(run)), settings);
-    }
-
-    private async buildRequest(run: Run, model: ResolvedModel, stored: AiStoredMessage[], conversation: AiConversation): Promise<AiChatRequest> {
-        const settings = this.deps.settings();
-        const lastUser = [...stored].reverse().find((m) => m.role === 'user');
-        const context = lastUser?.context as AiPageContext | undefined;
-        const selected = selectTools({ visible: await this.visibleTools(run), builtin: BUILTIN_TOOLS, ...(context?.page ? { pagePlugin: context.page.plugin } : {}), loaded: conversation.loadedTools });
-        const make = this.deps.instructions ?? defaultInstructions;
-        const request: AiChatRequest = {
-            model: settings.model,
-            system: make({ userName: this.callerOf(run).userName, ...(context ? { context } : {}), extra: settings.instructions }),
-            messages: this.toModelMessages(stored, model.provider.type),
-            tools: selected.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
-            maxOutputTokens: Math.min(model.capabilities?.maxOutput ?? 4096, MAX_OUTPUT_TOKENS),
-        };
-        if (settings.effort && model.capabilities?.reasoning) request.effort = settings.effort;
-        return request;
-    }
-
-    /** The stored messages as the provider takes them: reasoning and provider data only go back to the provider that made them; results are cut to 20000 characters. */
-    private toModelMessages(stored: AiStoredMessage[], providerType: string): AiMessage[] {
-        const out: AiMessage[] = [];
-        for (const m of stored) {
-            if (m.role === 'user') out.push({ role: 'user', parts: m.parts });
-            else if (m.role === 'assistant') {
-                const same = m.providerData?.type === providerType;
-                out.push({ role: 'assistant', parts: same ? m.parts : m.parts.filter((p) => p.kind !== 'reasoning'), ...(same && m.providerData ? { providerData: m.providerData } : {}) });
-            } else if (m.result) out.push({ role: 'tool', callId: m.result.callId, text: truncateMiddle(m.result.text, MODEL_RESULT_LIMIT).text, isError: m.result.isError });
-        }
-        return out;
-    }
-
-    /** One model call with its tries; stores the assistant message and tells what comes next. */
-    private async modelCall(run: Run, usedBefore: number): Promise<CallOutcome> {
-        const model = await this.resolveModel(this.deps.settings()).catch((error) => {
-            this.deps.logger?.error(`ai: the model of conversation ${run.conversationId} cannot be used: ${(error as Error)?.message ?? error}`);
-            return undefined;
-        });
-        if (!model) return { kind: 'error', code: 'not_configured', message: SENTENCES.notConfigured };
-        const conversation = (await this.deps.store.conversations.get(run.conversationId))!;
-        const stored = await this.deps.store.messages.all(run.conversationId);
-        const request = await this.buildRequest(run, model, stored, conversation);
-        const state: StreamState = { messageId: randomUUID(), parts: [], usage: undefined, ended: undefined, forwarded: false };
-        let failure: unknown;
-        try {
-            for (let attempt = 1; ; attempt++) {
-                try {
-                    await this.stream(run, model, request, state, usedBefore);
-                    break;
-                } catch (error) {
-                    const retry = error instanceof AiProviderError && RETRYABLE.has(error.code) && attempt < MODEL_TRIES && !state.forwarded && !run.controller.signal.aborted && !this.halted(run);
-                    if (!retry) throw error;
-                    await this.sleep(run, this.deps.retryDelayMs ? this.deps.retryDelayMs(attempt, error) : (error.retryAfterMs ?? 1000 * 2 ** (attempt - 1)));
-                }
-            }
-        } catch (error) {
-            failure = error;
-        } finally {
-            await this.recordUsage(run, model, state);
-        }
-        return this.afterCall(run, model, state, failure, stored);
-    }
-
-    /** Stores what the call produced and decides what comes next. */
-    private async afterCall(run: Run, model: ResolvedModel, state: StreamState, failure: unknown, stored: AiStoredMessage[]): Promise<CallOutcome> {
-        // A provider call cut off by a shutdown leaves nothing: the next copy makes the call again
-        if (this.halted(run) && (failure !== undefined || !state.ended)) return { kind: 'halted' };
-        const aborted = run.controller.signal.aborted;
-        const calls = state.parts.filter((p): p is Extract<AiPart, { kind: 'tool-call' }> => p.kind === 'tool-call');
-        if (failure !== undefined || aborted || !state.ended) {
-            // Keep what was shown (never a half-made call), then say how it ended
-            const shown = state.parts.filter((p) => p.kind !== 'tool-call');
-            if (shown.length > 0) await this.storeAssistant(run, state.messageId, shown, undefined, model);
-            if (aborted) return { kind: 'stopped' };
-            if (failure === undefined) return { kind: 'error', code: 'provider_unavailable', message: SENTENCES.noEnd };
-            if (failure instanceof TimeoutError) return { kind: 'error', code: 'provider_unavailable', message: SENTENCES.timeout };
-            return { kind: 'error', ...providerFailure(failure) };
-        }
-        const end = state.ended;
-        if (end.reason === 'error') {
-            const shown = state.parts.filter((p) => p.kind !== 'tool-call');
-            if (shown.length > 0) await this.storeAssistant(run, state.messageId, shown, undefined, model);
-            return { kind: 'error', code: 'provider_unavailable', message: SENTENCES.providerError };
-        }
-        let parts = state.parts;
-        if (end.reason === 'refused' && calls.length === 0 && !parts.some((p) => p.kind === 'text' && p.text.trim())) {
-            const text = end.message?.trim() || SENTENCES.refused;
-            parts = [...parts, { kind: 'text', text }];
-            await this.emit(run.conversationId, 'text', { messageId: state.messageId, delta: text });
-        }
-        // A second use of an id in one answer gets its own id: the history sent back to the provider must not repeat one
-        // ... and so does an id an earlier step of the conversation used (providers that count calls from 0 repeat them)
-        const seen = new Set<string>(stored.flatMap((m) => m.parts.filter((p) => p.kind === 'tool-call').map((p) => (p as { callId: string }).callId)));
-        const inAnswer = new Set<string>();
-        const pending: PendingCall[] = [];
-        parts = parts.map((p) => {
-            if (p.kind !== 'tool-call') return p;
-            let callId = p.callId;
-            const duplicate = inAnswer.has(callId);
-            inAnswer.add(callId);
-            for (let n = 2; seen.has(callId); n++) callId = `${p.callId}~${n}`;
-            seen.add(callId);
-            pending.push({ callId, name: p.name, args: p.args, duplicate });
-            return { ...p, callId };
-        });
-        if (parts.length > 0) await this.storeAssistant(run, state.messageId, parts, end.providerData, model);
-        return pending.length > 0 ? { kind: 'calls', calls: pending } : { kind: 'answer' };
-    }
-
-    private async storeAssistant(run: Run, id: string, parts: AiPart[], providerData: unknown, model: ResolvedModel): Promise<void> {
-        if (await this.notOurs(run)) return;
-        await this.deps.store.messages.append({
-            id,
-            conversationId: run.conversationId,
-            role: 'assistant',
-            parts,
-            ...(providerData !== undefined ? { providerData: { type: model.provider.type, data: providerData } } : {}),
-            createdAt: this.stamp(),
-        });
-    }
-
-    /** One try of the call: forwards the text and reasoning as events, collects the parts, the usage and the end. Silence past the idle timeout is a failure. */
-    private async stream(run: Run, model: ResolvedModel, request: AiChatRequest, state: StreamState, usedBefore: number): Promise<void> {
-        state.parts = [];
-        state.ended = undefined;
-        if (run.controller.signal.aborted || this.halted(run)) return;
-        const controller = new AbortController();
-        const onAbort = () => controller.abort();
-        run.controller.signal.addEventListener('abort', onAbort, { once: true });
-        run.halt.signal.addEventListener('abort', onAbort, { once: true });
-        if (this.halted(run)) controller.abort();
-        const iterator = model.provider.chat(request, model.connection, controller.signal)[Symbol.asyncIterator]();
-        try {
-            for (;;) {
-                const next = await this.nextWithin(iterator, controller);
-                if (next.done || run.controller.signal.aborted || this.halted(run)) return;
-                await this.take(run, state, next.value, usedBefore);
-                if (state.ended) return;
-            }
-        } finally {
-            run.controller.signal.removeEventListener('abort', onAbort);
-            run.halt.signal.removeEventListener('abort', onAbort);
-            // A generator that is blocked cannot be closed; abort it and let it go
-            controller.abort();
-            void Promise.resolve(iterator.return?.()).catch(() => undefined);
-        }
-    }
-
-    /** The next event of the provider, or a {@link TimeoutError} when none comes in time. The timer is always cleared. */
-    private async nextWithin(iterator: AsyncIterator<AiChatEvent>, controller: AbortController): Promise<IteratorResult<AiChatEvent>> {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const pending = iterator.next();
-        pending.catch(() => undefined);
-        try {
-            return await Promise.race([
-                pending,
-                new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => {
-                        controller.abort();
-                        reject(new TimeoutError());
-                    }, this.idleTimeoutMs);
-                }),
-            ]);
-        } finally {
-            if (timer) clearTimeout(timer);
-        }
-    }
-
-    private async take(run: Run, state: StreamState, event: AiChatEvent, usedBefore: number): Promise<void> {
-        if (run.lost) return;
-        switch (event.type) {
-            case 'text':
-            case 'reasoning': {
-                if (!event.delta) return;
-                // The first thing a call shows is the moment to be sure the conversation is still this copy's
-                if (!state.forwarded && (await this.notOurs(run))) return;
-                const last = state.parts[state.parts.length - 1];
-                if (last && last.kind === event.type) last.text += event.delta;
-                else state.parts.push({ kind: event.type, text: event.delta });
-                state.forwarded = true;
-                await this.emit(run.conversationId, event.type, { messageId: state.messageId, delta: event.delta });
-                return;
-            }
-            case 'tool-call':
-                state.parts.push({ kind: 'tool-call', callId: String(event.callId), name: String(event.name), args: event.args });
-                state.forwarded = true;
-                return;
-            case 'usage': {
-                const u = state.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-                u.input += event.input ?? 0;
-                u.output += event.output ?? 0;
-                u.cacheRead += event.cacheRead ?? 0;
-                u.cacheWrite += event.cacheWrite ?? 0;
-                state.usage = u;
-                state.forwarded = true;
-                await this.emit(run.conversationId, 'usage', { ...u, usedToday: usedBefore + billableTokens(u), dailyLimit: this.deps.settings().dailyTokensPerUser });
-                return;
-            }
-            case 'end':
-                state.ended = { reason: event.reason, message: event.message, providerData: event.providerData };
-                return;
-            default:
-                return;
-        }
-    }
-
-    /** One usage row per model call, and the totals of the conversation. */
-    private async recordUsage(run: Run, model: ResolvedModel, state: StreamState): Promise<void> {
-        if (!state.usage) return;
-        const u = state.usage;
-        const prices = model.capabilities?.prices;
-        await this.deps.store.usage.add({
-            userId: run.userId,
-            conversationId: run.conversationId,
-            purpose: 'assistant',
-            providerType: model.provider.type,
-            model: this.deps.settings().model,
-            ...u,
-            ...(prices ? { cost: (u.input * prices.input + u.output * prices.output + u.cacheRead * (prices.cacheRead ?? prices.input) + u.cacheWrite * (prices.cacheWrite ?? prices.input)) / 1_000_000 } : {}),
-            at: this.stamp(),
-        });
-        const conversation = await this.deps.store.conversations.get(run.conversationId);
-        if (conversation) {
-            const t = conversation.tokens;
-            await this.deps.store.conversations.update(run.conversationId, { tokens: { input: t.input + u.input, output: t.output + u.output, cacheRead: t.cacheRead + u.cacheRead, cacheWrite: t.cacheWrite + u.cacheWrite } }, this.owner());
-        }
-    }
-
-    /** A pause that ends early when the turn is stopped; its timer is always cleared. */
-    private sleep(run: Run, ms: number): Promise<void> {
-        return new Promise((resolve) => {
-            const signals = [run.controller.signal, run.halt.signal];
-            const done = () => {
-                clearTimeout(timer);
-                for (const signal of signals) signal.removeEventListener('abort', done);
-                resolve();
-            };
-            const timer = setTimeout(done, ms);
-            for (const signal of signals) signal.addEventListener('abort', done, { once: true });
-        });
     }
 
     // ---- step 4: the calls -------------------------------------------------------------------------------------------------------------------------
@@ -1258,42 +893,6 @@ export class AiTurnRunner {
         await this.deps.store.conversations.update(conversationId, { loadedTools: mergeLoaded(conversation.loadedTools, found) });
     }
 
-    /** Masks the secrets of a result, applies the limits, stores it as a `tool` message and announces it. */
-    private async storeResult(run: Run, callId: string, raw: RawResult): Promise<void> {
-        // Another copy owns the conversation now: a turn that lost it writes nothing
-        if (await this.notOurs(run)) return;
-        let truncated = false;
-        let blocksText = raw.blocks ? JSON.stringify(redactDeep(raw.blocks)) : undefined;
-        let structuredText = raw.structured ? JSON.stringify(redactDeep(raw.structured)) : undefined;
-        const redacted = redactSecretValues(raw.text);
-        // The stored result as a whole (text, blocks, structured) is at most 1 MiB of UTF-8: structured and blocks go first, then the text is cut
-        const size = () => Buffer.byteLength(redacted, 'utf8') + Buffer.byteLength(blocksText ?? '', 'utf8') + Buffer.byteLength(structuredText ?? '', 'utf8');
-        if (size() > STORED_RESULT_LIMIT && structuredText !== undefined) (structuredText = undefined), (truncated = true);
-        if (size() > STORED_RESULT_LIMIT && blocksText !== undefined) (blocksText = undefined), (truncated = true);
-        const keepBlocks = blocksText !== undefined;
-        const keepStructured = structuredText !== undefined;
-        const text = cutToBytes(redacted, STORED_RESULT_LIMIT);
-        truncated = truncated || text.truncated;
-        const result: AiToolResult = {
-            callId,
-            text: text.text,
-            ...(keepBlocks ? { blocks: JSON.parse(blocksText!) as unknown[] } : {}),
-            ...(keepStructured ? { structured: JSON.parse(structuredText!) } : {}),
-            isError: raw.isError,
-            truncated,
-        };
-        await this.deps.store.messages.append({ id: randomUUID(), conversationId: run.conversationId, role: 'tool', parts: [], result, createdAt: this.stamp() });
-        const short = truncateMiddle(result.text, EVENT_RESULT_LIMIT);
-        const eventBlocks = keepBlocks && blocksText!.length <= EVENT_BLOCKS_LIMIT;
-        await this.emit(run.conversationId, 'tool-result', {
-            callId,
-            isError: raw.isError,
-            text: short.text,
-            ...(eventBlocks ? { blocks: result.blocks } : {}),
-            truncated: truncated || short.truncated || (blocksText !== undefined && !eventBlocks),
-        });
-    }
-
     // ---- approvals that were decided --------------------------------------------------------------------------------------------------------------
 
     /**
@@ -1340,56 +939,4 @@ export class AiTurnRunner {
         return this.execute(run, approval.tool, approval.args, visible);
     }
 
-    /**
-     * Gives every call that has no result an error result (a turn that ends leaves none open: the next request would be invalid). `text` may depend on
-     * the approval of the call; `keep` leaves the calls it is true for open (pending approvals wait for the person); `expireApproved` ends the approvals
-     * of the calls it closed that were approved (the call never ran, so the decision no longer stands).
-     */
-    private async closeOpenCalls(
-        conversationId: string,
-        text: string | ((approval: AiApproval | undefined) => string),
-        options: { keep?: (approval: AiApproval | undefined) => boolean; expireApproved?: boolean } = {},
-    ): Promise<void> {
-        const stored = await this.deps.store.messages.all(conversationId);
-        const answered = new Set(stored.filter((m) => m.role === 'tool' && m.result).map((m) => m.result!.callId));
-        const approvals = await this.deps.store.approvals.list(conversationId);
-        const approved: string[] = [];
-        for (const message of stored) {
-            if (message.role !== 'assistant') continue;
-            for (const part of message.parts) {
-                if (part.kind !== 'tool-call' || answered.has(part.callId)) continue;
-                const approval = approvals.find((a) => a.callId === part.callId);
-                if (options.keep?.(approval)) continue;
-                answered.add(part.callId);
-                const said = typeof text === 'function' ? text(approval) : text;
-                const result: AiToolResult = { callId: part.callId, text: said, isError: true, truncated: false };
-                await this.deps.store.messages.append({ id: randomUUID(), conversationId, role: 'tool', parts: [], result, createdAt: this.stamp() });
-                await this.emit(conversationId, 'tool-result', { callId: part.callId, isError: true, text: said, truncated: false });
-                if (approval?.status === 'approved') approved.push(part.callId);
-            }
-        }
-        if (options.expireApproved && approved.length > 0) {
-            await this.deps.store.approvals.expireApproved(conversationId, approved);
-            for (const a of approvals.filter((x) => approved.includes(x.callId))) await this.emit(conversationId, 'approval-decided', { approvalId: a.id, status: 'expired' });
-        }
-    }
-}
-
-type RawResult = { text: string; structured?: Record<string, unknown>; blocks?: CliOutputBlock[]; isError: boolean };
-
-interface StreamState {
-    messageId: string;
-    parts: AiPart[];
-    usage: AiUsage | undefined;
-    ended: { reason: 'stop' | 'tool-calls' | 'length' | 'refused' | 'error'; message?: string; providerData?: unknown } | undefined;
-    /** Something of this try reached the person or the history: the call is no longer retried. */
-    forwarded: boolean;
-}
-
-/** The provider said nothing for `idleTimeoutMs`. */
-class TimeoutError extends Error {
-    constructor() {
-        super('timeout');
-        this.name = 'TimeoutError';
-    }
 }
