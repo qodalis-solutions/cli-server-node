@@ -355,4 +355,24 @@ describe('site permissions', () => {
             await new Promise((resolve) => server.close(resolve));
         }
     });
+
+    it('16e the permission is checked before anything about a page is looked up: a reader gets 403 on update, move, duplicate and create for an existing and a missing page id alike', async () => {
+        const { tokens, call, site, page } = await protectedServer();
+        const missing = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        for (const id of [page.id, missing]) {
+            for (const [method, path, body] of [
+                ['put', `/pages/${id}`, { revision: 1, title: 'x' }],
+                ['post', `/pages/${id}/move`, { parentId: null }],
+                ['post', `/pages/${id}/duplicate`, undefined],
+            ] as Array<['put' | 'post', string, object | undefined]>) {
+                for (const role of [tokens.reader, tokens.publisher]) {
+                    const res = await call(method, path, role, body);
+                    expect([method, path, res.status, res.body.code]).toEqual([method, path, 403, 'forbidden']);
+                }
+            }
+        }
+        expect((await call('post', `/sites/${site.id}/pages`, tokens.reader, { title: 'x' })).status).toBe(403);
+        // the editor sees the difference only after the permission passed
+        expect((await call('put', `/pages/${missing}`, tokens.editor, { revision: 1, title: 'x' })).status).toBe(404);
+    });
 });

@@ -779,6 +779,7 @@ export class SiteService {
     // The page writes that look at the siblings (one item page per parent, slugs) run one at a time for a site in this process; across processes the check stays best effort
     // (the unique index of the slug still holds, the one-item-page rule can then be broken by two writes at the same moment).
     async createPage(siteId: string, body: unknown, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
         return this.locked(`pages:${siteId}`, () => this.createPageUnlocked(siteId, body, caller));
     }
 
@@ -845,6 +846,8 @@ export class SiteService {
     }
 
     async updatePage(id: string, body: unknown, caller: SiteCaller, action: 'update' | 'restore' = 'update') {
+        // The permission first, before anything about the page is looked up: 403 for an existing and a missing id alike
+        this.require(caller, SitePermissions.Edit);
         const first = await this.requirePage(id);
         return this.locked(`pages:${first.site.id}`, () => this.updatePageUnlocked(id, body, caller, action));
     }
@@ -916,6 +919,7 @@ export class SiteService {
     }
 
     async movePage(id: string, body: unknown, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
         const first = await this.requirePage(id);
         return this.locked(`pages:${first.site.id}`, () => this.movePageUnlocked(id, body, caller));
     }
@@ -963,6 +967,7 @@ export class SiteService {
     }
 
     async duplicatePage(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
         const first = await this.requirePage(id);
         return this.locked(`pages:${first.site.id}`, () => this.duplicatePageUnlocked(id, caller));
     }
