@@ -37,6 +37,14 @@ const fields: QdConfigSettingDefinition[] = [
         description: 'Only for a protected or hosted endpoint (an Ollama API key, or the token of a proxy in front of Ollama). It is sent to the base URL above as a bearer token. Empty for a local server, which takes none',
         type: 'secret',
     },
+    {
+        key: 'contextLength',
+        label: 'Context length',
+        description: 'The context size, in tokens, the assistant may fill and that is sent to Ollama as num_ctx. Empty: the size the Ollama server applies (OLLAMA_CONTEXT_LENGTH, its app setting or the model file) when it says it, else the model\'s own length up to 32768. Set it when the server does not say its size. A larger size needs more memory, and a size that differs from the one a loaded model uses reloads it',
+        type: 'number',
+        advanced: true,
+        validation: { min: 512 },
+    },
 ];
 
 export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {

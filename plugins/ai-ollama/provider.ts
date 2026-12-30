@@ -5,11 +5,14 @@
  * `modelFromShow` (a model's `show` to its capabilities) and `thinkFor` (the effort to the `think` value), driven by the shared vectors (`providers.ollama`).
  * The API key, when the endpoint is protected or hosted, is sent as a bearer token and is never put in an error, a log line or an event.
  *
- * The context size: Ollama applies its own default (4096, 32k or 256k by VRAM, set by the server: the documentation states several values), which a client
- * cannot read, so the provider never relies on it: `chat()` reads `show` and sends `options.num_ctx` = the model's own context length, at most 32768 (8192 when
- * unknown), and `models()` reports that same number, minus a quarter kept for the answer, as `contextWindow`.
+ * The context size is the operator's: Ollama applies `OLLAMA_CONTEXT_LENGTH`, the app's setting or a Modelfile `num_ctx` (else a default by VRAM), and a request
+ * whose `num_ctx` differs reloads the model. So the reported context is the size the server really applies, in this order: the connection's `contextLength`
+ * (sent as `options.num_ctx`), else `serving_context_length` of `show` (the server's own configured limit; `num_ctx` is not sent), else the model's own context
+ * length at most 32768, 8192 when unknown (sent, since nothing else is known). A quarter of it (at most 8192) is kept for the answer; the rest is `contextWindow`.
+ * The capabilities are what `show` lists; the table of `models.ts` is used only for a server whose `show` lists none.
  */
 import type { QdResolvedConnection } from '@qodalis/server-abstractions';
+import { tableCapabilities } from './models';
 import {
     AiCapabilityError,
     AiProviderError,
@@ -63,8 +66,10 @@ export interface OllamaModel {
     info: AiModelInfo;
     /** False for a model that cannot chat (an embedding model): left out of the list. */
     chat: boolean;
-    /** The context size `chat()` asks for. */
+    /** The context size the server applies for this model (what `contextWindow` is made of). */
     numCtx: number;
+    /** Whether `chat()` sends it as `options.num_ctx` (not when the server's own configured size is the one reported). */
+    sendNumCtx: boolean;
     thinking?: OllamaThinking;
 }
 
@@ -89,24 +94,41 @@ function thinkingOf(show: Json): OllamaThinking | undefined {
 
 const isCloud = (tag: OllamaTag): boolean => Boolean(tag.remote_host || tag.remote_model) || /[:-]cloud$/.test(tag.name);
 
+/** A positive whole number setting (a number, or text of one); anything else is unset. */
+function wholeSetting(value: unknown): number | undefined {
+    const n = typeof value === 'string' && value.trim() ? Number(value) : value;
+    return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
 /**
  * A model from its list entry and its `show` (`undefined` or not an object when `show` could not be read: a working model with conservative capabilities,
- * `tools` false). `tools`, `images` (`vision`) and `reasoning` (`thinking`) are true only when `capabilities` says so; a server too old to list capabilities
- * gives none of them.
+ * `tools` false). `tools`, `images` (`vision`) and `reasoning` (`thinking`) are true only when `capabilities` says so; for a server whose `show` lists no
+ * capabilities the table of known families is used (`listed: 'table'`), and a model in no row has none. `settings` are the connection's: `contextLength`.
  */
-export function modelFromShow(tag: OllamaTag, show: unknown): OllamaModel {
+export function modelFromShow(tag: OllamaTag, show: unknown, settings: Record<string, unknown> = {}): OllamaModel {
     const data = isObject(show) ? show : {};
     const list = Array.isArray(data.capabilities) ? (data.capabilities as unknown[]).filter((c): c is string => typeof c === 'string') : undefined;
+    const known = list ? undefined : tableCapabilities(tag.name);
     const has = (name: string): boolean => list?.includes(name) ?? false;
-    const numCtx = Math.min(contextLength(data) ?? OLLAMA_FALLBACK_CONTEXT, OLLAMA_MAX_CONTEXT);
+    const tools = list ? has('tools') : (known?.tools ?? false);
+    const maximum = contextLength(data);
+    const configured = wholeSetting(settings.contextLength);
+    const serving = wholeSetting(data.serving_context_length);
+    let numCtx: number;
+    let sendNumCtx = true;
+    if (configured) numCtx = maximum ? Math.min(configured, maximum) : configured;
+    else if (serving) {
+        numCtx = serving;
+        sendNumCtx = false;
+    } else numCtx = Math.min(maximum ?? OLLAMA_FALLBACK_CONTEXT, OLLAMA_MAX_CONTEXT);
     const maxOutput = Math.min(MAX_OUTPUT, Math.floor(numCtx / 4));
     const capabilities: AiCapabilities = {
-        tools: has('tools'),
-        parallelTools: has('tools'),
+        tools,
+        parallelTools: tools,
         streaming: true,
-        images: has('vision'),
+        images: list ? has('vision') : (known?.images ?? false),
         files: false,
-        reasoning: has('thinking'),
+        reasoning: list ? has('thinking') : (known?.reasoning ?? false),
         // the cloud models do not take a format
         structuredOutput: !isCloud(tag),
         // the server keeps its prompt cache by itself; no marks are sent
@@ -116,9 +138,10 @@ export function modelFromShow(tag: OllamaTag, show: unknown): OllamaModel {
     };
     const thinking = thinkingOf(data);
     return {
-        info: { id: tag.name, title: tag.name, listed: 'api', capabilities },
+        info: { id: tag.name, title: tag.name, listed: known ? 'table' : 'api', capabilities },
         chat: list === undefined || list.includes('completion'),
         numCtx,
+        sendNumCtx,
         ...(thinking ? { thinking } : {}),
     };
 }
@@ -210,8 +233,8 @@ function wireMessages(request: AiChatRequest): Json[] {
 
 /** What `toOllamaBody` needs besides the request. */
 export interface OllamaBodyOptions {
-    /** The context size to ask for (`options.num_ctx`). */
-    numCtx: number;
+    /** The context size to ask for (`options.num_ctx`); not given: the server applies its own. */
+    numCtx?: number;
     /** The `think` value, when the model takes one (`thinkFor`). */
     think?: boolean | string;
 }
@@ -221,7 +244,7 @@ export function toOllamaBody(request: AiChatRequest, options: OllamaBodyOptions)
     const body: Record<string, unknown> = { model: request.model, stream: true };
     if (options.think !== undefined) body.think = options.think;
     if (request.responseSchema) body.format = request.responseSchema;
-    body.options = { num_ctx: options.numCtx, num_predict: request.maxOutputTokens };
+    body.options = { ...(options.numCtx !== undefined ? { num_ctx: options.numCtx } : {}), num_predict: request.maxOutputTokens };
     if (request.tools.length > 0) {
         body.tools = request.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
     }
@@ -313,7 +336,7 @@ function networkError(error: unknown, base: string, key: string): AiProviderErro
 /**
  * The events of one answer from the lines of its body (one JSON object per line, as received). Text and thinking come out as they arrive; the tool calls,
  * which arrive whole, come out after the last line with the ids `call_0`, `call_1`, ... (Ollama gives none), then the usage (zeros without counts) and the
- * end. Throws an `AiProviderError` for an `error` line; a body that ends without a `done` line ends with reason `error`.
+ * end. Throws an `AiProviderError` for an `error` line and, as the OpenAI provider does, `unavailable` for a body that ends without a `done` line.
  */
 export async function* fromOllamaStream(lines: AsyncIterable<string>): AsyncGenerator<AiChatEvent> {
     const calls: Array<{ name: string; args: unknown }> = [];
@@ -348,11 +371,8 @@ export async function* fromOllamaStream(lines: AsyncIterable<string>): AsyncGene
             break;
         }
     }
-    if (!done) {
-        yield { type: 'usage', input: 0, output: 0 };
-        yield { type: 'end', reason: 'error', message: 'the stream of Ollama ended before the answer was complete' };
-        return;
-    }
+    // a body that stops before its done line is a cut transport (errors.mdx: incomplete even with HTTP 200): thrown, so the core retries it
+    if (!done) throw new AiProviderError('unavailable', 'the stream of Ollama ended before the answer was complete');
     let failure: string | undefined;
     let emitted = 0;
     for (const [slot, call] of calls.entries()) {
@@ -532,7 +552,7 @@ export function ollamaProvider(options: OllamaProviderOptions = {}): IQdAiProvid
                     // one model that cannot be read is still a model: conservative capabilities
                     show = undefined;
                 }
-                return modelFromShow(tag, show);
+                return modelFromShow(tag, show, connection.settings as Record<string, unknown>);
             });
             return models.filter((m) => m.chat).map((m) => m.info);
         },
@@ -542,12 +562,12 @@ export function ollamaProvider(options: OllamaProviderOptions = {}): IQdAiProvid
             const key = keyOf(connection);
             let model: OllamaModel;
             try {
-                model = modelFromShow({ name: request.model }, await readShow(connection, request.model, fetchImpl(), signal));
+                model = modelFromShow({ name: request.model }, await readShow(connection, request.model, fetchImpl(), signal), connection.settings as Record<string, unknown>);
             } catch (error) {
                 if (signal.aborted) return;
                 throw error;
             }
-            const body = JSON.stringify(toOllamaBody(request, { numCtx: model.numCtx, think: thinkFor(request.effort, model) }));
+            const body = JSON.stringify(toOllamaBody(request, { numCtx: model.sendNumCtx ? model.numCtx : undefined, think: thinkFor(request.effort, model) }));
             let response: Response;
             try {
                 response = await fetchImpl()(`${base}/api/chat`, { method: 'POST', headers: headersOf(key, 'application/x-ndjson', true), body, signal });
