@@ -163,7 +163,7 @@ describe('plugin setup: answers before the plugin loads', () => {
         const { h } = await installed();
         const missing = await request(h.cli.app).put(setupUrl).set(bearer(h.token)).send({ values: { region: 'eu' }, finish: true });
         expect(missing.status).toBe(400);
-        expect(missing.body).toMatchObject({ code: 'missing', missing: ['apiKey'] });
+        expect(missing.body).toEqual({ error: 'setup-incomplete', missing: ['apiKey'] });
         expect(installedJson(h.dataDir)[0].setup.state).toBe('pending');
         const done = await request(h.cli.app).put(setupUrl).set(bearer(h.token)).send({ values: { apiKey: 'k' }, finish: true });
         expect(done.status).toBe(200);
@@ -191,6 +191,24 @@ describe('plugin setup: answers before the plugin loads', () => {
         expect(entries).toHaveLength(2);
         expect(entries[0]).toMatchObject({ target: 'probe', actor: 'admin', properties: { name: 'probe', keys: ['region', 'apiKey'] } });
         expect(JSON.stringify(h.audit)).not.toContain('sk-very-secret');
+    });
+});
+
+describe('plugin setup: a required connection', () => {
+    it('is missing while its kind has no default connection, never when the setting is optional', async () => {
+        const net = new FakeServerNet();
+        const entries = [
+            { key: 'db', type: 'connection', default: null, required: true, connection: { kind: 'sql' } },
+            { key: 'cache', type: 'connection', default: null, required: true, connection: { kind: 'redis', optional: true } },
+        ];
+        net.publish('conn', { node: '@acme/server-plugin-conn', versions: [{ version: '1.0.0', files: pluginPackage('@acme/server-plugin-conn', '1.0.0', { qodalis: { plugin: 'conn', config: { entries } } }) }] });
+        const h = await startServer({ net });
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'conn' }).expect(202);
+        const view = (await request(h.cli.app).get(`${SBASE}/installed/conn/setup`).set(bearer(h.token))).body;
+        expect(view.missing).toEqual(['db']);
+        const fin = await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ finish: true });
+        expect(fin.status).toBe(400);
+        expect(fin.body).toEqual({ error: 'setup-incomplete', missing: ['db'] });
     });
 });
 

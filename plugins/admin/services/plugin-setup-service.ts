@@ -262,7 +262,12 @@ export class PluginSetupService {
         const valueOf = (key: string): QdConfigValue | undefined => entries.find((e) => e.key === key)?.value ?? undefined;
         return entries
             .filter((e) => e.required === true && (!e.visibleWhen || qdConfigConditionHolds(e.visibleWhen, valueOf)))
-            .filter((e) => (e.sensitive ? e.isSet !== true : emptyValue(e.value)))
+            .filter((e) => {
+                if (e.sensitive) return e.isSet !== true;
+                // An empty connection is the default of its kind: missing only when the kind has none and the setting needs one
+                if (e.type === 'connection' && (e.value === null || e.value === '')) return !e.connection?.optional && !e.resolved;
+                return emptyValue(e.value);
+            })
             .map((e) => e.key);
     }
 
@@ -280,7 +285,7 @@ export class PluginSetupService {
             if (input.finish) {
                 if (view.missing.length > 0) {
                     await this.audit(caller, record, changedKeys, granted, false);
-                    throw new ConsoleMarketplaceError(400, `required settings are missing: ${view.missing.join(', ')}`, undefined, { code: 'missing', missing: view.missing });
+                    throw new ConsoleMarketplaceError(400, 'setup-incomplete', undefined, { missing: view.missing });
                 }
                 if (record.setup!.state !== 'done') await this.setState(record, 'done', caller);
                 view = { ...view, state: 'done' };
