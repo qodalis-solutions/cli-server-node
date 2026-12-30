@@ -57,18 +57,18 @@ async function world() {
 }
 
 describe('demo site interactions', () => {
-    it('seeds the forms, the pages in the menu and the seven flows, once', async () => {
+    it('seeds the forms, the pages in the menu and the nine flows, once', async () => {
         const w = await world();
         try {
             const pages = (await w.a.get(`/sites/${w.site.id}/pages?size=100`)).body.items.map((p: any) => p.slug);
-            expect(pages).toEqual(expect.arrayContaining(['contact', 'newsletter', 'guestbook', 'quote']));
+            expect(pages).toEqual(expect.arrayContaining(['contact', 'newsletter', 'guestbook', 'quote', 'callback']));
             const menu = (await w.a.get(`/sites/${w.site.id}/menus`)).body.items.find((m: any) => m.name === 'Main');
             expect(menu.items.map((i: any) => i.label)).toEqual(expect.arrayContaining(['Contact', 'Newsletter', 'Guestbook', 'Quote']));
             const list = (await request(h!.cli.app).get(`/api/v1/qd/flows?scope=site:${w.site.id}&size=50`)).body;
-            expect(list.items.map((f: any) => f.name).sort()).toEqual(['site-demo-contact', 'site-demo-guestbook', 'site-demo-newsletter', 'site-demo-published', 'site-demo-quote', 'site-demo-rebuild', 'site-demo-site-published']);
+            expect(list.items.map((f: any) => f.name).sort()).toEqual(['site-demo-callback-email', 'site-demo-contact', 'site-demo-guestbook', 'site-demo-newsletter', 'site-demo-published', 'site-demo-quote', 'site-demo-rebuild', 'site-demo-site-published', 'site-request-a-callback']);
             expect(list.items.every((f: any) => f.enabled)).toBe(true);
             await seedSiteInteractions({ sitePlugin: h!.plugin as any, flowsPlugin: w.flows, tasksPlugin: w.tasks, flowsCaller: FLOWS_CALLER, siteCaller: SYSTEM_CALLER });
-            expect((await request(h!.cli.app).get(`/api/v1/qd/flows?scope=site:${w.site.id}&size=50`)).body.total).toBe(7);
+            expect((await request(h!.cli.app).get(`/api/v1/qd/flows?scope=site:${w.site.id}&size=50`)).body.total).toBe(9);
         } finally {
             await w.dispose();
         }
@@ -90,6 +90,24 @@ describe('demo site interactions', () => {
             await w.submit('Contact', { ...base, topic: 'other' });
             const done = await settle(async () => ((await w.runsOf('site-demo-contact')).filter((r) => r.status === 'completed').length >= 3 ? true : undefined));
             expect(done).toBe(true);
+        } finally {
+            await w.dispose();
+        }
+    });
+
+    it('callback: a press of the button makes a task in DEMO and a captured email, from the recipe flow and the flow of its own', async () => {
+        const w = await world();
+        try {
+            const actions = (await w.a.get(`/sites/${w.site.id}/actions`)).body.items;
+            expect(actions).toEqual([expect.objectContaining({ id: 'request-a-callback', enabled: true, flow: expect.objectContaining({ state: 'on' }) })]);
+            const html = (await w.a.agent.get('/site/callback')).text;
+            expect(html).toContain('/actions/request-a-callback"');
+            const press = await w.a.agent.post(`/api/qd/site/public/sites/${w.site.id}/actions/request-a-callback`).set({ Origin: 'http://[::1]', Accept: 'application/json' }).type('form').send({ _page: '/callback', _t: '4000' });
+            expect(press.body).toEqual({ ok: true, message: 'Thank you: we will call you back.', redirect: null });
+            const tasks = await settle(async () => ((await w.taskList()).length >= 1 ? await w.taskList() : undefined));
+            expect(tasks.map((t: any) => t.title)).toEqual(['Call back a visitor of /callback']);
+            expect(await settle(async () => (await w.captured()).find((m) => JSON.stringify(m).includes('Callback requested')))).toBeTruthy();
+            expect((await w.a.get(`/sites/${w.site.id}/actions/request-a-callback`)).body.stats.total).toBe(1);
         } finally {
             await w.dispose();
         }

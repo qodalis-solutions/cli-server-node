@@ -495,7 +495,7 @@ export class SiteActions {
                 const filter: string = row.trigger?.filter ?? '';
                 const formId = event === 'site:form-submitted' ? forms.find((f) => filter.includes(`'${f.id}'`))?.id : undefined;
                 const form = forms.find((f) => f.id === formId);
-                const kind = formId ? 'form' : row.trigger?.type === 'schedule' ? 'schedule' : 'event';
+                const kind = formId ? 'form' : String(row.trigger?.type ?? '').endsWith('schedule') ? 'schedule' : 'event';
                 const recipe = row.recipe ? { id: row.recipe.recipe as string, params: row.recipe.params as Json } : null;
                 const page = event === 'site:page-published' ? undefined : undefined;
                 void page;

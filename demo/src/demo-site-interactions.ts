@@ -6,6 +6,7 @@
  *   Newsletter  email + consent                          -> waits one minute, then a captured welcome email (a timed step)
  *   Guestbook   moderated                                -> an approval task in DEMO; the flow waits for a person: Done shows the entry, Cancelled hides it
  *   Quote       product (select), seats (number)         -> computes an estimate, writes it into the request (a field a flow sets), captured email with it; the request is listed on the page once approved
+ *   Request a callback (a button on its own page, no form): a task in DEMO (made from the create-task recipe) and a captured email (a flow of its own on the same press)
  *   Page published -> a notification and the site text `announcement` (the banner of the home page shows it)
  *   Without a visitor: a page published -> notification; the site published -> an HTTP call to an allowed host; every Monday -> publish again.
  */
@@ -78,6 +79,27 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
         await service.updateSite(site.id, { dataCollections: [...new Set([...fresh.dataCollections, ...wanted])], revision: fresh.revision }, siteCaller);
     }
 
+    // The button "Request a callback": an action made from the recipe `create-task` (the flow is a member of DEMO); a second flow below mails the capture inbox on the same press
+    const CALLBACK = 'request-a-callback';
+    let callbackFlowId: string | undefined;
+    try {
+        if (!(await service.actions.list(site.id, { size: 100 }, siteCaller)).items.some((a: { id: string }) => a.id === CALLBACK)) {
+            const made = await service.actions.fromRecipe(site.id, { recipe: 'create-task', params: { project: 'DEMO', title: 'Call back a visitor of {{ trigger.data.pagePath }}' }, target: { kind: 'button', pageId: site.homePageId, blockId: 'callback', field: 'primaryLink' }, name: 'Request a callback', success: { type: 'message', text: 'Thank you: we will call you back.' }, failure: 'We could not take your request. Please write to us instead.' }, siteCaller);
+            callbackFlowId = made.flow.id;
+        } else {
+            callbackFlowId = (await service.actions.list(site.id, { size: 100 }, siteCaller)).items.find((a: { id: string }) => a.id === CALLBACK)?.flowId;
+        }
+        const project = await tasksPlugin.store.getProject({ key: 'DEMO' });
+        if (callbackFlowId && project) {
+            const members = await tasksPlugin.store.getMembers(project.id);
+            if (!members.some((m: { kind: string; subjectId: string }) => m.kind === 'flow' && m.subjectId === callbackFlowId)) {
+                await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: callbackFlowId, role: 'member' }], new Date().toISOString());
+            }
+        }
+    } catch (err) {
+        console.warn(`demo: the callback action was not made: ${(err as { message?: string }).message ?? String(err)}`);
+    }
+
     // The pages, in the main menu
     const pages = await sitePlugin.store.listPages(site.id);
     const made: string[] = [];
@@ -112,13 +134,16 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
         await service.publish(site.id, { publish: [updated.id], note: 'Guestbook form' }, siteCaller);
     }
     const quoteSettings = { collection: `forms/${quote.id.toLowerCase()}`, heading: 'Recent quote requests', layout: 'list', titleField: 'product', textField: 'estimate', sortField: 'createdAt', sortDir: 'desc', size: 5, emptyText: 'No requests yet.' };
+    const callbackBlocks: Block[] = [heading('t', 'Request a callback'), text('what', '**Try it.** Press the button: it starts a flow (the action *Request a callback*), which makes a task in DEMO and a second flow mails the capture inbox. No form: the button is a small form of its own, with a hidden check against robots.'), { id: 'cb', type: 'hero', settings: { title: 'Want us to call you?', primaryLabel: 'Request a callback', primaryLink: { type: 'action', actionId: CALLBACK } } }];
+    const hasCallback = ((await service.actions.list(site.id, { size: 100 }, siteCaller)).items as Array<{ id: string }>).some((a) => a.id === CALLBACK);
+    const pageCallback = hasCallback ? await pageFor('callback', 'Callback', callbackBlocks) : undefined;
     const pageQuote = await pageFor('quote', 'Quote', [heading('t', 'Quote'), text('what', '**Try it.** Ask for a quote: the flow computes an estimate from the plan and the seats and emails it to the capture inbox (Messaging, Captured), writes it into the request and marks the request approved, so that it appears in the list below with its estimate.'), { id: 'f', type: 'form', settings: { form: quote.id, title: 'Ask for a quote' } }, { id: 'list', type: 'data-list', settings: quoteSettings }]);
     // A page of an older demo database that exists but shows no list of its form
     if (made.length || !pages.some((p: { slug: string }) => p.slug === 'quote')) {
         const menu = (await service.listMenus(site.id, { size: 100 })).items.find((m: { name: string }) => m.name === 'Main');
         if (menu) {
             const present = new Set(menu.items.map((i: { link?: unknown }) => (i.link as { pageId?: string } | undefined)?.pageId));
-            const add = [pageContact, pageNews, pageGuest, pageQuote].filter((p) => !present.has(p.id)).map((p) => ({ label: p.title, link: { type: 'page', pageId: p.id } }));
+            const add = [pageContact, pageNews, pageGuest, pageQuote, ...(pageCallback ? [pageCallback] : [])].filter((p) => !present.has(p.id)).map((p) => ({ label: p.title, link: { type: 'page', pageId: p.id } }));
             if (add.length) await service.updateMenu(menu.id, { items: [...menu.items, ...add] }, siteCaller);
         }
         if (made.length) await service.publish(site.id, { publish: [site.homePageId, ...made], note: 'Contact, newsletter, guestbook and quote pages of the demo' }, siteCaller);
@@ -237,6 +262,18 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             edges: [edge('trigger', 'publish'), edge('publish', 'done')],
         },
     ];
+    demoFlows.push({
+        name: 'site-demo-callback-email',
+        title: 'Request a callback: a captured email',
+        description: 'The same press as the callback task: mails the capture inbox that somebody asked for a call.',
+        permissions: ['site:edit', 'messaging:send'],
+        nodes: [
+            { id: 'trigger', type: 'trigger.event', config: { event: 'site:action-pressed', filter: `data.siteId == ${q(site.id)} && data.actionId == ${q(CALLBACK)}` } },
+            { id: 'email', type: 'messaging.send', config: { channel: 'email', to: 'calls@harbor.example', subject: 'Callback requested', body: 'Somebody pressed "{{ trigger.data.actionName }}" on {{ trigger.data.pagePath }}.' } },
+            end,
+        ],
+        edges: [edge('trigger', 'email'), edge('email', 'done')],
+    });
     const scope = { plugin: 'site', id: site.id };
     for (const def of demoFlows) {
       try {
