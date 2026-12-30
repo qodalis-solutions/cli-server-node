@@ -74,9 +74,9 @@ function createFileNode(name: string, content: Buffer): FileNode {
     };
 }
 
-/** The etag of a file node: its change counter, raised by every write. */
-function etagOfNode(node: FileNode): string {
-    return (node.rev ?? 0).toString(16);
+/** The etag of a file node: the storage's generation and its change counter, raised by every write. */
+function etagOfNode(node: FileNode, generation: string): string {
+    return `${generation}-${(node.rev ?? 0).toString(16)}`;
 }
 
 /**
@@ -93,11 +93,14 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
     private readonly filePath: string;
     /** The last change counter handed out; saved with the tree, so an etag is never used twice (not even by a file that was deleted). */
     private counter = 0;
+    /** Made when the storage is created and saved with the tree: a storage made again (its file deleted, corrupt) restarts the counter, the generation keeps its etags apart from the old ones. */
+    private generation = '';
 
     constructor(options: JsonFileProviderOptions) {
         this.filePath = nodePath.resolve(options.filePath);
         this.root = this.load();
-        if (this.numberFiles(this.root)) this.save();
+        const numbered = this.numberFiles(this.root);
+        if (numbered || this.makeGeneration()) this.save();
     }
 
     /** Gives every file without a counter one (a tree saved before counters existed); true when it did. */
@@ -117,6 +120,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
                 const raw = fs.readFileSync(this.filePath, 'utf-8');
                 const data = JSON.parse(raw);
                 this.counter = Number.isSafeInteger(data.counter) ? data.counter : 0;
+                if (typeof data.generation === 'string' && /^[0-9a-f]{4,20}$/.test(data.generation)) this.generation = data.generation;
                 const root: FileNode = data.root ?? createDirNode('');
                 // never below the highest counter on a file (a tree edited by hand, or saved by an older release)
                 this.counter = Math.max(this.counter, this.highestRev(root));
@@ -128,6 +132,13 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         return createDirNode('');
     }
 
+    /** True when this start made the generation (a new storage, or a file saved before generations existed). */
+    private makeGeneration(): boolean {
+        if (this.generation) return false;
+        this.generation = Date.now().toString(16) + Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0');
+        return true;
+    }
+
     private highestRev(node: FileNode): number {
         return Math.max(node.rev ?? 0, ...(node.children ?? []).map((c) => this.highestRev(c)));
     }
@@ -137,7 +148,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         if (!fs.existsSync(dir)) {
             fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(this.filePath, JSON.stringify({ counter: this.counter, root: this.root }, null, 2), 'utf-8');
+        fs.writeFileSync(this.filePath, JSON.stringify({ generation: this.generation, counter: this.counter, root: this.root }, null, 2), 'utf-8');
     }
 
     private normalizePath(p: string): string {
@@ -244,7 +255,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
                     size: child.size,
                     modified: child.modifiedAt,
                     permissions: child.permissions,
-                    ...(child.type === 'file' ? { etag: etagOfNode(child) } : {}),
+                    ...(child.type === 'file' ? { etag: etagOfNode(child, this.generation) } : {}),
                 });
             }
         }
@@ -318,7 +329,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             created: node.createdAt,
             modified: node.modifiedAt,
             permissions: node.permissions,
-            ...(node.type === 'file' ? { etag: etagOfNode(node) } : {}),
+            ...(node.type === 'file' ? { etag: etagOfNode(node, this.generation) } : {}),
         };
     }
 
@@ -327,7 +338,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         const node = this.resolve(normalized);
         if (!node) throw new FileNotFoundError(normalized);
         if (node.type === 'directory') throw new IsADirectoryError(normalized);
-        return etagOfNode(node);
+        return etagOfNode(node, this.generation);
     }
 
     /** The condition is checked and the file written without an await in between, so no other write comes between them. */
@@ -335,11 +346,11 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         const normalized = this.normalizePath(path);
         const node = this.resolve(normalized);
         if (node && node.type === 'directory') throw new IsADirectoryError(normalized);
-        const current = node ? etagOfNode(node) : null;
+        const current = node ? etagOfNode(node, this.generation) : null;
         if (condition.ifNoneMatch === '*' && current !== null) throw new FileExistsError(normalized);
         if (condition.ifMatch !== undefined && (current === null || current !== condition.ifMatch)) throw new WriteConflictError(normalized, current);
         await this.writeFile(normalized, content);
-        return { etag: etagOfNode(this.resolve(normalized)!) };
+        return { etag: etagOfNode(this.resolve(normalized)!, this.generation) };
     }
 
     async mkdir(path: string, recursive: boolean = false): Promise<void> {

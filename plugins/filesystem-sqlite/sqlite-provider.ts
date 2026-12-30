@@ -125,6 +125,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
     /** The files table, quoted. */
     private readonly table: string;
     private readonly c: Columns;
+    /** The creation time of the root row in hex: it differs for a database that was made again, so its etags never meet the old ones. */
+    private generation = '0';
     /** Resolves once the schema is migrated and the root exists; every operation waits for it. */
     readonly ready: Promise<void>;
     /** The database, for the databases plugin (`addDatabase('files', { connection })`). */
@@ -171,6 +173,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
             ).run('/', '', 'directory', 0, '755', now, now, null);
         }
+        const created = (this.db.prepare(`SELECT ${this.c.CreatedAt} AS created FROM ${this.table} WHERE path = ?`).get('/') as { created: string }).created;
+        this.generation = (Date.parse(created) || 0).toString(16);
     }
 
     private normalizePath(p: string): string {
@@ -223,7 +227,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             size: r.size,
             modified: r.modified_at,
             permissions: r.permissions,
-            ...(r.type === 'file' ? { etag: etagOfRow(r) } : {}),
+            ...(r.type === 'file' ? { etag: etagOfRow(r, this.generation) } : {}),
         }));
     }
 
@@ -301,7 +305,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             created: node.created_at,
             modified: node.modified_at,
             permissions: node.permissions,
-            ...(node.type === 'file' ? { etag: etagOfRow(node) } : {}),
+            ...(node.type === 'file' ? { etag: etagOfRow(node, this.generation) } : {}),
         };
     }
 
@@ -311,7 +315,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         const node = this.getRow(normalized);
         if (!node) throw new FileNotFoundError(normalized);
         if (node.type === 'directory') throw new IsADirectoryError(normalized);
-        return etagOfRow(node);
+        return etagOfRow(node, this.generation);
     }
 
     /** Writes a file when the condition holds, checked and written in one transaction (and `WHERE` the revision is the one read). */
@@ -320,12 +324,12 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         const normalized = this.normalizePath(path);
         const run = this.db.transaction(() => {
             const row = this.getRow(normalized);
-            const current = row && row.type === 'file' ? etagOfRow(row) : null;
+            const current = row && row.type === 'file' ? etagOfRow(row, this.generation) : null;
             if (row && row.type === 'directory') throw new IsADirectoryError(normalized);
             if (condition.ifNoneMatch === '*' && current !== null) throw new FileExistsError(normalized);
             if (condition.ifMatch !== undefined && (current === null || current !== condition.ifMatch)) throw new WriteConflictError(normalized, current);
             this.writeSync(normalized, content);
-            return etagOfRow(this.getRow(normalized)!);
+            return etagOfRow(this.getRow(normalized)!, this.generation);
         });
         return { etag: run.immediate() };
     }
@@ -549,9 +553,9 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
     }
 }
 
-/** The etag of a file row: its id (never reused) and its change counter, which every write raises. */
-function etagOfRow(row: { id: number; revision?: number }): string {
-    return `${row.id.toString(16)}-${(row.revision ?? 0).toString(16)}`;
+/** The etag of a file row: the generation of the database (the creation time of its root, so a database made again never repeats an etag), the row id (never reused) and its change counter, which every write raises. */
+function etagOfRow(row: { id: number; revision?: number }, generation: string): string {
+    return `${generation}-${row.id.toString(16)}-${(row.revision ?? 0).toString(16)}`;
 }
 
 /** Raw row shape returned by the provider's queries (aliased to these names). */

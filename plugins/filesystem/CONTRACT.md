@@ -119,9 +119,9 @@ first 32 hex characters of SHA-256 of the UTF-8 string `"<size>:<modified ISO>"`
 it, ISO 8601). Never a hash of the content: `stat`, `list` and `etag()` never read the file. A storage may do better, and the Node ones do:
 S3 the object's own ETag without quotes; the OS storage hashes `size` and the mtime in sub-millisecond precision; the in-memory storage adds a
 write counter; the **json** storage keeps one counter for the whole tree, saved with it (`{ "counter", "root" }`), and gives a file the next
-number on every write or copy (etag = the number in hex; files saved before counters existed are numbered when the file is loaded); the
-**sqlite** storage has a `Revision` column (migration `3`, `qd-filesystem`, raised by every write) and the etag is `<row id hex>-<revision hex>`
-(ids are never reused, so a deleted and re-created file does not get its old etag back). A native etag changes with **every** write, even one that
+number on every write or copy (etag = `<generation>-<number in hex>`, the generation made when the storage is created and saved with the tree; files saved before counters existed are numbered when the file is loaded); the
+**sqlite** storage has a `Revision` column (migration `3`, `qd-filesystem`, raised by every write) and the etag is `<generation>-<row id hex>-<revision hex>` (the generation is the creation time of the root row in hex, so a database made again does not repeat an etag;
+ids are never reused, so a deleted and re-created file does not get its old etag back). A native etag changes with **every** write, even one that
 keeps the size and lands in the same millisecond. Whatever the storage does, it must report the same value in `list`, `stat`, `etag()`, `search`
 and every response. In headers an etag is a quoted string
 (`ETag: "<etag>"`); in `If-Match`, `If-None-Match` and `If-Range` the quotes and a `W/` prefix are accepted and ignored for matching
@@ -628,3 +628,4 @@ One line per behaviour change (the Python and .NET ports follow these; the revie
 14. **500 answers** carry the generic message `Internal server error` (`code: "internal"`); the detail is logged. The MCP tools do the same.
 15. **JSON storage `move`** keeps the etag.
 16. **Contract text**: `mkdir` checks every segment (§3 contradicted §1); `to` missing is 400, a `to` that does not exist is 404; `POST /usage` documents `warning`; ticket storage and re-validation are described; known limits (§10) written down.
+17. **JSON and SQLite etags carry a generation** (the storage's creation: a value saved with the JSON tree, the root row's creation time in SQLite), so a storage made again (its file deleted or corrupt, counters back at 0) never gives a path the etag of other bytes; existing etags change once on the first start after the upgrade.

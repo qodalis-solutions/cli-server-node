@@ -69,6 +69,31 @@ describe.each(['json', 'sqlite'] as const)('native etags (%s)', (kind) => {
         expect(await provider.etag!('/c.txt')).not.toBe(await provider.etag!('/a.txt'));
     });
 
+    it('a storage made again (its file deleted) never repeats an etag for a path with other bytes', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-etag-'));
+        tmpDirs.push(dir);
+        const file = path.join(dir, kind === 'json' ? 'fs.json' : 'fs.db');
+        const open = async (): Promise<IFileStorageProvider> => {
+            if (kind === 'json') {
+                const { JsonFileStorageProvider } = await import('@qodalis/server-plugin-filesystem-json');
+                return new JsonFileStorageProvider({ filePath: file });
+            }
+            const { SqliteFileStorageProvider } = await import('@qodalis/server-plugin-filesystem-sqlite');
+            const p = new SqliteFileStorageProvider({ dbPath: file });
+            await p.ready;
+            return p;
+        };
+        const first = await open();
+        await first.writeFile('/a.png', 'one');
+        const before = await first.etag!('/a.png');
+        (first as unknown as { close?: () => void }).close?.();
+        for (const f of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(f, { force: true });
+        await new Promise((r) => setTimeout(r, 5));
+        const again = await open();
+        await again.writeFile('/a.png', 'two, other bytes');
+        expect(await again.etag!('/a.png')).not.toBe(before);
+    });
+
     it('stat, list and etag never read the content', async () => {
         const { provider } = await make(kind);
         await provider.writeFile('/a.txt', 'x');
