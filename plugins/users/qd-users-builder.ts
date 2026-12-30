@@ -51,6 +51,8 @@ export interface UsersPluginResult {
     ready: Promise<void>;
     authService: AuthService;
     directory: DirectoryService;
+    /** The host application manages the groups (`readOnlyGroups`): the group routes answer 501, and the plugin setup wizard grants nothing. */
+    groupsReadOnly: boolean;
     userStore: IQdUserStore;
     sessionStore: IQdSessionStore;
     credentialStore: IQdCredentialStore;
@@ -558,6 +560,7 @@ export class QdUsersBuilder {
             ready,
             authService,
             directory,
+            groupsReadOnly,
             userStore,
             flowSteps: { plugin: 'users', steps: createUsersFlowSteps(() => userStore, () => groupStore, () => mounted ?? this.notificationsFn()) },
             // `mountPlugin` hands the server's notifications over

@@ -24,6 +24,8 @@ import type { ServerPluginMarketplace } from './server-plugin-marketplace';
 const GROUPS_UPDATE = 'groups:update';
 /** The group whose permissions never change. */
 const ADMIN_GROUP = 'admin';
+/** The users plugin's answer to a group write when the host application manages the groups. */
+const GROUPS_READ_ONLY_MESSAGE = 'Groups are managed by the host application';
 
 /** What the wizard sends and gets back; the same shapes on the three servers (spec 2026-12-30-plugin-setup-wizard-design.md). */
 export interface PluginSetupView {
@@ -81,6 +83,8 @@ export interface PluginSetupDeps {
         resolveDeclared(declaration: unknown, value: string): { name: string; type: string } | undefined;
     } | undefined;
     directory: () => PluginSetupDirectory | undefined;
+    /** The host application manages the groups (the users plugin's `readOnlyGroups`): no permissions step, no grants. */
+    groupsReadOnly?: () => boolean;
     logger?: { warn(message: string): void };
 }
 
@@ -157,7 +161,7 @@ export class PluginSetupService {
     private async build(record: QdServerPluginRecord, qodalis: Record<string, unknown>, caller: PluginSetupCaller): Promise<PluginSetupView> {
         const setup = parsePluginSetupManifest(qodalis.setup);
         const directory = this.deps.directory();
-        const canGroups = hasQdPermission(caller.permissions, GROUPS_UPDATE);
+        const canGroups = hasQdPermission(caller.permissions, GROUPS_UPDATE) && !this.deps.groupsReadOnly?.();
         const plan = pluginSetupPlan(qodalis, { usersPlugin: !!directory, canUpdateGroups: canGroups, held: caller.permissions as string[] });
         const provider = this.loadedProvider(record);
         const kept = this.plugins.serverPlugins.setupAnswers?.get(record.name) ?? {};
@@ -276,6 +280,8 @@ export class PluginSetupService {
         return this.plugins.runExclusive(async () => {
             const { record, qodalis } = this.target(name);
             const input = this.parse(body);
+            // Before anything is saved: the group routes' own refusal
+            if (this.deps.groupsReadOnly?.() && Object.values(input.grants).some((g) => g.length > 0)) throw new ConsoleMarketplaceError(501, GROUPS_READ_ONLY_MESSAGE);
             const entries = this.manifestEntries(qodalis);
             const changedKeys = await this.saveValues(record, qodalis, entries, input.values, caller);
             const granted = await this.saveGrants(qodalis, input.grants, caller);
