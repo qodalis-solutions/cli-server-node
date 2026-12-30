@@ -1908,5 +1908,2604 @@
         "to": "2028-03-01T00:00:00.000Z"
       }
     ]
+  },
+  "turns": {
+    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end.",
+    "fakeTools": [
+      {
+        "name": "t_read",
+        "class": "read",
+        "properties": {
+          "q": "string"
+        },
+        "required": [],
+        "result": "read:{q}",
+        "note": "{q} is empty when q is not given"
+      },
+      {
+        "name": "t_change",
+        "class": "change",
+        "properties": {
+          "v": "string"
+        },
+        "required": [
+          "v"
+        ],
+        "result": "changed:{v}",
+        "preview": [
+          {
+            "type": "text",
+            "value": "Will set {v}"
+          }
+        ]
+      },
+      {
+        "name": "t_delete",
+        "class": "destructive",
+        "properties": {
+          "id": "string"
+        },
+        "required": [
+          "id"
+        ],
+        "result": "deleted:{id}"
+      },
+      {
+        "name": "plugins_settings_set",
+        "class": "change",
+        "properties": {
+          "plugin": "string",
+          "changes": "object"
+        },
+        "required": [
+          "plugin",
+          "changes"
+        ],
+        "result": "set"
+      }
+    ],
+    "sentences": {
+      "ownSettings": "The assistant cannot change its own settings.",
+      "unknownTool": "Unknown tool",
+      "declined": "The person declined this call.",
+      "declinedWithReason": "The person declined this call. Reason: {reason}",
+      "changedArguments": "[The person changed the arguments before approving. The call ran with: {args}]\n{result}",
+      "duplicateCall": "Duplicate call id: the call was not run.",
+      "duplicateCallIdRename": "<id>~2 (the second use of an id in one answer gets this id in the stored message and the events)"
+    },
+    "cases": [
+      {
+        "name": "a plain answer",
+        "script": [
+          [
+            {
+              "type": "text",
+              "delta": "Hel"
+            },
+            {
+              "type": "text",
+              "delta": "lo"
+            },
+            {
+              "type": "usage",
+              "input": 10,
+              "output": 5
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Hel"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "lo"
+            }
+          },
+          {
+            "type": "usage",
+            "data": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "usedToday": 15,
+              "dailyLimit": 2000000
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hello"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 1
+      },
+      {
+        "name": "a read tool runs without an approval and its result goes to the next model call",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "q": "x"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Done"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Look"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "name": "t_read",
+              "class": "read",
+              "args": {
+                "q": "x"
+              }
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": false,
+              "text": "read:x",
+              "truncated": false
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Done"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Look"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": {
+                  "q": "x"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "read:x",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Done"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2,
+        "requests": [
+          {
+            "call": 2,
+            "lastMessage": {
+              "role": "tool",
+              "callId": "c1",
+              "text": "read:x",
+              "isError": false
+            }
+          }
+        ]
+      },
+      {
+        "name": "a change asks, the tool has not run, then approve runs it",
+        "script": [
+          [
+            {
+              "type": "text",
+              "delta": "Let me"
+            },
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Change it"
+          },
+          {
+            "approve": "c1"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Let me"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "name": "t_change",
+              "class": "change"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "c1",
+              "tool": "t_change",
+              "class": "change",
+              "canGrant": true,
+              "args": {
+                "v": "1"
+              },
+              "preview": [
+                {
+                  "type": "text",
+                  "value": "Will set 1"
+                }
+              ]
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": false,
+              "text": "changed:1"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Ok"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Change it"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Let me"
+              },
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "changed:1",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "deny gives the model an error result with the reason",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Understood"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Change it"
+          },
+          {
+            "deny": "c1",
+            "reason": "no"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "class": "change"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "denied"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "text": "The person declined this call. Reason: no"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Understood"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Change it"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "The person declined this call. Reason: no",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Understood"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "deny without a reason",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Change it"
+          },
+          {
+            "deny": "c1"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call"
+          },
+          {
+            "type": "approval"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "denied"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "text": "The person declined this call."
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Change it"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "The person declined this call.",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "approve with edited arguments runs the edited call and tells the model",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Change it"
+          },
+          {
+            "approve": "c1",
+            "args": {
+              "v": "2"
+            }
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call"
+          },
+          {
+            "type": "approval",
+            "data": {
+              "args": {
+                "v": "1"
+              }
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": false,
+              "text": "[The person changed the arguments before approving. The call ran with: {\"v\":\"2\"}]\nchanged:2"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Change it"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "[The person changed the arguments before approving. The call ran with: {\"v\":\"2\"}]\nchanged:2",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "edited arguments that fail the schema are refused and the approval stays pending",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Change it"
+          },
+          {
+            "approve": "c1",
+            "args": {
+              "v": 5
+            },
+            "expectError": {
+              "code": "bad_request",
+              "status": 400
+            }
+          },
+          {
+            "deny": "c1"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call"
+          },
+          {
+            "type": "approval"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "denied"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "isError": true
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Change it"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "The person declined this call.",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "approving for the conversation lets the same tool run without asking in the next turn",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "A"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ],
+          [
+            {
+              "type": "tool-call",
+              "callId": "c2",
+              "name": "t_change",
+              "args": {
+                "v": "2"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "B"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "one"
+          },
+          {
+            "approve": "c1",
+            "scope": "conversation"
+          },
+          {
+            "send": "two"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "canGrant": true
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "text": "changed:1"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "A"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          },
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c2",
+              "class": "change"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c2",
+              "isError": false,
+              "text": "changed:2"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "B"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "one"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "changed:1",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "A"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "two"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c2",
+                "name": "t_change",
+                "args": {
+                  "v": "2"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c2",
+              "text": "changed:2",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "B"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 4
+      },
+      {
+        "name": "a destructive call asks with no grant, and a grant for the conversation is refused",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_delete",
+              "args": {
+                "id": "9"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Gone"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Delete"
+          },
+          {
+            "approve": "c1",
+            "scope": "conversation",
+            "expectError": {
+              "code": "bad_request",
+              "status": 400
+            }
+          },
+          {
+            "approve": "c1"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "class": "destructive"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "c1",
+              "class": "destructive",
+              "canGrant": false
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "text": "deleted:9"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Gone"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Delete"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_delete",
+                "args": {
+                  "id": "9"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "deleted:9",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Gone"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "a read and a change in one batch: the read runs, the turn waits, the model is called again only after the decision",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "q": "a"
+              }
+            },
+            {
+              "type": "tool-call",
+              "callId": "c2",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Both"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Do both"
+          },
+          {
+            "approve": "c2"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "class": "read"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "text": "read:a"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c2",
+              "class": "change"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "c2"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c2",
+              "text": "changed:1"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Both"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Do both"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": {
+                  "q": "a"
+                }
+              },
+              {
+                "kind": "tool-call",
+                "callId": "c2",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "read:a",
+              "isError": false
+            }
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c2",
+              "text": "changed:1",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Both"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "a call that targets the assistant's own settings is refused without an approval",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "plugins_settings_set",
+              "args": {
+                "plugin": "ai",
+                "changes": {
+                  "shell": true
+                }
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Sorry"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Allow the shell"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "name": "plugins_settings_set"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "text": "The assistant cannot change its own settings."
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Sorry"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Allow the shell"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "plugins_settings_set",
+                "args": {
+                  "plugin": "ai",
+                  "changes": {
+                    "shell": true
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "The assistant cannot change its own settings.",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Sorry"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "maxSteps stops a turn that keeps calling a tool",
+        "settings": {
+          "maxSteps": 2
+        },
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {}
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "tool-call",
+              "callId": "c2",
+              "name": "t_read",
+              "args": {}
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Loop"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c2"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c2"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "limit"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Loop"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": {}
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "read:",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c2",
+                "name": "t_read",
+                "args": {}
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c2",
+              "text": "read:",
+              "isError": false
+            }
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "a provider that is overloaded twice and then answers is one completed turn after three tries",
+        "script": [
+          {
+            "throw": "overloaded"
+          },
+          {
+            "throw": "overloaded"
+          },
+          [
+            {
+              "type": "text",
+              "delta": "Hi"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Hi"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 3
+      },
+      {
+        "name": "a provider that always fails with overloaded gives up after three tries",
+        "script": [
+          {
+            "throw": "overloaded"
+          },
+          {
+            "throw": "overloaded"
+          },
+          {
+            "throw": "overloaded"
+          }
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "error",
+              "code": "provider_unavailable",
+              "message": "The model provider is not available right now. Try again in a moment."
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 3
+      },
+      {
+        "name": "an auth error is final after one call",
+        "script": [
+          {
+            "throw": "auth"
+          }
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "error",
+              "code": "provider_auth",
+              "message": "The model provider rejected the credentials of the assistant. Ask an administrator to check the connection."
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 1
+      },
+      {
+        "name": "a provider that says the context is too long is final",
+        "script": [
+          {
+            "throw": "context_too_long"
+          }
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "error",
+              "code": "context_too_long",
+              "message": "The conversation is too long for the model."
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 1
+      },
+      {
+        "name": "an unknown tool gives an error result and the turn goes on",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "no_such_tool",
+              "args": {
+                "a": 1
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "name": "no_such_tool",
+              "class": "read"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "text": "Unknown tool"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "no_such_tool",
+                "args": {
+                  "a": 1
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "Unknown tool",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "arguments that fail the schema give an error result naming the property; the tool is not asked about",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": 5
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "textContains": "argument 'v'"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": 5
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "arguments that are an array give an error result",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": [
+                1,
+                2
+              ]
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "textContains": "must be an object"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "two calls with one id: the second gets its own id and an error result and runs nothing",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "q": "a"
+              }
+            },
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "q": "b"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "args": {
+                "q": "a"
+              }
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "text": "read:a"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1~2",
+              "args": {
+                "q": "b"
+              }
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1~2",
+              "isError": true,
+              "text": "Duplicate call id: the call was not run."
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": {
+                  "q": "a"
+                }
+              },
+              {
+                "kind": "tool-call",
+                "callId": "c1~2",
+                "name": "t_read",
+                "args": {
+                  "q": "b"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "read:a",
+              "isError": false
+            }
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1~2",
+              "text": "Duplicate call id: the call was not run.",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "a tool in alwaysAsk asks even though it reads",
+        "settings": {
+          "alwaysAsk": [
+            "t_read"
+          ]
+        },
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "q": "z"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          },
+          {
+            "approve": "c1"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "class": "read"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "c1",
+              "class": "read",
+              "canGrant": true
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "text": "read:z"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_read",
+                "args": {
+                  "q": "z"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "read:z",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "a second decision on a decided approval is stale",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          },
+          {
+            "approve": "c1"
+          },
+          {
+            "approve": "c1",
+            "expectError": {
+              "code": "approval_stale",
+              "status": 409
+            }
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call"
+          },
+          {
+            "type": "approval"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "text": "changed:1"
+            }
+          },
+          {
+            "type": "text"
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "c1",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "text": "changed:1",
+              "isError": false
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      }
+    ]
   }
 }

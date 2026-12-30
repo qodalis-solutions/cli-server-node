@@ -29,6 +29,8 @@ export interface QdTools {
     list(caller: QdCaller, options?: { readOnly?: boolean }): Promise<QdToolInfo[]>;
     get(caller: QdCaller, name: string): Promise<QdToolInfo | undefined>;
     classify(caller: QdCaller, name: string, args: Record<string, unknown>): Promise<QdToolClass>;
+    /** Why the arguments do not fit the tool's schema (the same check `call` makes), or undefined when they do. */
+    validate(caller: QdCaller, name: string, args: Record<string, unknown>): Promise<string | undefined>;
     /** A dry run as output blocks; undefined when the tool has no preview. It never calls the tool. */
     preview(caller: QdCaller, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ blocks: CliOutputBlock[] } | undefined>;
     /** Runs the tool as the caller; a bad argument or an exception is an `isError` result. */
@@ -51,6 +53,7 @@ export interface QdToolsEndpoint {
     list(caller: QdCaller | undefined, options?: { readOnly?: boolean }): Promise<QdToolInfo[]>;
     get(caller: QdCaller | undefined, name: string): Promise<QdToolInfo | undefined>;
     classify(caller: QdCaller | undefined, name: string, args: Record<string, unknown>): Promise<QdToolClass>;
+    validate(caller: QdCaller | undefined, name: string, args: Record<string, unknown>): Promise<string | undefined>;
     preview(caller: QdCaller | undefined, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ blocks: CliOutputBlock[] } | undefined>;
     call(caller: QdCaller | undefined, name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; origin?: QdToolOrigin; request?: Request }): Promise<McpToolResult>;
 }
@@ -127,6 +130,10 @@ export function createQdTools(deps: QdToolsDeps): QdToolsEndpoint {
         async classify(caller, name, args) {
             const { tool } = await find(caller, name);
             return runAs(caller, undefined, () => classOf(tool, args, contextOf(caller, undefined)));
+        },
+        async validate(caller, name, args) {
+            const { tool } = await find(caller, name);
+            return validateMcpArguments(tool.inputSchema, args);
         },
         async preview(caller, name, args, signal) {
             const { tool } = await find(caller, name);

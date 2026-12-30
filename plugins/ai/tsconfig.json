@@ -27,7 +27,8 @@
         }
     },
     "include": [
-        "./**/*.ts"
+        "./**/*.ts",
+        "./assistant-guide.json"
     ],
     "exclude": [
         "node_modules",

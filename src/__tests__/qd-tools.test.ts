@@ -88,6 +88,14 @@ describe('the tool service', () => {
         expect(boom.text).toContain('kaput');
     });
 
+    it('validate gives the reason the arguments do not fit, and nothing when they do (same check as call)', async () => {
+        const { tools } = await start([provider('a', [tool('t')])]);
+        expect(await tools.validate(caller([]), 't', { n: 3 })).toBeUndefined();
+        expect(await tools.validate(caller([]), 't', { n: 'x' })).toMatch(/'n'/);
+        expect(await tools.validate(caller([]), 't', { other: 1 })).toMatch(/other/);
+        await expect(tools.validate(caller([]), 'missing', {})).rejects.toBeInstanceOf(QdToolNotFoundError);
+    });
+
     it('classifies from the annotations, and a tool\'s own classify wins', async () => {
         const { tools } = await start([
             provider('a', [

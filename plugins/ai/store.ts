@@ -72,6 +72,8 @@ export interface AiApprovalStore {
     /** Decides a pending approval: true once, false when it is not pending (or does not exist). */
     decide(id: string, decision: AiDecision): Promise<boolean>;
     pending(conversationId: string): Promise<AiApproval[]>;
+    /** Every approval of the conversation, whatever its status, in the order they were created. */
+    list(conversationId: string): Promise<AiApproval[]>;
     /** Marks the pending approvals of the conversation `expired`; the count. */
     expire(conversationId: string): Promise<number>;
 }

@@ -9,6 +9,19 @@ export { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 export { MAX_LISTED_TOOLS, SHELL_TOOLS, filterVisible, matchesList, selectTools, type AiToolInfo } from './tool-list';
 export { truncateMiddle } from './truncate';
 export { utcDayRange, utcMonthRange } from './budget';
+export { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, searchTools, type GuideTopic } from './builtin-tools';
+export {
+    AiError,
+    AiTurnRunner,
+    MAX_TURNS_PER_USER,
+    defaultInstructions,
+    type AiAuditEvent,
+    type AiPageContext,
+    type AiSettings,
+    type AiToolService,
+    type AiTurnDeps,
+    type InstructionsInput,
+} from './turn';
 export { scriptedProvider, type ScriptStep } from './testing/scripted-provider';
 /** The plugin's entry point (`builder.addPlugin(aiPluginEntry, options)`). */
 export * as aiPluginEntry from './plugin';

@@ -455,6 +455,10 @@ export class SqlAiStore implements AiStore {
             this.session(async ({ db, t, q }) =>
                 (await db.query<Row>(`SELECT * FROM ${t('Approvals')} WHERE ${q('ConversationId')} = ? AND ${q('Status')} = 'pending' ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [conversationId])).map(SqlAiStore.approval),
             ),
+        list: (conversationId) =>
+            this.session(async ({ db, t, q }) =>
+                (await db.query<Row>(`SELECT * FROM ${t('Approvals')} WHERE ${q('ConversationId')} = ? ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [conversationId])).map(SqlAiStore.approval),
+            ),
         expire: (conversationId) =>
             this.tx(async ({ db, t, q }) => {
                 const where = `${q('ConversationId')} = ? AND ${q('Status')} = 'pending'`;
