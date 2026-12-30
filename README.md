@@ -1900,9 +1900,9 @@ The demo site Harbor (`/site`) has four pages in its main menu whose forms start
 | | topic *other* | a notification (people with `admin:access`) | the Console bell |
 | | topic *break* | the run fails on purpose | Flows, Runs (red run, step `boom`) |
 | `/site/newsletter` | subscribe | the run waits one minute, then a welcome email | Flows, Runs (waiting); Messaging, Captured |
-| `/site/guestbook` | sign it | an approval task in DEMO; move it to *Done* and the entry shows on the page, to *Cancelled* and it never does | Tasks, DEMO; the page |
-| `/site/quote` | ask for a quote | the estimate (9, 29 or 79 EUR per seat by plan, times the seats) in a captured email; the request appears in the list on the page | Messaging, Captured; the page |
-| Console | publish a page | a notification | the Console bell |
+| `/site/guestbook` | sign it | an approval task in DEMO; move it to *Done* and the entry is approved and shows on the page, to *Cancelled* and it is rejected and never shows (the form has moderation on) | Tasks, DEMO; the page; the submission status |
+| `/site/quote` | ask for a quote | the estimate (9, 29 or 79 EUR per seat by plan, times the seats) in a captured email and written into the request (a field only a flow sets); the request, with its estimate, appears in the list on the page | Messaging, Captured; the page |
+| Console | publish a page | a notification, and the announcement bar of the home page (the site text `announcement`, bound to the banner) names the page | the Console bell; `/site` |
 | Console | publish the site | an HTTP call to Open-Meteo (allowed host) | Flows, Runs, step `call` |
 | (Monday 03:00) | run `site-demo-rebuild` now | the site is published again | Flows, Runs |
 

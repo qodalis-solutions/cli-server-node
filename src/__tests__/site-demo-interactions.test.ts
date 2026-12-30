@@ -123,7 +123,7 @@ describe('demo site interactions', () => {
                 const items = (await w.a.get(`/forms/${form.id}/submissions?size=50`)).body.items as any[];
                 const g = items.find((s) => s.data.who === 'Grace');
                 const m = items.find((s) => s.data.who === 'Mallory');
-                return g?.status === 'approved' && m?.status === 'spam' ? true : undefined;
+                return g?.status === 'approved' && m?.status === 'rejected' ? true : undefined;
             });
             expect(seen).toBe(true);
         } finally {
@@ -138,8 +138,12 @@ describe('demo site interactions', () => {
             const mail = await settle(async () => (await w.captured()).find((m) => JSON.stringify(m).includes('Your Harbor quote')));
             expect(JSON.stringify(mail)).toContain('290 EUR');
             const form = (await w.a.get(`/sites/${w.site.id}/forms?size=100`)).body.items.find((f: any) => f.name === 'Quote request');
-            const ok = await settle(async () => (((await w.a.get(`/forms/${form.id}/submissions?size=5`)).body.items[0]?.status === 'approved') ? true : undefined));
-            expect(ok).toBe(true);
+            const done = await settle(async () => {
+                const sub = (await w.a.get(`/forms/${form.id}/submissions?size=5`)).body.items[0];
+                return sub?.status === 'approved' ? sub : undefined;
+            });
+            // the estimate the flow computed is written into the request (a field only a flow sets)
+            expect(done?.data).toMatchObject({ product: 'pro', estimate: '290 EUR per month' });
         } finally {
             await w.dispose();
         }
@@ -152,6 +156,9 @@ describe('demo site interactions', () => {
             await w.a.post(`/sites/${w.site.id}/publish`, { publish: [page.id] });
             const run = await settle(async () => (await w.runsOf('site-demo-published')).find((r) => r.status === 'completed' || r.status === 'failed'));
             expect(run?.status).toBe('completed');
+            // ... and it set the site text the announcement bar shows
+            const text = await settle(async () => (await w.a.get(`/sites/${w.site.id}/texts`)).body.items.find((t: any) => t.name === 'announcement' && t.value === 'New on the site: News'));
+            expect(text).toBeTruthy();
         } finally {
             await w.dispose();
         }

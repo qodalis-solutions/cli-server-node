@@ -5,7 +5,8 @@
  *   Contact     topic sales | support | other | break  -> sales: captured email + task; support: urgent task; other: notification; break: fails on purpose
  *   Newsletter  email + consent                          -> waits one minute, then a captured welcome email (a timed step)
  *   Guestbook   moderated                                -> an approval task in DEMO; the flow waits for a person: Done shows the entry, Cancelled hides it
- *   Quote       product (select), seats (number)         -> computes an estimate, captured email with it; the request is listed on the page once approved
+ *   Quote       product (select), seats (number)         -> computes an estimate, writes it into the request (a field a flow sets), captured email with it; the request is listed on the page once approved
+ *   Page published -> a notification and the site text `announcement` (the banner of the home page shows it)
  *   Without a visitor: a page published -> notification; the site published -> an HTTP call to an allowed host; every Monday -> publish again.
  */
 import type { SiteCaller } from '@qodalis/server-plugin-site';
@@ -52,11 +53,17 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
     const newsletter = await formOf('Newsletter', { fields: [field('email', 'Email', 'email')], consentLabel: 'Send me the Harbor newsletter.', submitLabel: 'Subscribe', successMessage: 'Subscribed. A welcome email follows in about a minute.' });
     const guestbook = await formOf('Guestbook', { fields: [field('who', 'Name', 'text'), field('message', 'Message', 'textarea', { required: false })], publicFields: ['who', 'message'], submitLabel: 'Sign the guestbook', successMessage: 'Thank you. A person reads every entry before it shows.' });
     const quote = await formOf('Quote request', {
-        fields: [field('name', 'Name', 'text'), field('email', 'Email', 'email'), field('product', 'Plan', 'select', { options: ['starter', 'pro', 'enterprise'] }), field('seats', 'Seats', 'number')],
-        publicFields: ['product', 'seats'],
+        fields: [field('name', 'Name', 'text'), field('email', 'Email', 'email'), field('product', 'Plan', 'select', { options: ['starter', 'pro', 'enterprise'] }), field('seats', 'Seats', 'number'), { name: 'estimate', label: 'Estimate', type: 'text', setByFlow: true }],
+        publicFields: ['product', 'estimate'],
         submitLabel: 'Ask for a quote',
         successMessage: 'Thank you. The estimate is on its way by email.',
     });
+
+    // A quote form of an earlier demo database has no field the flow can write the estimate into
+    const quoteForm = (await service.getForm(quote.id)) as { fields: Array<{ name: string }>; publicFields: string[] };
+    if (!quoteForm.fields.some((f) => f.name === 'estimate')) {
+        await service.updateForm(quote.id, { fields: [...quoteForm.fields, { name: 'estimate', label: 'Estimate', type: 'text', setByFlow: true }], publicFields: ['product', 'estimate'] }, siteCaller);
+    }
 
     // The collections a page may list: the answers of the guestbook and of the quote form (and the customers data set when there is one)
     let hasDataset = false;
@@ -104,8 +111,8 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
         const updated = await service.updatePage(pageGuest.id, { revision: pageGuest.revision, document: doc(...guestBlocks) }, siteCaller);
         await service.publish(site.id, { publish: [updated.id], note: 'Guestbook form' }, siteCaller);
     }
-    const quoteSettings = { collection: `forms/${quote.id.toLowerCase()}`, heading: 'Recent quote requests', layout: 'list', titleField: 'product', sortField: 'createdAt', sortDir: 'desc', size: 5, emptyText: 'No requests yet.' };
-    const pageQuote = await pageFor('quote', 'Quote', [heading('t', 'Quote'), text('what', '**Try it.** Ask for a quote: the flow computes an estimate from the plan and the seats and emails it to the capture inbox (Messaging, Captured), then marks the request approved so that it appears in the list below.'), { id: 'f', type: 'form', settings: { form: quote.id, title: 'Ask for a quote' } }, { id: 'list', type: 'data-list', settings: quoteSettings }]);
+    const quoteSettings = { collection: `forms/${quote.id.toLowerCase()}`, heading: 'Recent quote requests', layout: 'list', titleField: 'product', textField: 'estimate', sortField: 'createdAt', sortDir: 'desc', size: 5, emptyText: 'No requests yet.' };
+    const pageQuote = await pageFor('quote', 'Quote', [heading('t', 'Quote'), text('what', '**Try it.** Ask for a quote: the flow computes an estimate from the plan and the seats and emails it to the capture inbox (Messaging, Captured), writes it into the request and marks the request approved, so that it appears in the list below with its estimate.'), { id: 'f', type: 'form', settings: { form: quote.id, title: 'Ask for a quote' } }, { id: 'list', type: 'data-list', settings: quoteSettings }]);
     // A page of an older demo database that exists but shows no list of its form
     if (made.length || !pages.some((p: { slug: string }) => p.slug === 'quote')) {
         const menu = (await service.listMenus(site.id, { size: 100 })).items.find((m: { name: string }) => m.name === 'Main');
@@ -115,6 +122,14 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             if (add.length) await service.updateMenu(menu.id, { items: [...menu.items, ...add] }, siteCaller);
         }
         if (made.length) await service.publish(site.id, { publish: [site.homePageId, ...made], note: 'Contact, newsletter, guestbook and quote pages of the demo' }, siteCaller);
+    }
+
+    // The announcement bar: the banner of the home page shows the site text `announcement`, which a flow changes
+    if (!(site.texts && 'announcement' in site.texts)) await service.setText(site.id, 'announcement', { value: 'Harbor 4 is here: shared drafts and a calmer inbox.' }, siteCaller);
+    const homePage = (await sitePlugin.store.getPage(site.homePageId))!;
+    if (JSON.stringify(homePage.document).includes('"id":"home-banner"') && !JSON.stringify(homePage.document).includes('"bind"')) {
+        await service.editBlocks({ pageId: homePage.id }, { 'home-banner': { text: { bind: { text: 'announcement' } } } }, siteCaller);
+        await service.publish(site.id, { publish: [homePage.id], note: 'The banner shows the announcement' }, siteCaller);
     }
 
     // The flows
@@ -159,7 +174,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
         {
             name: 'site-demo-guestbook',
             title: 'Guestbook: a person approves',
-            description: 'Opens an approval task in DEMO and waits. Done approves the entry (it shows on the page); Cancelled marks it spam.',
+            description: 'Opens an approval task in DEMO and waits. Done approves the entry (it shows on the page); Cancelled rejects it.',
             permissions: ['site:forms', 'tasks:use'],
             tasks: true,
             nodes: [
@@ -167,8 +182,8 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
                 { id: 'ask', type: 'tasks.create', config: { project: 'DEMO', title: `Approve guestbook entry from ${d}who }}`, description: `${d}message }}\n\nMove to Done to show it, to Cancelled to hide it.`, priority: 'low' } },
                 { id: 'wait', type: 'tasks.wait', config: { ref: '{{ steps.ask.output.ref }}', category: 'done', timeout: '7d' } },
                 { id: 'verdict', type: 'control.if', config: { condition: "steps.wait.output.status.name == 'Done'" } },
-                { id: 'show', type: 'site.submission.mark', config: { submission: '{{ trigger.data.submissionId }}', status: 'approved' } },
-                { id: 'hide', type: 'site.submission.mark', config: { submission: '{{ trigger.data.submissionId }}', status: 'spam' } },
+                { id: 'show', type: 'site.submission.set_status', config: { submission: '{{ trigger.data.submissionId }}', status: 'approved' } },
+                { id: 'hide', type: 'site.submission.set_status', config: { submission: '{{ trigger.data.submissionId }}', status: 'rejected' } },
                 end,
             ],
             edges: [edge('trigger', 'ask'), edge('ask', 'wait'), edge('wait', 'verdict'), edge('wait', 'hide', 'timeout'), edge('wait', 'hide', 'deleted'), edge('verdict', 'show', 'true'), edge('verdict', 'hide', 'false'), edge('show', 'done'), edge('hide', 'done')],
@@ -176,28 +191,30 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
         {
             name: 'site-demo-quote',
             title: 'Quote request: compute an estimate',
-            description: 'Price per seat by plan (9, 29, 79) times the seats; the estimate goes by email and the request is approved so the page lists it.',
+            description: 'Price per seat by plan (9, 29, 79) times the seats; the estimate goes by email and into the request, which is approved so the page lists it.',
             permissions: ['site:forms', 'messaging:send'],
             nodes: [
                 submitted(quote),
                 { id: 'price', type: 'control.set', config: { values: { estimate: "{{ (trigger.data.data.product == 'enterprise' ? 79 : trigger.data.data.product == 'pro' ? 29 : 9) * number(trigger.data.data.seats) }}" } } },
                 { id: 'email', type: 'messaging.send', config: { channel: 'email', to: `${d}email }}`, subject: 'Your Harbor quote', body: `Hello ${d}name }}, ${d}seats }} seats on the ${d}product }} plan: {{ vars.estimate }} EUR per month.` } },
-                { id: 'list', type: 'site.submission.mark', config: { submission: '{{ trigger.data.submissionId }}', status: 'approved' } },
+                { id: 'write', type: 'site.submission.update', config: { submission: '{{ trigger.data.submissionId }}', values: { estimate: '{{ vars.estimate }} EUR per month' } } },
+                { id: 'list', type: 'site.submission.set_status', config: { submission: '{{ trigger.data.submissionId }}', status: 'approved' } },
                 end,
             ],
-            edges: [edge('trigger', 'price'), edge('price', 'email'), edge('email', 'list'), edge('list', 'done')],
+            edges: [edge('trigger', 'price'), edge('price', 'email'), edge('email', 'write'), edge('write', 'list'), edge('list', 'done')],
         },
         {
             name: 'site-demo-published',
-            title: 'Page published: notify the administrators',
-            description: 'When a page of the site is published, everyone with admin:access gets a notification in the Console.',
-            permissions: ['site:read'],
+            title: 'Page published: notify and announce',
+            description: 'When a page is published, everyone with admin:access gets a notification, and the announcement bar of the home page (the site text `announcement`) names the page.',
+            permissions: ['site:read', 'site:edit'],
             nodes: [
                 { id: 'trigger', type: 'trigger.event', config: { event: 'site:page-published', filter: when() } },
                 { id: 'tell', type: 'action.notify', config: { severity: 'info', title: 'Page published: {{ trigger.data.title }}', message: '{{ trigger.data.path }} is live (revision {{ trigger.data.revision }}).', requiredPermission: 'admin:access' } },
+                { id: 'announce', type: 'site.setting.set', config: { site: site.id, name: 'announcement', value: 'New on the site: {{ trigger.data.title }}' } },
                 end,
             ],
-            edges: [edge('trigger', 'tell'), edge('tell', 'done')],
+            edges: [edge('trigger', 'tell'), edge('tell', 'announce'), edge('announce', 'done')],
         },
         {
             name: 'site-demo-site-published',
