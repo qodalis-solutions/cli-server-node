@@ -512,7 +512,9 @@ export class SiteService {
             const known = paths.get(p.id);
             if (known !== undefined) return known;
             const parent = p.parentId ? byId.get(p.parentId) : undefined;
-            const path = p.parentId === '' || !parent || depth > LIMITS.maxDepth + 2 ? joinPath('/', slugOf(p)) : joinPath(resolve(parent, depth + 1), slugOf(p));
+            const parentPath = p.parentId === '' || !parent || depth > LIMITS.maxDepth + 2 ? '/' : resolve(parent, depth + 1);
+            // An item page is addressed under its parent, never by its own slug: `<parent path>/[key]`
+            const path = p.kind === 'item' ? joinPath(parentPath, '[key]') : joinPath(parentPath, slugOf(p));
             paths.set(p.id, path);
             return path;
         };
@@ -605,6 +607,13 @@ export class SiteService {
         return { kind, itemCollection: kind === 'item' ? itemCollection : '' };
     }
 
+    /** A parent has at most one item page (its children's keys are what its address `<parent path>/<key>` shows): 409 `item_page_exists`. */
+    private checkOneItemPage(pages: PageRecord[], parentId: string, exceptId: string, field: string): void {
+        if (pages.some((p) => p.kind === 'item' && p.parentId === parentId && p.id !== exceptId)) {
+            throw new SiteError('this place already has an item page', 409, field, 'item_page_exists');
+        }
+    }
+
     private readLayout(body: Json): PageLayout | undefined {
         return v.oneOf(body, 'layout', PAGE_LAYOUTS);
     }
@@ -688,6 +697,7 @@ export class SiteService {
         }
         const layout = this.readLayout(body) ?? 'default';
         const { kind, itemCollection } = this.readPageKind(body);
+        if (kind === 'item') this.checkOneItemPage(pages, parentId, '', 'kind');
         if (parent?.kind === 'item') throw new SiteError('an item page has no child pages', 400, 'parentId', 'invalid_parent');
         let document: PageDocument;
         if (body.document !== undefined) document = await this.checkDocument(siteId, body.document, { kind, itemCollection });
@@ -750,7 +760,9 @@ export class SiteService {
         const kindChanged = pageKind.kind !== page.kind || pageKind.itemCollection !== page.itemCollection;
         if (kindChanged && pageKind.kind === 'item') {
             if (page.id === site.homePageId) throw new SiteError('the home page cannot be an item page', 400, 'kind', 'home_page');
-            if ((await this.store.listPages(site.id)).some((p) => p.parentId === page.id)) throw new SiteError('a page with child pages cannot be an item page', 409, 'kind', 'has_children');
+            const all = await this.store.listPages(site.id);
+            if (all.some((p) => p.parentId === page.id)) throw new SiteError('a page with child pages cannot be an item page', 409, 'kind', 'has_children');
+            if (page.kind !== 'item') this.checkOneItemPage(all, page.parentId, page.id, 'kind');
         }
         next.kind = pageKind.kind;
         next.itemCollection = pageKind.itemCollection;
@@ -803,6 +815,7 @@ export class SiteService {
         }
         const height = (p: PageRecord, depth = 1): number => pages.filter((c) => c.parentId === p.id).reduce((m, c) => Math.max(m, height(c, depth + 1)), depth);
         if ((parent ? this.depthOf(byId, parent) : 0) + height(page) > LIMITS.maxDepth) throw new SiteError(`pages are at most ${LIMITS.maxDepth} levels deep`, 400, 'parentId', 'too_deep');
+        if (page.kind === 'item') this.checkOneItemPage(pages, parentId, page.id, 'parentId');
         const paths = this.pathsOf(pages);
         const parentPath = parent ? paths.get(parent.id)! : '/';
         this.checkSlug(page.slug, parentId, parentPath);
@@ -1054,8 +1067,7 @@ export class SiteService {
             routePaths.add(r.path);
             const page = pageById.get(r.pageId);
             if (!page) throw bad(`the route of ${r.pageId} names a page that is not in the bundle`, 'routes');
-            const expected = page.kind === 'item' ? `${page.path === '/' ? '' : page.path}/[key]` : page.path;
-            if (expected !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
+            if (page.path !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
         }
     }
 

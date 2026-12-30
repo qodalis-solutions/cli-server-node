@@ -206,38 +206,45 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         expect((await get('/demo')).text).toContain('<li>Alpha</li>');
     });
 
-    it('9.6 item pages: <path>/<key> is the item file with its row (200); no row 404; a source that is down 503 with Retry-After 30; the page path itself 404; a key outside [A-Za-z0-9._~-]{1,200} 404', async () => {
+    it('9.6 item pages are addressed under their parent: <parent path>/<key> is the item file with its row (200); a static child page of the parent wins over a key; no row 404; a source that is down 503 with Retry-After 30; the page path itself 404; a key outside [A-Za-z0-9._~-]{1,200} 404', async () => {
         const a = await start();
         const site = await a.site();
         await allow(a, site.id);
+        const blog = await a.page(site.id, { title: 'Blog', slug: 'blog' });
+        await a.page(site.id, { title: 'About', slug: 'about', parentId: blog.id });
         const item = await a.page(site.id, {
             title: 'Post',
             slug: 'post',
+            parentId: blog.id,
             kind: 'item',
             itemCollection: 'fake/posts',
             document: docOf({ id: 't1', type: 'data-text', settings: { field: 'body' } }, { id: 'r1', type: 'richText', settings: { body: 'Post {{title}} of {{publishedAt|date}}' } }),
         });
-        expect([item.kind, item.itemCollection]).toEqual(['item', 'fake/posts']);
-        const published = await publish(a, site.id, [site.homePageId, item.id]);
+        expect([item.kind, item.itemCollection, item.path]).toEqual(['item', 'fake/posts', '/blog/[key]']);
+        const aboutPage = (await a.get(`/sites/${site.id}/pages`)).body.items.find((p: any) => p.slug === 'about');
+        const published = await publish(a, site.id, [site.homePageId, blog.id, aboutPage.id, item.id]);
         expect(published).toBeTruthy();
-        const ok = await get('/demo/post/alpha');
+        const ok = await get('/demo/blog/alpha');
         expect(ok.status).toBe(200);
         expect(ok.text).toContain('<strong>of</strong>');
         expect(ok.headers['cache-control']).toBe('public, max-age=0');
         expect(f.state.getCalls).toBeGreaterThan(0);
-        expect((await get('/demo/post/none')).status).toBe(404);
-        expect((await get('/demo/post')).status).toBe(404);
-        expect((await get('/demo/post/')).status).toBe(301);
-        expect((await get('/demo/post/[key]')).status).toBe(404);
-        expect((await get('/demo/post/a%20b')).status).toBe(404);
-        expect((await get(`/demo/post/${'k'.repeat(201)}`)).status).toBe(404);
+        expect((await get('/demo/blog/none')).status).toBe(404);
+        // the parent page is a page of its own; the item page's slug is in no address
+        expect((await get('/demo/blog')).status).toBe(200);
+        expect((await get('/demo/blog/')).status).toBe(301);
+        expect((await get('/demo/blog/alpha')).status).toBe(404);
+        expect((await get('/demo/blog/about')).status).toBe(200);
+        expect((await get('/demo/blog/[key]')).status).toBe(404);
+        expect((await get('/demo/blog/a%20b')).status).toBe(404);
+        expect((await get(`/demo/blog/${'k'.repeat(201)}`)).status).toBe(404);
         f.state.down = true;
-        const down = await get('/demo/post/alpha');
+        const down = await get('/demo/blog/alpha');
         expect([down.status, down.headers['retry-after'], down.headers['cache-control']]).toEqual([503, '30', 'no-store']);
         f.state.down = false;
         // not allowed any more: the item answers 503 (the site cannot tell a row from a missing source)
         await allow(a, site.id, []);
-        expect((await get('/demo/post/alpha')).status).toBe(503);
+        expect((await get('/demo/blog/alpha')).status).toBe(503);
     });
 
     it('9.7 item page rules: not the home page (home_page), no child pages (has_children / invalid_parent), a collection with a key field (not_an_item_collection), a collection the site may use (unknown_collection)', async () => {
@@ -265,38 +272,50 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         // data-text outside an item page
         const bad = await a.agent.post(`/api/v1/qd/site/sites/${site.id}/pages`).send({ title: 'Y', document: docOf({ id: 'd', type: 'data-text', settings: { field: 'title' } }) });
         expect(bad.body.errors.map((e: any) => e.code)).toEqual(['item_block_outside_item_page']);
+        // one item page per parent
+        const second = await a.agent.post(`/api/v1/qd/site/sites/${site.id}/pages`).send({ title: 'Item 2', slug: 'item-2', kind: 'item', itemCollection: 'fake/posts' });
+        expect([second.status, second.body.code]).toEqual([409, 'item_page_exists']);
+        const plain = await a.page(site.id, { title: 'Plain', slug: 'plain' });
+        const toItem = await a.put(`/pages/${plain.id}`, { revision: 1, kind: 'item', itemCollection: 'fake/posts' });
+        expect([toItem.status, toItem.body.code]).toEqual([409, 'item_page_exists']);
+        const elsewhere = await a.page(site.id, { title: 'Else', slug: 'else' });
+        const nested = await a.page(site.id, { title: 'Nested item', slug: 'nested', parentId: elsewhere.id, kind: 'item', itemCollection: 'fake/posts' });
+        expect(nested.path).toBe('/else/[key]');
+        const moveHere = await a.post(`/pages/${nested.id}/move`, { parentId: null });
+        expect([moveHere.status, moveHere.body.code]).toEqual([409, 'item_page_exists']);
         // an ordinary page again
         const back = await a.put(`/pages/${item.id}`, { revision: 1, kind: 'page' });
         expect([back.status, back.body.kind, back.body.itemCollection]).toEqual([200, 'page', null]);
     });
 
-    it('9.8 the bundle carries the allowed collections (public fields only) and the page kinds; publishing needs an item page\'s file <path>/[key]; its routes list <path>/[key]; both publish paths give the same files', async () => {
+    it('9.8 the bundle carries the allowed collections (public fields only) and the page kinds; publishing needs an item page\'s file <parent path>/[key]; its route lists it; both publish paths give the same files', async () => {
         const a = await start();
         const site = await a.site();
         await allow(a, site.id);
-        const item = await a.page(site.id, { title: 'Post', slug: 'post', kind: 'item', itemCollection: 'fake/posts', document: docOf({ id: 't1', type: 'data-text', settings: { field: 'body' } }) });
-        const res = await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, item.id] });
+        const blog = await a.page(site.id, { title: 'Blog', slug: 'blog' });
+        const item = await a.page(site.id, { title: 'Post', slug: 'post', parentId: blog.id, kind: 'item', itemCollection: 'fake/posts', document: docOf({ id: 't1', type: 'data-text', settings: { field: 'body' } }) });
+        const res = await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, blog.id, item.id] });
         expect(res.status).toBe(200);
         expect(Object.keys(res.body.bundle.collections)).toEqual(['fake/posts']);
         expect(res.body.bundle.collections['fake/posts'].keyField).toBe('slug');
         expect(res.body.bundle.pages.map((p: any) => [p.kind, p.itemCollection])).toEqual(expect.arrayContaining([['item', 'fake/posts'], ['page', null]]));
         const built = engine.buildSite(res.body.bundle);
-        expect(built.routes.map((r: any) => r.path)).toContain('/post/[key]');
-        expect(built.files.map((x: any) => x.path)).toContain('/post/[key]');
+        expect(built.routes.map((r: any) => r.path)).toContain('/blog/[key]');
+        expect(built.files.map((x: any) => x.path)).toContain('/blog/[key]');
         const client = await publishOnClient(a, site.id, [site.homePageId, item.id]);
         expect(client.status).toBe(201);
-        expect((await get('/demo/post/alpha')).text).toContain('<strong>of</strong>');
-        expect((await get('/demo/post/bravo')).status).toBe(200);
+        expect((await get('/demo/blog/alpha')).text).toContain('<strong>of</strong>');
+        expect((await get('/demo/blog/bravo')).status).toBe(200);
         // a route without its file
         const stamp = res.body.stamp;
-        const missing = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, item.id], files: built.files.filter((x: any) => x.path !== '/post/[key]'), routes: built.routes });
+        const missing = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, blog.id, item.id], files: built.files.filter((x: any) => x.path !== '/blog/[key]'), routes: built.routes });
         expect([missing.status, missing.body.code]).toEqual([400, 'invalid_build']);
         // brackets anywhere but the last segment are not a path
-        const odd = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, item.id], files: [...built.files, { path: '/[key]/x', content: 'x', contentType: 'text/html' }], routes: built.routes });
+        const odd = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, blog.id, item.id], files: [...built.files, { path: '/[key]/x', content: 'x', contentType: 'text/html' }], routes: built.routes });
         expect([odd.status, odd.body.code]).toEqual([400, 'invalid_build']);
         // the stamp covers the collections: another allow-list is another stamp
         await allow(a, site.id, ['fake/posts', 'fake/plain']);
-        const other = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, item.id] })).body.stamp;
+        const other = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, blog.id, item.id] })).body.stamp;
         expect(other).not.toBe(stamp);
     });
 

@@ -655,38 +655,23 @@ void sitePlugin.ready
         const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SITE_SYSTEM_CALLER);
         const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SITE_SYSTEM_CALLER);
         const about = await service.createPage(site.id, { title: 'About', template: 'about' }, SITE_SYSTEM_CALLER);
-        // Dynamic data: the articles of the content plugin. The item page's own path is /site/blog (it answers 404), its articles are at /site/blog/<slug>; the Blog page is the paged list at /site/articles
+        // Dynamic data: the articles of the content plugin. The Blog page is the paged list at /site/blog; its child item page serves the articles at /site/blog/<slug> (an item page is addressed under its parent)
         await service.updateSite(site.id, { dataCollections: ['content/articles'], revision: site.revision }, SITE_SYSTEM_CALLER);
+        const listSettings = { collection: 'content/articles', heading: 'Latest articles', layout: 'cards', titleField: 'title', textField: 'excerpt', imageField: 'coverUrl', dateField: 'publishedAt', sortField: 'publishedAt', sortDir: 'desc', size: 6, paged: true, linkTo: 'item', emptyText: 'No articles yet.' };
+        const blog = await service.createPage(site.id, { title: 'Blog', slug: 'blog', document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: listSettings }] } }, SITE_SYSTEM_CALLER);
         const article = await service.createPage(
             site.id,
             {
                 title: 'Article',
-                slug: 'blog',
+                slug: 'article',
+                parentId: blog.id,
                 kind: 'item',
                 itemCollection: 'content/articles',
-                inSitemap: true,
                 document: { version: 1, blocks: [{ id: 'article-cover', type: 'data-image', settings: { field: 'coverUrl' } }, { id: 'article-body', type: 'data-text', settings: { field: 'body' } }] },
             },
             SITE_SYSTEM_CALLER,
         );
-        const blog = await service.createPage(
-            site.id,
-            {
-                title: 'Blog',
-                slug: 'articles',
-                document: {
-                    version: 1,
-                    blocks: [
-                        {
-                            id: 'blog-list',
-                            type: 'data-list',
-                            settings: { collection: 'content/articles', heading: 'Latest articles', layout: 'cards', titleField: 'title', textField: 'excerpt', imageField: 'coverUrl', dateField: 'publishedAt', sortField: 'publishedAt', sortDir: 'desc', size: 6, paged: true, linkTo: 'item', itemPage: { type: 'page', pageId: article.id }, emptyText: 'No articles yet.' },
-                        },
-                    ],
-                },
-            },
-            SITE_SYSTEM_CALLER,
-        );
+        await service.updatePage(blog.id, { revision: blog.revision, document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: { ...listSettings, itemPage: { type: 'page', pageId: article.id } } }] } }, SITE_SYSTEM_CALLER);
         await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id, blog.id, article.id], note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })
     .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)}`));

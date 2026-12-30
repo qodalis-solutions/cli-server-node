@@ -207,7 +207,7 @@ A page can show rows of **collections**: articles of the content plugin, data se
 `POST /datasets`), the approved submissions of the site's own forms, or anything another plugin shares as a service named
 `site.sources:<id>` (`SiteDataSource` in `@qodalis/server-abstractions`). The site names the collections it may use in
 `dataCollections` (`site:admin`), blocks `data-list`, `data-text` and `data-image` show them, and an **item page**
-(`kind: "item"`, one collection with a key field) serves `<path>/<key>`, for example `/blog/<slug>`. The build writes
+(`kind: "item"`, one collection with a key field) serves `<parent path>/<key>` under its parent page, for example `/blog/<slug>`. The build writes
 regions into the files; the server fills them on every request, with the rows cached for `dataCacheSeconds` per process
 and dropped on `site:data-changed`. A source that is down shows "unavailable" in a list and 503 (`Retry-After: 30`) on an
 item page. Settings `dataMaxRows` (1000) and `dataCacheSeconds` (30). Every rule is in `CHOICES.md`, "Dynamic data".
