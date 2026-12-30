@@ -7,6 +7,8 @@ import { DEFAULT_MAX_UPLOAD_BYTES, FileSystemApiOptions } from '../filesystem/fi
 import { FileService, ConflictPolicy, UploadFile, readListQuery } from '../filesystem/file-service';
 import { FsApiError, describeError } from '../filesystem/fs-errors';
 import { baseNameOf } from '../filesystem/paths';
+import { TempFileStorage, makeTempUpload, readSpooled, spoolBody } from '../filesystem/temp-uploads';
+import { readFile as readWhole } from 'fs/promises';
 import type { DownloadTickets } from '../filesystem/download-tickets';
 import { INLINE_HEADERS, attachmentHeader, contentTypeOf, etagList, etagMatches, parseRange } from '../filesystem/http-helpers';
 
@@ -118,39 +120,57 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
         }
     });
 
+    /** Bodies up to this size are held in memory (and use a storage's native condition); larger ones are spooled and streamed. */
+    const IN_MEMORY_WRITE_BYTES = 8 * 1024 * 1024;
+
     router.put('/write', async (req: Request, res: Response) => {
+        const temp = await makeTempUpload();
+        let reply: () => void = () => undefined;
         try {
             const filePath = text(req.query.path);
             logger.debug('write path=%s', filePath);
             if (!filePath) throw new FsApiError(400, 'invalid_request', 'Missing required query parameter: path', { field: 'path' });
             const limit = files.maxUploadBytes;
-            try {
-                await parse(express.json({ limit }), req, res);
-                await parse(express.raw({ type: (r) => !isJson(r as Request), limit }), req, res);
-            } catch (err) {
-                throw bodyError(err, limit);
-            }
-            let bytes: Buffer;
-            if (Buffer.isBuffer(req.body)) {
-                bytes = req.body;
-            } else if (isJson(req)) {
-                const content = (req.body as { content?: unknown } | undefined)?.content;
-                if (typeof content !== 'string') throw new FsApiError(400, 'invalid_request', 'Missing required field: content', { field: 'content' });
-                bytes = Buffer.from(content, 'utf-8');
-            } else {
-                bytes = Buffer.alloc(0);
-            }
             const tags = (name: string): string | undefined => {
                 const list = etagList(req.headers[name] as string | undefined);
                 if (list.length > 1) throw new FsApiError(400, 'invalid_request', `${name} takes one value`, { field: name });
                 return list[0];
             };
-            const result = await files.write(filePath, bytes, { ifMatch: tags('if-match'), ifNoneMatch: tags('if-none-match') });
-            res.setHeader('ETag', `"${result.etag}"`);
-            res.json(result);
+            const precondition = { ifMatch: tags('if-match'), ifNoneMatch: tags('if-none-match') };
+            let result: { etag: string; size: number; modified: string };
+            if (isJson(req)) {
+                try {
+                    await parse(express.json({ limit }), req, res);
+                } catch (err) {
+                    throw bodyError(err, limit);
+                }
+                const content = (req.body as { content?: unknown } | undefined)?.content;
+                if (typeof content !== 'string') throw new FsApiError(400, 'invalid_request', 'Missing required field: content', { field: 'content' });
+                result = await files.write(filePath, Buffer.from(content, 'utf-8'), precondition);
+            } else {
+                const declared = Number(req.headers['content-length']);
+                if (Number.isFinite(declared) && declared > limit) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${limit} bytes`, { limit });
+                // Checked before the body is read, so a refused request does not upload
+                if (precondition.ifMatch === undefined && precondition.ifNoneMatch === undefined) {
+                    throw new FsApiError(428, 'precondition_required', 'Send If-Match with the etag you read, or If-None-Match: * to create a file');
+                }
+                const spooled = await spoolBody(req, temp.dir, limit);
+                result =
+                    spooled.size <= IN_MEMORY_WRITE_BYTES
+                        ? await files.write(filePath, await readWhole(spooled.path), precondition)
+                        : await files.writeStreamed(filePath, { size: spooled.size, stream: () => readSpooled(spooled.path) }, precondition);
+            }
+            reply = () => {
+                res.setHeader('ETag', `"${result.etag}"`);
+                res.json(result);
+            };
         } catch (err) {
-            fail('write', err, res);
+            reply = () => fail('write', err, res);
+        } finally {
+            // The temporary files are gone before the caller hears back
+            await temp.dispose();
         }
+        reply();
     });
 
     router.get('/download', async (req: Request, res: Response) => {
@@ -222,6 +242,10 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
 
     /** `POST /upload`: one file (the form of before) or several, optionally with `relativePath` and `conflict`. */
     router.post('/upload', async (req: Request, res: Response) => {
+        // Files are spooled here while they arrive (limits enforced on the stream) and always removed, aborted or not
+        const temp = await makeTempUpload();
+        res.on('close', () => void temp.dispose());
+        let reply: () => void = () => undefined;
         try {
             const limit = files.maxUploadBytes;
             const total = files.maxUploadTotalBytes;
@@ -231,7 +255,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             }
             // One byte of headroom: busboy may flag a file of exactly `fileSize` bytes as truncated depending on chunk boundaries;
             // the exact limit is checked below.
-            const parser = multer({ storage: multer.memoryStorage(), limits: { fileSize: limit + 1, files: files.maxUploadFiles, fields: files.maxUploadFiles * 2 + 10 } }).array('file', files.maxUploadFiles);
+            const parser = multer({ storage: new TempFileStorage(temp.dir, total), limits: { fileSize: limit + 1, files: files.maxUploadFiles, fields: files.maxUploadFiles * 2 + 10 } }).array('file', files.maxUploadFiles);
             try {
                 await parse(parser, req, res);
             } catch (err) {
@@ -250,7 +274,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const relative = body.relativePath === undefined ? [] : Array.isArray(body.relativePath) ? body.relativePath : [body.relativePath];
             if (conflictValue === undefined && relative.length === 0 && parts.length === 1) {
                 // the form of before: `path` is the file's own path
-                res.json(await files.uploadAt(target, parts[0].buffer));
+                const single = await files.uploadAt(target, { size: parts[0].size, stream: () => readSpooled(parts[0].path) });
+                reply = () => res.json(single);
                 return;
             }
             if (conflictValue !== undefined && !['fail', 'replace', 'rename'].includes(conflictValue)) {
@@ -262,12 +287,16 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const uploads: UploadFile[] = parts.map((p, i) => ({
                 name: p.originalname,
                 relativePath: relative.length > 0 ? (relative[i] as string) : undefined,
-                buffer: p.buffer,
+                size: p.size,
+                stream: () => readSpooled(p.path),
             }));
             const outcome = await files.upload(target, uploads, (conflictValue ?? 'fail') as ConflictPolicy);
-            res.status(outcome.status).json({ results: outcome.results });
+            reply = () => res.status(outcome.status).json({ results: outcome.results });
         } catch (err) {
-            fail('upload', err, res);
+            reply = () => fail('upload', err, res);
+        } finally {
+            await temp.dispose();
+            reply();
         }
     });
 

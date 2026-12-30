@@ -191,6 +191,10 @@ export class S3FileStorageProvider implements IFileStorageProvider {
         );
     }
 
+    async writeStream(path: string, content: Readable, size: number): Promise<void> {
+        await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: this.toKey(path), Body: content, ContentLength: size }));
+    }
+
     async stat(path: string): Promise<FileStat> {
         const key = this.toKey(path);
 

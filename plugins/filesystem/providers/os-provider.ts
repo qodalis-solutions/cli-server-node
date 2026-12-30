@@ -3,6 +3,7 @@ import * as fsSync from 'fs';
 import * as nodePath from 'path';
 import { createHash } from 'crypto';
 import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { IFileStorageProvider } from '../i-file-storage-provider';
 import { FileEntry, FileRoot, FileStat } from '../models';
 import {
@@ -217,6 +218,25 @@ export class OsFileStorageProvider implements IFileStorageProvider {
         }
 
         await fs.writeFile(resolved, content);
+    }
+
+    async writeStream(path: string, content: Readable, _size: number): Promise<void> {
+        const resolved = await this.validate(path);
+        await fs.mkdir(nodePath.dirname(resolved), { recursive: true });
+        const existing = await fs.stat(resolved).catch(() => undefined);
+        if (existing?.isDirectory()) {
+            content.destroy();
+            throw new IsADirectoryError(path);
+        }
+        // Beside the target (same device, so the rename is atomic); a failed or aborted stream leaves nothing behind
+        const temp = `${resolved}.${createHash('sha1').update(`${process.hrtime.bigint()}${Math.random()}`).digest('hex').slice(0, 12)}.qdtmp`;
+        try {
+            await pipeline(content, fsSync.createWriteStream(temp));
+            await fs.rename(temp, resolved);
+        } catch (err) {
+            await fs.rm(temp, { force: true }).catch(() => undefined);
+            throw err;
+        }
     }
 
     async stat(path: string): Promise<FileStat> {

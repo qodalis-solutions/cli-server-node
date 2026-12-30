@@ -16,6 +16,7 @@ import {
     kindOfMime,
     mimeOf,
     storageOps,
+    withPathLock,
     StorageOps,
     SearchHit,
 } from '@qodalis/server-plugin-filesystem';
@@ -93,7 +94,10 @@ export interface UploadFile {
     name: string;
     /** The path of the file below the folder, including its name (folder uploads). */
     relativePath?: string;
-    buffer: Buffer;
+    /** Bytes of the file. */
+    size: number;
+    /** A new stream of the bytes (each call reads the file from the start). */
+    stream(): Readable;
 }
 
 /** What `planZip` found. */
@@ -440,7 +444,7 @@ export class FileService {
         if (file.relativePath === undefined) assertValidName(file.name);
         const name = segments[segments.length - 1];
         const max = this.maxUploadBytes;
-        if (file.buffer.length > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
+        if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         let folder = base;
         for (const segment of segments.slice(0, -1)) {
             folder = joinPaths(folder, segment);
@@ -460,20 +464,53 @@ export class FileService {
                 }
             }
         }
-        await this.provider.uploadFile(dest, file.buffer);
+        await this.ops.writeStream(dest, file.stream(), file.size);
         const warning = replaced ? await this.notify([dest], 'onChanged', (p) => [p]) : undefined;
-        return { from, path: dest, size: file.buffer.length, etag: await this.ops.etag(dest), ...(warning ? { warning } : {}) };
+        return { from, path: dest, size: file.size, etag: await this.ops.etag(dest), ...(warning ? { warning } : {}) };
     }
 
     /** The upload of before: the file lands exactly at `path`, replacing what is there. */
-    async uploadAt(path: string, buffer: Buffer): Promise<{ path: string; size: number }> {
+    async uploadAt(path: string, file: { size: number; stream(): Readable }): Promise<{ path: string; size: number }> {
         assertValidName(baseNameOf(path));
         const max = this.maxUploadBytes;
-        if (buffer.length > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
+        if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         const existed = this.usage.size > 0 && (await this.provider.exists(path));
-        await this.provider.uploadFile(path, buffer);
+        await this.ops.writeStream(path, file.stream(), file.size);
         if (existed) await this.notify([path], 'onChanged', (p) => [p]);
-        return { path, size: buffer.length };
+        return { path, size: file.size };
+    }
+
+    /**
+     * `write` for a body too large to hold (a spooled file): the condition is checked under the per-path lock of this process, then
+     * the stream is written. (Small bodies go through `write`, which uses a storage's native condition, e.g. S3's.)
+     */
+    async writeStreamed(path: string, file: { size: number; stream(): Readable }, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
+        assertValidName(baseNameOf(path));
+        const max = this.maxUploadBytes;
+        if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
+        if (precondition.ifMatch === undefined && precondition.ifNoneMatch === undefined && !precondition.unconditional) {
+            throw new FsApiError(428, 'precondition_required', 'Send If-Match with the etag you read, or If-None-Match: * to create a file');
+        }
+        if (precondition.ifNoneMatch !== undefined && precondition.ifNoneMatch !== '*') {
+            throw new FsApiError(400, 'invalid_request', 'If-None-Match must be *', { field: 'If-None-Match' });
+        }
+        const existed = await withPathLock(this.provider, path, async () => {
+            let current: string | null = null;
+            try {
+                current = await this.ops.etag(path);
+            } catch (err) {
+                if (!isFsError(err, FileNotFoundError)) throw err;
+            }
+            if (precondition.ifNoneMatch === '*' && current !== null) throw new FsApiError(409, 'exists', `Path already exists: ${path}`);
+            if (precondition.ifMatch !== undefined && (current === null || (precondition.ifMatch !== '*' && precondition.ifMatch !== current))) {
+                throw new FsApiError(412, 'conflict', 'The file changed since it was read', { etag: current });
+            }
+            await this.ops.writeStream(path, file.stream(), file.size);
+            return current !== null;
+        });
+        if (existed) await this.notify([path], 'onChanged', (p) => [p]);
+        const stat = await this.provider.stat(path);
+        return { etag: await this.ops.etag(path), size: stat.size, modified: stat.modified };
     }
 
     // ----- search

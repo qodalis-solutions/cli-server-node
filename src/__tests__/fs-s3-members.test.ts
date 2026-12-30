@@ -85,4 +85,12 @@ describe('S3FileStorageProvider: members of the filesystem API', () => {
         mockSend.mockRejectedValueOnce(s3Error('InternalError', 500));
         await expect(provider.writeFileIf('/a', Buffer.from('x'), { ifMatch: 'x' })).rejects.toThrow('InternalError');
     });
+
+    it('s3-5: writeStream sends the stream itself with its ContentLength (no buffering)', async () => {
+        mockSend.mockResolvedValueOnce({});
+        const body = Readable.from([Buffer.from('abc')]);
+        await provider.writeStream('/up/a.bin', body, 3);
+        expect(mockSend.mock.calls[0][0]).toMatchObject({ _type: 'PutObject', Bucket: 'b', Key: 'up/a.bin', ContentLength: 3 });
+        expect(mockSend.mock.calls[0][0].Body).toBe(body);
+    });
 });

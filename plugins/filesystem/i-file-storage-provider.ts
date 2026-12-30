@@ -35,6 +35,13 @@ export interface IFileStorageProvider {
     /** Upload raw bytes to a file path. */
     uploadFile(path: string, content: Buffer): Promise<void>;
 
+    /**
+     * Write a file from a stream of exactly `size` bytes without holding it in memory (a folder's worth of uploads goes through
+     * here). Default: the stream is collected into a buffer and written with `uploadFile`, so only a storage that cannot stream
+     * needs nothing. The OS storage streams into a temporary file beside the target and renames it; S3 sends the stream.
+     */
+    writeStream?(path: string, content: Readable, size: number): Promise<void>;
+
     /** The top-level folders. Default: one root `/` (writable unless the storage is read-only). */
     roots?(): Promise<FileRoot[]>;
     /**

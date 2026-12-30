@@ -8,6 +8,7 @@ const ACTIONS: Partial<Record<keyof IFileStorageProvider, string>> = {
     remove: 'delete',
     writeFile: 'write',
     writeFileIf: 'write',
+    writeStream: 'upload',
     move: 'move',
     copy: 'copy',
 };

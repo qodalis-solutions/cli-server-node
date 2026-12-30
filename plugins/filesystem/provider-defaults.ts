@@ -118,6 +118,7 @@ export interface StorageOps {
     readRange(path: string, start: number, end: number): Promise<Readable>;
     readBytes(path: string, max: number): Promise<Buffer>;
     writeFileIf(path: string, content: Buffer, condition: WriteCondition): Promise<{ etag: string }>;
+    writeStream(path: string, content: Readable, size: number): Promise<void>;
     search(root: string, q: string, options: SearchOptions): Promise<SearchResult>;
 }
 
@@ -162,6 +163,11 @@ export function storageOps(provider: IFileStorageProvider): StorageOps {
                 await provider.writeFile(path, content);
                 return { etag: await ops.etag(path) };
             });
+        },
+        writeStream: async (path, content, size) => {
+            if (typeof provider.writeStream === 'function') return provider.writeStream(path, content, size);
+            // A storage that cannot stream: the bytes are held for this one write
+            await provider.uploadFile(path, await bufferOf(content, Number.MAX_SAFE_INTEGER));
         },
         search: async (root, q, options) => {
             if (typeof provider.search === 'function') return provider.search(root, q, options);

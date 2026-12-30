@@ -180,6 +180,7 @@ missing one, so a third-party storage with only the original members works (case
 | `roots()` → `[{ path, name, writable }]` | `[{ path: "/", name: "/", writable: true }]`; the read-only wrapper answers `writable: false` for the roots of its inner storage; the OS storage answers its allowed paths (`name` = last segment) |
 | `etag(path)` | `stat.etag` when the storage fills it, else the default rule above; a folder is `is_a_directory` |
 | `readRange(path, start, end)` (both inclusive, `end < size`) | the full download stream, skipped and cut |
+| `writeStream(path, readable, size)` | the stream is collected into a buffer and written with `uploadFile` (only a storage that cannot stream pays this); the OS storage streams into a temporary file beside the target (`<name>.<random>.qdtmp`) and renames it, removing it on failure; S3 sends the stream with `ContentLength: size` |
 | `readBytes(path, max)` | the first `max` bytes of the download stream |
 | `writeFileIf(path, content, { ifMatch?, ifNoneMatch? })` → `{ etag }` | under a per-path lock of this process: read the current etag (a missing file is "gone"); `ifNoneMatch: "*"` and the file exists → `exists`; `ifMatch` set and (gone or different) → `conflict` with the current etag or `null`; then `writeFile`, then the new etag. A storage with a native condition uses it (S3 `If-Match` / `If-None-Match: *`; a 412 or 409 from S3 becomes `conflict` / `exists`) |
 | `search(root, q, { limit, maxVisited, timeoutMs })` → `{ items, truncated }` | breadth-first walk over `list` from `root`: a name matches when it contains `q` (case-insensitive); entries marked `symlink` are never entered; stops when `maxVisited` entries were looked at, when `limit` hits are held (and one more matches) or when `timeoutMs` passed, and then says `truncated: true`; an unreadable folder below the root is skipped, the root must exist |
@@ -189,6 +190,19 @@ target's; zip and search never follow it). The API fills `etag` (default rule) a
 
 Storages must keep bytes unchanged: the in-memory storage keeps a `Buffer`; the JSON file storage stores text as text and any other bytes
 as base64 with `"encoding": "base64"` on the node; SQLite stores text as TEXT and other bytes as a BLOB. `size` is always the byte length.
+
+### Bodies are streamed, never held (`stream-1` ... `stream-9`)
+
+Upload files and raw `PUT /write` bodies are spooled to a temporary file under the OS temp folder (one folder per request, always removed
+before the answer is sent, also after an error or when the client aborts) while they arrive, with the limits enforced **on the bytes as
+they stream**: `maxUploadBytes` per file (413 `too_large`, `limit`), `maxUploadTotalBytes` over the whole request (413), the declared
+`Content-Length` is only an early refusal. The file is then given to the storage as a stream (`writeStream`). `PUT /write` without a
+condition is refused 428 before its body is read. A raw body up to 8 MiB is read back into memory and written with the storage's own conditional
+write; a larger one is written with `writeStream` after the condition was checked under the per-path lock of the process (so an S3 storage
+loses its native condition for those). JSON `{ "content" }` bodies are parsed in memory (limit `maxUploadBytes`). Cases: stream-1 multi-file
+streamed + temp folder empty; stream-2 legacy form; stream-3 per-file limit; stream-4 total limit on the stream; stream-5 client abort leaves
+nothing; stream-6 big `PUT /write` with `If-None-Match` 409 / stale `If-Match` 412 / success; stream-7 413 while streaming and 428 before the
+body; stream-8 OS `writeStream` atomic, failing stream leaves the old file and no temp file; stream-9 storage with only the original members.
 
 ## 3. Routes
 
@@ -477,7 +491,7 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | ticket-1 … ticket-9 | sign-in provider (fake) | `POST /ticket`, `GET /download?inline=1&ticket=` | issue (200, 64 hex, 300); open without sign-in with the sandbox headers + `Cache-Control: private, max-age=300` + `Referrer-Policy: no-referrer`, reuse x3; wrong / long / empty → 401 `invalid_ticket`; expiry at 300 s (fake clock); ignored on other routes, without `inline=1`, `inline=0`, on POST → 401 without code; permission revoked → 403; ended session → 401 `invalid_ticket`; `Range` → 206, missing 404, folder 400; unprotected server accepts |
 | usage-1 … usage-10 | W | §6 | see the test names: `POST /usage`, `usagesUnder`, delete guard (file, folder), batch delete, rename and move hooks, copy / write / upload `onChanged`, a failing provider, several providers |
 | min-1 … min-8 | in-memory behind a provider with only the original members | defaults | roots, etag rule, ranges, 304, cat, conditional write, lock, search + `maxVisited` + timeout, zip, rename, copy, move, upload, rm |
-| s3-1 … s3-4 | S3 (SDK mock) | native members | ETag without quotes in `etag`/`stat`/`list`; ranged GET `bytes=2-4`; `IfMatch: "<etag>"` / `IfNoneMatch: *`; 412 → `exists` / `conflict` with the current etag; missing key → `conflict` `null` |
+| s3-1 … s3-5 | S3 (SDK mock) | native members (s3-5: `writeStream` sends the stream with `ContentLength`) | ETag without quotes in `etag`/`stat`/`list`; ranged GET `bytes=2-4`; `IfMatch: "<etag>"` / `IfNoneMatch: *`; 412 → `exists` / `conflict` with the current etag; missing key → `conflict` `null` |
 | mime-1, mime-2 | — | mime table, kind groups | §1 |
 | events-1 | in-memory | `fs:changed` | `mkdir, write, upload, move (rename), mkdir, move, copy, delete`, `newPath` on move |
 | gate-1 | — | permissions | §1 |

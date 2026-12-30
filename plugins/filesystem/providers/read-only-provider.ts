@@ -32,6 +32,7 @@ export function readOnlyFileStorage(inner: IFileStorageProvider): IFileStoragePr
         readRange: (path: string, start: number, end: number) => ops.readRange(path, start, end),
         readBytes: (path: string, max: number) => ops.readBytes(path, max),
         writeFileIf: (path: string) => denied(path),
+        writeStream: (path: string) => denied(path),
         search: (root: string, q: string, options: SearchOptions): Promise<SearchResult> => ops.search(root, q, options),
     };
 }
