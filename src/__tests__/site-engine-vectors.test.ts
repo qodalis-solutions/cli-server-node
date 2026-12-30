@@ -45,6 +45,23 @@ describe('engine validation vectors', () => {
             }
             expect(checked).toBeGreaterThan(40);
         });
+
+        it('the anchor field type and the 512 KB limit: invalid_anchor, duplicate_anchor and too_long at path "" are 400 invalid_document', async () => {
+            h = await startSite('memory');
+            const a = api(h);
+            const site = await a.site();
+            const section = (id: string, anchor: string) => ({ id, type: 'section', settings: { anchor }, children: [] });
+            const bad = await a.post(`/sites/${site.id}/pages`, { title: 'A', document: { version: 1, blocks: [section('s1', 'Bad Anchor!')] } });
+            expect([bad.status, bad.body.code, bad.body.errors.map((e: any) => e.code)]).toEqual([400, 'invalid_document', ['invalid_anchor']]);
+            const dup = await a.post(`/sites/${site.id}/pages`, { title: 'B', document: { version: 1, blocks: [section('s1', 'team'), section('s2', 'team')] } });
+            expect([dup.status, dup.body.errors.map((e: any) => e.code)]).toEqual([400, ['duplicate_anchor']]);
+            const ok = await a.post(`/sites/${site.id}/pages`, { title: 'C', document: { version: 1, blocks: [section('s1', 'team'), section('s2', 'contact')] } });
+            expect(ok.status).toBe(201);
+            const huge = { version: 1, blocks: Array.from({ length: 300 }, (_, i) => ({ id: `t${i}`, type: 'text', settings: { text: 'x'.repeat(2000) } })) };
+            const res = await a.post(`/sites/${site.id}/pages`, { title: 'Huge', document: huge });
+            expect(res.status).toBe(400);
+            expect(res.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: '', code: 'too_long' })]));
+        });
     });
 });
 
