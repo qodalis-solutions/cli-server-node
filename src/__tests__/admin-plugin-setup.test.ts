@@ -195,7 +195,7 @@ describe('plugin setup: answers before the plugin loads', () => {
 });
 
 describe('plugin setup: a required connection', () => {
-    it('is missing while its kind has no default connection, never when the setting is optional', async () => {
+    it('is missing while empty, whether or not a default exists; a name or none is a value', async () => {
         const net = new FakeServerNet();
         const entries = [
             { key: 'db', type: 'connection', default: null, required: true, connection: { kind: 'sql' } },
@@ -205,14 +205,14 @@ describe('plugin setup: a required connection', () => {
         const h = await startServer({ net });
         await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'conn' }).expect(202);
         const view = (await request(h.cli.app).get(`${SBASE}/installed/conn/setup`).set(bearer(h.token))).body;
-        expect(view.missing).toEqual(['db']);
+        expect(view.missing).toEqual(['db', 'cache']);
         const fin = await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ finish: true });
         expect(fin.status).toBe(400);
-        expect(fin.body).toEqual({ error: 'setup-incomplete', code: 'setup-incomplete', missing: ['db'] });
-        // a default connection of the kind makes the empty value fine; 'none' on the optional one is fine too
+        expect(fin.body).toEqual({ error: 'setup-incomplete', code: 'setup-incomplete', missing: ['db', 'cache'] });
+        // as the plugin's own check: an empty required connection is missing even when a default exists; a name or none is a value
         await h.cli.builder.connections!.create({ name: 'main', type: 'postgres', settings: { host: 'h', database: 'd' } });
-        expect((await request(h.cli.app).get(`${SBASE}/installed/conn/setup`).set(bearer(h.token))).body.missing).toEqual([]);
-        await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ values: { cache: 'none' } }).expect(200);
+        expect((await request(h.cli.app).get(`${SBASE}/installed/conn/setup`).set(bearer(h.token))).body.missing).toEqual(['db', 'cache']);
+        await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ values: { db: 'main', cache: 'none' } }).expect(200);
         const done = await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ finish: true });
         expect(done.status).toBe(200);
         expect(done.body.state).toBe('done');

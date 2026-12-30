@@ -264,8 +264,6 @@ export class PluginSetupService {
             .filter((e) => e.required === true && (!e.visibleWhen || qdConfigConditionHolds(e.visibleWhen, valueOf)))
             .filter((e) => {
                 if (e.sensitive) return e.isSet !== true;
-                // An empty connection is the default of its kind: missing only when the kind has none and the setting needs one
-                if (e.type === 'connection' && (e.value === null || e.value === '')) return !e.connection?.optional && !e.resolved;
                 return emptyValue(e.value);
             })
             .map((e) => e.key);
