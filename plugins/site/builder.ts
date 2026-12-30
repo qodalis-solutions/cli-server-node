@@ -16,6 +16,7 @@ import { createPublicSiteController } from './public-controller';
 import { createSiteHandler, siteNotFoundOwner } from './serve';
 import { createSiteFlowSteps } from './flow-steps';
 import { SiteService, type SiteServiceOptions } from './service';
+import { defaultBundledThemesDir } from './themes';
 import { SqlSiteStore, type SiteTableOptions } from './sql-store';
 import type { SiteStore } from './store';
 
@@ -74,6 +75,8 @@ export interface QdSitePluginResult {
     store: SiteStore;
     /** Resolves once the store is ready; rejects when the schema fails. */
     ready: Promise<void>;
+    /** Resolves once the bundled themes are installed (never rejects). */
+    themesReady: Promise<void>;
     setEventBus(eventBus: IQdEventBus): void;
     /** Receives the server's plugin services when mounted (the host check of the address check). */
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
@@ -98,6 +101,7 @@ export class QdSiteBuilder {
     private serviceOptions: Partial<SiteServiceOptions> = {};
     private scheduler?: SiteJobScheduler;
     private consoleDir?: string | false;
+    private bundledThemesDir?: string | false;
     private filesLookup: () => SiteFiles | undefined = () => undefined;
     private filesGiven = false;
     private backgroundWork = true;
@@ -242,6 +246,15 @@ export class QdSiteBuilder {
         return this;
     }
 
+    /**
+     * Where the packed bundled themes are (`<id>-<version>.zip`, made by `npm run pack-themes`); by default the folder next to the plugin. `false` installs none.
+     * They are installed on start when the server has none or an older version.
+     */
+    setBundledThemesDir(dir: string | false): this {
+        this.bundledThemesDir = dir;
+        return this;
+    }
+
     /** Where the Console's site page is; by default the copy next to the plugin, else the installed package. `false` leaves it out. */
     setConsoleDir(dir: string | false): this {
         this.consoleDir = dir;
@@ -296,6 +309,8 @@ export class QdSiteBuilder {
 
         const ready = store.ready;
         ready.catch((err) => warn('startup', err));
+        // The bundled themes are installed once the store is ready; reads of themes wait for it, the server does not
+        const themesReady = service.themes.startBundled(this.bundledThemesDir === false ? undefined : (this.bundledThemesDir ?? defaultBundledThemesDir(__dirname)), ready, (m) => this.serviceOptions.logger?.warn(m));
         const page = siteConsolePage(this.consoleDir);
         return {
             prefix: SITE_PREFIX,
@@ -322,6 +337,7 @@ export class QdSiteBuilder {
             service,
             store,
             ready,
+            themesReady,
             // The server hands its services over when the plugin is mounted: the host check of the address check comes from them
             setServices: (services) => {
                 // The file service of the filesystem plugin, unless the host gave one with `useFiles`

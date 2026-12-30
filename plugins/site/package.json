@@ -7,14 +7,16 @@
     "files": [
         "dist",
         "console",
+        "bundled-themes",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
         "copy-console": "node scripts/copy-console.js",
-        "prebuild": "npm run copy-console",
+        "pack-themes": "node scripts/pack-themes.js",
+        "prebuild": "npm run copy-console && npm run pack-themes",
         "build": "tsc",
-        "prepublishOnly": "npm run copy-console"
+        "prepublishOnly": "npm run copy-console && npm run pack-themes"
     },
     "keywords": [
         "cli",

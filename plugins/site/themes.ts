@@ -4,6 +4,8 @@
  * plugin stores the files and the packed file, never runs anything of it.
  */
 import { createHash } from 'crypto';
+import { existsSync, readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
 import { readThemePackage, sha256Hex, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
 import { readArchive, writeArchive } from './theme-archive';
 import { SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
@@ -73,6 +75,8 @@ export interface SiteThemesOptions {
 export interface InstallFlags {
     replace?: boolean;
     downgrade?: boolean;
+    /** No audit entry (the install of the bundled themes at start is not a person's action). */
+    silent?: boolean;
     source?: ThemeSource;
     /** The npm name of a package from the Plugin store. */
     package?: string | null;
@@ -87,11 +91,70 @@ export interface ThemeCheckResult {
     replaces?: { id: string; version: string; source: ThemeSource; usedBy: number };
 }
 
+/** A theme shipped in the plugin's package: read and checked once, installed on start when the server has none or an older one. */
+interface BundledTheme {
+    manifest: ThemeManifest;
+    files: PackageFile[];
+    bytes: Buffer;
+    warnings: PackageIssue[];
+}
+const START_CALLER: SiteCaller = { name: undefined, signedIn: false, can: () => true };
+
+/** Where the packed bundled themes are by default: `bundled-themes` next to the plugin's sources (`dist/..`), made by `npm run pack-themes`. */
+export function defaultBundledThemesDir(from: string): string | undefined {
+    return [join(from, 'bundled-themes'), join(from, '..', 'bundled-themes')].find((d) => existsSync(d));
+}
+
 const issue = (i: PackageIssue) => ({ path: i.path, code: i.code, message: i.message, ...(i.field ? { field: i.field } : {}), ...(i.line ? { line: i.line } : {}) });
 const bytesOf = (c: Uint8Array | string): Buffer => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c));
 
 export class SiteThemes {
     constructor(private readonly o: SiteThemesOptions) {}
+
+    /** Resolves when the bundled themes are installed (every read waits for it); never rejects. */
+    private starting: Promise<void> = Promise.resolve();
+    private readonly bundled = new Map<string, BundledTheme>();
+
+    /** The bundled themes are installed (a start is pending, or none). */
+    whenReady(): Promise<void> {
+        return this.starting;
+    }
+
+    /**
+     * Reads the packed themes of `dir` (`<id>-<version>.zip`) and installs each one that the server does not have, or has in an older version, with source `bundled`
+     * (an upload of the same or a newer version stays). A file that is not a valid theme, or a theme that fails to install, is logged and skipped: the server always starts.
+     */
+    startBundled(dir: string | undefined, afterStore: Promise<void>, warn: (message: string) => void): Promise<void> {
+        this.starting = (async () => {
+            try {
+                await afterStore;
+                if (!dir || !existsSync(dir)) return;
+                for (const name of readdirSync(dir).filter((f) => f.endsWith('.zip')).sort()) {
+                    try {
+                        const bytes = readFileSync(join(dir, name));
+                        const { files, manifest, errors, warnings } = this.evaluate(bytes);
+                        if (errors.length || !manifest) throw new Error(errors[0]?.message ?? 'no theme.json');
+                        this.bundled.set(manifest.id, { manifest, files, bytes, warnings });
+                    } catch (err) {
+                        warn(`site: the bundled theme ${name} is not valid and was left out: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                }
+                for (const [id, b] of this.bundled) {
+                    try {
+                        const installed = await this.store.getTheme(id);
+                        if (installed && compareVersions(installed.version, b.manifest.version) >= 0) continue;
+                        await this.install(b.manifest, b.files, b.bytes, START_CALLER, { source: 'bundled', replace: true, downgrade: true, silent: true });
+                    } catch (err) {
+                        // another copy of the server installed it at the same moment (409), or the store failed: the next start tries again
+                        if (!(err instanceof SiteError && err.status === 409)) warn(`site: installing the bundled theme ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                }
+            } catch (err) {
+                warn(`site: the bundled themes were not installed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        })();
+        return this.starting;
+    }
 
     private get store() {
         return this.o.store;
@@ -135,6 +198,7 @@ export class SiteThemes {
     /** `POST /themes/check`: reads and checks a file, installs nothing. A bad package is an answer (`ok: false`), not an error. */
     async check(file: { buffer: Buffer } | undefined, caller: SiteCaller, flags: InstallFlags = {}): Promise<ThemeCheckResult> {
         this.o.require(caller, SitePermissions.Themes);
+        await this.starting;
         const bytes = this.bytesOfUpload(file);
         const { manifest, errors, warnings } = this.evaluate(bytes);
         const result: ThemeCheckResult = { ok: errors.length === 0, manifest, errors: errors.map(issue), warnings: warnings.map(issue) };
@@ -149,6 +213,7 @@ export class SiteThemes {
     /** `POST /themes/upload`: installs, or with `replace` updates, a theme. 201 for a new theme, 200 for a replaced one. */
     async upload(file: { buffer: Buffer } | undefined, caller: SiteCaller, flags: InstallFlags = {}): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         this.o.require(caller, SitePermissions.Themes);
+        await this.starting;
         const bytes = this.bytesOfUpload(file);
         const { files, manifest, errors, warnings } = this.evaluate(bytes);
         if (errors.length || !manifest) {
@@ -181,7 +246,7 @@ export class SiteThemes {
             }
             return { created: !installed, previous: installed };
         });
-        await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
+        if (!flags.silent) await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
             themeId: record.id, version: record.version, source, ...(previous ? { previousVersion: previous.version } : {}),
         });
         const notes = this.scriptsNote(record);
@@ -202,6 +267,7 @@ export class SiteThemes {
     }
 
     async list(query: Record<string, unknown>): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+        await this.starting;
         const { skip, size } = v.pageParams(query);
         const { items, total } = await this.store.listThemes(v.queryString(query, 'q'), skip, size);
         const usage = await this.store.themeUsage();
@@ -241,6 +307,7 @@ export class SiteThemes {
     }
 
     private async require(id: string): Promise<ThemeRecord> {
+        await this.starting;
         const theme = THEME_ID_PATTERN.test(id) ? await this.store.getTheme(id) : undefined;
         if (!theme) throw new SiteError('theme not found', 404, undefined, 'not_found');
         return theme;
@@ -276,6 +343,9 @@ export class SiteThemes {
             await this.store.deleteTheme(id);
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
         });
+        // A bundled theme that an upload replaced goes back to the bundled copy: the server always has its ten
+        const bundled = this.bundled.get(id);
+        if (bundled && !(await this.store.getTheme(id))) await this.install(bundled.manifest, bundled.files, bundled.bytes, START_CALLER, { source: 'bundled', silent: true });
     }
 
     /** Packs the stored files of a theme again (when the packed file is not kept). */
