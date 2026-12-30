@@ -2,7 +2,7 @@ import { validateSiteActions, type SiteAction } from '@qodalis/site-engine';
 import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormRecord, type PageRecord, type PartRecord, type SiteRecord, SITE_PUBLIC_PREFIX } from './model';
 import type { SiteCaller } from './service';
 import type { SiteStore } from './store';
-import { buildRecipeFlow, checkParams, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
+import { buildRecipeFlow, checkParams, eventRecipe, isEventRecipe, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
 import { hostnameOf } from './serve';
 
 type Json = Record<string, unknown>;
@@ -136,9 +136,13 @@ export class SiteActions {
         if (!recipe || !recipeIds().includes(recipeId)) throw new SiteError(`there is no recipe "${recipeId}"`, 400, 'recipe', 'recipe_unknown');
         const site = await this.host.requireSite(siteId);
         const target = isObject(body.target) ? body.target : undefined;
-        if (!target || (target.kind !== 'button' && target.kind !== 'form')) throw new SiteError('target must be { kind: "button", pageId, blockId, field } or { kind: "form", formId }', 400, 'target', 'invalid_target');
+        if (!target || (target.kind !== 'button' && target.kind !== 'form' && target.kind !== 'event')) throw new SiteError('target must be { kind: "button", pageId, blockId, field }, { kind: "form", formId } or { kind: "event", event, formId? }', 400, 'target', 'invalid_target');
         if (!recipe.for.includes(target.kind)) throw new SiteError(`the recipe "${recipeId}" is not for a ${target.kind}`, 400, 'target', 'invalid_target');
-        const unmet = unmetNeeds(recipe);
+        const catalogue = recipeCatalogue(this.environment(caller));
+        // an event recipe does what its `do` says: that effect's needs count too
+        const wanted = isObject(body.params) ? body.params.do : undefined;
+        const effect = isEventRecipe(recipeId) && typeof wanted === 'string' ? catalogue.find((r) => r.id === wanted) : undefined;
+        const unmet = [...unmetNeeds(recipe), ...(effect ? unmetNeeds(effect).filter((n) => n.plugin !== 'flows') : [])];
         if (unmet.length) throw new SiteError(`the recipe "${recipeId}" needs: ${unmet.map((n) => n.hint).join(' ')}`, 409, undefined, 'recipe_needs', { needs: unmet });
         const checked = checkParams(recipeId, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
@@ -155,6 +159,15 @@ export class SiteActions {
             if (!page || page.siteId !== site.id) throw new SiteError('the page is not a page of this site', 400, 'target', 'unknown_page');
             const name = this.readText(body.name, 'name', 100) ?? `Button on ${page.title}`;
             recipeTarget = { kind: 'action', siteId: site.id, actionId: this.freeId(site, name), actionName: name };
+        } else if (target.kind === 'event') {
+            const spec = eventRecipe(recipeId)!;
+            if (target.event !== undefined && target.event !== spec.event) throw new SiteError(`the recipe "${recipeId}" is for the event ${spec.event}`, 400, 'target', 'invalid_target');
+            if (target.formId !== undefined && target.formId !== null && target.formId !== '') {
+                if (!spec.forms) throw new SiteError(`the recipe "${recipeId}" is not about a form`, 400, 'target', 'invalid_target');
+                form = typeof target.formId === 'string' ? await this.host.store.getForm(target.formId) : undefined;
+                if (!form || form.siteId !== site.id) throw new SiteError('the form is not a form of this site', 400, 'target', 'unknown_form');
+            }
+            recipeTarget = { kind: 'event', siteId: site.id, recipe: recipeId, event: spec.event, ...(form ? { formId: form.id, formName: form.name } : {}) };
         } else {
             form = typeof target.formId === 'string' ? await this.host.store.getForm(target.formId) : undefined;
             if (!form || form.siteId !== site.id) throw new SiteError('the form is not a form of this site', 400, 'target', 'unknown_form');
@@ -164,7 +177,7 @@ export class SiteActions {
         const made = buildRecipeFlow(recipeId, checked.values, recipeTarget);
         const fc = flowsCaller(caller);
         const flow = await this.makeFlow(flows, fc, made, recipeId, checked.values, recipeTarget);
-        if (recipeTarget.kind === 'form') return { flow: { id: flow.id, name: flow.name } };
+        if (recipeTarget.kind !== 'action') return { flow: { id: flow.id, name: flow.name } };
         try {
             const action: SiteAction = { id: recipeTarget.actionId, name: recipeTarget.actionName, enabled: true, flowId: flow.id, ...(confirm ? { confirm } : {}), ...(success ? { success } : {}), ...(failure ? { failure } : {}) };
             const saved = await this.save(site.id, caller, action, 'create');
@@ -177,7 +190,7 @@ export class SiteActions {
 
     /** A flow made by a recipe: created with its marker, published and switched on; taken back when a step fails. */
     private async makeFlow(flows: FlowsPort, fc: FlowsCaller, made: ReturnType<typeof buildRecipeFlow>, recipeId: string, values: Record<string, string>, target: RecipeTarget) {
-        const base = `site-${target.kind === 'action' ? target.actionId : target.formId.slice(-8).toLowerCase()}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^[^a-z]+/, 's').slice(0, 52);
+        const base = `site-${target.kind === 'action' ? target.actionId : target.kind === 'event' ? target.recipe + (target.formId ? '-' + target.formId.slice(-6).toLowerCase() : '') : target.formId.slice(-8).toLowerCase()}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^[^a-z]+/, 's').slice(0, 52);
         let flow: any;
         for (let i = 0; i < 20 && !flow; i++) {
             const name = i === 0 ? base : `${base}-${i + 1}`;
@@ -493,9 +506,9 @@ export class SiteActions {
                 if (usedFlows.has(row.id)) continue;
                 const event: string | undefined = row.trigger?.event;
                 const filter: string = row.trigger?.filter ?? '';
-                const formId = event === 'site:form-submitted' ? forms.find((f) => filter.includes(`'${f.id}'`))?.id : undefined;
+                const formId = event === 'site:form-submitted' || event === 'site:submission-status-changed' ? forms.find((f) => filter.includes(`'${f.id}'`))?.id : undefined;
                 const form = forms.find((f) => f.id === formId);
-                const kind = formId ? 'form' : String(row.trigger?.type ?? '').endsWith('schedule') ? 'schedule' : 'event';
+                const kind = formId && event === 'site:form-submitted' ? 'form' : String(row.trigger?.type ?? '').endsWith('schedule') ? 'schedule' : 'event';
                 const recipe = row.recipe ? { id: row.recipe.recipe as string, params: row.recipe.params as Json } : null;
                 const page = event === 'site:page-published' ? undefined : undefined;
                 void page;
@@ -503,7 +516,7 @@ export class SiteActions {
                     id: `flow:${row.id}`, kind, enabled: row.enabled === true,
                     flow: { id: row.id, name: row.name, title: row.title },
                     recipe,
-                    when: kind === 'form' ? { kind, label: `${form?.name ?? 'A form'} is submitted`, formId, formName: form?.name } : kind === 'schedule' ? { kind, label: `On a schedule (${row.trigger?.cron ?? ''})`, schedule: row.trigger?.cron } : { kind, label: event ?? 'An event', event },
+                    when: kind === 'form' ? { kind, label: `${form?.name ?? 'A form'} is submitted`, formId, formName: form?.name } : kind === 'schedule' ? { kind, label: `On a schedule (${row.trigger?.cron ?? ''})`, schedule: row.trigger?.cron } : { kind, label: (recipe && eventRecipe(recipe.id)?.label) ?? event ?? 'An event', event, ...(formId ? { formId, formName: form?.name } : {}) },
                     then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : row.title },
                     usedBy: [],
                     stats: { last7Days: 0, lastAt: row.lastRun?.startedAt ?? null, lastRun: await lastRun(row) },

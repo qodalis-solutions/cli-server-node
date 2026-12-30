@@ -29,7 +29,7 @@ export interface Recipe {
     label: string;
     description: string;
     icon: string;
-    for: Array<'button' | 'form'>;
+    for: Array<'button' | 'form' | 'event'>;
     needs: RecipeNeed[];
     fields: RecipeField[];
 }
@@ -42,14 +42,17 @@ export interface RecipeEnvironment {
 }
 
 /** What starts the flow: a button of the site (`site:action-pressed` of this action) or a form (`site:form-submitted` of this form). */
-export type RecipeTarget = { kind: 'action'; siteId: string; actionId: string; actionName: string } | { kind: 'form'; siteId: string; formId: string; formName: string };
+export type RecipeTarget =
+    | { kind: 'action'; siteId: string; actionId: string; actionName: string }
+    | { kind: 'form'; siteId: string; formId: string; formName: string }
+    | { kind: 'event'; siteId: string; recipe: string; event: string; formId?: string; formName?: string };
 
 interface RecipeSpec {
     id: string;
     label: string;
     description: string;
     icon: string;
-    for: Array<'button' | 'form'>;
+    for: Array<'button' | 'form' | 'event'>;
     /** The step the recipe needs, its plugin, the permission the flow declares for it and the hint when it is missing. */
     needs: Array<{ plugin: string; step?: string; permission?: string; hint: string }>;
     fields: RecipeField[];
@@ -58,10 +61,19 @@ interface RecipeSpec {
 }
 
 /** The part of a template that names what happened, for the text of an email, a task or a call. */
-const where = (target: RecipeTarget): string =>
-    target.kind === 'action'
-        ? 'The button "{{ trigger.data.actionName }}" was pressed' + '{{ trigger.data.pagePath ? " on " + trigger.data.pagePath : "" }}.'
-        : `The form "${target.formName}" was submitted on {{ trigger.data.pagePath }}.`;
+const where = (target: RecipeTarget): string => {
+    if (target.kind === 'action') return 'The button "{{ trigger.data.actionName }}" was pressed' + '{{ trigger.data.pagePath ? " on " + trigger.data.pagePath : "" }}.';
+    if (target.kind === 'form') return `The form "${target.formName}" was submitted on {{ trigger.data.pagePath }}.`;
+    return EVENT_RECIPES.find((e) => e.id === target.recipe)!.text;
+};
+
+/** The recipes for what happens on the site itself: which event, its audience permission, the filter besides the site, the text and the label the Flows tab shows. */
+const EVENT_RECIPES = [
+    { id: 'entry-approved', label: 'An entry is approved', description: 'When an entry of a form (a guestbook, a review) is approved.', icon: 'check', event: 'site:submission-status-changed', permission: 'site:forms', filter: "data.status == 'approved'", forms: true, text: 'An entry of the form "{{ trigger.data.formName }}" was approved (submission {{ trigger.data.submissionId }}).' },
+    { id: 'page-not-found', label: 'A page is not found', description: 'When a visitor asks for an address the site does not have (sampled).', icon: 'search', event: 'site:page-not-found', permission: 'site:read', filter: '', forms: false, text: 'A visitor asked for {{ trigger.data.path }}, which the site does not have.' },
+    { id: 'publish-failed', label: 'Publishing fails', description: 'When a publish did not work and nothing went live.', icon: 'alert', event: 'site:publish-failed', permission: 'site:read', filter: '', forms: false, text: 'Publishing failed: {{ trigger.data.error }}' },
+] as const;
+const EFFECTS = ['email-me', 'notify-me', 'create-task'];
 
 const RECIPES: RecipeSpec[] = [
     {
@@ -85,7 +97,7 @@ const RECIPES: RecipeSpec[] = [
         for: ['button', 'form'],
         needs: [{ plugin: 'flows', step: 'action.notify', hint: 'Notifications are not available on this server.' }],
         fields: [{ name: 'message', label: 'Message', type: 'textarea', required: false, help: 'Default: what happened and on which page.' }],
-        steps: (p, t) => [{ type: 'action.notify', config: { severity: 'info', title: t.kind === 'action' ? '{{ trigger.data.actionName }}' : `Form: ${t.formName}`, message: p.message || where(t), requiredPermission: 'admin:access' } }],
+        steps: (p, t) => [{ type: 'action.notify', config: { severity: 'info', title: t.kind === 'action' ? '{{ trigger.data.actionName }}' : t.kind === 'form' ? `Form: ${t.formName}` : EVENT_RECIPES.find((e) => e.id === t.recipe)!.label, message: p.message || where(t), requiredPermission: 'admin:access' } }],
     },
     {
         id: 'create-task',
@@ -139,12 +151,29 @@ const RECIPES: RecipeSpec[] = [
 ];
 
 export function recipeIds(): string[] {
-    return RECIPES.map((r) => r.id);
+    return [...RECIPES.map((r) => r.id), ...EVENT_RECIPES.map((r) => r.id)];
 }
+
+export const isEventRecipe = (id: string): boolean => EVENT_RECIPES.some((e) => e.id === id);
+
+/** The event of an event recipe, whether a form may narrow it and its label. */
+export const eventRecipe = (id: string) => EVENT_RECIPES.find((e) => e.id === id);
+
+/** The fields of an event recipe: what to do (`do`) and the values of that effect (each needed only for its effect). */
+const eventFields = (): RecipeField[] => [
+    { name: 'do', label: 'What to do', type: 'select', required: true, default: 'notify-me', options: [...EFFECTS] },
+    { name: 'to', label: 'To', type: 'email', required: false, help: 'For email-me.' },
+    { name: 'subject', label: 'Subject', type: 'text', required: false, help: 'For email-me.' },
+    { name: 'message', label: 'Message', type: 'textarea', required: false, help: 'For notify-me.' },
+    { name: 'project', label: 'Project', type: 'project', required: false, help: 'For create-task.' },
+    { name: 'title', label: 'Title', type: 'text', required: false, help: 'For create-task.' },
+];
 
 /** The catalogue as the caller sees it: each need says whether it is installed and, with a permission, whether the caller holds it. */
 export function recipeCatalogue(env: RecipeEnvironment): Recipe[] {
-    return RECIPES.map((r) => ({
+    const flowsNeed = (): RecipeNeed => ({ plugin: 'flows', installed: env.flows, permission: 'flows:publish', allowed: env.can('flows:publish'), hint: 'Flows must be installed, and you need to be allowed to publish flows.' });
+    const events: Recipe[] = EVENT_RECIPES.map((e) => ({ id: e.id, label: e.label, description: e.description, icon: e.icon, for: ['event'], needs: [flowsNeed()], fields: eventFields() }));
+    return [...RECIPES.map((r) => ({
         id: r.id, label: r.label, description: r.description, icon: r.icon, for: [...r.for], fields: r.fields.map((f) => ({ ...f })),
         needs: [
             { plugin: 'flows', installed: env.flows, permission: 'flows:publish', allowed: env.can('flows:publish'), hint: 'Flows must be installed, and you need to be allowed to publish flows.' },
@@ -153,7 +182,7 @@ export function recipeCatalogue(env: RecipeEnvironment): Recipe[] {
                 return { plugin: n.plugin, installed, ...(n.permission ? { permission: n.permission, allowed: env.can(n.permission) } : {}), hint: n.hint };
             }),
         ],
-    }));
+    })), ...events];
 }
 
 /** The needs a recipe has that are not met for this caller (empty: go ahead). */
@@ -168,6 +197,14 @@ export interface RecipeProblem {
 
 /** The values of a recipe's fields as text, checked (`invalid_params` carries the problems per field). Unknown names are refused. */
 export function checkParams(recipeId: string, params: unknown): { values: Record<string, string>; problems: RecipeProblem[] } {
+    if (isEventRecipe(recipeId)) {
+        const given = params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+        const effect = typeof given.do === 'string' ? given.do : 'notify-me';
+        if (!EFFECTS.includes(effect)) return { values: {}, problems: [{ field: 'do', message: `What to do must be one of ${EFFECTS.join(', ')}` }] };
+        const { do: _do, ...rest } = given;
+        const inner = checkParams(effect, rest);
+        return { values: { do: effect, ...inner.values }, problems: inner.problems };
+    }
     const spec = RECIPES.find((r) => r.id === recipeId)!;
     const problems: RecipeProblem[] = [];
     const given = params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
@@ -197,6 +234,7 @@ export function checkParams(recipeId: string, params: unknown): { values: Record
 
 /** The sentence the Flows tab shows for what the recipe does. */
 export function recipeSentence(recipeId: string, params: Record<string, unknown>): string {
+    if (isEventRecipe(recipeId)) return recipeSentence(String(params.do ?? 'notify-me'), params);
     const p = (name: string) => String(params[name] ?? '');
     switch (recipeId) {
         case 'email-me': return `email ${p('to')}`;
@@ -215,16 +253,17 @@ export interface RecipeFlow {
 
 /** The flow a recipe makes: a trigger on the event of the button (or form), the recipe's steps, an end. The permissions are the event's audience and the steps'. */
 export function buildRecipeFlow(recipeId: string, values: Record<string, string>, target: RecipeTarget): RecipeFlow {
-    const spec = RECIPES.find((r) => r.id === recipeId)!;
+    const event = target.kind === 'event' ? EVENT_RECIPES.find((e) => e.id === recipeId)! : undefined;
+    const spec = RECIPES.find((r) => r.id === (event ? values.do : recipeId))!;
     const quote = (s: string) => `'${s.replace(/'/g, "\\'")}'`;
-    const filter = target.kind === 'action' ? `data.siteId == ${quote(target.siteId)} && data.actionId == ${quote(target.actionId)}` : `data.siteId == ${quote(target.siteId)} && data.formId == ${quote(target.formId)}`;
-    const trigger = { id: 'trigger', type: 'trigger.event', config: { event: target.kind === 'action' ? 'site:action-pressed' : 'site:form-submitted', filter } };
+    const filter = target.kind === 'event' ? [`data.siteId == ${quote(target.siteId)}`, ...(event!.filter ? [event!.filter] : []), ...(target.formId ? [`data.formId == ${quote(target.formId)}`] : [])].join(' && ') : target.kind === 'action' ? `data.siteId == ${quote(target.siteId)} && data.actionId == ${quote(target.actionId)}` : `data.siteId == ${quote(target.siteId)} && data.formId == ${quote(target.formId)}`;
+    const trigger = { id: 'trigger', type: 'trigger.event', config: { event: target.kind === 'event' ? target.event : target.kind === 'action' ? 'site:action-pressed' : 'site:form-submitted', filter } };
     const steps = spec.steps(values, target).map((s, i) => ({ id: `step${i + 1}`, type: s.type, config: s.config }));
     const nodes = [trigger, ...steps, { id: 'done', type: 'control.end', config: {} }];
     const edges = nodes.slice(0, -1).map((n, i) => ({ id: `e${i}`, from: n.id, to: nodes[i + 1].id, port: 'out' }));
-    const permissions = [target.kind === 'action' ? 'site:edit' : 'site:forms', ...spec.needs.map((n) => n.permission).filter((x): x is string => !!x)];
+    const permissions = [event ? event.permission : target.kind === 'action' ? 'site:edit' : 'site:forms', ...spec.needs.map((n) => n.permission).filter((x): x is string => !!x)];
     return {
         definition: { schema: 1, nodes, edges, permissions: [...new Set(permissions)], scope: { plugin: 'site', id: target.siteId } },
-        title: `${target.kind === 'action' ? target.actionName : target.formName}: ${recipeSentence(recipeId, values)}`.slice(0, 200),
+        title: `${event ? event.label + (target.kind === 'event' && target.formName ? ` (${target.formName})` : '') : target.kind === 'action' ? target.actionName : (target as { formName: string }).formName}: ${recipeSentence(recipeId, values)}`.slice(0, 200),
     };
 }

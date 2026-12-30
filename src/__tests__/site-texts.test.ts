@@ -64,8 +64,30 @@ describe('site texts', () => {
             return flows!.service.waitForRun(SYSTEM_CALLER, runId, { pollMs: 10, timeoutMs: 10_000 });
         };
         expect((await run('set-text', { site: site.id, name: 'announcement', value: 'Sale!' })).status).toBe('completed');
-        expect((await a.get(`/sites/${site.id}/texts`)).body.items).toEqual([{ name: 'announcement', value: 'Sale!' }]);
+        expect((await a.get(`/sites/${site.id}/texts`)).body.items).toEqual([{ name: 'announcement', value: 'Sale!', usedBy: [] }]);
         expect((await run('foreign-text', { site: other.id, name: 'announcement', value: 'Sneaky' }, site.id)).status).toBe('failed');
         expect((await a.get(`/sites/${other.id}/texts`)).body.total).toBe(0);
+    });
+
+    it('a text says where it is used; deleting a used text is refused (409 text_in_use) unless force=1, which keeps its last value as plain text', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/p' });
+        await a.put(`/sites/${site.id}/texts/announcement`, { value: 'Open today' });
+        await a.put(`/sites/${site.id}/texts/unused`, { value: 'x' });
+        const page = await a.page(site.id, { title: 'Bar', slug: 'bar', document: { version: 1, blocks: [bound('note', 'announcement')] } });
+        const part = (await a.post(`/sites/${site.id}/parts`, { kind: 'shared', name: 'Note', document: { version: 1, blocks: [bound('n2', 'announcement')] } })).body;
+        const list = (await a.get(`/sites/${site.id}/texts`)).body.items;
+        expect(list.find((t: any) => t.name === 'announcement').usedBy).toEqual(expect.arrayContaining([{ pageId: page.id, pageTitle: 'Bar' }, { partId: part.id, partName: 'Note' }]));
+        expect(list.find((t: any) => t.name === 'unused').usedBy).toEqual([]);
+        const refused = await a.del(`/sites/${site.id}/texts/announcement`);
+        expect([refused.status, refused.body.code, refused.body.usedBy.length]).toEqual([409, 'text_in_use', 2]);
+        expect((await a.del(`/sites/${site.id}/texts/unused`)).status).toBe(204);
+        expect((await a.del(`/sites/${site.id}/texts/announcement?force=1`)).status).toBe(204);
+        const after = (await a.get(`/pages/${page.id}`)).body;
+        expect(JSON.stringify(after.document)).toContain('Open today');
+        expect(JSON.stringify(after.document)).not.toContain('"bind"');
+        expect(after.revision).toBe(page.revision + 1);
+        expect(JSON.stringify((await a.get(`/parts/${part.id}`)).body.document)).not.toContain('"bind"');
+        expect((await a.get(`/sites/${site.id}/texts`)).body.total).toBe(0);
     });
 });

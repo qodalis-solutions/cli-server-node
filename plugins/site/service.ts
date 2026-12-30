@@ -634,7 +634,7 @@ export class SiteService {
         return {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
-            theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, maintenance: s.maintenance ?? null, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             themeId: s.themeId ?? 'base', themeVersion: s.themeVersion, themeScheme: s.themeScheme, pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
     }
@@ -1401,7 +1401,8 @@ export class SiteService {
     async listTexts(siteId: string, query: Json, caller: SiteCaller) {
         this.require(caller, SitePermissions.Read);
         const site = await this.requireSite(siteId);
-        const all = Object.entries(site.texts ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, value }));
+        const usage = await this.textUsage(site);
+        const all = Object.entries(site.texts ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, value, usedBy: usage.get(name) ?? [] }));
         return this.paged(all, query);
     }
 
@@ -1417,8 +1418,14 @@ export class SiteService {
     }
 
     /** `DELETE /sites/{id}/texts/{name}`: removes a text (a block that shows it then shows nothing and the build warns). Needs `site:edit`. */
-    async deleteText(siteId: string, name: string, caller: SiteCaller): Promise<void> {
+    async deleteText(siteId: string, name: string, caller: SiteCaller, options: { force?: boolean } = {}): Promise<void> {
         this.require(caller, SitePermissions.Edit);
+        const site = await this.requireSite(siteId);
+        if (name in (site.texts ?? {})) {
+            const used = (await this.textUsage(site)).get(name) ?? [];
+            if (used.length && !options.force) throw new SiteError(`the text "${name}" is shown by ${used.length} page(s) or part(s); delete it with force=1 to keep its last value as plain text there`, 409, 'name', 'text_in_use', { usedBy: used });
+            if (used.length) await this.freezeText(site, name, caller);
+        }
         await this.changeTexts(siteId, caller, (texts) => {
             if (!(name in texts)) throw new SiteError(`the site has no text "${name}"`, 404, 'name', 'not_found');
             const { [name]: _gone, ...rest } = texts;
@@ -1450,6 +1457,54 @@ export class SiteService {
             rebuilt = true;
         }
         return { name, ...(action === 'set' ? { value: done.site.texts?.[name] ?? '' } : {}), changed: done.changed, rebuilt };
+    }
+
+    /** Where each text is bound (`{ bind: { text } }`) in the draft documents of the pages and parts: name -> `{ pageId, pageTitle }` or `{ partId, partName }`. One scan. */
+    private async textUsage(site: SiteRecord): Promise<Map<string, Array<{ pageId: string; pageTitle: string } | { partId: string; partName: string }>>> {
+        const out = new Map<string, Array<{ pageId: string; pageTitle: string } | { partId: string; partName: string }>>();
+        const names = Object.keys(site.texts ?? {});
+        if (!names.length) return out;
+        const scan = (document: unknown, ref: { pageId: string; pageTitle: string } | { partId: string; partName: string }) => {
+            const json = JSON.stringify(document);
+            if (!json.includes('"bind":{"text":')) return;
+            for (const m of json.matchAll(/"bind":\{"text":("(?:[^"\\]|\\.)*")\}/g)) {
+                const name = JSON.parse(m[1]) as string;
+                const list = out.get(name) ?? [];
+                if (!list.some((r) => JSON.stringify(r) === JSON.stringify(ref))) list.push(ref);
+                out.set(name, list);
+            }
+        };
+        for (const p of await this.store.listPages(site.id)) scan(p.document, { pageId: p.id, pageTitle: p.title });
+        for (const part of await this.store.listParts(site.id)) scan(part.document, { partId: part.id, partName: part.name });
+        return out;
+    }
+
+    /** Replaces every binding to the text in the pages and parts with the text's last value, as plain text (a deleted text must not leave empty fields). */
+    private async freezeText(site: SiteRecord, name: string, caller: SiteCaller): Promise<void> {
+        const value = site.texts?.[name] ?? '';
+        const swap = (node: unknown): unknown => {
+            if (Array.isArray(node)) return node.map(swap);
+            if (node && typeof node === 'object') {
+                const o = node as Record<string, unknown>;
+                const keys = Object.keys(o);
+                if (keys.length === 1 && keys[0] === 'bind' && (o.bind as { text?: unknown } | null)?.text === name) return value;
+                return Object.fromEntries(keys.map((k) => [k, swap(o[k])]));
+            }
+            return node;
+        };
+        const needle = `"bind":{"text":${JSON.stringify(name)}}`;
+        await this.lockSite(site.id, async () => {
+            const now = this.iso();
+            for (const page of await this.store.listPages(site.id)) {
+                if (!JSON.stringify(page.document).includes(needle)) continue;
+                const next = { ...page, document: swap(page.document) as PageDocument, revision: page.revision + 1, updatedAt: now, updatedBy: actorName(caller) };
+                await this.writePage(next, { create: false, expectedRevision: page.revision, revision: { pageId: page.id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: actorName(caller) } });
+            }
+            for (const part of await this.store.listParts(site.id)) {
+                if (!JSON.stringify(part.document).includes(needle)) continue;
+                await this.writePart({ ...part, document: swap(part.document) as PageDocument, revision: part.revision + 1, updatedAt: now, updatedBy: actorName(caller) }, { create: false, expectedRevision: part.revision });
+            }
+        });
     }
 
     /** Whether a published page, or a part, has a block field bound to the text (`{ bind: { text: <name> } }`). */
@@ -3540,6 +3595,35 @@ export class SiteService {
         const site = await this.store.getSite(s.siteId);
         if (site) await this.emit('site:submission-status-changed', site, { formId: s.formId, formName: form?.name ?? '', submissionId: id, status, previousStatus: s.status });
         return this.submissionJson({ ...s, status });
+    }
+
+    /** `POST /sites/{id}/forms/{formId}/submissions/status { ids (at most 200), status }`: sets the status of many submissions of one form; the ones that could not be changed are listed with a code. */
+    async setSubmissionsStatus(siteId: string, formId: string, body: unknown, caller: SiteCaller): Promise<{ changed: number; failed: Array<{ id: string; code: string }> }> {
+        this.require(caller, SitePermissions.Forms);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const form = await this.requireForm(formId);
+        if (form.siteId !== siteId) throw new SiteError('form not found', 404);
+        const status = v.oneOf(body, 'status', SUBMISSION_STATUSES);
+        if (!status) throw new SiteError('status is required', 400, 'status');
+        if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 200 || body.ids.some((i) => typeof i !== 'string')) throw new SiteError('ids must be a list of 1 to 200 submission ids', 400, 'ids');
+        let changed = 0;
+        const failed: Array<{ id: string; code: string }> = [];
+        for (const id of [...new Set(body.ids as string[])]) {
+            try {
+                const s = await this.store.getSubmission(id);
+                if (!s || s.formId !== formId) {
+                    failed.push({ id, code: 'not_found' });
+                    continue;
+                }
+                if (s.status !== status) {
+                    await this.updateSubmission(id, { status }, caller);
+                    changed++;
+                }
+            } catch (err) {
+                failed.push({ id, code: err instanceof SiteError ? err.code : 'failed' });
+            }
+        }
+        return { changed, failed };
     }
 
     /** One submission (`site:forms`), with the site it belongs to; 404 for an id that is not one. The flow steps read it. */

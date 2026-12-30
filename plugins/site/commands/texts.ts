@@ -34,7 +34,7 @@ export function textsGroup(service: SiteService): ICliCommandProcessor {
     const rm = command(service, {
         command: 'rm',
         description: 'Removes a named text',
-        usage: 'site texts rm <site> <name> --yes',
+        usage: 'site texts rm <site> <name> [force=1] --yes',
         example: 'site texts rm shop announcement --yes',
         permission: SitePermissions.Edit,
         parameters: [yesParam],
@@ -42,7 +42,7 @@ export function textsGroup(service: SiteService): ICliCommandProcessor {
             const site = await resolveSite(c, need(c, 0, 'site texts rm <site> <name>'));
             const name = need(c, 1, 'site texts rm <site> <name>');
             if (!confirmed(c, `delete the text "${name}"`)) return 1;
-            await service.deleteText(site.id, name, c.caller);
+            await service.deleteText(site.id, name, c.caller, { force: c.pairs.some(([k, val]) => k === 'force' && ['1', 'true'].includes(val)) });
             c.out.success(`Text "${name}" removed.`);
         },
     });

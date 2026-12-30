@@ -286,6 +286,9 @@ export function createSiteController(service: SiteService): Router {
     router.get('/forms/:id/submissions', wrap(async (req, res) => {
         res.json(await service.listSubmissions(req.params.id, q(req), caller(req)));
     }));
+    router.post('/sites/:id/forms/:formId/submissions/status', wrap(async (req, res) => {
+        res.json(await service.setSubmissionsStatus(req.params.id, req.params.formId, req.body, caller(req)));
+    }));
     router.patch('/submissions/:id', wrap(async (req, res) => {
         res.json(await service.updateSubmission(req.params.id, req.body, caller(req)));
     }));
@@ -411,7 +414,7 @@ export function createSiteController(service: SiteService): Router {
         res.json(await service.setText(req.params.id, req.params.name, req.body, caller(req)));
     }));
     router.delete('/sites/:id/texts/:name', wrap(async (req, res) => {
-        await service.deleteText(req.params.id, req.params.name, caller(req));
+        await service.deleteText(req.params.id, req.params.name, caller(req), { force: ['1', 'true'].includes(String(q(req).force ?? '').toLowerCase()) });
         res.status(204).end();
     }));
     router.post('/sites/:id/maintenance', wrap(async (req, res) => {

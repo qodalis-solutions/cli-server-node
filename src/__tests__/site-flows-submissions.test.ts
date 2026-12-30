@@ -112,4 +112,26 @@ describe('submissions: moderation, flow fields, statuses and steps', () => {
         expect((await a.get(`/forms/${form.id}/submissions`)).body.total).toBe(0);
         void request; void publish;
     });
+
+    it('a bulk status change: many submissions of one form at once; the ones that are not the form\'s or are unknown are listed with a code', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/p' });
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'Guestbook', fields })).body;
+        const other = (await a.post(`/sites/${site.id}/forms`, { name: 'Other', fields })).body;
+        for (const who of ['Ada', 'Bob', 'Cy']) await submit(a, form.id, { who });
+        await submit(a, other.id, { who: 'Zed' });
+        const ids = (await a.get(`/forms/${form.id}/submissions?size=10`)).body.items.map((s: any) => s.id);
+        const foreign = (await a.get(`/forms/${other.id}/submissions`)).body.items[0].id;
+        const res = await a.post(`/sites/${site.id}/forms/${form.id}/submissions/status`, { ids: [...ids, foreign, 'nope'], status: 'approved' });
+        expect(res.status).toBe(200);
+        expect(res.body.changed).toBe(3);
+        expect(res.body.failed).toEqual([{ id: foreign, code: 'not_found' }, { id: 'nope', code: 'not_found' }]);
+        expect((await a.get(`/forms/${form.id}/submissions?size=10`)).body.items.every((s: any) => s.status === 'approved')).toBe(true);
+        // the same status again changes nothing; bad bodies are 400
+        expect((await a.post(`/sites/${site.id}/forms/${form.id}/submissions/status`, { ids, status: 'approved' })).body.changed).toBe(0);
+        expect((await a.post(`/sites/${site.id}/forms/${form.id}/submissions/status`, { ids: [], status: 'approved' })).status).toBe(400);
+        expect((await a.post(`/sites/${site.id}/forms/${form.id}/submissions/status`, { ids: Array(201).fill('x'), status: 'approved' })).status).toBe(400);
+        expect((await a.post(`/sites/${site.id}/forms/${form.id}/submissions/status`, { ids, status: 'bogus' })).status).toBe(400);
+        expect((await a.post(`/sites/${other.id}/forms/${form.id}/submissions/status`, { ids, status: 'new' })).status).toBe(404);
+    });
 });

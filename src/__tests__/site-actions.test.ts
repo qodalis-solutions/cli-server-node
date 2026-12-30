@@ -59,7 +59,7 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
     it('recipes: the catalogue says what each needs; unknown, unmet needs and bad values are refused with their codes', async () => {
         const w = await world(kind);
         const list = (await w.a.get('/action-recipes')).body.items;
-        expect(list.map((r: any) => r.id)).toEqual(['email-me', 'notify-me', 'create-task', 'call-url', 'run-flow', 'add-row']);
+        expect(list.map((r: any) => r.id)).toEqual(['email-me', 'notify-me', 'create-task', 'call-url', 'run-flow', 'add-row', 'entry-approved', 'page-not-found', 'publish-failed']);
         const notify = list.find((r: any) => r.id === 'notify-me');
         expect(notify.needs.every((n: any) => n.installed)).toBe(true);
         expect(list.find((r: any) => r.id === 'add-row').needs.some((n: any) => !n.installed)).toBe(true);
@@ -224,5 +224,37 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await run(`site actions remove ${w.site.id} call-me flow=1`)).plain).toMatch(/Would remove/);
         expect((await run(`site actions remove ${w.site.id} call-me flow=1 --yes`)).exitCode).toBe(0);
         expect((await w.a.get(`/sites/${w.site.id}/actions`)).body.total).toBe(0);
+    });
+
+    it('event recipes: three are offered; one makes a flow only, filtered to the event of the site; the effect decides what else it needs; they are listed as events', async () => {
+        const w = await world(kind);
+        const list = (await w.a.get('/action-recipes')).body.items;
+        const events = list.filter((r: any) => r.for.includes('event')).map((r: any) => r.id);
+        expect(events).toEqual(['entry-approved', 'page-not-found', 'publish-failed']);
+        expect(list.find((r: any) => r.id === 'entry-approved').fields.map((f: any) => f.name)).toEqual(['do', 'to', 'subject', 'message', 'project', 'title']);
+        const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Guestbook', fields: [{ name: 'who', label: 'Who', type: 'text', required: true }] })).body;
+        const made = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'entry-approved', params: { do: 'notify-me', message: 'An entry is live' }, target: { kind: 'event', event: 'site:submission-status-changed', formId: form.id } });
+        expect([made.status, Object.keys(made.body)]).toEqual([201, ['flow']]);
+        const flow = (await request(h!.cli.app).get(`/api/v1/qd/flows/${made.body.flow.id}`)).body;
+        expect(flow).toMatchObject({ enabled: true, recipe: { recipe: 'entry-approved', params: { do: 'notify-me', message: 'An entry is live' } }, trigger: { event: 'site:submission-status-changed' } });
+        expect(flow.trigger.filter).toContain(`data.status == 'approved'`);
+        expect(flow.trigger.filter).toContain(form.id);
+        // it runs when an entry is approved
+        const sub = await w.a.agent.post(`/api/qd/site/public/forms/${form.id}`).type('form').send({ who: 'Ada' });
+        expect(sub.status).toBeLessThan(400);
+        const entry = (await w.a.get(`/forms/${form.id}/submissions`)).body.items[0];
+        await w.a.agent.patch(`/api/v1/qd/site/submissions/${entry.id}`).send({ status: 'approved' });
+        expect(await settle(async () => (await w.runsOf(made.body.flow.id)).find((r) => r.status === 'completed'))).toBeTruthy();
+        expect(notified.at(-1)).toMatchObject({ message: 'An entry is live' });
+        const autos = (await w.a.get(`/sites/${w.site.id}/automations?kind=event`)).body.items;
+        expect(autos).toEqual([expect.objectContaining({ kind: 'event', editable: 'recipe', when: expect.objectContaining({ label: 'An entry is approved', event: 'site:submission-status-changed', formId: form.id }), then: { text: 'notify me in the Console' } })]);
+        // page-not-found with no form; a wrong event, a form where it makes no sense, an unmet effect
+        const nf = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'page-not-found', params: { do: 'notify-me' }, target: { kind: 'event', event: 'site:page-not-found' } });
+        expect(nf.status).toBe(201);
+        expect((await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'page-not-found', params: { do: 'notify-me' }, target: { kind: 'event', event: 'site:published' } })).body.code).toBe('invalid_target');
+        expect((await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'notify-me' }, target: { kind: 'event', event: 'site:publish-failed', formId: form.id } })).body.code).toBe('invalid_target');
+        const bad = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'email-me' }, target: { kind: 'event', event: 'site:publish-failed' } });
+        expect([bad.status, bad.body.code]).toEqual([400, 'invalid_params']);
+        expect((await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'create-task', project: 'DEMO', title: 'x' }, target: { kind: 'event', event: 'site:publish-failed' } })).body.code).toBe('recipe_needs');
     });
 });
