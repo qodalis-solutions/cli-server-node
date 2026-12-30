@@ -44,6 +44,22 @@ export function getQdCaller<T extends QdCaller = QdCaller>(): T | undefined {
     return callerStorage.getStore() as T | undefined;
 }
 
+// The origin of a tool call that runs with no caller at all (the assistant on a server with nobody signed in): there is no person to carry it, but
+// the audit entries written during the call still say where it came from
+const ORIGIN_KEY = Symbol.for('qodalis.server.tool-origin');
+const originHolder = globalThis as unknown as Record<symbol, AsyncLocalStorage<QdToolOrigin> | undefined>;
+const originStorage: AsyncLocalStorage<QdToolOrigin> = (originHolder[ORIGIN_KEY] ??= new AsyncLocalStorage<QdToolOrigin>());
+
+/** The origin of the running tool call: the caller's, else the one set with {@link runWithQdToolOrigin}. */
+export function getQdToolOrigin(): QdToolOrigin | undefined {
+    return callerStorage.getStore()?.origin ?? originStorage.getStore();
+}
+
+/** Runs `fn` with `origin` as the origin of the tool call and no caller. */
+export function runWithQdToolOrigin<R>(origin: QdToolOrigin, fn: () => R): R {
+    return originStorage.run(origin, fn);
+}
+
 /** Runs `fn` with `caller` as the CLI caller ({@link getQdCaller}); used by the server's auth gate. */
 export function runAsQdCaller<R>(caller: QdCaller, fn: () => R): R {
     return callerStorage.run(caller, fn);

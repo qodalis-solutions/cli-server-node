@@ -1,4 +1,4 @@
-import { getQdCaller as getCaller, runAsQdCaller as runAs } from '@qodalis/server-abstractions';
+import { getQdToolOrigin, getQdCaller as getCaller, runAsQdCaller as runAs } from '@qodalis/server-abstractions';
 import type { QdServerAuthContext } from './qd-server-auth';
 
 /**
@@ -23,7 +23,7 @@ export function runAsQdCaller<T>(caller: QdServerAuthContext, fn: () => T): T {
  * the call says where it came from. A `via` already in `metadata` is kept; without an origin the metadata is returned as it is.
  */
 export function withToolOrigin<M extends Record<string, unknown>>(metadata?: M): M | (M & { via?: string; viaId?: string }) | undefined {
-    const origin = getCaller()?.origin;
+    const origin = getQdToolOrigin();
     if (!origin || metadata?.via !== undefined) return metadata;
     return { ...(metadata as M), via: origin.kind, ...(origin.id !== undefined ? { viaId: origin.id } : {}) };
 }

@@ -3,7 +3,7 @@
  * tools: t_read (read), t_change (change, with a preview), t_delete (destructive), t_big (10 MB), t_secret (a registered secret), t_slow (waits for its
  * signal), plugins_settings_set and the shell tools (never run for real), and `extraTools` fillers for the lists past 40 tools.
  */
-import { getQdCaller, registerSecretRedaction, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
+import { getQdCaller, getQdToolOrigin, registerSecretRedaction, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { mcpObjectSchema, type McpTool, type McpToolProvider } from '../mcp';
 import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
@@ -81,7 +81,7 @@ export class TestBus implements AiEventBus {
 
 /** What the fake tools saw. */
 export interface ToolLog {
-    calls: Array<{ tool: string; args: Record<string, unknown>; origin?: QdToolOrigin; signal?: AbortSignal }>;
+    calls: Array<{ tool: string; args: Record<string, unknown>; origin?: QdToolOrigin; signal?: AbortSignal; /** Whether the tool ran with an ambient caller (a person). */ hasCaller?: boolean; /** The origin of the call, with or without a caller. */ toolOrigin?: QdToolOrigin }>;
     /** Resolves when t_slow has started. */
     slowStarted: Promise<void>;
 }
@@ -90,7 +90,7 @@ const text = (value: string) => ({ text: value, isError: false });
 
 /** The class of each fake tool, as the vectors file lists them. */
 export function fakeTools(log: ToolLog, startSlow: () => void, writeAudit?: (entry: { timestamp: number; event: string; username: string }) => unknown): McpTool[] {
-    const record = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => log.calls.push({ tool, args, origin: getQdCaller()?.origin, signal });
+    const record = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => log.calls.push({ tool, args, origin: getQdCaller()?.origin, signal, hasCaller: getQdCaller() !== undefined, toolOrigin: getQdToolOrigin() });
     const tool = (name: string, description: string, init: Partial<McpTool>, properties: Record<string, object>, required: string[], run: McpTool['call']): McpTool => ({
         name,
         description,

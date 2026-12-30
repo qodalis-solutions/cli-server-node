@@ -40,8 +40,16 @@ export interface AiIdentityDeps {
     now: () => Date;
 }
 
+/** The callers that stand for nobody signed in (a server that protects nothing): the tools are called with no caller for them, as the open MCP endpoint does. */
+const OPEN_CALLERS = new WeakSet<object>();
+
 export class AiIdentity {
     constructor(private readonly deps: AiIdentityDeps) {}
+
+    /** True for the caller of a turn on a server that protects nothing: no person is behind it, whatever its permissions say. */
+    static isOpen(caller: object | undefined): boolean {
+        return !!caller && OPEN_CALLERS.has(caller);
+    }
 
     /** The identity to store for a request: its context, or the anonymous administrator's on a server without an auth provider. */
     capture(context: QdServerAuthContext | undefined): StoredIdentity {
@@ -57,8 +65,13 @@ export class AiIdentity {
     async current(stored: StoredIdentity): Promise<QdCaller | undefined> {
         const auth = this.deps.auth;
         const context = stored.context;
-        // No auth provider (no users plugin): open to whoever reaches the server, nothing is checked. A provider that protects nothing (guard-only mode)
-        // still has real sessions and tokens: they are asked again like any other
+        // No auth provider, or one that protects nothing (the gate identifies nobody on its routes): open to whoever reaches the server, nothing is
+        // checked and no person is behind the turn, so it does not end. A context with a session or a token is a real person even there: asked again
+        if (!auth?.protectServer && context.sessionId === undefined && context.tokenId === undefined) {
+            const open = structuredClone(context) as unknown as QdCaller;
+            OPEN_CALLERS.add(open);
+            return open;
+        }
         if (!auth) return context as unknown as QdCaller;
         // A host adapter's identity (no session, no token) cannot be asked again without its request, and a provider may have no way to ask at all
         const canAsk = typeof auth.revalidate === 'function' && (context.sessionId !== undefined || context.tokenId !== undefined);

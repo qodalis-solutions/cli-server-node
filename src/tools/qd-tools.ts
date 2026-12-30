@@ -1,5 +1,5 @@
 import type { CliOutputBlock } from '@qodalis/server-abstractions';
-import { isFlowCaller, markFlowCaller, runAsQdCaller, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
+import { isFlowCaller, markFlowCaller, runAsQdCaller, runWithQdToolOrigin, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import type { Request } from 'express';
 import { authHasPermission, type IQdServerAuth, type QdServerAuthContext } from '../auth/qd-server-auth';
 import { collectMcpToolEntries } from '../mcp/mcp-controller';
@@ -109,7 +109,8 @@ export function createQdTools(deps: QdToolsDeps): QdToolsEndpoint {
 
     // The tool runs as the caller; with an origin, as a copy of it that carries the origin (keeping the flow mark)
     const runAs = <R>(caller: QdCaller | undefined, origin: QdToolOrigin | undefined, fn: () => R): R => {
-        if (!caller) return fn();
+        // Nobody signed in (an open server): no caller, as on the MCP endpoint; the origin still reaches the audit entries
+        if (!caller) return origin ? runWithQdToolOrigin(origin, fn) : fn();
         let as = caller;
         if (origin) {
             as = { ...caller, origin };

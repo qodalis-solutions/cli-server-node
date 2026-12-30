@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { getQdCaller, runAsQdCaller, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
+import { getQdCaller, getQdToolOrigin, runAsQdCaller, runWithQdToolOrigin, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { authHasPermission, QdServerPermissions, type QdServerAuthContext } from '../auth/qd-server-auth';
 import { hasServerAccess } from '../auth/server-access';
 import { createLogger } from '../utils/logger';
@@ -193,6 +193,8 @@ interface ShellJob {
     ownerCaller: QdCaller;
     /** The caller of the tool call that started it (with its origin), for the audit entries written later. */
     ambient?: QdCaller;
+    /** The origin of that tool call when it ran with no caller (an open server). */
+    ambientOrigin?: QdToolOrigin;
     command: string;
     cwd: string;
     background: boolean;
@@ -303,7 +305,7 @@ export class QdShellRunner {
      * commands stopped. A plain end of a turn does not call it: the person may still read them.
      */
     async stopStartedBy(origin: QdToolOrigin): Promise<number> {
-        const jobs = [...this.jobs.values()].filter((j) => j.running && j.background && j.ambient?.origin?.kind === origin.kind && j.ambient.origin.id === origin.id);
+        const jobs = [...this.jobs.values()].filter((j) => j.running && j.background && (j.ambient?.origin ?? j.ambientOrigin)?.kind === origin.kind && (j.ambient?.origin ?? j.ambientOrigin)?.id === origin.id);
         for (const job of jobs) {
             this.write('shell.stop', job, { id: job.id, command: job.command, cwd: job.cwd });
             job.killed = true;
@@ -400,6 +402,7 @@ export class QdShellRunner {
             ownerKey,
             ownerCaller: caller,
             ambient: getQdCaller(),
+            ambientOrigin: getQdToolOrigin(),
             command,
             cwd,
             background,
@@ -533,6 +536,7 @@ export class QdShellRunner {
         try {
             // Inside the tool call that started the command (its origin), also when the entry is written later by an event
             if (job.ambient) runAsQdCaller(job.ambient, () => this.audit!(entry));
+            else if (job.ambientOrigin) runWithQdToolOrigin(job.ambientOrigin, () => this.audit!(entry));
             else this.audit(entry);
         } catch (err: any) {
             logger.error('Shell audit failed: %s', err?.message ?? err);

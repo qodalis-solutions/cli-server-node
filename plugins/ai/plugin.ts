@@ -5,7 +5,7 @@
  * the accounts are. The conversation loop and the API come with later parts of the plan.
  */
 import express from 'express';
-import { addConfigHints, type QdConfigSettingDefinition, type QdConfigContext, type QdConfigErrors, type QdConfigValue, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult } from '@qodalis/server-abstractions';
+import { addConfigHints, type QdCaller, type QdToolOrigin, type QdConfigSettingDefinition, type QdConfigContext, type QdConfigErrors, type QdConfigValue, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult } from '@qodalis/server-abstractions';
 import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import { AI_PREFIX, AI_SERVICE, type AiModelInfo } from './model';
 import { MemoryAiStore } from './memory-store';
@@ -216,7 +216,16 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
         dailyTokensPerUser: number('dailyTokensPerUser'),
         monthlyTokens: number('monthlyTokens'),
     });
-    const tools = context.services.get<AiToolService>('tools');
+    const rawTools = context.services.get<AiToolService>('tools');
+    // On a server that protects nothing no person is behind a turn: the tools get no caller (as on the open MCP endpoint), so every check applies its anonymous rule
+    const open = <A extends unknown[], R>(fn: (caller: never, ...rest: A) => R) => (caller: QdCaller, ...rest: A): R => fn((AiIdentity.isOpen(caller) ? undefined : caller) as never, ...rest);
+    const tools: AiToolService | undefined = rawTools && {
+        list: open((c, ...a: []) => rawTools.list(c, ...a)),
+        classify: open((c, n: string, a: Record<string, unknown>) => rawTools.classify(c, n, a)),
+        validate: open((c, n: string, a: Record<string, unknown>) => rawTools.validate(c, n, a)),
+        preview: open((c, n: string, a: Record<string, unknown>, s?: AbortSignal) => rawTools.preview(c, n, a, s)),
+        call: open((c, n: string, a: Record<string, unknown>, o?: { signal?: AbortSignal; origin?: QdToolOrigin }) => rawTools.call(c, n, a, o)),
+    };
     const auth = context.services.get<{ serverAuth?: IQdServerAuth }>('users')?.serverAuth;
     const now = (context.options.now as (() => Date) | undefined) ?? (() => new Date());
     const logger = context.logger as { error(message: string): void; debug(message: string): void };
