@@ -1,0 +1,51 @@
+{
+    "name": "@qodalis/server-plugin-ai-anthropic",
+    "version": "3.1.1",
+    "description": "The Anthropic model provider for the Qodalis server AI assistant: the Messages API over plain fetch",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "ai",
+        "anthropic",
+        "claude",
+        "server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/server-node",
+        "directory": "plugins/ai-anthropic"
+    },
+    "dependencies": {
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
+    },
+    "peerDependencies": {
+        "@qodalis/server-plugin-ai": "^3.1.0"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "ai-anthropic",
+        "entry": "./dist/plugin.js",
+        "order": 67,
+        "requires": {
+            "ai": "*"
+        },
+        "title": "AI: Anthropic",
+        "icon": "🧠"
+    }
+}
