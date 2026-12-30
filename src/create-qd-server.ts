@@ -900,6 +900,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     builder.pluginServices.set(CACHE_SERVICE, new QdCachePluginService(cache));
     // Plugins list what they depend on outside the process in the health list (contract 37): `registerPluginHealth(services, id, name, description)`
     builder.pluginServices.set(HEALTH_SERVICE, builder.serviceHealth);
+    // Which host names the server answers (`enforcing`, `knows(host)`): the site plugin tells an address whose host the server would refuse
+    builder.pluginServices.set('server.hosts', { get enforcing() { return hostPolicy.enforcing; }, knows: (host: string) => hostPolicy.knows(host) });
     // The attention list is this machine's health: kept in the process-memory cache, one computation at a time (contract 35.5)
     builder.attention.useCache(() => cache.local.namespace('attention'));
     let cacheStoreOwner: string | undefined;

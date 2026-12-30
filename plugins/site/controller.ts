@@ -102,6 +102,10 @@ export function createSiteController(service: SiteService): Router {
     router.post('/sites', wrap(async (req, res) => {
         res.status(201).json(await service.createSite(req.body, caller(req)));
     }));
+    // Registered before `/sites/:id` is read by id: the check does not save anything and needs no more than the permission to read
+    router.post('/sites/address-check', wrap(async (req, res) => {
+        res.json(await service.checkSiteAddress(req.body, `${req.protocol}://${req.get('host') ?? 'localhost'}`));
+    }));
     router.get('/sites/:id', wrap(async (req, res) => {
         res.json(await service.getSite(req.params.id));
     }));

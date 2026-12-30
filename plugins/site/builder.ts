@@ -68,6 +68,8 @@ export interface QdSitePluginResult {
     /** Resolves once the store is ready; rejects when the schema fails. */
     ready: Promise<void>;
     setEventBus(eventBus: IQdEventBus): void;
+    /** Receives the server's plugin services when mounted (the host check of the address check). */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** `site:changed` (internal), `site:published` and `site:form-submitted` (flow triggers). */
     events: QdEventDeclaration[];
     /** Stops the timer (the purge fallback). */
@@ -173,6 +175,7 @@ export class QdSiteBuilder {
     useServices(services: IQdPluginServices | undefined): this {
         this.serviceOptions.sources = sourcesOf(services);
         this.serviceOptions.explorer = explorerOf(services);
+        this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
         return this;
     }
 
@@ -293,6 +296,10 @@ export class QdSiteBuilder {
             service,
             store,
             ready,
+            // The server hands its services over when the plugin is mounted: the host check of the address check comes from them
+            setServices: (services) => {
+                service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
+            },
             setEventBus: (eventBus) => {
                 bus = eventBus;
                 // Another copy of the server changed something: the routing table is read again

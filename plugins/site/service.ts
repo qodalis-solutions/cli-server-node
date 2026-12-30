@@ -121,6 +121,8 @@ export interface SiteServiceOptions {
     publishEvent?: (type: string, data: Record<string, unknown>) => void | Promise<void>;
     notifications?: () => IQdNotifications | undefined;
     now?: () => Date;
+    /** What the server says about a host name: `enforcing` (an unprotected server answers only the listed hosts) and `knows(host)`. */
+    hostCheck?: () => { enforcing: boolean; knows(host: string): boolean } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
 
@@ -512,14 +514,55 @@ export class SiteService {
         return value;
     }
 
-    /** Two sites conflict when their prefixes are equal and either has no hosts or they share a host. */
-    private async checkAddress(candidate: { id?: string; pathPrefix: string; hosts: string[] }): Promise<void> {
+    /** The site that has the same address, if any: equal prefixes and either no hosts or a shared host. */
+    private async findClash(candidate: { id?: string; pathPrefix: string; hosts: string[] }): Promise<SiteRecord | undefined> {
         for (const other of await this.store.listSites()) {
             if (other.id === candidate.id || other.pathPrefix !== candidate.pathPrefix) continue;
-            if (other.hosts.length === 0 || candidate.hosts.length === 0 || other.hosts.some((h) => candidate.hosts.includes(h))) {
-                throw new SiteError('another site already has this address (path prefix and hosts)', 409, 'pathPrefix', 'address_taken');
+            if (other.hosts.length === 0 || candidate.hosts.length === 0 || other.hosts.some((h) => candidate.hosts.includes(h))) return other;
+        }
+        return undefined;
+    }
+
+    /** Two sites conflict when their prefixes are equal and either has no hosts or they share a host. */
+    private async checkAddress(candidate: { id?: string; pathPrefix: string; hosts: string[] }): Promise<void> {
+        if (await this.findClash(candidate)) throw new SiteError('another site already has this address (path prefix and hosts)', 409, 'pathPrefix', 'address_taken');
+    }
+
+    /**
+     * Checks an address without saving it, with the rules of the save path (same readers, same clash test). Answers `{ ok, addresses, errors }`: every resulting address
+     * with its state (`served`, `host_not_allowed`: the server answers only the hosts it lists, `taken`: another site has it) and the problems as `{ field, code, message }`.
+     */
+    async checkSiteAddress(body: unknown, origin: string) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const siteId = typeof body.siteId === 'string' && body.siteId ? body.siteId : undefined;
+        if (siteId) await this.requireSite(siteId);
+        const errors: { field: string; code: string; message: string }[] = [];
+        let pathPrefix = '';
+        let hosts: string[] = [];
+        const attempt = (read: () => void) => {
+            try {
+                read();
+            } catch (err) {
+                if (!(err instanceof SiteError)) throw err;
+                errors.push({ field: err.field ?? 'pathPrefix', code: err.code, message: err.message });
+            }
+        };
+        attempt(() => (pathPrefix = this.readPrefix(body) ?? ''));
+        attempt(() => (hosts = this.readHosts(body) ?? []));
+        const addresses: { url: string; host: string; state: 'served' | 'host_not_allowed' | 'taken'; takenBy?: { id: string; name: string } }[] = [];
+        if (errors.length === 0) {
+            const clash = await this.findClash({ id: siteId, pathPrefix, hosts });
+            if (clash) errors.push({ field: 'pathPrefix', code: 'address_taken', message: `the site "${clash.name}" already has this address (path prefix and hosts)` });
+            const policy = this.options.hostCheck?.();
+            const originHost = origin.replace(/^[a-z]+:\/\//, '');
+            const list = hosts.length ? hosts : [originHost];
+            for (const host of list) {
+                const taken = clash && (clash.hosts.length === 0 || hosts.length === 0 || clash.hosts.includes(host)) ? clash : undefined;
+                const state = taken ? 'taken' : hosts.length && policy?.enforcing && !policy.knows(host) ? 'host_not_allowed' : 'served';
+                addresses.push({ url: `${hosts.length ? `https://${host}` : origin}${pathPrefix || '/'}`, host, state, ...(taken ? { takenBy: { id: taken.id, name: taken.name } } : {}) });
             }
         }
+        return { ok: errors.length === 0, addresses, errors };
     }
 
     /** The theme of a request, validated with the engine; a custom font must be a `font/woff2` upload of the site (`unknown_media` otherwise). */
