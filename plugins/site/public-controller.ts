@@ -15,6 +15,12 @@ const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(
 export function createPublicSiteController(service: SiteService): Router {
     const router = Router();
 
+    // The public routes do not announce the framework
+    router.use((_req, res, next) => {
+        res.removeHeader('X-Powered-By');
+        next();
+    });
+
     router.get('/media/:id/:fileName', wrap(async (req, res) => {
         const found = await service.mediaFile(req.params.id);
         if (!found) {

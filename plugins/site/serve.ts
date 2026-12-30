@@ -72,6 +72,7 @@ export function pickSite(table: RoutingEntry[], host: string, path: string): Rou
 }
 
 function baseHeaders(res: Response, cacheControl: string): void {
+    res.removeHeader('X-Powered-By');
     res.set({ 'Content-Security-Policy': SITE_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Cache-Control': cacheControl });
 }
 

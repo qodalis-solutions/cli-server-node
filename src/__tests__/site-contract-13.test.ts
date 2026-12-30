@@ -250,3 +250,21 @@ describe('site contract 14d: the iframe check reads the whole attribute name', (
         expect(Date.now() - started).toBeLessThan(1500);
     });
 });
+
+describe.each(STORES)('site contract 15 (%s)', (kind) => {
+    let h: Harness;
+    afterEach(async () => h?.dispose());
+    it('15a the responses the site serves (pages, 404, redirects, media and form routes) carry no X-Powered-By header', async () => {
+        h = await startSite(kind);
+        const a = api(h);
+        const site = await a.site();
+        await publish(a, site.id, [site.homePageId]);
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        for (const path of ['/demo', '/demo/', '/demo/nope', `${PUBLIC}/media/01ARZ3NDEKTSV4RRFFQ69G5FAV/x.png`]) {
+            const res = await h.http().get(path);
+            expect([path, res.headers['x-powered-by']]).toEqual([path, undefined]);
+        }
+        const post = await a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').send({ a: 'x' });
+        expect(post.headers['x-powered-by']).toBeUndefined();
+    });
+});
