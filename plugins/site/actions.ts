@@ -465,6 +465,50 @@ export class SiteActions {
         return this.view(site, action, flows);
     }
 
+    /**
+     * `PUT /sites/{id}/automations/{flow:<id>|action:<id>}/recipe { params }`: the recipe form of anything a recipe made: a button's flow, a form's, an event's.
+     * 409 `recipe_detached` once the flow was changed another way. The flow must be scoped to this site.
+     */
+    async editAutomationRecipe(siteId: string, automationId: string, body: unknown, caller: SiteCaller) {
+        this.host.require(caller, SitePermissions.Edit);
+        const colon = automationId.indexOf(':');
+        const kind = colon > 0 ? automationId.slice(0, colon) : '';
+        const ref = colon > 0 ? automationId.slice(colon + 1) : automationId;
+        if (kind === 'action') return this.editRecipe(siteId, ref, body, caller);
+        if (kind !== 'flow') throw new SiteError('automation not found', 404);
+        if (!isObject(body)) throw new SiteError('the body must be a JSON object');
+        const flows = this.flowsOrThrow();
+        const site = await this.host.requireSite(siteId);
+        const flow = await flows.get(SYSTEM_FLOWS, ref).catch(() => undefined);
+        const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
+        if (!flow || scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('automation not found', 404);
+        if (!flow.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
+        const recipeId: string = flow.recipe.recipe;
+        const checked = checkParams(recipeId, body.params);
+        if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
+        const event: string = flow.trigger?.event ?? '';
+        const filter: string = flow.trigger?.filter ?? '';
+        const form = (await this.host.store.listForms(siteId)).find((f) => filter.includes(`'${f.id}'`));
+        const target: RecipeTarget = isEventRecipe(recipeId)
+            ? { kind: 'event', siteId, recipe: recipeId, event, ...(form ? { formId: form.id, formName: form.name } : {}) }
+            : form
+              ? { kind: 'form', siteId, formId: form.id, formName: form.name }
+              : (() => { throw new SiteError('this flow is not one a recipe can edit here', 409, undefined, 'recipe_detached'); })();
+        const made = buildRecipeFlow(recipeId, checked.values, target);
+        const fc = flowsCaller(caller);
+        try {
+            const full = await flows.get(fc, flow.id);
+            await flows.saveDraft(fc, flow.id, { title: made.title, definition: made.definition, expectedRevision: full.draftRevision, recipe: { recipe: recipeId, params: checked.values } });
+            await flows.publish(fc, flow.id, {});
+        } catch (err) {
+            throw this.flowError(err);
+        }
+        await this.grantProject(flow.id, this.projectOf(recipeId, checked.values), caller);
+        await this.host.audit('site.automation.recipe', caller, `site:${siteId}`, `Recipe of flow "${flow.name}" changed`, { siteId, flowId: flow.id });
+        void site;
+        return { flow: { id: flow.id, name: flow.name }, recipe: { id: recipeId, params: checked.values } };
+    }
+
     // ------------------------------------------------------------------ test runs
 
     /** `POST /sites/{id}/actions/{id}/test`: a test run of the action's flow (payload `test: true`, not counted, limits not applied). Needs `site:edit` and `flows:run`. */

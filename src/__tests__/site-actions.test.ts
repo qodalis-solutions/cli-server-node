@@ -334,4 +334,25 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         await settle(async () => ((await members()).filter((m) => m.kind === 'flow').length === 1 ? true : undefined));
         expect((await members()).some((m) => m.subjectId === made.body.flow.id)).toBe(false);
     });
+
+    it('the recipe of an event flow or a form flow is edited through the automation (409 recipe_detached once changed elsewhere; 404 for a flow of another kind)', async () => {
+        const w = await world(kind);
+        const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Contact', fields: [{ name: 'email', label: 'Email', type: 'email', required: true }] })).body;
+        const ev = (await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'entry-approved', params: { do: 'notify-me', message: 'one' }, target: { kind: 'event', event: 'site:submission-status-changed', formId: form.id } })).body;
+        const fm = (await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'notify-me', params: { message: 'form one' }, target: { kind: 'form', formId: form.id } })).body;
+        const edit = (id: string, params: object) => w.a.put(`/sites/${w.site.id}/automations/flow:${id}/recipe`, { params });
+        const a = await edit(ev.flow.id, { do: 'notify-me', message: 'two' });
+        expect([a.status, a.body.recipe]).toEqual([200, { id: 'entry-approved', params: { do: 'notify-me', message: 'two' } }]);
+        const flowOf = async (id: string) => (await request(h!.cli.app).get(`/api/v1/qd/flows/${id}`)).body;
+        expect(JSON.stringify((await flowOf(ev.flow.id)).definition)).toContain('two');
+        expect((await flowOf(ev.flow.id)).trigger.filter).toContain(form.id);
+        const b = await edit(fm.flow.id, { message: 'form two' });
+        expect([b.status, (await flowOf(fm.flow.id)).recipe.params]).toEqual([200, { message: 'form two' }]);
+        expect((await edit(ev.flow.id, { do: 'bogus' })).body.code).toBe('invalid_params');
+        const f = await flowOf(ev.flow.id);
+        await request(h!.cli.app).put(`/api/v1/qd/flows/${ev.flow.id}`).send({ definition: { ...f.definition, variables: { x: 1 } }, expectedRevision: f.draftRevision });
+        const detached = await edit(ev.flow.id, { do: 'notify-me', message: 'three' });
+        expect([detached.status, detached.body.code]).toEqual([409, 'recipe_detached']);
+        expect((await w.a.put(`/sites/${w.site.id}/automations/flow:nope/recipe`, { params: {} })).status).toBe(404);
+    });
 });

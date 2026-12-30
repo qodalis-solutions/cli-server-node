@@ -394,6 +394,9 @@ export function createSiteController(service: SiteService): Router {
     router.get('/sites/:id/automations', wrap(async (req, res) => {
         res.json(await service.actions.automations(req.params.id, q(req), caller(req)));
     }));
+    router.put('/sites/:id/automations/:automationId/recipe', wrap(async (req, res) => {
+        res.json(await service.actions.editAutomationRecipe(req.params.id, req.params.automationId, req.body, caller(req)));
+    }));
     router.delete('/sites/:id/automations/:automationId', wrap(async (req, res) => {
         await service.actions.removeAutomation(req.params.id, req.params.automationId, caller(req));
         res.status(204).end();
