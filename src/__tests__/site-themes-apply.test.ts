@@ -216,7 +216,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(js.headers['x-content-type-options']).toBe('nosniff');
         expect(js.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
         expect(js.headers['cache-control']).toBe('public, max-age=31536000, immutable');
-        expect(js.text).toContain('harbor');
+        expect(js.text).toContain('Harbor');
         // a wrong hash, another folder, an unknown theme: 404
         for (const bad of [path.replace(/[0-9a-f]{64}/, '0'.repeat(64)), path.replace('harbor.js', 'nothing.js'), path.replace('/harbor/', '/nope/')]) expect((await a.agent.get(bad)).status).toBe(404);
     });
