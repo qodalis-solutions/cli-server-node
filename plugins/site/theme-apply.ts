@@ -58,14 +58,14 @@ export function mapMenus(doc: PageDocument, menus: { header: string | null; foot
     return { document: { ...doc, blocks }, dropped };
 }
 
-/** The package paths (`assets/x.svg`) a page document of a theme names in its settings and background images, each with the alt text the package declares for it (`imageAlt` next to the field). */
-export function packagePathsOf(doc: PageDocument): Map<string, string> {
-    const out = new Map<string, string>();
+/** The package paths (`assets/x.svg`) a page document of a theme names in its settings and background images, each with the alt text the package declares for it (`imageAlt` next to the field): a string (`""` = decorative) or null when the package says nothing. */
+export function packagePathsOf(doc: PageDocument): Map<string, string | null> {
+    const out = new Map<string, string | null>();
     const isPath = (x: unknown): x is string => typeof x === 'string' && PACKAGE_PATH.test(x);
     const visitObject = (values: Record<string, unknown>) => {
         for (const [name, value] of Object.entries(values)) {
             if (isPath(value)) {
-                if (!out.has(value)) out.set(value, packageMediaAlt(values, name) ?? '');
+                if (!out.has(value)) out.set(value, packageMediaAlt(values, name));
             } else if (Array.isArray(value)) {
                 for (const row of value) if (row && typeof row === 'object') visitObject(row as Record<string, unknown>);
             }
@@ -76,7 +76,7 @@ export function packagePathsOf(doc: PageDocument): Map<string, string> {
         for (const set of Object.values((b.style ?? {}) as Record<string, unknown>)) {
             if (set && typeof set === 'object' && isPath((set as Record<string, unknown>).backgroundImage)) {
                 const path = (set as Record<string, unknown>).backgroundImage as string;
-                if (!out.has(path)) out.set(path, '');
+                if (!out.has(path)) out.set(path, null);
             }
         }
         return b;

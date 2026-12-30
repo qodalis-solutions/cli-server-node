@@ -275,6 +275,8 @@ export interface MediaRecord {
     width: number | null;
     height: number | null;
     alt: string;
+    /** A picture that carries no meaning (the page needs no description): its alt text is empty on purpose; the "alt is required" rule does not apply to it. */
+    decorative: boolean;
     createdAt: string;
     createdBy: string | null;
 }

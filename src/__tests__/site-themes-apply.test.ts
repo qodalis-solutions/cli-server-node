@@ -276,6 +276,38 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect((await a.get(`/sites/${site.id}/versions`)).body.items).toEqual([]);
     });
 
+    it('a picture the theme marks decorative (`<field>Alt` = "") stays decorative: empty alt, `decorative: true`; a picture with no alt at all falls back to its file name', async () => {
+        h = await startSite(kind);
+        const a = api(h);
+        const zip = packTheme('harbor', (files) => {
+            const f = files.find((x) => x.path === 'pages/about.json')!;
+            const text = Buffer.from(f.content as Uint8Array).toString('utf8').replace(/"imageAlt": "Abstract interior[^"]*"/, '"imageAlt": ""').replace(/,\s*"imageAlt": "Partner mark: a circle[^"]*"/, '');
+            f.content = Buffer.from(text);
+        });
+        const installed = await a.agent.post(`${ADMIN}/themes/upload`).attach('file', zip, { filename: 'harbor.zip', contentType: 'application/zip' });
+        expect([installed.status, installed.status === 201 ? '' : JSON.stringify(installed.body)]).toEqual([201, '']);
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme/add`, { themeId: 'harbor', pages: ['about'] });
+        const media = (await a.get(`/sites/${site.id}/media?size=100`)).body.items;
+        const arches = media.find((m: any) => m.name.startsWith('interior-arches'));
+        expect([arches.alt, arches.decorative]).toEqual(['', true]);
+        const circle = media.find((m: any) => m.name.startsWith('mark-1'));
+        expect(circle).toMatchObject({ decorative: false });
+        expect(circle.alt).toBe(circle.name);
+        expect(media.filter((m: any) => m.decorative).length).toBe(1);
+        // a person: alt is still required unless the picture is ticked decorative
+        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+        const up = (fields: Record<string, string>) => {
+            let r = a.agent.post(`${ADMIN}/sites/${site.id}/media`).attach('file', png, { filename: 'dot.png', contentType: 'image/png' });
+            for (const [k, v] of Object.entries(fields)) r = r.field(k, v);
+            return r;
+        };
+        expect((await up({})).status).toBe(400);
+        expect((await up({ decorative: 'maybe' })).status).toBe(400);
+        const ok = await up({ decorative: 'true' });
+        expect([ok.status, ok.body.decorative, ok.body.alt]).toEqual([201, true, '']);
+    });
+
     it('adding from a theme: a section becomes a shared part; unknown ids, an empty request and a site on the built-in look are 400; site:edit is needed', async () => {
         const a = await start();
         const site = await a.site({ pathPrefix: '/demo' });

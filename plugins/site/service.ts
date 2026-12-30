@@ -939,8 +939,9 @@ export class SiteService {
 
     /** The pictures of the package that the documents name, copied into the site's media folder `theme/<id>/` with the alt text of the package; a picture the media refuse is skipped (`media_skipped`). */
     private async importThemePictures(siteId: string, themeId: string, docs: PageDocument[], everyone: SiteCaller): Promise<{ media: Map<string, string>; warnings: string[] }> {
-        const wanted = new Map<string, string>();
+        const wanted = new Map<string, string | null>();
         for (const doc of docs) for (const [path, alt] of packagePathsOf(doc)) if (!wanted.has(path)) wanted.set(path, alt);
+        // `<field>Alt: ""` in the package marks the picture decorative: it stays so (a file name as alt text is worse than none for a screen reader); no alt at all falls back to the file name
         const media = new Map<string, string>();
         const skipped: string[] = [];
         for (const [path, alt] of wanted) {
@@ -951,7 +952,7 @@ export class SiteService {
             }
             const name = path.slice(path.lastIndexOf('/') + 1);
             try {
-                const stored = await this.uploadMedia(siteId, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${themeId}`);
+                const stored = await this.uploadMedia(siteId, { buffer: bytes, originalname: name }, alt === null ? { alt: name } : { alt, decorative: alt === '' }, everyone, `theme/${themeId}`);
                 media.set(path, stored.item.id);
             } catch (err) {
                 // a picture the site media refuses (an SVG that does not pass the check, say) leaves its field empty; the rest is still made
@@ -2983,7 +2984,7 @@ export class SiteService {
     /** The JSON of a link: `status` is `ok`, `changed` (the file was overwritten; the link has just been refreshed) or `missing`. */
     private mediaJson(m: MediaRecord, status: MediaStatus) {
         return {
-            id: m.id, siteId: m.siteId, path: m.path, name: m.fileName, mime: m.contentType, size: m.size, width: m.width, height: m.height, alt: m.alt, etag: m.etag, status,
+            id: m.id, siteId: m.siteId, path: m.path, name: m.fileName, mime: m.contentType, size: m.size, width: m.width, height: m.height, alt: m.alt, decorative: m.decorative, etag: m.etag, status,
             url: this.mediaUrl(m), createdAt: m.createdAt, createdBy: m.createdBy,
         };
     }
@@ -3079,6 +3080,16 @@ export class SiteService {
         return alt;
     }
 
+    /** `decorative: true` marks a picture the page needs no description for: its alt text must be empty (`decorative_with_alt` otherwise). Absent: `undefined` (an update leaves it as it is). */
+    private readDecorative(fields: Json, alt: string): boolean | undefined {
+        if (fields.decorative === undefined) return undefined;
+        // a multipart upload sends the text "true" or "false"
+        const value = fields.decorative === 'true' ? true : fields.decorative === 'false' ? false : fields.decorative;
+        if (typeof value !== 'boolean') throw new SiteError('decorative must be true or false', 400, 'decorative');
+        if (value && alt) throw new SiteError('a decorative picture has no alt text: send an empty alt or leave it out', 400, 'alt', 'decorative_with_alt');
+        return value;
+    }
+
     private readDimension(fields: Json, name: string, type: MediaType): number | null {
         const raw = fields[name];
         if (raw === undefined || raw === null || raw === '' || !type.image) return null;
@@ -3122,24 +3133,26 @@ export class SiteService {
         if (path.length > LIMITS.maxMediaPathLength) throw new SiteError(`path is longer than ${LIMITS.maxMediaPathLength} characters`, 400, 'path');
         const altGiven = body.alt !== undefined;
         const alt = this.readAlt(body);
+        const decorative = this.readDecorative(body, alt);
         return this.lockSite(siteId, async () => {
             const checked = await this.checkFile(path);
             const existing = await this.store.getMediaByPath(siteId, path);
             if (existing) {
                 const refreshed = await this.refreshLink(existing);
                 let media = refreshed.media;
-                if (altGiven && alt !== media.alt) {
-                    if (checked.type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
-                    media = { ...media, alt };
+                if ((altGiven && alt !== media.alt) || (decorative !== undefined && decorative !== media.decorative)) {
+                    const nowDecorative = decorative ?? (alt ? false : media.decorative);
+                    if (checked.type.image && !alt && !nowDecorative) throw new SiteError('alt is required for images (or mark the picture decorative)', 400, 'alt');
+                    media = { ...media, alt, decorative: nowDecorative };
                     await this.store.saveMedia(media, { create: false });
                     await this.audit('site.media.update', caller, `media:${media.id}`, `File "${media.fileName}" changed`, { siteId });
                 }
                 return { item: this.mediaJson(media, 'ok'), created: false };
             }
-            if (checked.type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+            if (checked.type.image && !alt && !decorative) throw new SiteError('alt is required for images (or mark the picture decorative)', 400, 'alt');
             const media: MediaRecord = {
                 id: newId(), siteId, path, fileName: baseName(path), contentType: checked.type.contentType, etag: checked.etag, size: checked.size,
-                width: this.readDimension(body, 'width', checked.type), height: this.readDimension(body, 'height', checked.type), alt, createdAt: this.iso(), createdBy: actorName(caller),
+                width: this.readDimension(body, 'width', checked.type), height: this.readDimension(body, 'height', checked.type), alt, decorative: decorative === true, createdAt: this.iso(), createdBy: actorName(caller),
             };
             await this.store.saveMedia(media, { create: true });
             await this.audit('site.media.link', caller, `media:${media.id}`, `File "${path}" linked`, { siteId });
@@ -3161,7 +3174,8 @@ export class SiteService {
         if (type.contentType === 'image/svg+xml') this.checkSvg(file.buffer, 'file');
         if (type.contentType === 'font/woff2' && file.buffer.length > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'file', 'too_large');
         const alt = this.readAlt(fields);
-        if (type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+        const decorative = this.readDecorative(fields, alt);
+        if (type.image && !alt && !decorative) throw new SiteError('alt is required for images (or mark the picture decorative)', 400, 'alt');
         const width = this.readDimension(fields, 'width', type);
         const height = this.readDimension(fields, 'height', type);
         const name = safeFileName(file.originalname || 'file', type);
@@ -3186,13 +3200,13 @@ export class SiteService {
             // The path may already have a link of this site (its file was gone, so Files did not rename): that link is refreshed, as when an existing path is linked
             const existing = await this.store.getMediaByPath(siteId, path);
             if (existing) {
-                const media: MediaRecord = { ...existing, contentType: type.contentType, etag, size: file.buffer.length, width, height, alt: typeof fields.alt === 'string' ? alt : existing.alt };
+                const media: MediaRecord = { ...existing, contentType: type.contentType, etag, size: file.buffer.length, width, height, alt: typeof fields.alt === 'string' || decorative !== undefined ? alt : existing.alt, decorative: decorative ?? (typeof fields.alt === 'string' && alt ? false : existing.decorative) };
                 await this.store.saveMedia(media, { create: false });
                 await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded over its link`, { siteId });
                 return { item: this.mediaJson(media, 'ok'), created: false };
             }
             const media: MediaRecord = {
-                id: newId(), siteId, path, fileName: baseName(path), contentType: type.contentType, etag, size: file.buffer.length, width, height, alt,
+                id: newId(), siteId, path, fileName: baseName(path), contentType: type.contentType, etag, size: file.buffer.length, width, height, alt, decorative: decorative === true,
                 createdAt: this.iso(), createdBy: actorName(caller),
             };
             await this.store.saveMedia(media, { create: true });
@@ -3206,12 +3220,15 @@ export class SiteService {
         this.require(caller, SitePermissions.Edit);
         const media = await this.requireMedia(id);
         const alt = v.text(body, 'alt', 500);
-        if (alt === undefined) {
+        const decorative = this.readDecorative(body, alt ?? '');
+        if (alt === undefined && decorative === undefined) {
             const checked = await this.refreshLink(media);
             return this.mediaJson(checked.media, checked.status);
         }
-        if (media.contentType.startsWith('image/') && !alt) throw new SiteError('alt is required for images', 400, 'alt');
-        const next = { ...media, alt: alt ?? '' };
+        const nowDecorative = decorative ?? (alt ? false : media.decorative);
+        const nextAlt = nowDecorative ? '' : (alt ?? media.alt);
+        if (media.contentType.startsWith('image/') && !nextAlt && !nowDecorative) throw new SiteError('alt is required for images (or mark the picture decorative)', 400, 'alt');
+        const next = { ...media, alt: nextAlt, decorative: nowDecorative };
         await this.store.saveMedia(next, { create: false });
         await this.audit('site.media.update', caller, `media:${id}`, `File "${media.fileName}" changed`, { siteId: media.siteId });
         const checked = await this.refreshLink(next);

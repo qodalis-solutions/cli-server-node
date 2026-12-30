@@ -190,6 +190,8 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteVersions', ['ThemeId', 'tid', true]],
     ['SiteVersions', ['ThemeVersion', 'ctype', true]],
     ['SiteVersionFiles', ['Encoding', 'key', true]],
+    // a picture marked decorative (empty alt text on purpose); null reads as false
+    ['SiteMedia', ['Decorative', 'int', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
@@ -597,7 +599,7 @@ export class SqlSiteStore implements SiteStore {
     });
     private mediaFrom = (r: Row): MediaRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), path: String(r.Path), fileName: String(r.FileName), contentType: String(r.ContentType), etag: String(r.Etag ?? ''), size: num(r.Size), width: numOrNull(r.Width), height: numOrNull(r.Height),
-        alt: String(r.Alt ?? ''), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy),
+        alt: String(r.Alt ?? ''), decorative: flag(r.Decorative), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy),
     });
     private versionFrom = (r: Row): VersionRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
@@ -915,7 +917,7 @@ export class SqlSiteStore implements SiteStore {
     }
     async saveMedia(m: MediaRecord, options: { create: boolean }) {
         const values: Array<[string, unknown]> = [
-            ['SiteId', m.siteId], ['Path', m.path], ['FileName', m.fileName], ['ContentType', m.contentType], ['Etag', m.etag], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
+            ['SiteId', m.siteId], ['Path', m.path], ['FileName', m.fileName], ['ContentType', m.contentType], ['Etag', m.etag], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['Decorative', m.decorative ? 1 : 0], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
         ];
         await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMedia', [['Id', m.id], ...values], 'media') : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
     }
