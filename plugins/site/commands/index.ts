@@ -8,6 +8,7 @@ import { pagesGroup } from './pages';
 import { partsGroup } from './parts';
 import { exportCommand, flowsGroup, publishCommand, redirectsGroup, versionsGroup } from './publish';
 import { infoCommands, sitesGroup } from './sites';
+import { textsGroup } from './texts';
 import { themeGroup } from './theme';
 import { themesGroup } from './themes';
 
@@ -37,6 +38,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
             mediaGroup(service),
             formsGroup(service),
             dataGroup(service),
+            textsGroup(service),
             themeGroup(service),
             themesGroup(service),
             publishCommand(service),

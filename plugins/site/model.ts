@@ -138,6 +138,8 @@ export interface SiteRecord {
     themeScheme: string | null;
     /** Maintenance of this site: while it is set the site answers 503 with the message (every address of it, the admin and API stay); null: off. */
     maintenance?: { message: string } | null;
+    /** Named texts any text field can show (`{ bind: { text: '<name>' } }`), at most 100 of at most 2000 characters; changed by a person or by the step `site.setting.set`. */
+    texts?: Record<string, string>;
     activeVersionId: string | null;
     revision: number;
     createdAt: string;

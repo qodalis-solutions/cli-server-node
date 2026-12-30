@@ -356,6 +356,16 @@ export function createSiteController(service: SiteService): Router {
         const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
         res.status(created ? 201 : 200).json(theme);
     }));
+    router.get('/sites/:id/texts', wrap(async (req, res) => {
+        res.json(await service.listTexts(req.params.id, req.query, caller(req)));
+    }));
+    router.put('/sites/:id/texts/:name', wrap(async (req, res) => {
+        res.json(await service.setText(req.params.id, req.params.name, req.body, caller(req)));
+    }));
+    router.delete('/sites/:id/texts/:name', wrap(async (req, res) => {
+        await service.deleteText(req.params.id, req.params.name, caller(req));
+        res.status(204).end();
+    }));
     router.post('/sites/:id/maintenance', wrap(async (req, res) => {
         res.json(await service.setMaintenance(req.params.id, req.body, caller(req)));
     }));

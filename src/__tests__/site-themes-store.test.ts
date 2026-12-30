@@ -100,6 +100,7 @@ describe('site migration step 7: themes', () => {
             expect.stringMatching(/^ALTER TABLE QdSiteMedia ADD Decorative .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteForms ADD Moderation .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Maintenance .* NULL$/),
+            expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Texts .* NULL$/),
         ]);
         expect(plain.some((s) => /DEFAULT/.test(s))).toBe(false); // nothing to name on SQL Server: no column has a default
         expect(plain.filter((s) => /INDEX/.test(s))).toEqual(['CREATE INDEX IX_QdSiteSites_ThemeId ON QdSiteSites (ThemeId)']);
@@ -108,11 +109,11 @@ describe('site migration step 7: themes', () => {
         if (dialect === 'mssql') expect(files).toMatch(/\[ThemeId\] nvarchar\(40\)/);
         if (dialect === 'mssql') expect(files).toMatch(/\[Path\] nvarchar\(160\) COLLATE Latin1_General_100_BIN2_UTF8/);
         const down: string[] = [];
-        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance'].map((name) => ({ x: 1, name }));
+        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance', 'Texts'].map((name) => ({ x: 1, name }));
         await step.down!({ dialect, query: async () => present, exec: async (s: string) => void down.push(s) } as any);
         const d = down.map((s) => s.replace(/["`\[\]]/g, ''));
         expect(d.findIndex((s) => /DROP INDEX/.test(s))).toBe(0);
-        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
+        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
         expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
     });
 });

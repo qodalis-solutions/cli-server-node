@@ -3,7 +3,7 @@ import { SitePermissions, SiteError, SUBMISSION_STATUSES } from './model';
 import type { SiteCaller, SiteService } from './service';
 
 /** The part of the service the steps use. */
-export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId' | 'createPage' | 'updatePage' | 'duplicatePage' | 'deletePage' | 'editBlocks' | 'setMenuItem' | 'linkMedia' | 'setMaintenance' | 'findMenu' | 'ownerSiteId' | 'getPage'>;
+export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId' | 'createPage' | 'updatePage' | 'duplicatePage' | 'deletePage' | 'editBlocks' | 'setMenuItem' | 'linkMedia' | 'setMaintenance' | 'findMenu' | 'ownerSiteId' | 'getPage' | 'setText'>;
 
 export interface SiteFlowOptions {
     /** What the flow belongs to (`{ plugin: 'site', id }`), or null: a flow scoped to a site may only touch that site. */
@@ -513,6 +513,32 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
                         const result = await service.linkMedia(site.id, { path: c.path, ...(c.alt ? { alt: c.alt } : {}), ...(c.decorative === true ? { decorative: true } : {}) }, callerOf(ctx));
                         return { port: 'out', output: { ...result.item, created: result.created } };
                     });
+                },
+            },
+            {
+                type: 'site.setting.set',
+                title: 'Set a site text',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Sets a named text of the site (an announcement, the opening hours) that blocks show through a binding. A live site shows the new value at once: the pages that use the text go live again.',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: siteProperty,
+                        name: { type: 'string', title: 'Text name', description: 'a-z, 0-9 and _, starting with a letter (at most 40)' },
+                        value: { type: 'string', title: 'Value', description: 'At most 2000 characters' },
+                    },
+                    required: ['site', 'name', 'value'],
+                },
+                outputSchema: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'string' }, changed: { type: 'boolean' }, rebuilt: { type: 'boolean' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const site = await siteOf(ctx);
+                    await inScope(ctx, site.id);
+                    const name = String(ctx.config.name ?? '').trim();
+                    if (!name) throw new FlowStepError('config_error', 'the text name is required');
+                    return run(async () => ({ port: 'out', output: await service.setText(site.id, name, { value: String(ctx.config.value ?? '') }, callerOf(ctx)) }));
                 },
             },
             {

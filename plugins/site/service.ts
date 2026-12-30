@@ -22,6 +22,7 @@ import {
     validateChrome,
     validateDocument,
     validateTheme,
+    validateSiteTexts,
     type BundlePart,
     type Catalog,
     type BlockNode,
@@ -1340,6 +1341,71 @@ export class SiteService {
         };
     }
 
+    // ---------------------------------------------------------------- site texts
+
+    /** `GET /sites/{id}/texts`: the named texts of a site, by name, paged. Needs `site:read`. */
+    async listTexts(siteId: string, query: Json, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Read);
+        const site = await this.requireSite(siteId);
+        const all = Object.entries(site.texts ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, value }));
+        return this.paged(all, query);
+    }
+
+    /**
+     * `PUT /sites/{id}/texts/{name}` `{ value }`: sets one named text (a-z, 0-9 and `_`, starting with a letter, at most 40 characters; at most 100 texts, 2000 characters each, no
+     * control characters). A live site is built again when a published page or part shows the text, so the change is on the site at once. Needs `site:edit`.
+     */
+    async setText(siteId: string, name: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        if (typeof body.value !== 'string') throw new SiteError('value must be text', 400, 'value');
+        return this.changeTexts(siteId, caller, (texts) => ({ ...texts, [name]: body.value as string }), name, 'set');
+    }
+
+    /** `DELETE /sites/{id}/texts/{name}`: removes a text (a block that shows it then shows nothing and the build warns). Needs `site:edit`. */
+    async deleteText(siteId: string, name: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        await this.changeTexts(siteId, caller, (texts) => {
+            if (!(name in texts)) throw new SiteError(`the site has no text "${name}"`, 404, 'name', 'not_found');
+            const { [name]: _gone, ...rest } = texts;
+            return rest;
+        }, name, 'delete');
+    }
+
+    private async changeTexts(siteId: string, caller: SiteCaller, change: (texts: Record<string, string>) => Record<string, string>, name: string, action: 'set' | 'delete') {
+        const done = await this.lockSite(siteId, async () => {
+            const site = await this.requireSite(siteId);
+            const texts = change({ ...(site.texts ?? {}) });
+            const errors = validateSiteTexts(texts);
+            if (errors.length) throw new SiteError(errors[0].message, 400, 'name', errors[0].code);
+            if (JSON.stringify(texts) === JSON.stringify(site.texts ?? {})) return { site, changed: false };
+            const next: SiteRecord = { ...site, texts, revision: site.revision + 1, updatedAt: this.iso() };
+            try {
+                await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+            } catch (err) {
+                if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+                throw err;
+            }
+            await this.audit('site.text.' + action, caller, `site:${siteId}`, `Text "${name}" ${action === 'set' ? 'set' : 'deleted'}`, { siteId, name });
+            return { site: next, changed: true };
+        });
+        // The pages and parts that show the text go live again with the new value
+        let rebuilt = false;
+        if (done.changed && done.site.activeVersionId && this.render === 'server' && (await this.textInUse(done.site, name))) {
+            await this.publish(siteId, { publish: [], unpublish: [], note: `Text "${name}" changed` }, SYSTEM_CALLER);
+            rebuilt = true;
+        }
+        return { name, ...(action === 'set' ? { value: done.site.texts?.[name] ?? '' } : {}), changed: done.changed, rebuilt };
+    }
+
+    /** Whether a published page, or a part, has a block field bound to the text (`{ bind: { text: <name> } }`). */
+    private async textInUse(site: SiteRecord, name: string): Promise<boolean> {
+        const bound = new RegExp(`"bind":\\{"text":${JSON.stringify(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\}`);
+        for (const p of await this.store.listPages(site.id)) if (p.status === 'published' && bound.test(JSON.stringify(p.document))) return true;
+        for (const part of await this.store.listParts(site.id)) if (bound.test(JSON.stringify(part.document))) return true;
+        return false;
+    }
+
     private readonly notFoundSeen = new Map<string, number>();
 
     /**
@@ -2244,6 +2310,7 @@ export class SiteService {
             site: {
                 id: site.id, name: site.name, language: site.language, baseUrl: site.baseUrl, basePath: site.pathPrefix, title: site.title, description: site.description, logoMediaId: site.logoMediaId,
                 faviconMediaId: site.faviconMediaId, headerMenuId: site.headerMenuId, footerMenuId: site.footerMenuId, footerText: site.footerText, indexable: site.indexable, theme: site.theme, homePageId: site.homePageId, header: site.header, footer: site.footer,
+                ...(site.texts && Object.keys(site.texts).length ? { texts: site.texts } : {}),
             },
             pages: bundlePages,
             menus: menus.map((m) => ({ id: m.id, name: m.name, items: keep(m.items) })),
