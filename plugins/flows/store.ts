@@ -41,6 +41,13 @@ export interface FlowTriggerError {
     code?: string;
 }
 
+/** What a plugin made a flow from: the recipe's id and values, and the hash of the draft as the plugin made it. */
+export interface FlowRecipe {
+    recipe: string;
+    params: Record<string, unknown>;
+    hash: string;
+}
+
 /** A flow without its draft document: what `GET /flows` lists. */
 export interface FlowListRow {
     id: string;
@@ -61,6 +68,8 @@ export interface FlowListRow {
     origin: FlowOrigin;
     originSource: string | null;
     originDetail: string | null;
+    /** Set by a plugin that made the flow from a recipe (`{ recipe, params }`): kept while the draft is what it was made as (`hash`), cleared by the first change made another way. */
+    recipe?: FlowRecipe | null;
     /** SHA-256 of the canonical definition with title, description and enabled (definition sources). */
     contentHash: string | null;
     /** A flow of a source that no longer has it. */
@@ -357,6 +366,7 @@ export interface FlowStatePatch {
     origin?: FlowOrigin;
     originSource?: string | null;
     originDetail?: string | null;
+    recipe?: FlowRecipe | null;
 }
 
 export interface FlowPage<T> {

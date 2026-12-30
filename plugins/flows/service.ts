@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
     QD_SECRET_REFERENCE_REFUSAL,
     actorsEmpty,
@@ -57,6 +57,7 @@ import {
     type FlowWaitKind,
     type FlowLimitColumns,
     type FlowListRow,
+    type FlowRecipe,
     type FlowRecord,
     type FlowRunListRow,
     type FlowRunRecord,
@@ -177,6 +178,8 @@ export interface FlowStartBody {
     version?: number | 'draft';
     /** A run whose input and trigger payload are used instead of `input`. */
     fromRun?: string;
+    /** A test run: the payload carries `test: true` (the input is an object that has it), the limits of the flow (`overlap`, `maxQueued`) are not applied; the caller still needs `flows:run`. */
+    test?: boolean;
     debug?: boolean;
     pause?: 'first' | 'each';
     breakpoints?: string[];
@@ -519,6 +522,22 @@ export class FlowsService {
 
     // ------------------------------------------------------------------ flows
 
+    /** The hash a recipe marker holds: of the draft as the plugin made it. */
+    private static draftHash(draft: FlowDefinition): string {
+        return createHash('sha256').update(JSON.stringify(draft)).digest('hex');
+    }
+
+    /** The marker of a flow a plugin makes from a recipe (`recipe` and its `params`), bound to the draft it made. */
+    private static recipeOf(given: { recipe: string; params: Record<string, unknown> } | undefined, draft: FlowDefinition): FlowRecipe | undefined {
+        return given && typeof given.recipe === 'string' ? { recipe: given.recipe, params: clone(given.params ?? {}), hash: FlowsService.draftHash(draft) } : undefined;
+    }
+
+    /** The marker after a save: the one given, else the old one while the draft is still what the recipe made, else none. */
+    private static recipeKept(flow: FlowRecord, draft: FlowDefinition, given?: { recipe: string; params: Record<string, unknown> }): FlowRecipe | undefined {
+        if (given) return FlowsService.recipeOf(given, draft);
+        return flow.recipe && flow.recipe.hash === FlowsService.draftHash(draft) ? flow.recipe : undefined;
+    }
+
     async list(caller: FlowsCaller, query: Record<string, unknown> = {}) {
         this.require(caller, FlowsPermissions.read);
         const paging = this.paging(query);
@@ -551,7 +570,7 @@ export class FlowsService {
         return (await this.options.guards?.issues(flow ?? {}, definition as never)) ?? [];
     }
 
-    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
+    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
         this.require(caller, FlowsPermissions.edit);
         const name = FlowsService.checkName(body.name);
         const title = FlowsService.checkText(body.title, 'title', 200) ?? name;
@@ -574,6 +593,7 @@ export class FlowsService {
             origin: 'ui',
             originSource: null,
             originDetail: null,
+            recipe: FlowsService.recipeOf(body.recipe, draft),
             contentHash: null,
             missing: false,
             enabledBySource: false,
@@ -600,7 +620,7 @@ export class FlowsService {
         }
     }
 
-    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
+    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
         this.require(caller, FlowsPermissions.edit);
         if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) {
             throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the draftRevision you loaded');
@@ -617,6 +637,7 @@ export class FlowsService {
             title: title ?? flow.title,
             description: description ?? flow.description,
             draft,
+            recipe: FlowsService.recipeKept(flow, draft, body.recipe),
             hasDraftChanges: await this.changedFromPublished(flow, draft),
             // The trigger columns are those of the published version while there is one
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
@@ -681,6 +702,7 @@ export class FlowsService {
             origin: 'ui',
             originSource: null,
             originDetail: null,
+            recipe: undefined,
             contentHash: null,
             missing: false,
             enabledBySource: false,
@@ -798,6 +820,7 @@ export class FlowsService {
         const next: FlowRecord = {
             ...flow,
             draft,
+            recipe: FlowsService.recipeKept(flow, draft),
             hasDraftChanges: await this.changedFromPublished(flow, draft),
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
             limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
@@ -895,8 +918,11 @@ export class FlowsService {
         // The published version's limits are columns of the flow; another version or the draft brings its own
         const limits = body.version === undefined ? flow.limits : limitsOf(definition);
         const unfinished = await this.store.unfinishedRunCount(flow.id);
-        if (limits.overlap === 'skip' && unfinished >= limits.maxConcurrentRuns) throw FlowsError.flowBusy(`the flow already has ${unfinished} unfinished run(s) (overlap: skip)`);
-        if ((await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);
+        if (body.test === true) {
+            // a test run is not counted against the flow's limits, and says so in its payload
+            input = { ...(isObject(input) ? input : {}), test: true };
+        } else if (limits.overlap === 'skip' && unfinished >= limits.maxConcurrentRuns) throw FlowsError.flowBusy(`the flow already has ${unfinished} unfinished run(s) (overlap: skip)`);
+        if (body.test !== true && (await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);
 
         const by = { userId: caller.userId ?? 'system', userName: caller.userName ?? caller.userId ?? 'system' };
         const run: FlowRunRecord = {

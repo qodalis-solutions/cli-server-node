@@ -1,3 +1,4 @@
+import type { FlowRecipe } from './store';
 import { actorKeys, qdTableName, type QdTableNameOptions, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/server-abstractions';
 import {
     QdMigrationRunner,
@@ -322,6 +323,17 @@ export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSou
                 await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} DROP COLUMN ${quoteIdent(d, 'ScopePlugin')}`);
             },
         },
+        {
+            id: '13',
+            name: 'what a plugin made a flow from (recipe)',
+            up: async (db) => {
+                const d = db.dialect;
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'RecipeJson')} ${TYPES[d].long} NULL`);
+            },
+            down: async (db) => {
+                await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.Flows, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'RecipeJson')}`);
+            },
+        },
     ], { tables: Object.values(names) });
 }
 
@@ -361,7 +373,7 @@ const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
 
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
-    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'ScopePlugin', 'ScopeId', 'Origin', 'OriginSource', 'OriginDetail',
+    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'ScopePlugin', 'ScopeId', 'Origin', 'OriginSource', 'OriginDetail', 'RecipeJson',
     'ContentHash', 'Missing', 'EnabledBySource', 'LastTriggerErrorJson', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
@@ -464,6 +476,7 @@ export class SqlFlowsStore implements FlowsStore {
             origin: String(r.Origin) === 'code' ? 'code' : 'ui',
             originSource: str(r.OriginSource),
             originDetail: str(r.OriginDetail),
+            ...(str(r.RecipeJson) ? { recipe: json<FlowRecipe | null>(r.RecipeJson, null) } : {}),
             contentHash: str(r.ContentHash),
             missing: flag(r.Missing),
             enabledBySource: flag(r.EnabledBySource),
@@ -493,7 +506,7 @@ export class SqlFlowsStore implements FlowsStore {
         return [
             ['Name', f.name], ['Title', f.title], ['Description', f.description], ['Enabled', bit(f.enabled)], ['DraftJson', JSON.stringify(f.draft)], ['PublishedVersion', f.publishedVersion],
             ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['RunnersJson', f.runners ? JSON.stringify(f.runners) : null], ['ScopePlugin', f.scope?.plugin ?? null], ['ScopeId', f.scope?.id ?? null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
-            ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
+            ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['RecipeJson', f.recipe ? JSON.stringify(f.recipe) : null], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
             ['UpdatedAt', f.updatedAt], ['UpdatedBy', f.updatedBy],
         ];
     }
@@ -892,6 +905,7 @@ export class SqlFlowsStore implements FlowsStore {
         if (patch.origin !== undefined) sets.push(['Origin', patch.origin]);
         if (patch.originSource !== undefined) sets.push(['OriginSource', patch.originSource]);
         if (patch.originDetail !== undefined) sets.push(['OriginDetail', patch.originDetail]);
+        if (patch.recipe !== undefined) sets.push(['RecipeJson', patch.recipe ? JSON.stringify(patch.recipe) : null]);
         sets.push(['UpdatedAt', stamp.updatedAt]);
         if (stamp.updatedBy !== undefined) sets.push(['UpdatedBy', stamp.updatedBy]);
         return this.tx(async (db, t, q) => {

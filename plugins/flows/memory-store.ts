@@ -296,6 +296,7 @@ export class MemoryFlowsStore implements FlowsStore {
         if (patch.origin !== undefined) flow.origin = patch.origin;
         if (patch.originSource !== undefined) flow.originSource = patch.originSource;
         if (patch.originDetail !== undefined) flow.originDetail = patch.originDetail;
+        if (patch.recipe !== undefined) flow.recipe = patch.recipe ? copy(patch.recipe) : null;
         flow.updatedAt = stamp.updatedAt;
         if (stamp.updatedBy !== undefined) flow.updatedBy = stamp.updatedBy;
         return true;
