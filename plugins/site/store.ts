@@ -1,5 +1,6 @@
 import type {
     FormRecord,
+    MediaPatch,
     MediaRecord,
     MenuRecord,
     PageRecord,
@@ -101,11 +102,19 @@ export interface SiteStore {
     /** Removes the form's submissions created before `before`, except the approved ones (they are published content); returns how many. */
     purgeSubmissions(formId: string, before: string): Promise<number>;
 
-    // Media (the bytes are kept by the service's MediaFiles)
+    // Media (links to files of the filesystem plugin; the bytes stay there)
     getMedia(id: string): Promise<MediaRecord | undefined>;
+    /** The link of the site to the file at `path`, if there is one. */
+    getMediaByPath(siteId: string, path: string): Promise<MediaRecord | undefined>;
+    /** The links (of every site) to these paths. */
+    mediaAtPaths(paths: string[]): Promise<MediaRecord[]>;
+    /** The links (of every site) to the files at `folder` or below it. */
+    mediaUnder(folder: string): Promise<MediaRecord[]>;
     listMedia(siteId: string, q: string | undefined, skip: number, take: number): Promise<{ items: MediaRecord[]; total: number }>;
     /** Every media of the site (for the bundle and the usage checks; at most a few thousand). */
     allMedia(siteId: string): Promise<MediaRecord[]>;
+    /** Changes only the file facts of a link (path, name, type, etag, size, dimensions); never the alt text. */
+    patchMedia(id: string, patch: MediaPatch): Promise<void>;
     saveMedia(media: MediaRecord, options: { create: boolean }): Promise<void>;
     deleteMedia(id: string): Promise<void>;
 

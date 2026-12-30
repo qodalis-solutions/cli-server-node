@@ -440,7 +440,7 @@ class FormsProcessor extends CliCommandProcessor {
 
 class MediaListProcessor extends SiteProcessor {
     command = 'list';
-    description = 'Lists the uploads of a site';
+    description = 'Lists the files of Files linked to a site';
     acceptsValue = true;
     requiredPermissions = [SitePermissions.Read];
     parameters = [new CliCommandParameterDescriptor('q', 'Text in the file name or the alt text', false, 'string'), jsonParam, ...QdPaging.parameters()];
@@ -450,10 +450,10 @@ class MediaListProcessor extends SiteProcessor {
             const { page, query } = this.paging(command);
             const { items, total } = await this.service.listMedia(siteId, { ...query, ...(command.args?.q ? { q: String(command.args.q) } : {}) });
             if (command.args?.json) return void out.text(JSON.stringify({ items, total }, null, 2));
-            if (!items.length) return void out.info('No uploads.');
+            if (!items.length) return void out.info('No files linked.');
             out.table(
-                items.map((m) => [m.id, m.fileName, m.contentType, m.size, m.alt]),
-                [col.code('Id'), col.text('File'), col.text('Type'), col.number('Bytes'), col.text('Alt')],
+                items.map((m) => [m.id, m.path, m.mime, m.size, m.status, m.alt]),
+                [col.code('Id'), col.text('Path'), col.text('Type'), col.number('Bytes'), col.text('Status'), col.text('Alt')],
                 { page, total },
             );
         });
@@ -462,22 +462,22 @@ class MediaListProcessor extends SiteProcessor {
 
 class MediaRmProcessor extends SiteProcessor {
     command = 'rm';
-    description = 'Deletes uploads (refused while a page or the site uses them)';
+    description = 'Unlinks files from a site (the files stay in Files; refused while a page or the site uses them)';
     acceptsValue = true;
     requiredPermissions = [SitePermissions.Edit];
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         return this.run(out, async () => {
             const ids = argsOf(command);
-            if (!ids.length) throw new SiteError('name the uploads: site media rm <id>...');
+            if (!ids.length) throw new SiteError('name the links: site media rm <id>...');
             for (const id of ids) await this.service.deleteMedia(id, terminalCaller());
-            out.success(`Deleted ${ids.length} upload(s).`);
+            out.success(`Unlinked ${ids.length} file(s).`);
         });
     }
 }
 
 class MediaProcessor extends CliCommandProcessor {
     command = 'media';
-    description = 'Uploads: list, rm';
+    description = 'Files linked to a site: list, rm';
     processors: ICliCommandProcessor[];
     private readonly list: MediaListProcessor;
     constructor(service: SiteService) {

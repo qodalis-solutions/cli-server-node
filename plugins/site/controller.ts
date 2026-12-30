@@ -280,16 +280,24 @@ export function createSiteController(service: SiteService): Router {
     router.get('/sites/:id/media', wrap(async (req, res) => {
         res.json(await service.listMedia(req.params.id, q(req)));
     }));
+    // Link a file of Files (`application/json`: `{ path, alt?, width?, height? }`) or upload one into the site's media folder (`multipart/form-data`: `file`, `alt`, ...)
+    const multipart = (req: Request) => !!req.is('multipart/form-data');
     router.post('/sites/:id/media', (req, _res, next) => {
-        // The permission first: a caller without site:edit gets 403 and the multipart body is never read
+        // The permissions first: a caller without them gets 403 and a multipart body is never read
         try {
             service.requirePermission(caller(req), SitePermissions.Edit);
+            service.requirePermission(caller(req), multipart(req) ? 'files:write' : 'files:read');
             next();
         } catch (err) {
             next(err);
         }
-    }, upload.single('file'), wrap(async (req, res) => {
-        res.status(201).json(await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req)));
+    }, (req, res, next) => (multipart(req) ? upload.single('file')(req, res, next) : next()), wrap(async (req, res) => {
+        if (multipart(req)) {
+            res.status(201).json(await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req)));
+            return;
+        }
+        const { item, created } = await service.linkMedia(req.params.id, req.body, caller(req));
+        res.status(created ? 201 : 200).json(item);
     }));
     router.get('/media/:id/usage', wrap(async (req, res) => {
         res.json(await service.mediaUsage(req.params.id));

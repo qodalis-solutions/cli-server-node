@@ -1,47 +1,34 @@
-import { promises as fs } from 'fs';
-import { join } from 'path';
+import type { Readable } from 'stream';
 
-/** Where the bytes of uploads are kept (the store keeps their records): one file per media id. */
-export interface MediaFiles {
-    put(id: string, bytes: Buffer): Promise<void>;
-    get(id: string): Promise<Buffer | undefined>;
-    delete(id: string): Promise<void>;
+/** What the site plugin uses of the filesystem plugin's file service (`filesystem.files`): the media of a site are files of Files. */
+export interface SiteFiles {
+    roots(): Promise<Array<{ path: string; name: string; writable: boolean }>>;
+    /** Throws when the path is not there (`FileNotFoundError`) or outside the roots (`PermissionDeniedError`). */
+    stat(path: string): Promise<{ type: 'file' | 'directory'; name: string; size: number; etag?: string; mime?: string }>;
+    /** The up to `max` first bytes of the file. */
+    readBytes(path: string, max: number): Promise<Buffer>;
+    mkdir(path: string): Promise<void>;
+    /** Stores files below `folder` (`rename` conflict policy: a name clash gets ` (2)`). */
+    upload(
+        folder: string,
+        files: Array<{ name: string; size: number; stream(): Readable }>,
+        conflict: 'fail' | 'replace' | 'rename',
+    ): Promise<{ status: number; results: Array<{ from: string; path?: string; size?: number; etag?: string; error?: string; code?: string }> }>;
+    ops: { readRange(path: string, start: number, end: number): Promise<Readable> };
 }
 
-/** The in-memory store's files (lost on a restart). */
-export class MemoryMediaFiles implements MediaFiles {
-    private readonly files = new Map<string, Buffer>();
-    async put(id: string, bytes: Buffer) {
-        this.files.set(id, Buffer.from(bytes));
-    }
-    async get(id: string) {
-        const f = this.files.get(id);
-        return f ? Buffer.from(f) : undefined;
-    }
-    async delete(id: string) {
-        this.files.delete(id);
-    }
+/** True for the error of a path that is not there. */
+export function isNotFound(err: unknown): boolean {
+    return err instanceof Error && err.name === 'FileNotFoundError';
 }
 
-const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The last segment of a path of Files. */
+export function baseName(path: string): string {
+    return path.slice(path.lastIndexOf('/') + 1);
+}
 
-/** Files on local disk under `dir`, one per media id, as the reports plugin keeps its export files. */
-export class DiskMediaFiles implements MediaFiles {
-    constructor(readonly dir: string) {}
-    async put(id: string, bytes: Buffer) {
-        if (!SAFE_ID.test(id)) throw new Error('unsafe media id');
-        await fs.mkdir(this.dir, { recursive: true });
-        await fs.writeFile(join(this.dir, id), bytes);
-    }
-    async get(id: string) {
-        if (!SAFE_ID.test(id)) return undefined;
-        try {
-            return await fs.readFile(join(this.dir, id));
-        } catch {
-            return undefined;
-        }
-    }
-    async delete(id: string) {
-        if (SAFE_ID.test(id)) await fs.rm(join(this.dir, id), { force: true });
-    }
+/** A path as Files holds it: a leading `/`, no trailing `/` (except the root), `//` collapsed. */
+export function normalizeFilePath(path: string): string {
+    const parts = path.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.');
+    return `/${parts.join('/')}`;
 }

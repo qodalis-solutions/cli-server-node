@@ -49,3 +49,8 @@ export function safeFileName(original: string, type: MediaType): string {
     const room = 100 - type.extension.length - 1;
     return `${(clean || 'file').slice(0, room).replace(/[-.]+$/g, '') || 'file'}.${type.extension}`;
 }
+
+/** The type with this content type (a link keeps the content type its file had when it was linked). */
+export function typeOfContentType(contentType: string): MediaType | undefined {
+    return [PNG, JPEG, GIF, WEBP, AVIF, PDF, WOFF2].find((t) => t.contentType === contentType);
+}

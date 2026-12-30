@@ -2,6 +2,7 @@ import {
     RevisionConflictError,
     StoreConflictError,
     type FormRecord,
+    type MediaPatch,
     type MediaRecord,
     type DatasetRecord,
     type MenuRecord,
@@ -254,6 +255,22 @@ export class MemorySiteStore implements SiteStore {
         const m = this.media.get(id);
         return m ? copy(m) : undefined;
     }
+    async getMediaByPath(siteId: string, path: string) {
+        const m = [...this.media.values()].find((x) => x.siteId === siteId && x.path === path);
+        return m ? copy(m) : undefined;
+    }
+    async mediaAtPaths(paths: string[]) {
+        const wanted = new Set(paths);
+        return [...this.media.values()].filter((m) => wanted.has(m.path)).map(copy);
+    }
+    async mediaUnder(folder: string) {
+        const prefix = folder.endsWith('/') ? folder : `${folder}/`;
+        return [...this.media.values()].filter((m) => m.path === folder || m.path.startsWith(prefix)).map(copy);
+    }
+    async patchMedia(id: string, patch: MediaPatch) {
+        const m = this.media.get(id);
+        if (m) this.media.set(id, { ...m, ...patch });
+    }
     async listMedia(siteId: string, q: string | undefined, skip: number, take: number) {
         const needle = q?.toLowerCase();
         const all = [...this.media.values()]
@@ -266,6 +283,7 @@ export class MemorySiteStore implements SiteStore {
     }
     async saveMedia(media: MediaRecord, options: { create: boolean }) {
         if (options.create && this.media.has(media.id)) throw new StoreConflictError('media');
+        if ([...this.media.values()].some((m) => m.id !== media.id && m.siteId === media.siteId && m.path === media.path)) throw new StoreConflictError('media path');
         this.media.set(media.id, copy(media));
     }
     async getDataset(id: string) {

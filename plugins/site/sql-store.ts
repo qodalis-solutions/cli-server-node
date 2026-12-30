@@ -17,6 +17,7 @@ import {
     StoreConflictError,
     toIso,
     type FormRecord,
+    type MediaPatch,
     type MediaRecord,
     type DatasetRecord,
     type MenuRecord,
@@ -61,7 +62,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     SiteSites: {
         cols: [
             ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'ctype'], ['Title', 'title'], ['Description', 'title'],
-            ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['Indexable', 'int'],
+            ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['MediaFolder', 'path', true, true], ['Indexable', 'int'],
             ['Theme', 'long'], ['HomePageId', 'key'], ['ActiveVersionId', 'key', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
         ],
         pk: ['Id'],
@@ -93,11 +94,11 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
     SiteMedia: {
         cols: [
-            ['Id', 'key'], ['SiteId', 'key'], ['FileName', 'short'], ['ContentType', 'ctype'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
+            ['Id', 'key'], ['SiteId', 'key'], ['Path', 'path', false, true], ['FileName', 'short'], ['ContentType', 'ctype'], ['Etag', 'ctype'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
             ['CreatedAt', 'time'], ['CreatedBy', 'short', true],
         ],
         pk: ['Id'],
-        indexes: [{ name: 'SiteId_CreatedAt', cols: ['SiteId', 'CreatedAt'] }],
+        indexes: [{ name: 'SiteId_CreatedAt', cols: ['SiteId', 'CreatedAt'] }, { name: 'SiteId_Path', cols: ['SiteId', 'Path'], unique: true }, { name: 'Path', cols: ['Path'] }],
     },
     SiteVersions: {
         cols: [['Id', 'key'], ['SiteId', 'key'], ['Number', 'int'], ['CreatedAt', 'time'], ['CreatedBy', 'short', true], ['EngineVersion', 'key'], ['Routes', 'long'], ['FileCount', 'int'], ['Note', 'title']],
@@ -395,7 +396,7 @@ export class SqlSiteStore implements SiteStore {
     private siteValues(s: SiteRecord): Array<[string, unknown]> {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
-            ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText],
+            ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
             ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
@@ -403,7 +404,7 @@ export class SqlSiteStore implements SiteStore {
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -439,7 +440,7 @@ export class SqlSiteStore implements SiteStore {
         status: String(r.Status) as SubmissionStatus,
     });
     private mediaFrom = (r: Row): MediaRecord => ({
-        id: String(r.Id), siteId: String(r.SiteId), fileName: String(r.FileName), contentType: String(r.ContentType), size: num(r.Size), width: numOrNull(r.Width), height: numOrNull(r.Height),
+        id: String(r.Id), siteId: String(r.SiteId), path: String(r.Path), fileName: String(r.FileName), contentType: String(r.ContentType), etag: String(r.Etag ?? ''), size: num(r.Size), width: numOrNull(r.Width), height: numOrNull(r.Height),
         alt: String(r.Alt ?? ''), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy),
     });
     private versionFrom = (r: Row): VersionRecord => ({
@@ -725,6 +726,21 @@ export class SqlSiteStore implements SiteStore {
     getMedia(id: string) {
         return this.one('SiteMedia', [['Id', id]], this.mediaFrom);
     }
+    getMediaByPath(siteId: string, path: string) {
+        return this.one('SiteMedia', [['SiteId', siteId], ['Path', path]], this.mediaFrom);
+    }
+    async mediaAtPaths(paths: string[]) {
+        const out: MediaRecord[] = [];
+        for (let i = 0; i < paths.length; i += CHUNK) {
+            const part = paths.slice(i, i + CHUNK);
+            out.push(...(await this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT * FROM ${t('SiteMedia')} WHERE ${q('Path')} IN (${marks(part.length)})`, part)).map(this.mediaFrom))));
+        }
+        return out;
+    }
+    async mediaUnder(folder: string) {
+        const prefix = folder.endsWith('/') ? folder : `${folder}/`;
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT * FROM ${t('SiteMedia')} WHERE ${q('Path')} = ? OR ${q('Path')} LIKE ? ESCAPE '!'`, [folder, `${likeEscape(prefix)}%`])).map(this.mediaFrom));
+    }
     async listMedia(siteId: string, q: string | undefined, skip: number, take: number) {
         const id = (n: string) => quoteIdent(this.connection.dialect, n);
         const like = q ? `%${likeEscape(q.toLowerCase())}%` : undefined;
@@ -734,9 +750,14 @@ export class SqlSiteStore implements SiteStore {
     allMedia(siteId: string) {
         return this.many('SiteMedia', [['SiteId', siteId]], [quoteIdent(this.connection.dialect, 'Id')], this.mediaFrom);
     }
+    async patchMedia(id: string, patch: MediaPatch) {
+        const columns: Record<keyof MediaPatch, string> = { path: 'Path', fileName: 'FileName', contentType: 'ContentType', etag: 'Etag', size: 'Size', width: 'Width', height: 'Height' };
+        const values = (Object.keys(patch) as Array<keyof MediaPatch>).filter((k) => patch[k] !== undefined).map((k): [string, unknown] => [columns[k], patch[k]]);
+        if (values.length) await this.tx((c) => this.update(c, 'SiteMedia', values, [['Id', id]]));
+    }
     async saveMedia(m: MediaRecord, options: { create: boolean }) {
         const values: Array<[string, unknown]> = [
-            ['SiteId', m.siteId], ['FileName', m.fileName], ['ContentType', m.contentType], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
+            ['SiteId', m.siteId], ['Path', m.path], ['FileName', m.fileName], ['ContentType', m.contentType], ['Etag', m.etag], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
         ];
         await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMedia', [['Id', m.id], ...values], 'media') : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
     }

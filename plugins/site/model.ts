@@ -13,6 +13,8 @@ export const SitePermissions = {
 
 /** Limits of the spec ("Data model", "Publishing"), shared by the service and the tests. */
 export const LIMITS = {
+    /** The longest path of a file of Files a site links (the column holds 400). */
+    maxMediaPathLength: 400,
     maxPagesPerSite: 2000,
     maxDepth: 4,
     maxHosts: 20,
@@ -115,6 +117,8 @@ export interface SiteRecord {
     headerMenuId: string | null;
     footerMenuId: string | null;
     footerText: string;
+    /** The folder in Files where uploads from the site editor go; '' = `<first writable root>/site-media/<slug of the name>`. */
+    mediaFolder: string;
     indexable: boolean;
     theme: ThemeTokens;
     homePageId: string;
@@ -248,11 +252,17 @@ export interface SubmissionRecord {
     status: SubmissionStatus;
 }
 
+/** A file of Files linked to a site (the bytes stay in the file storage). */
 export interface MediaRecord {
     id: string;
     siteId: string;
+    /** The path of the file in Files (`/data/site-media/blog/logo.png`); follows the file when it is moved or renamed. */
+    path: string;
+    /** The name of the file (the last segment of `path`): the last part of the public address. */
     fileName: string;
     contentType: string;
+    /** The etag of the file when it was linked or last refreshed. */
+    etag: string;
     size: number;
     width: number | null;
     height: number | null;
@@ -260,6 +270,12 @@ export interface MediaRecord {
     createdAt: string;
     createdBy: string | null;
 }
+
+/** The state of a link against its file: `changed` is reported once, when the link was refreshed to a file that was overwritten. */
+export type MediaStatus = 'ok' | 'changed' | 'missing';
+
+/** What a refresh of a link changes (not the alt text, which a person edits): the file moved, was renamed or was overwritten. */
+export type MediaPatch = Partial<Pick<MediaRecord, 'path' | 'fileName' | 'contentType' | 'etag' | 'size' | 'width' | 'height'>>;
 
 export interface VersionRecord {
     id: string;

@@ -3,7 +3,8 @@ export { SiteService, SiteServiceOptions, SiteCaller, SYSTEM_CALLER } from './se
 export type { SiteStore, PublishCommit } from './store';
 export { MemorySiteStore } from './memory-store';
 export { SqlSiteStore, SqlSiteStoreOptions, SiteTableOptions, siteMigrations, SITE_MIGRATION_SOURCE, SITE_TABLES } from './sql-store';
-export { MemoryMediaFiles, DiskMediaFiles, MediaFiles } from './media-files';
+export { SiteFiles } from './media-files';
+export { createSiteUsageProvider, registerSiteUsageProvider, SITE_USAGE_PROVIDER } from './media-usage';
 export { sniffMediaType, safeFileName, MEDIA_TYPES, MediaType } from './media-type';
 export { zip, unzip, crc32, ZipEntry } from './zip';
 export { collectRefs, canonicalJson, stampOf, DocumentRefs } from './bundle';

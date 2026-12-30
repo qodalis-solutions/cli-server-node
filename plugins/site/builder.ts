@@ -1,4 +1,3 @@
-import { join } from 'path';
 import type { Router, RequestHandler, Request } from 'express';
 import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT, eventFields } from '@qodalis/server-abstractions';
@@ -6,7 +5,8 @@ import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/s
 import { CliSiteCommandProcessor } from './commands';
 import { SITE_PERMISSION_ENTRIES, SITE_PREFIX, createSiteController } from './controller';
 import { siteConsolePage } from './console-page';
-import { DiskMediaFiles, MemoryMediaFiles, type MediaFiles } from './media-files';
+import type { SiteFiles } from './media-files';
+import { registerSiteUsageProvider } from './media-usage';
 import { SiteMcpToolProvider } from './mcp';
 import { MemorySiteStore } from './memory-store';
 import { explorerOf, sourcesOf } from './data';
@@ -83,7 +83,7 @@ export interface QdSitePluginResult {
  *
  * @example
  * ```ts
- * mountPlugin(new QdSiteBuilder().useDatabase(databases, 'main').mediaDir('/data/site-media').build());
+ * mountPlugin(new QdSiteBuilder().useDatabase(databases, 'main').useServices(services).build());
  * ```
  */
 export class QdSiteBuilder {
@@ -91,7 +91,7 @@ export class QdSiteBuilder {
     private serviceOptions: Partial<SiteServiceOptions> = {};
     private scheduler?: SiteJobScheduler;
     private consoleDir?: string | false;
-    private media?: string;
+    private filesLookup: () => SiteFiles | undefined = () => undefined;
     private backgroundWork = true;
     private notificationsFn?: () => IQdNotifications | undefined;
 
@@ -129,9 +129,12 @@ export class QdSiteBuilder {
         return this;
     }
 
-    /** Where uploads are kept on local disk, one file per media id (default `<dataDir>/site/media`; the in-memory store keeps them in memory). */
-    mediaDir(dir: string): this {
-        this.media = dir;
+    /**
+     * The file service of the filesystem plugin (`filesystem.files`), looked up on every use: the media of a site are files of Files. `useServices` sets it from the server's
+     * plugin services; tests and hosts without them give it here.
+     */
+    useFiles(files: SiteFiles | (() => SiteFiles | undefined)): this {
+        this.filesLookup = typeof files === 'function' ? files : () => files;
         return this;
     }
 
@@ -173,6 +176,7 @@ export class QdSiteBuilder {
 
     /** The server's plugin services: where the data sources other plugins share (`site.sources:<id>`) and the data explorer are found, on every use. */
     useServices(services: IQdPluginServices | undefined): this {
+        this.filesLookup = () => services?.get<SiteFiles>('filesystem.files');
         this.serviceOptions.sources = sourcesOf(services);
         this.serviceOptions.explorer = explorerOf(services);
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
@@ -229,7 +233,6 @@ export class QdSiteBuilder {
 
     build(): QdSitePluginResult {
         const store = this.store ?? new MemorySiteStore();
-        const files: MediaFiles = store.kind === 'memory' && !this.media ? new MemoryMediaFiles() : new DiskMediaFiles(this.media ?? join(process.cwd(), 'qd-data', 'site', 'media'));
         let bus: IQdEventBus | undefined;
         const warn = (what: string, err: unknown) => this.serviceOptions.logger?.warn(`site: ${what} failed: ${String(err)}`);
         const publish = async (type: string, data: Record<string, unknown>) => {
@@ -239,7 +242,7 @@ export class QdSiteBuilder {
             version: siteInstalledPlugin.version ?? '1.0.0',
             ...this.serviceOptions,
             store,
-            files,
+            files: () => this.filesLookup(),
             notifications: this.notificationsFn,
             // The routing table of this copy is dropped by the service before the change is reported done; the event tells the other copies
             changed: async (event, properties) => {
@@ -248,6 +251,9 @@ export class QdSiteBuilder {
             },
             publishEvent: publish,
         });
+
+        // Where the files of Files are used, and the follow-up of moves, renames and overwrites
+        const unregisterUsage = registerSiteUsageProvider(service);
 
         const scheduler = this.backgroundWork ? this.scheduler : undefined;
         let timer: NodeJS.Timeout | undefined;
@@ -322,6 +328,7 @@ export class QdSiteBuilder {
                 { type: SITE_FORM_SUBMITTED_EVENT, description: 'A visitor submitted a form of a site (spam is not reported)', group: 'Site', audience: { permission: SitePermissions.Forms }, sample: { siteId: '01H...', formId: '01H...', submissionId: '01H...' }, schema: eventFields({ siteId: 'string', formId: 'string', submissionId: 'string' }) },
             ],
             dispose: () => {
+                unregisterUsage();
                 if (timer) clearInterval(timer);
             },
         };

@@ -37,6 +37,7 @@
     "dependencies": {
         "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "@qodalis/server-plugin-databases": "^3.1.0",
+        "@qodalis/server-plugin-filesystem": "^3.1.0",
         "@qodalis/site-engine": "file:../../../site-engine",
         "multer": "^2.5.0"
     },
@@ -52,6 +53,9 @@
         "kind": "server",
         "plugin": "site",
         "entry": "./dist/plugin.js",
+        "requires": {
+            "filesystem": "*"
+        },
         "order": 60,
         "title": "Site",
         "icon": "🌐",
@@ -72,17 +76,6 @@
                             "emptyMeans": "none"
                         }
                     }
-                },
-                {
-                    "key": "mediaDir",
-                    "label": "Uploads directory",
-                    "description": "Where uploaded files are kept; empty: <dataDir>/site/media",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 500
-                    },
-                    "requiresRestart": true
                 },
                 {
                     "key": "maxUploadMb",

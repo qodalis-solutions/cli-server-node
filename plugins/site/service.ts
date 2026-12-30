@@ -27,8 +27,10 @@ import {
     type ValidationError,
 } from '@qodalis/site-engine';
 import { canonicalJson, collectRefs, sha256, stampOf } from './bundle';
-import { MAX_FONT_BYTES, MEDIA_TYPES, safeFileName, sniffMediaType } from './media-type';
-import type { MediaFiles } from './media-files';
+import { MAX_FONT_BYTES, MEDIA_TYPES, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
+import { Readable } from 'stream';
+import { SITE_CONSOLE_PREFIX } from './console-page';
+import { baseName, isNotFound, normalizeFilePath, type SiteFiles } from './media-files';
 import {
     BUNDLE_PART_KINDS,
     BUILTIN_PART_PREFIX,
@@ -49,7 +51,9 @@ import {
     snapshotOf,
     stateOf,
     type FormRecord,
+    type MediaPatch,
     type MediaRecord,
+    type MediaStatus,
     type MenuRecord,
     type DatasetRecord,
     DATASET_FIELD_TYPES,
@@ -95,7 +99,8 @@ export const SYSTEM_CALLER: SiteCaller = { signedIn: false, can: () => true };
 
 export interface SiteServiceOptions {
     store: SiteStore;
-    files: MediaFiles;
+    /** The file service of the filesystem plugin (`filesystem.files`), looked up when needed: the media of a site are files of Files. */
+    files: () => SiteFiles | undefined;
     version: string;
     /** `server`: this server renders (`POST /publish`); `client`: the Console builds and uploads. */
     render?: 'server' | 'client';
@@ -134,7 +139,7 @@ const ROUTING_TTL_MS = 5000;
 /** The note of the version made when a live site's address changes. */
 const ADDRESS_CHANGED_NOTE = 'Address changed';
 
-const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections'] as const;
+const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections', 'mediaFolder'] as const;
 /** At most 32 characters: the column of the id is 32 wide on every database. (A collection id may be longer, which is why a data set's id is the shorter.) */
 const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /**
@@ -288,6 +293,16 @@ export function isCalendarDate(value: string): boolean {
 const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** The permissions of the filesystem plugin a caller needs to link (read) or upload (write) a file of Files. */
+const FILES_READ_PERMISSION = 'files:read';
+const FILES_WRITE_PERMISSION = 'files:write';
+/** The `v` of a media address: the first 8 letters and digits of the file's etag. */
+/** The last part of the public address: the file name made safe (`[A-Za-z0-9._-]`), with the extension of the type. */
+const urlName = (m: { fileName: string; contentType: string }): string => {
+    const type = typeOfContentType(m.contentType);
+    return type ? safeFileName(m.fileName, type) : m.fileName.replace(/[^A-Za-z0-9._-]+/g, '-') || 'file';
+};
+export const etagPrefix = (etag: string): string => etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 8);
 const FIELD_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const RESERVED_FIELD_NAMES = ['website', '_page', '_block', '_consent'];
 const FIELD_TYPES = ['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'checkbox'] as const;
@@ -322,14 +337,12 @@ const isChromeKind = (kind: string): boolean => kind === 'header' || kind === 'f
 
 export class SiteService {
     readonly store: SiteStore;
-    readonly files: MediaFiles;
     private readonly now: () => Date;
     private routing?: { at: number; table: RoutingEntry[] };
     private readonly locks = new Map<string, Promise<unknown>>();
 
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
-        this.files = options.files;
         this.now = options.now ?? (() => new Date());
         this.data = new SiteData({
             store: options.store,
@@ -472,7 +485,7 @@ export class SiteService {
     private async siteJson(s: SiteRecord) {
         return {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
-            logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, indexable: s.indexable,
+            logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
             theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
@@ -584,7 +597,7 @@ export class SiteService {
     /** The theme of a request, validated with the engine; a custom font must be a `font/woff2` upload of the site (`unknown_media` otherwise). */
     private async readTheme(body: Json, siteId?: string): Promise<ThemeTokens | undefined> {
         if (body.theme === undefined || body.theme === null) return undefined;
-        const fonts = siteId ? (await this.store.allMedia(siteId)).filter((m) => m.contentType === 'font/woff2').map((m) => m.id) : [];
+        const fonts = siteId ? [...(await this.usableMedia(siteId)).values()].filter((m) => m.contentType === 'font/woff2').map((m) => m.id) : [];
         const errors = validateTheme(body.theme, { mediaIds: fonts });
         if (errors.length) throw new SiteError('the theme is not valid', 400, 'theme', 'invalid_theme', { errors });
         return body.theme as ThemeTokens;
@@ -611,7 +624,7 @@ export class SiteService {
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
             const record: SiteRecord = {
-                id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '',
+                id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
                 indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
@@ -656,6 +669,7 @@ export class SiteService {
             set('header', this.readSiteChrome(body, 'header'));
             set('footer', this.readSiteChrome(body, 'footer'));
             set('dataCollections', this.readDataCollections(body));
+            set('mediaFolder', this.readMediaFolder(body));
             for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
                 if (body[key] === undefined) continue;
                 if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
@@ -667,7 +681,7 @@ export class SiteService {
                 else if ((DESIGN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Design, key);
             }
             if (touched.has('logoMediaId') || touched.has('faviconMediaId')) {
-                const media = new Map((await this.store.allMedia(site.id)).map((m) => [m.id, m]));
+                const media = await this.usableMedia(site.id);
                 for (const key of ['logoMediaId', 'faviconMediaId'] as const) {
                     const mediaId = next[key];
                     if (mediaId && !media.get(mediaId)?.contentType.startsWith('image/')) throw new SiteError(`${key} must be an image of this site`, 400, key, 'unknown_media');
@@ -749,9 +763,8 @@ export class SiteService {
     async deleteSite(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Admin);
         const site = await this.requireSite(id);
-        const media = await this.store.allMedia(id);
+        // The links go with the site; the files stay in Files
         await this.store.deleteSite(id);
-        for (const m of media) await this.files.delete(m.id).catch(() => undefined);
         await this.audit('site.site.delete', caller, `site:${id}`, `Site "${site.name}" deleted`, { siteId: id });
     }
 
@@ -885,7 +898,7 @@ export class SiteService {
     }
 
     private async refsOf(siteId: string) {
-        const [media, forms, pages, site, menus, parts] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId), this.store.getSite(siteId), this.store.listMenus(siteId), this.partsMap(siteId)]);
+        const [media, forms, pages, site, menus, parts] = await Promise.all([this.usableMedia(siteId).then((m) => [...m.values()]), this.store.listForms(siteId), this.store.listPages(siteId), this.store.getSite(siteId), this.store.listMenus(siteId), this.partsMap(siteId)]);
         const collections = site ? await this.data.bundleCollections(site) : {};
         const itemPages: Record<string, string> = {};
         for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
@@ -923,7 +936,7 @@ export class SiteService {
         if (s.ogImageMediaId !== undefined) {
             if (s.ogImageMediaId !== null && typeof s.ogImageMediaId !== 'string') throw new SiteError('seo.ogImageMediaId must be an id or null', 400, 'seo.ogImageMediaId');
             const id = (s.ogImageMediaId as string | null) || null;
-            if (id && !(await this.store.getMedia(id).then((m) => m && m.siteId === siteId && m.contentType.startsWith('image/')))) throw new SiteError('seo.ogImageMediaId must be an image of this site', 400, 'seo.ogImageMediaId', 'unknown_media');
+            if (id && !(await this.usableMedia(siteId)).get(id)?.contentType.startsWith('image/')) throw new SiteError('seo.ogImageMediaId must be an image of this site', 400, 'seo.ogImageMediaId', 'unknown_media');
             seo.ogImageMediaId = id;
         }
         return seo;
@@ -1188,8 +1201,8 @@ export class SiteService {
         return [...new Set(value as string[])];
     }
 
-    private mediaUrl(m: { id: string; fileName: string }): string {
-        return `${SITE_PUBLIC_PREFIX}/media/${m.id}/${m.fileName}`;
+    private mediaUrl(m: { id: string; fileName: string; contentType: string; etag?: string }, versioned = false): string {
+        return `${SITE_PUBLIC_PREFIX}/media/${m.id}/${urlName(m)}${versioned && m.etag ? `?v=${etagPrefix(m.etag)}` : ''}`;
     }
 
     /**
@@ -1224,7 +1237,7 @@ export class SiteService {
             if (seen.has(path)) throw new SiteError(`two pages would have the path ${path}`, 409, undefined, 'path_conflict');
             seen.set(path, id);
         }
-        const [menus, forms, media, allParts] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.store.allMedia(site.id), this.store.listParts(site.id)]);
+        const [menus, forms, media, allParts] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.usableMedia(site.id).then((m) => [...m.values()]), this.store.listParts(site.id)]);
         const collections = await this.data.bundleCollections(site);
         const partIndex = new Map(allParts.map((p) => [p.id, p]));
         const partKinds: Record<string, { kind: 'header' | 'footer' | 'shared' }> = {};
@@ -1281,7 +1294,7 @@ export class SiteService {
                 .filter((i) => i.link.type !== 'page' || chosen.has(i.link.pageId))
                 .map((i) => (i.children ? { ...i, children: keep(i.children) } : i));
         const bundleMedia: SiteBundle['media'] = {};
-        for (const m of media) if (usedMedia.has(m.id)) bundleMedia[m.id] = { url: this.mediaUrl(m), alt: m.alt, width: m.width, height: m.height, contentType: m.contentType };
+        for (const m of media) if (usedMedia.has(m.id)) bundleMedia[m.id] = { url: this.mediaUrl(m, true), alt: m.alt, width: m.width, height: m.height, contentType: m.contentType };
         const bundlePages = [...chosen.values()]
             .map(({ page, snapshot, updatedAt }) => ({
                 id: page.id, path: paths.get(page.id)!, title: snapshot.title, layout: snapshot.layout, document: normalizeDocument(snapshot.document, catalog),
@@ -1543,8 +1556,8 @@ export class SiteService {
         }
         for (const mediaId of used) {
             const media = await this.store.getMedia(mediaId);
-            const bytes = media && media.siteId === site.id ? await this.files.get(mediaId) : undefined;
-            if (media && bytes) entries.push({ name: `${SITE_PUBLIC_PREFIX.slice(1)}/media/${media.id}/${media.fileName}`, data: bytes });
+            const bytes = media && media.siteId === site.id ? await this.mediaBytes(media) : undefined;
+            if (media && bytes) entries.push({ name: `${SITE_PUBLIC_PREFIX.slice(1)}/media/${media.id}/${urlName(media)}`, data: bytes });
         }
         return { fileName: `${slugify(site.name) || 'site'}-v${version.number}.zip`, bytes: zip(entries, new Date(version.createdAt)) };
     }
@@ -2282,15 +2295,87 @@ export class SiteService {
 
     // ---------------------------------------------------------------- media
 
-    private mediaJson(m: MediaRecord) {
-        return { id: m.id, siteId: m.siteId, fileName: m.fileName, contentType: m.contentType, size: m.size, width: m.width, height: m.height, alt: m.alt, url: this.mediaUrl(m), createdAt: m.createdAt, createdBy: m.createdBy };
+    private fileApi(): SiteFiles {
+        const files = this.options.files();
+        if (!files) throw new SiteError('the filesystem plugin is not loaded: the media of a site are files of Files', 503, undefined, 'files_unavailable');
+        return files;
+    }
+
+    /** A failure of the file service as a site error (a missing file is 404 `not_found`, a path outside the roots 403 `forbidden`); anything else is rethrown. */
+    private fileError(err: unknown, field = 'path'): Error {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'FileNotFoundError') return new SiteError('the file does not exist', 404, field, 'not_found');
+        if (name === 'PermissionDeniedError') return new SiteError('the path is outside the folders Files serves', 403, field, 'forbidden');
+        if (name === 'NotADirectoryError' || name === 'IsADirectoryError') return new SiteError('the path is not a file', 400, field, 'not_a_file');
+        return err instanceof Error ? err : new Error(String(err));
+    }
+
+    /** The JSON of a link: `status` is `ok`, `changed` (the file was overwritten; the link has just been refreshed) or `missing`. */
+    private mediaJson(m: MediaRecord, status: MediaStatus) {
+        return {
+            id: m.id, siteId: m.siteId, path: m.path, name: m.fileName, mime: m.contentType, size: m.size, width: m.width, height: m.height, alt: m.alt, etag: m.etag, status,
+            url: this.mediaUrl(m), createdAt: m.createdAt, createdBy: m.createdBy,
+        };
+    }
+
+    /** The file at `path` as a site accepts it (type by its first bytes, size limits); throws a site error otherwise. */
+    private async checkFile(path: string): Promise<{ type: MediaType; size: number; etag: string; name: string }> {
+        const files = this.fileApi();
+        try {
+            const stat = await files.stat(path);
+            if (stat.type !== 'file') throw new SiteError('the path is a folder', 400, 'path', 'not_a_file');
+            if (stat.size > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'path', 'too_large');
+            const type = sniffMediaType(await files.readBytes(path, 512));
+            if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'path', 'unsupported_type');
+            if (type.contentType === 'font/woff2' && stat.size > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'path', 'too_large');
+            return { type, size: stat.size, etag: stat.etag ?? '', name: stat.name || baseName(path) };
+        } catch (err) {
+            throw this.fileError(err);
+        }
+    }
+
+    /**
+     * The state of a link against the file now: `missing` (gone, a folder, outside the roots, no longer accepted, or the storage failing: nothing is changed), `ok`
+     * (same etag) or `changed` (the etag differs: the link is refreshed with the new etag, size and type; the dimensions stay only when size and type are the same).
+     */
+    private async refreshLink(m: MediaRecord): Promise<{ media: MediaRecord; status: MediaStatus }> {
+        const files = this.options.files();
+        if (!files) return { media: m, status: 'missing' };
+        try {
+            const stat = await files.stat(m.path);
+            if (stat.type !== 'file') return { media: m, status: 'missing' };
+            if ((stat.etag ?? '') === m.etag) return { media: m, status: 'ok' };
+            const checked = await this.checkFile(m.path);
+            const same = checked.size === m.size && checked.type.contentType === m.contentType;
+            const patch: MediaPatch = { etag: checked.etag, size: checked.size, contentType: checked.type.contentType, width: same ? m.width : null, height: same ? m.height : null };
+            await this.store.patchMedia(m.id, patch);
+            return { media: { ...m, ...patch }, status: 'changed' };
+        } catch (err) {
+            if (!(err instanceof SiteError) && !['FileNotFoundError', 'PermissionDeniedError', 'NotADirectoryError', 'IsADirectoryError'].includes(err instanceof Error ? err.name : '')) {
+                this.options.logger?.warn(`site: reading the media file ${m.path} failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            return { media: m, status: 'missing' };
+        }
+    }
+
+    private async refreshLinks(media: MediaRecord[]): Promise<Array<{ media: MediaRecord; status: MediaStatus }>> {
+        const out: Array<{ media: MediaRecord; status: MediaStatus }> = [];
+        for (let i = 0; i < media.length; i += 8) out.push(...(await Promise.all(media.slice(i, i + 8).map((m) => this.refreshLink(m)))));
+        return out;
+    }
+
+    /** The links of a site whose file is there (`ok` or `changed`, refreshed), by id: what a document, the theme or the site fields may point at. A missing file is an unknown id. */
+    private async usableMedia(siteId: string): Promise<Map<string, MediaRecord>> {
+        const checked = await this.refreshLinks(await this.store.allMedia(siteId));
+        return new Map(checked.filter((c) => c.status !== 'missing').map((c) => [c.media.id, c.media]));
     }
 
     async listMedia(siteId: string, query: Json) {
         await this.requireSite(siteId);
         const { skip, size } = v.pageParams(query);
         const { items, total } = await this.store.listMedia(siteId, v.queryString(query, 'q'), skip, size);
-        return { items: items.map((m) => this.mediaJson(m)), total };
+        const checked = await this.refreshLinks(items);
+        return { items: checked.map((c) => this.mediaJson(c.media, c.status)), total };
     }
 
     private async requireMedia(id: string): Promise<MediaRecord> {
@@ -2300,41 +2385,126 @@ export class SiteService {
     }
 
     async getMedia(id: string) {
-        return this.mediaJson(await this.requireMedia(id));
+        const checked = await this.refreshLink(await this.requireMedia(id));
+        return this.mediaJson(checked.media, checked.status);
     }
 
-    /** One upload: the type is the one the first bytes say (the declared type and the extension are ignored). */
+    private readAlt(fields: Json): string {
+        const alt = (typeof fields.alt === 'string' ? fields.alt.replace(/\u0000/g, '').trim() : '') || '';
+        if (v.codePoints(alt) > 500) throw new SiteError('alt is longer than 500 characters', 400, 'alt');
+        return alt;
+    }
+
+    private readDimension(fields: Json, name: string, type: MediaType): number | null {
+        const raw = fields[name];
+        if (raw === undefined || raw === null || raw === '' || !type.image) return null;
+        const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isInteger(n) || n < 1 || n > 20000) throw new SiteError(`${name} must be a whole number from 1 to 20000`, 400, name);
+        return n;
+    }
+
+    /** `mediaFolder` of a site request: '' (the default folder) or an absolute path of Files without `..`. */
+    private readMediaFolder(body: Json): string | undefined {
+        const value = v.text(body, 'mediaFolder', LIMITS.maxMediaPathLength);
+        if (value === undefined) return undefined;
+        if (!value) return '';
+        if (!value.startsWith('/') && !value.startsWith('\\')) throw new SiteError('mediaFolder must be an absolute path in Files, like /data/site-media', 400, 'mediaFolder');
+        if (value.split(/[\\/]/).includes('..')) throw new SiteError('mediaFolder must not contain ..', 400, 'mediaFolder');
+        return normalizeFilePath(value);
+    }
+
+    /** The folder uploads of the site go to: its `mediaFolder`, else `<first writable root>/site-media/<slug of the name>`. */
+    private async mediaFolderOf(site: SiteRecord): Promise<string> {
+        if (site.mediaFolder) return site.mediaFolder;
+        const root = (await this.fileApi().roots()).find((r) => r.writable);
+        if (!root) throw new SiteError('Files has no writable folder: set the mediaFolder of the site or make a folder of Files writable', 409, 'mediaFolder', 'no_writable_root');
+        return normalizeFilePath(`${root.path}/site-media/${slugify(site.name) || site.id}`);
+    }
+
+    /**
+     * Links a file of Files to a site: `{ path, alt?, width?, height? }`. The caller needs `site:edit` and `files:read` (403 before anything else); the path must be a file the site
+     * accepts (type by its first bytes, size limits). Idempotent per `(site, path)`: the same file gives the same link (`created: false`, and `alt` is updated when given).
+     */
+    async linkMedia(siteId: string, body: unknown, caller: SiteCaller): Promise<{ item: ReturnType<SiteService['mediaJson']>; created: boolean }> {
+        this.require(caller, SitePermissions.Edit);
+        this.require(caller, FILES_READ_PERMISSION);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        await this.requireSite(siteId);
+        const raw = v.text(body, 'path', LIMITS.maxMediaPathLength, { required: true })!;
+        if (!raw.startsWith('/') && !raw.startsWith('\\')) throw new SiteError('path must be an absolute path in Files, like /data/site-media/logo.png', 400, 'path');
+        if (raw.split(/[\\/]/).includes('..')) throw new SiteError('path must not contain ..', 400, 'path');
+        const path = normalizeFilePath(raw);
+        if (path === '/') throw new SiteError('path must name a file', 400, 'path');
+        if (path.length > LIMITS.maxMediaPathLength) throw new SiteError(`path is longer than ${LIMITS.maxMediaPathLength} characters`, 400, 'path');
+        const altGiven = body.alt !== undefined;
+        const alt = this.readAlt(body);
+        return this.lockSite(siteId, async () => {
+            const checked = await this.checkFile(path);
+            const existing = await this.store.getMediaByPath(siteId, path);
+            if (existing) {
+                const refreshed = await this.refreshLink(existing);
+                let media = refreshed.media;
+                if (altGiven && alt !== media.alt) {
+                    if (checked.type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+                    media = { ...media, alt };
+                    await this.store.saveMedia(media, { create: false });
+                    await this.audit('site.media.update', caller, `media:${media.id}`, `File "${media.fileName}" changed`, { siteId });
+                }
+                return { item: this.mediaJson(media, 'ok'), created: false };
+            }
+            if (checked.type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+            const media: MediaRecord = {
+                id: newId(), siteId, path, fileName: baseName(path), contentType: checked.type.contentType, etag: checked.etag, size: checked.size,
+                width: this.readDimension(body, 'width', checked.type), height: this.readDimension(body, 'height', checked.type), alt, createdAt: this.iso(), createdBy: actorName(caller),
+            };
+            await this.store.saveMedia(media, { create: true });
+            await this.audit('site.media.link', caller, `media:${media.id}`, `File "${path}" linked`, { siteId });
+            return { item: this.mediaJson(media, 'ok'), created: true };
+        });
+    }
+
+    /**
+     * The upload form of the site editor, a convenience over `linkMedia`: the file is stored in the site's media folder through the file service (a name clash is renamed, ` (2)`)
+     * and linked. The type is the one the first bytes say (the declared type and the extension are ignored). Needs `site:edit` and `files:write`.
+     */
     async uploadMedia(siteId: string, file: { buffer: Buffer; originalname: string } | undefined, fields: Json, caller: SiteCaller) {
         this.require(caller, SitePermissions.Edit);
-        await this.requireSite(siteId);
+        this.require(caller, FILES_WRITE_PERMISSION);
+        const site = await this.requireSite(siteId);
         if (!file) throw new SiteError('send the file as multipart/form-data in the field "file"', 400, 'file');
         if (file.buffer.length > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'file', 'too_large');
         const type = sniffMediaType(file.buffer);
         if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'file', 'unsupported_type');
         if (type.contentType === 'font/woff2' && file.buffer.length > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'file', 'too_large');
-        const alt = (typeof fields.alt === 'string' ? fields.alt.replace(/\u0000/g, '').trim() : '') || '';
-        if (v.codePoints(alt) > 500) throw new SiteError('alt is longer than 500 characters', 400, 'alt');
+        const alt = this.readAlt(fields);
         if (type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
-        const dimension = (name: string): number | null => {
-            const raw = fields[name];
-            if (raw === undefined || raw === null || raw === '' || !type.image) return null;
-            const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
-            if (!Number.isInteger(n) || n < 1 || n > 20000) throw new SiteError(`${name} must be a whole number from 1 to 20000`, 400, name);
-            return n;
-        };
-        const media: MediaRecord = {
-            id: newId(), siteId, fileName: safeFileName(file.originalname || 'file', type), contentType: type.contentType, size: file.buffer.length, width: dimension('width'), height: dimension('height'), alt,
-            createdAt: this.iso(), createdBy: actorName(caller),
-        };
-        await this.files.put(media.id, file.buffer);
-        try {
+        const width = this.readDimension(fields, 'width', type);
+        const height = this.readDimension(fields, 'height', type);
+        const name = safeFileName(file.originalname || 'file', type);
+        return this.lockSite(siteId, async () => {
+            const files = this.fileApi();
+            const folder = await this.mediaFolderOf(await this.requireSite(siteId));
+            if (folder.length + name.length + 8 > LIMITS.maxMediaPathLength) throw new SiteError('the media folder path is too long', 400, 'mediaFolder', 'path_too_long');
+            let stored: { path?: string; size?: number; etag?: string; error?: string; code?: string };
+            let status = 400;
+            try {
+                await files.mkdir(folder);
+                const outcome = await files.upload(folder, [{ name, size: file.buffer.length, stream: () => Readable.from(file.buffer) }], 'rename');
+                stored = outcome.results[0] ?? { error: 'nothing was stored' };
+                status = outcome.status;
+            } catch (err) {
+                throw this.fileError(err, 'mediaFolder');
+            }
+            if (!stored.path) throw new SiteError(stored.error ?? 'the file could not be stored', status >= 400 ? status : 400, 'file', stored.code);
+            const path = normalizeFilePath(stored.path);
+            const media: MediaRecord = {
+                id: newId(), siteId, path, fileName: baseName(path), contentType: type.contentType, etag: stored.etag ?? (await files.stat(path)).etag ?? '', size: file.buffer.length, width, height, alt,
+                createdAt: this.iso(), createdBy: actorName(caller),
+            };
             await this.store.saveMedia(media, { create: true });
-        } catch (err) {
-            await this.files.delete(media.id).catch(() => undefined);
-            throw err;
-        }
-        await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
-        return this.mediaJson(media);
+            await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
+            return this.mediaJson(media, 'ok');
+        });
     }
 
     async updateMedia(id: string, body: unknown, caller: SiteCaller) {
@@ -2342,14 +2512,19 @@ export class SiteService {
         this.require(caller, SitePermissions.Edit);
         const media = await this.requireMedia(id);
         const alt = v.text(body, 'alt', 500);
-        if (alt === undefined) return this.mediaJson(media);
+        if (alt === undefined) {
+            const checked = await this.refreshLink(media);
+            return this.mediaJson(checked.media, checked.status);
+        }
         if (media.contentType.startsWith('image/') && !alt) throw new SiteError('alt is required for images', 400, 'alt');
         const next = { ...media, alt: alt ?? '' };
         await this.store.saveMedia(next, { create: false });
         await this.audit('site.media.update', caller, `media:${id}`, `File "${media.fileName}" changed`, { siteId: media.siteId });
-        return this.mediaJson(next);
+        const checked = await this.refreshLink(next);
+        return this.mediaJson(checked.media, checked.status);
     }
 
+    /** Removes the link of a file to the site (never the file). 409 `in_use` while a page, a part or a site field uses it. */
     async deleteMedia(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
         const first = await this.requireMedia(id);
@@ -2358,16 +2533,74 @@ export class SiteService {
             const usage = await this.mediaUsage(id);
             if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
             await this.store.deleteMedia(id);
-            await this.files.delete(id).catch(() => undefined);
-            await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" deleted`, { siteId: media.siteId });
+            await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" unlinked`, { siteId: media.siteId });
         });
     }
 
-    /** The record and bytes of an upload for the public route. */
-    async mediaFile(id: string): Promise<{ media: MediaRecord; bytes: Buffer } | undefined> {
-        const media = ID_PATTERN.test(id) ? await this.store.getMedia(id) : undefined;
-        const bytes = media ? await this.files.get(id) : undefined;
-        return media && bytes ? { media, bytes } : undefined;
+    /** The link of the public route: refreshed against the file now; undefined when the id is unknown or the file is missing. `read` streams a byte range of the file. */
+    async openMedia(id: string): Promise<{ media: MediaRecord; read(start: number, end: number): Promise<Readable> } | undefined> {
+        const found = ID_PATTERN.test(id) ? await this.store.getMedia(id) : undefined;
+        if (!found) return undefined;
+        const { media, status } = await this.refreshLink(found);
+        if (status === 'missing') return undefined;
+        const files = this.fileApi();
+        return { media, read: (start, end) => files.ops.readRange(media.path, start, end) };
+    }
+
+    /** The bytes of a link for the zip export (undefined when the file is gone). */
+    private async mediaBytes(m: MediaRecord): Promise<Buffer | undefined> {
+        try {
+            return await this.fileApi().readBytes(m.path, m.size + 1);
+        } catch {
+            return undefined;
+        }
+    }
+
+    // ---------------------------------------------------------------- file usage (the filesystem plugin's registry)
+
+    private fileUsageLink(siteId: string): string {
+        return `${SITE_CONSOLE_PREFIX}?site=${encodeURIComponent(siteId)}&tab=media`;
+    }
+
+    private async describeLinks(links: MediaRecord[]): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+        const out = new Map<string, Array<{ plugin: string; label: string; link: string }>>();
+        const sites = new Map<string, SiteRecord | undefined>();
+        for (const m of links) {
+            if (!sites.has(m.siteId)) sites.set(m.siteId, await this.store.getSite(m.siteId));
+            const site = sites.get(m.siteId);
+            if (!site) continue;
+            const count = (await this.mediaUsage(m.id)).pages.length;
+            const list = out.get(m.path) ?? [];
+            list.push({ plugin: 'site', label: `Site ${site.name}: ${count} ${count === 1 ? 'page' : 'pages'}`, link: this.fileUsageLink(site.id) });
+            out.set(m.path, list);
+        }
+        return out;
+    }
+
+    /** Where the files at `paths` are linked (every link counts, also one no page uses yet). */
+    fileUsages(paths: string[]): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+        return this.store.mediaAtPaths(paths).then((links) => this.describeLinks(links));
+    }
+
+    /** Where the files below `folder` are linked (a prefix query). */
+    fileUsagesUnder(folder: string): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+        return this.store.mediaUnder(folder).then((links) => this.describeLinks(links));
+    }
+
+    /** A linked file was moved or renamed: every link to `from` follows it (`path`, `name`; the public address of the id stays valid). */
+    async fileMoved(from: string, to: string): Promise<void> {
+        const target = normalizeFilePath(to);
+        for (const m of await this.store.mediaAtPaths([normalizeFilePath(from)])) {
+            // Linking the same file twice to one site cannot happen, but a link already at the new path of the same site is left alone
+            if (await this.store.getMediaByPath(m.siteId, target).then((x) => x && x.id !== m.id)) continue;
+            await this.store.patchMedia(m.id, { path: target, fileName: baseName(target) });
+            this.invalidateRouting();
+        }
+    }
+
+    /** A linked file was overwritten: every link to it is refreshed. */
+    async fileChanged(path: string): Promise<void> {
+        for (const m of await this.store.mediaAtPaths([normalizeFilePath(path)])) await this.refreshLink(m);
     }
 
     // ---------------------------------------------------------------- redirects

@@ -1,14 +1,19 @@
 import { Router, json, urlencoded, type Request, type Response } from 'express';
 import { siteErrorHandler, wrap } from './controller';
 import { LIMITS, SiteError } from './model';
-import type { SiteService } from './service';
+import { etagPrefix, type SiteService } from './service';
+import { parseRange } from './ranges';
+
+/** True when `If-None-Match` names the etag (or is `*`). */
+const etagMatches = (header: string | undefined, etag: string): boolean =>
+    (header ?? '').split(',').map((t) => t.trim().replace(/^W\//, '').replace(/^"|"$/g, '')).some((t) => t === '*' || t === etag);
 
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
 /**
  * The public routes (`/api/qd/site/public`, anonymous): the uploads of a site and the form posts of its pages.
  *
- * `GET /media/{id}/{fileName}`: the file, `Cache-Control: public, max-age=31536000, immutable`, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`.
+ * `GET /media/{id}/{fileName}`: the linked file, read from the file storage by id (the file name is only for the address): `ETag`, `Accept-Ranges`, one range (206), `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: public, max-age=31536000, immutable` only when `?v=` is the first 8 letters and digits of the file's current etag, else `max-age=300`; 404 when the id is unknown or the file is missing.
  * `POST /forms/{formId}`: `application/x-www-form-urlencoded`, at most 64 KB. A browser form gets `303` back to the page (`#<block>-sent` or `#<block>-error`);
  * a request with `Accept: application/json` gets `201 { ok: true }` or `{ error, code, field? }` with 400 / 429.
  */
@@ -22,24 +27,46 @@ export function createPublicSiteController(service: SiteService): Router {
     });
 
     router.get('/media/:id/:fileName', wrap(async (req, res) => {
-        const found = await service.mediaFile(req.params.id);
+        const found = await service.openMedia(req.params.id);
         if (!found) {
             res.status(404).json({ error: 'not found', code: 'not_found' });
             return;
         }
-        res.status(200).set({
-            'Content-Type': found.media.contentType,
-            'Content-Length': String(found.bytes.length),
-            'Cache-Control': 'public, max-age=31536000, immutable',
+        const { media } = found;
+        const quoted = `"${media.etag}"`;
+        // `?v=` names the version of the file the address was built for: only then may it be cached for good
+        const current = typeof req.query.v === 'string' && req.query.v === etagPrefix(media.etag);
+        const headers: Record<string, string> = {
+            'Content-Type': media.contentType,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; sandbox",
-            ETag: `"${found.media.id}"`,
-        });
-        if (req.headers['if-none-match'] === `"${found.media.id}"`) {
-            res.status(304).end();
+            ETag: quoted,
+        };
+        if (etagMatches(req.headers['if-none-match'], media.etag)) {
+            res.status(304).set(headers).end();
             return;
         }
-        res.end(req.method === 'HEAD' ? undefined : found.bytes);
+        // If-Range: the range applies only while the file is the one the caller has
+        const ifRange = req.headers['if-range'];
+        const rangeHeader = typeof ifRange === 'string' && ifRange !== quoted ? undefined : req.headers.range;
+        const range = parseRange(rangeHeader, media.size);
+        if (range.kind === 'unsatisfiable') {
+            res.status(416).set({ ...headers, 'Content-Range': `bytes */${media.size}` }).end();
+            return;
+        }
+        const [start, end] = range.kind === 'range' ? [range.start, range.end] : [0, media.size - 1];
+        if (range.kind === 'range') headers['Content-Range'] = `bytes ${start}-${end}/${media.size}`;
+        headers['Content-Length'] = String(media.size === 0 ? 0 : end - start + 1);
+        res.status(range.kind === 'range' ? 206 : 200).set(headers);
+        if (req.method === 'HEAD' || media.size === 0) {
+            res.end();
+            return;
+        }
+        const stream = await found.read(start, end);
+        stream.on('error', () => res.destroy());
+        stream.pipe(res);
     }));
 
     router.post('/forms/:formId', (req, _res, next) => {

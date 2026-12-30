@@ -2,15 +2,14 @@
  * The entry point of the site plugin (`qodalis.entry`, `builder.addPlugin`): a site builder. Several sites, pages made of blocks, drafts and publishing, revisions, site
  * versions with rollback, redirects, menus, forms and uploads, with the Console's Site page, the `site` terminal commands, MCP tools, the admin API (`/api/v1/qd/site`),
  * the public routes (`/api/qd/site/public`) and the published sites themselves, served at the server's root by host name or path. With a `database` setting it keeps
- * everything in that database of the databases plugin (`QdSite*` tables); without one, in memory. Uploads are files under `mediaDir`.
+ * everything in that database of the databases plugin (`QdSite*` tables); without one, in memory. The media of a site are files of Files (the filesystem plugin, which the site plugin requires).
  */
 import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
 import type { QdDatabases } from '@qodalis/server-plugin-databases';
-import { isAbsolute, join, resolve } from 'path';
 import { QdSiteBuilder, type SiteJobScheduler } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: QdPluginEntryInfo = { id: 'site', package: '@qodalis/server-plugin-site', title: 'Site', icon: '🌐' };
+export const plugin: QdPluginEntryInfo = { id: 'site', package: '@qodalis/server-plugin-site', title: 'Site', icon: '🌐', requires: { filesystem: '*' } };
 
 /** After the databases plugin (`QD_PLUGIN_LOAD_ORDER.CORE`) and the jobs plugin (default order) whose database and scheduler it uses. */
 export const order = 60;
@@ -25,7 +24,6 @@ export const settings: QdConfigSettingDefinition[] = [
         connection: { kind: 'sql', optional: true, noneLabel: 'None (in memory)', legacy: { emptyMeans: 'none' } },
         requiresRestart: true,
     },
-    { key: 'mediaDir', label: 'Uploads directory', description: 'Where uploaded files are kept; empty: <dataDir>/site/media', type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },
     { key: 'maxUploadMb', label: 'Largest upload', description: 'The largest file a site accepts as an upload', type: 'number', default: 10, validation: { min: 1, max: 1024 }, requiresRestart: true },
     { key: 'cacheSeconds', label: 'Cache seconds', description: 'Cache-Control max-age of the served pages', type: 'number', default: 60, validation: { min: 0, max: 86400 } },
     { key: 'submissionsPerHour', label: 'Submissions per hour', description: 'The most form posts per hour from one address to one form', type: 'number', default: 10, validation: { min: 1, max: 10000 } },
@@ -55,9 +53,6 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     }
     const database = databases ? chosen : '';
     if (database && databases) builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
-    const dir = text('mediaDir');
-    if (dir) builder.mediaDir(isAbsolute(dir) ? dir : resolve(context.serverDataDir, dir));
-    else if (database) builder.mediaDir(join(context.serverDataDir, 'site', 'media'));
     if (Number.isFinite(number('maxUploadMb'))) builder.maxUploadMb(number('maxUploadMb'));
     if (Number.isFinite(number('cacheSeconds'))) builder.cacheSeconds(number('cacheSeconds'));
     if (Number.isFinite(number('submissionsPerHour'))) builder.submissionsPerHour(number('submissionsPerHour'));
