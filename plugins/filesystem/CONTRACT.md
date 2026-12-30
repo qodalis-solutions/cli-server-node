@@ -18,11 +18,11 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 |---|---|---|
 | `invalid_request` | 400 | missing or malformed parameter or body field (extra: `field`), a bad `page`/`size`/`sort`/`dir`/`kind`/`hidden`/`conflict`, a malformed multipart body, a `GET /download` with a `ticket` and not exactly one of `inline=1` / `attachment=1` (§3 ticket) |
 | `invalid_name` | 400 | name rules (§1 Name rules); also an upload whose multipart part header is malformed because a file name has a raw control character (busboy refuses the header: the name cannot be read back, so the whole request is refused) |
-| `invalid_target` | 400 | move/copy of a folder into itself or below itself; zip of the root `/` or of a symbolic link; move/copy of the root |
+| `invalid_target` | 400 | move/copy of a folder into itself or below itself (also through a symbolic link or a case variant the storage resolves); move/copy with `overwrite` where the destination **is, or contains, the source** (§3 move); zip of the root `/` or of a symbolic link; move/copy/delete of the root |
 | `not_a_directory` | 400 | a folder was needed, a file was given |
 | `is_a_directory` | 400 | a file was needed, a folder was given; or a non-recursive delete of a folder with content |
 | `too_many_files` | 400 | more `file` parts than `maxUploadFiles` |
-| `forbidden` | 403 | outside the storage's allowed paths, or the storage is read-only |
+| `forbidden` | 403 | outside the storage's allowed paths, or the storage is read-only; a path with a `.` or `..` segment (every storage, §1 Paths) |
 | `not_found` | 404 | the path (or the target folder) does not exist |
 | `exists` | 409 | the target name is taken (rename, move, copy never, upload `conflict=fail`, write `If-None-Match: *`) |
 | `in_use` | 409 | a delete would remove a file that another plugin uses (extra: `usages`, §6) |
@@ -32,12 +32,12 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 | `range_not_satisfiable` | 416 | §3 download |
 | `invalid_ticket` | 401 | §3 ticket: `GET /download?...&ticket=` with a wrong, malformed, expired or ended ticket |
 | `precondition_required` | 428 | `PUT /write` with neither `If-Match` nor `If-None-Match` |
-| `internal` | 500 | anything else (the message is the storage's) |
+| `internal` | 500 | anything else. The message is always the generic `Internal server error`: the storage's own text (absolute paths, SQL, SDK messages) goes to the server log only (also for the MCP tools) |
 
 Storage errors map: not found → `not_found`; access denied / read-only → `forbidden`; not a directory → `not_a_directory`; is a directory →
 `is_a_directory`; already exists → `exists`.
 
-Permissions (a protected server): `files:read` for `GET roots|ls|cat|stat|download|search` and `POST zip|usage|ticket`; `files:write` for everything
+Permissions (a protected server): `files:read` for `GET` (and `HEAD`) `roots|ls|cat|stat|download|search` and `POST zip|usage|ticket`; `files:write` for everything
 else (`PUT write`, `POST rename|move|copy|upload|mkdir|rm`, `DELETE rm`). The `fs:changed` event (`{ action, path, newPath? }`, audience
 `files:read`; actions `upload mkdir delete write move copy`) is published per storage call: a conditional write or an upload is a
 `write`/`upload`, a rename is `move`.
@@ -71,11 +71,21 @@ none; reads, `zip`, `usage` and `ticket` write none), in the server's audit log 
 ### Name rules (`rename`, `mkdir`, uploads, `write`)
 
 A name is 1 to 255 **code points** (not UTF-16 units), has no `/`, `\`, NUL or control character (U+0000-U+001F, U+007F-U+009F), is not `.` or
-`..`, has no leading or trailing space and no trailing dot. Violation: 400 `invalid_name`. For `write` the rule applies to the last
-segment of the path; for `mkdir` to **every** segment of the path (the ones that do not exist yet are created with that name); for `rename`
+`..`, has no leading or trailing space and no trailing dot. Violation: 400 `invalid_name`. For `write` (and the legacy upload form) the rule applies to the last
+segment of the path **and to every parent folder that does not exist yet and would be created by the write** (an existing folder is not checked, whatever its name); for `mkdir` to **every** segment of the path (the ones that do not exist yet are created with that name); for `rename`
 to `name`; for a zip to `name`; for an upload to the file name or, with `relativePath`, to **every** segment of it. A raw control character in a
 multipart file name is refused by the multipart parser before the name can be read: 400 `invalid_name` for the whole request. `move`/`copy` take
-no new name (the destination keeps the source's name and `to` must already exist), so they have no name check; a missing `to` is 404.
+no new name (the destination keeps the source's name and `to` must already exist), so they have no name check; `to` absent or not a string is 400 `invalid_request` (`field: "to"`), a `to` that does not exist is 404.
+
+### Paths (canonical form, every storage)
+
+Every route, MCP tool and command takes a path through one canonicalization before any storage call: runs of `/` collapse to one, a trailing `/`
+is dropped (the root stays `/`), and a path with a **`.` or `..` segment is refused with 403 `forbidden`** on **every** storage (memory, JSON,
+SQLite, S3 as well as OS; the OS storage's own resolution is no longer relied on). Names that merely contain dots (`a..b`, `...`) are fine. Per-path
+locks are keyed by the canonical path. The refusal is made before the storage is touched, so `/a/x/../d` never reaches a provider. Case is never
+folded by the API (paths are case-sensitive strings); a storage whose volume folds case (macOS, Windows) can still make two spellings one entry,
+which is why "same entry" checks (move/copy into itself, overwrite) also compare the storage's own identity of both paths when it has one
+(`identityOf`, OS: the real path with symbolic links resolved and the volume's case; others: the canonical path itself).
 
 ### Path helpers (used for joins and comparisons only)
 
@@ -90,13 +100,17 @@ folders get ` (n)` appended. The first free `n` (up to 10 000) is used.
 | Setting | Default | Used by |
 |---|---|---|
 | `maxUploadBytes` | 104 857 600 (100 MiB) | `PUT /write` body, each uploaded file |
-| `maxTextBytes` | 2 097 152 (2 MiB) | `GET /cat` |
+| `maxTextBytes` | 2 097 152 (2 MiB) | `GET /cat`, and the JSON body of `PUT /write` (the content is a string held in memory twice: 413 `too_large` with `limit` above `min(maxUploadBytes, maxTextBytes)` bytes of content) |
 | `maxUploadFiles` | 50 | `file` parts of one upload |
 | `maxUploadTotalBytes` | 1 073 741 824 (1 GiB) | all files of one upload together: counted **on the bytes while they stream** (413 `too_large`, `limit`, as soon as the sum passes it; nothing is stored, the files before are not either); a declared `Content-Length` above it + 1 MiB (multipart framing) is refused early |
-| `maxZipEntries` | 10 000 | files and folders in one zip |
-| `maxZipBytes` | 1 073 741 824 (1 GiB) | summed size of the files of one zip |
+| `maxZipEntries` | 10 000 (setting capped at 65 535) | files and folders in one zip |
+| `maxZipBytes` | 1 073 741 824 (1 GiB) (setting capped at 4 GiB) | summed size of the files of one zip |
 | `maxVisited` | 20 000 | entries one search looks at (also the cap of the folder walk that finds used files below a folder) |
 | `searchTimeoutMs` | 5 000 | longest search |
+
+The zip writer has no ZIP64, so whatever the settings say the **effective** limits are at most **65 535 entries** and **4 GiB − 64 MiB** of file
+bytes (the 64 MiB leave room for the headers; 32-bit offsets). Multipart **text fields** (`path`, `conflict`, `relativePath`, any other name) are
+limited to **4096 bytes** each; a longer one is 400 `invalid_request` and nothing is stored (the number of fields stays `2 × maxUploadFiles + 10`).
 
 ### ETag and media type of an entry
 
@@ -208,6 +222,7 @@ missing one, so a third-party storage with only the original members works (case
 |---|---|
 | `roots()` → `[{ path, name, writable }]` | `[{ path: "/", name: "/", writable: true }]`; the read-only wrapper answers `writable: false` for the roots of its inner storage; the OS storage answers its allowed paths (`name` = last segment) |
 | `etag(path)` | `stat.etag` when the storage fills it, else the default rule above; a folder is `is_a_directory`. json and sqlite: the change counter (§1 ETag); no content read |
+| `identityOf(path)` → the path as the storage really holds it | the canonical path itself. The OS storage answers the real path (symbolic links resolved, the case the volume keeps, also for a path whose last segments do not exist yet). Used only to tell that two path strings are one entry (move/copy into itself, overwrite onto the source) |
 | `readRange(path, start, end)` (both inclusive, `end < size`) | the full download stream, skipped and cut |
 | `writeStream(path, readable, size)` | the stream is collected into a buffer and written with `uploadFile` (only a storage that cannot stream pays this); the OS storage streams into a temporary file beside the target (`<name>.<random>.qdtmp`) and renames it, removing it on failure; S3 sends the stream with `ContentLength: size` |
 | `readBytes(path, max)` | the first `max` bytes of the download stream |
@@ -232,7 +247,7 @@ they stream**: `maxUploadBytes` per file (413 `too_large`, `limit`), `maxUploadT
 `Content-Length` is only an early refusal. The file is then given to the storage as a stream (`writeStream`). `PUT /write` without a
 condition is refused 428 before its body is read. A raw body up to 8 MiB is read back into memory and written with the storage's own conditional
 write; a larger one is written with `writeStream` after the condition was checked under the per-path lock of the process (so an S3 storage
-loses its native condition for those). JSON `{ "content" }` bodies are parsed in memory (limit `maxUploadBytes`). Cases: stream-1 multi-file
+loses its native condition for those). JSON `{ "content" }` bodies are parsed in memory (limit `min(maxUploadBytes, maxTextBytes)`). Cases: stream-1 multi-file
 streamed + temp folder empty; stream-2 legacy form; stream-3 per-file limit; stream-4 total limit on the stream; stream-5 client abort leaves
 nothing; stream-6 big `PUT /write` with `If-None-Match` 409 / stale `If-Match` 412 / success; stream-7 413 while streaming and 428 before the
 body; stream-8 OS `writeStream` atomic, failing stream leaves the old file and no temp file; stream-9 storage with only the original members.
@@ -275,7 +290,7 @@ neither. The etag is the same in `ls`, `stat`, `cat`, `download`, `search` and `
 
 Body: raw bytes (any content type except JSON, e.g. `application/octet-stream`; no body = an empty file) **or** JSON `{ "content": <string> }`
 (`Content-Type: application/json`; no string `content`: 400 `invalid_request`, `field: "content"`). Body larger than `maxUploadBytes`: 413
-`too_large`, nothing written. The last segment of `path` follows the name rules.
+`too_large`, nothing written (a JSON body: `maxTextBytes`, see Limits). The last segment of `path` and any new parent folder follow the name rules.
 
 Conditions (header values are one etag, quoted/weak/bare):
 
@@ -294,7 +309,7 @@ process (`write-10`: two writers with the same `If-Match` → one 200, one 412).
 
 ### `POST /mkdir` `{ path }`  (`mkdir-1`)
 
-Creates the folder and missing parents; 200 `{ "path": <as given> }`. The last segment follows the name rules.
+Creates the folder and missing parents; 200 `{ "path": <as given> }`. **Every** segment follows the name rules (like §1 Name rules).
 
 ### `POST /rename` `{ path, name }`  (`rename-1` … `rename-3`)
 
@@ -307,11 +322,17 @@ New name in the same folder. 200 `{ "path": <new path>, "warning"? }`. Same name
 `join(to, basename(source))`; result `{ "from": <as given>, "path": <destination>, "warning"? }` or `{ from, error, code }`.
 
 - **move**: destination equal to the source: success, nothing done. A folder moved into itself or below itself (`to` inside the source):
-  `invalid_target`. Destination exists: `exists` unless `overwrite: true` (the destination is deleted, recursive, first). The root is
-  `invalid_target`. Usage hooks `onMoved` for every used file moved (§6).
+  `invalid_target`. Destination exists: `exists` unless `overwrite: true` (the destination is deleted, recursive, first, but never when it **is
+  the source or contains it**: then 400 `invalid_target`, nothing is deleted, the source survives). The root is `invalid_target`. Usage hooks `onMoved`
+  for every used file moved (§6). The deletion of the destination is guarded like a delete (§6): a destination **file** that another plugin uses is
+  replaced and the provider hears `onChanged`; a destination **folder** with a used file inside is 409 `in_use` (item error, nothing deleted), else its
+  used files get `onRemoved`. A `usage_unknown` warning of any of these steps stays on the item.
+- Same-entry checks use the canonical paths **and** the storage's identity (§1 Paths): on the OS storage a symbolic-link alias or case variant of the
+  source folder counts as the source.
 - **copy**: the source stays. A folder into itself or below: `invalid_target`. Destination exists: without `overwrite` the destination is the first
   free **numbered name** (so copying into the source's own folder gives `a (2).txt`); with `overwrite: true` the destination is deleted first
-  (copying a file onto itself is numbered instead).
+  (copying a file onto itself is numbered instead), under the same two rules as move: never when it is or contains the source (400 `invalid_target`),
+  and with the delete guard of §6 (used folder: 409 `in_use`; a warning stays on the item).
 - Statuses per §1 Batches (`from` not a non-empty list of strings, `to` missing: 400 `invalid_request`).
 
 ### `GET /download?path[&inline=1|&attachment=1]`  (`dl-1` … `dl-9`, `dl-8b`)
@@ -367,7 +388,8 @@ segment; folders are entries with a trailing `/` (empty ones too); duplicates ar
 `Content-Disposition: attachment; filename="<name>"` (§ attachment rule), `Cache-Control: no-store`, no `Content-Length`. File name: `name`
 (name rules; `.zip` appended unless it already ends in `.zip`, any case), else `<basename>.zip` for a single path, else `files.zip`. The zip
 has stored (uncompressed) entries, UTF-8 names, a data descriptor after each file, and is aborted (connection closed) if the files turn
-out larger than planned.
+out larger than planned. **No ZIP64**: the effective limits are the ones under Limits (65 535 entries, 4 GiB − 64 MiB). **Entry names are made safe to
+unpack**: a `\` in a name becomes `_`, and `.`, `..` and empty segments are dropped (a name that ends up empty is skipped); a trailing `/` of a folder entry stays.
 
 ### `GET /search?path&q&page&size`  (`search-1` … `search-4`, `sym-3`)
 
@@ -382,10 +404,10 @@ Needs `files:read`. 200 `{ "ticket": <64 hex characters: 256 random bits>, "expi
 shared cache when several copies run, so any copy accepts it) together with who it was issued to; the value is never logged or audited. A ticket is
 valid 300 s and **reusable** within that time.
 
-Accepted **only** by `GET /download?path&ticket=<t>` (also `HEAD`) with **exactly one** of `inline=1` or `attachment=1`, in place of the usual
+Accepted **only** by `GET /download?path&ticket=<t>` (also `HEAD`, which needs `files:read` with or without a ticket) with **exactly one** of `inline=1` or `attachment=1`, in place of the usual
 sign-in (a ticket in the header is not a thing). `inline=1` shows the file under the sandbox headers (`<img>`, `<video>`, `<audio>`, a PDF in a
 new tab); `attachment=1` forces `Content-Disposition: attachment` (a plain link or a large download straight to the browser). With neither, both,
-or `inline=0`: **400** `invalid_request` before the ticket is even looked up and before any file access. Any other route or another method
+or `inline=0`: **400** `invalid_request` before the ticket is even looked up and before any file access (on a protected server the gate answers it; on a server without sign-in the route does, before it looks at the file: a missing file with a bad flag is 400, not 404). Any other route or another method
 ignores the ticket: the request is authenticated normally (401 when it carries no sign-in). On every request with a ticket:
 - the ticket is looked up; wrong, malformed, longer than 256 characters, expired, or its session ended / its user disabled
   (the sign-in provider re-validates the identity, as for a shell socket): **401** `{ "error", "code": "invalid_ticket" }`;
@@ -397,11 +419,21 @@ ignores the ticket: the request is authenticated normally (401 when it carries n
 On an unprotected server (no sign-in provider) the route exists: it answers a ticket and the download needs none (the headers above are still set when
 a `ticket` is given). An identity that the provider cannot re-validate later (a host auth adapter's callers without a session) gets 401 `invalid_ticket`.
 
+**How tickets are stored and re-validated** (a port follows this): the ticket is 32 random bytes as 64 hex characters. The key in the server's cache is
+the SHA-256 (hex) of the ticket, in a **private cache namespace `fs-download-tickets`** (private: no admin page lists it); the value is
+`{ expiresAt: <epoch ms>, ctx: <the caller's identity as the sign-in provider gave it> }`, stored with a 300 s TTL (and `expiresAt` checked again on
+read). On an unprotected server nothing is stored. A ticket is **not bound to a path**: until it expires it opens any file its user may read, and any
+number of times; a later logout, a revoked API token or a disabled user ends it at the next use because `resolve` asks the provider to
+`revalidate(ctx)` and answers "no identity" (401) when that fails or throws. With a **shared cache** (several server copies) the identity is serialized
+into the cache, so every copy accepts the ticket; an identity that cannot be serialized (a host auth adapter's callers) fails closed (401). Permissions
+are never taken from the stored identity: `files:read` and the server access are checked afresh on the revalidated one. The in-memory cache keeps the
+issuing request's identity object alive for the 300 s.
+
 ### `POST /usage` `{ paths }`  (`usage-1`, `usage-2`)
 
 200 `{ "items": [ { "path", "usages": [ { "plugin", "label", "link"? } ] } ], "warning"? }`, one per requested path in order; a folder
 answers for the used files below it (merged, duplicates removed); an unused path has `[]`. A missing path: 404. A provider that fails: its
-usages are left out and `"warning": "usage_unknown"` is set.
+usages are left out and `"warning": "usage_unknown"` is set (also when a folder below the path has more than `maxVisited` entries, so used files may not have been seen). The spec only names `{ items }`; `warning` is an addition of this API.
 
 ### `DELETE /rm?path[&recursive][&force]` and `POST /rm` `{ paths, recursive?, force? }`  (`rm-1` … `rm-3`, `usage-3` … `usage-5`)
 
@@ -409,7 +441,8 @@ usages are left out and `"warning": "usage_unknown"` is set.
 to set). Without `force`, a file that another plugin uses, or a folder with such a file inside, is 409 `in_use` with
 `usages: [ { path, usages: [...] } ]` (the used files), nothing deleted. With `force` the files are deleted and the providers get `onRemoved`
 for each. `DELETE` answers 200 `{ "deleted": <path>, "warning"? }`; `POST` answers per item `{ from, path, deleted: true, warning? }` or the
-error (an `in_use` item carries `usages`), status per §1 Batches. Deleting an allowed root of the OS storage is `forbidden`.
+error (an `in_use` item carries `usages`), status per §1 Batches. **Deleting the root `/` is 400 `invalid_target` on every storage** (before anything is looked up; so
+an S3 prefix or a SQLite storage can never be wiped or broken that way); deleting an allowed root of the OS storage is `forbidden`.
 
 ## 4. Limits of the read-only wrapper (`ro-1`)
 
@@ -431,7 +464,7 @@ plugin id (the same id replaces). A provider:
 | Member | Called |
 |---|---|
 | `usages(paths) → Map<path, Usage[]>` | by `usage`, `rm`, `move`, `rename`, and before `onChanged`, for files; paths are normalised, exactly as the API holds them |
-| `usagesUnder?(folder) → Map<path, Usage[]>` | instead of `usages` for a folder (prefix query); without it the API walks the folder (symbolic links skipped, at most `maxVisited` entries) and calls `usages` with every file |
+| `usagesUnder?(folder) → Map<path, Usage[]>` | instead of `usages` for a folder (prefix query); without it the API walks the folder (symbolic links skipped, at most `maxVisited` entries) and calls `usages` with every file; a walk that stops at `maxVisited` before it has seen everything counts as a failed provider: the operation goes through and the item carries `usage_unknown` (logged) |
 | `onMoved?(from, to)` | after a successful `move` or `rename`, for **every used file** moved (a moved folder: each used file below it, `to` = new folder path + the rest of the old path) |
 | `onRemoved?(path)` | after a successful delete (with `force`, or when nothing blocked), for every used file removed |
 | `onChanged?(path)` | after a file that provider reports as used was overwritten (`write`, upload `replace`, `move`/`copy` with `overwrite`) |
@@ -545,3 +578,53 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | gate-1 | — | permissions | §1 |
 | mcp-1 | in-memory | MCP tools | §7 |
 | bytes-1 | json | non-text bytes | base64 + `encoding`, unchanged after a reload |
+
+## 9. Storage rules a port must copy
+
+- **Subtrees (SQL-backed storages).** "Everything below folder `F`" is the rows whose path is **strictly longer than `F` and starts with `F + "/"`, compared
+  as exact, case-sensitive text** — never a pattern match. `LIKE` (SQLite) and `ILIKE`/default collations (PostgreSQL, SQL Server) are wrong: they ignore
+  case or read `%` and `_` as wildcards, so `/Docs` would take `/docs/*` with it and a folder named `%` would take everything. Use a prefix comparison on
+  the text (`substr(path, 1, length(F) + 1) = F || '/'`, `starts_with`, or `LIKE` with every `%`, `_` and the escape character escaped **and** a case-sensitive
+  collation). Applies to delete, copy and move; the tests use `/a_b` next to `/acb`, `/Docs` next to `/docs` and a folder named `%`. Storages that keep
+  a tree (memory, JSON) and S3 (a literal, case-sensitive `Prefix`) have no such pattern.
+- **S3 `CopySource`** is a URL path: percent-encode **each key segment** (join with `/`), or `%`, `+`, `#`, `?`, spaces and non-ASCII names break, and a key
+  that ends in `?versionId=X` would copy that old version. Keys never contain `.` or `..` segments (refused centrally, §1 Paths).
+- **OS storage**: a symbolic link whose target does not exist (dangling) is refused (403 `forbidden`) wherever a path is resolved, because it cannot be
+  checked against the allowed paths and a write would follow it out of them; writes open with `O_NOFOLLOW` as well. `write`, `writeFileIf`, `uploadFile`,
+  MCP and flow writes all go through that path check. Reading, deleting or moving a *working* link acts on its target (the validation resolves it).
+- **JSON storage**: a `move` keeps each file's revision (so its etag), a `copy` gives the copy a new one.
+- **Flow step `filesystem.write`** writes through the file service when the host gives it one (name rules, canonical paths, usage hooks); without one it writes
+  straight to the storage (the storage's own path rules only).
+
+## 10. Known limits (documented, not changed)
+
+- **Lost-update windows (L2).** The per-path lock and the etag check are **per server process**. A big write (over 8 MiB, `writeStreamed`) checks its condition
+  under that lock, but a small conditional write on JSON, SQLite or S3 uses the storage's native condition without the lock, so one may land between the
+  big write's check and its write. Upload `conflict=fail`, `rename` and `move`/`copy` without `overwrite` do `exists()` and then write: two concurrent
+  requests can both pass. With several server copies the lock does not span them (only S3's native condition does).
+- **Case and Unicode (L4).** A case-only rename (`a.txt` → `A.txt`) is 409 `exists` on a case-insensitive volume (the destination "exists"). Names are not
+  Unicode-normalized: NFC and NFD spellings of one name are two entries on Linux and on S3 (visually identical names are possible) and one on APFS.
+- **Windows (L5).** The OS storage is built for `/`-separated paths; a drive path such as `C:\data\x.txt` fails the name rule (backslash). Windows is not a
+  supported platform for the filesystem API.
+- **Tickets (L8)** are not bound to a path (§3 ticket); the stored identity of an in-memory cache keeps the issuing request object for 300 s.
+
+## Changes after the review of 2026-12-30
+
+One line per behaviour change (the Python and .NET ports follow these; the review is `wt-site/_reviews/files-node-review-2026-12-30.md`):
+
+1. **SQLite subtrees** (delete, copy, move) match an exact, case-sensitive prefix; `%` and `_` are literal (§9).
+2. **Paths are canonicalized centrally**: duplicate slashes collapse; a `.` or `..` segment is 403 `forbidden` on every route and storage (§1 Paths); locks use the canonical path.
+3. **Overwrite never deletes the source**: move/copy with `overwrite` where the destination is or contains the source is 400 `invalid_target`; the "into itself" check also catches symbolic-link aliases and case variants on the OS storage (new optional provider member `identityOf`).
+4. **OS storage**: a dangling symbolic link is 403 `forbidden`; no write goes through a link out of the root (also `uploadFile`, MCP, flows).
+5. **Deleting `/`** is 400 `invalid_target` in `DELETE /rm` and `POST /rm` on every storage.
+6. **S3 `CopySource`** is percent-encoded per key segment (§9).
+7. **Truncated folder walk** (more than `maxVisited` entries, provider without `usagesUnder`): delete and move go through and the item carries `usage_unknown` (logged), like a provider that fails; `POST /usage` sets `warning`.
+8. **Overwrite in move/copy** runs the delete guard on a destination folder (409 `in_use`, `onRemoved`), tells a provider that uses a replaced file (`onChanged`), and keeps the `usage_unknown` warning on the item.
+9. **Multipart text fields** are limited to 4096 bytes (400 `invalid_request`); a JSON `PUT /write` body is limited to `min(maxUploadBytes, maxTextBytes)` (413 `too_large`).
+10. **Zip**: effective limits 65 535 entries and 4 GiB − 64 MiB (settings capped, no ZIP64); entry names are sanitized (`\` → `_`, `.`/`..`/empty segments dropped).
+11. **`write` and the legacy upload** apply the name rules to every parent folder they create; the MCP `fs_write` does too (it uses the same service). The flow step does when the host passes a writer.
+12. **`HEAD /download`** needs `files:read` (with or without a ticket).
+13. **A ticket without exactly one of `inline=1` / `attachment=1`** is 400 before any file access also on a server without sign-in.
+14. **500 answers** carry the generic message `Internal server error` (`code: "internal"`); the detail is logged. The MCP tools do the same.
+15. **JSON storage `move`** keeps the etag.
+16. **Contract text**: `mkdir` checks every segment (§3 contradicted §1); `to` missing is 400, a `to` that does not exist is 404; `POST /usage` documents `warning`; ticket storage and re-validation are described; known limits (§10) written down.
