@@ -31,7 +31,7 @@ const notes = { notify: (input: any) => input, resolve: () => true, resolveMissi
 async function world() {
     h = await startSite('memory');
     const a = api(h);
-    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setNotifications(() => notes as any).setScheduler({ register: () => 'job', unregister: () => true, updateOptionsAsync: async () => undefined } as any).build();
+    const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setNotifications(() => notes as any).setEventCatalog(() => ({ find: (type: string) => { const e = (h!.plugin as any).events.find((x: any) => x.type === type); return e ? { ...e, source: 'site' } : undefined; } }) as any).setScheduler({ register: () => 'job', unregister: () => true, updateOptionsAsync: async () => undefined } as any).build();
     const messaging = new QdMessagingBuilder().useMemory().setConsoleDir(false).build();
     messaging.service.addBuiltinProvider('capture');
     const tasks = new QdTasksBuilder().useMemory().build();

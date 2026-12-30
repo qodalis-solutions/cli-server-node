@@ -129,7 +129,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-contact',
             title: 'Contact form: route by topic',
             description: 'Sales: captured email and a task in DEMO. Support: an urgent task. Other: a Console notification. Break: fails on purpose.',
-            permissions: ['messaging:send', 'tasks:use'],
+            permissions: ['site:forms', 'messaging:send', 'tasks:use'],
             tasks: true,
             nodes: [
                 submitted(contact),
@@ -147,7 +147,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-newsletter',
             title: 'Newsletter: welcome email after a minute',
             description: 'Waits one minute, then sends a welcome email through the capture provider.',
-            permissions: ['messaging:send'],
+            permissions: ['site:forms', 'messaging:send'],
             nodes: [
                 submitted(newsletter),
                 { id: 'wait', type: 'control.wait', config: { duration: '1m' } },
@@ -160,7 +160,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-guestbook',
             title: 'Guestbook: a person approves',
             description: 'Opens an approval task in DEMO and waits. Done approves the entry (it shows on the page); Cancelled marks it spam.',
-            permissions: ['tasks:use', 'site:forms'],
+            permissions: ['site:forms', 'tasks:use'],
             tasks: true,
             nodes: [
                 submitted(guestbook),
@@ -177,7 +177,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-quote',
             title: 'Quote request: compute an estimate',
             description: 'Price per seat by plan (9, 29, 79) times the seats; the estimate goes by email and the request is approved so the page lists it.',
-            permissions: ['messaging:send', 'site:forms'],
+            permissions: ['site:forms', 'messaging:send'],
             nodes: [
                 submitted(quote),
                 { id: 'price', type: 'control.set', config: { values: { estimate: "{{ (trigger.data.data.product == 'enterprise' ? 79 : trigger.data.data.product == 'pro' ? 29 : 9) * number(trigger.data.data.seats) }}" } } },
@@ -191,7 +191,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-published',
             title: 'Page published: notify the administrators',
             description: 'When a page of the site is published, everyone with admin:access gets a notification in the Console.',
-            permissions: [],
+            permissions: ['site:read'],
             nodes: [
                 { id: 'trigger', type: 'trigger.event', config: { event: 'site:page-published', filter: when() } },
                 { id: 'tell', type: 'action.notify', config: { severity: 'info', title: 'Page published: {{ trigger.data.title }}', message: '{{ trigger.data.path }} is live (revision {{ trigger.data.revision }}).', requiredPermission: 'admin:access' } },
@@ -203,7 +203,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
             name: 'site-demo-site-published',
             title: 'Site published: call a web address',
             description: 'When the site is published, an HTTP request goes to an allowed demo host (Open-Meteo); the run shows the answer.',
-            permissions: ['http:request'],
+            permissions: ['site:read', 'http:request'],
             nodes: [
                 { id: 'trigger', type: 'trigger.event', config: { event: 'site:published', filter: when() } },
                 { id: 'call', type: 'action.http', config: { url: 'https://api.open-meteo.com/v1/forecast?latitude=44.43&longitude=26.1&current_weather=true', method: 'GET' } },
@@ -222,6 +222,7 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
     ];
     const scope = { plugin: 'site', id: site.id };
     for (const def of demoFlows) {
+      try {
         let flow = await flowsPlugin.store.getFlow(def.name);
         if (!flow) {
             const created = await flowsPlugin.service.create(flowsCaller, { name: def.name, title: def.title, description: def.description, definition: { schema: 1, nodes: def.nodes, edges: def.edges, permissions: def.permissions, scope } });
@@ -239,5 +240,10 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
                 await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' }], new Date().toISOString());
             }
         }
+      } catch (err) {
+        // one flow that cannot be made does not stop the others: the issue list says why
+        const e = err as { message?: string; details?: unknown; issues?: unknown };
+        console.warn(`demo: the site flow ${def.name} was not made: ${e.message ?? String(err)} ${JSON.stringify(e.details ?? e.issues ?? '')}`);
+      }
     }
 }
