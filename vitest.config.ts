@@ -40,6 +40,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/ai-anthropic/index.ts',
             ),
+            '@qodalis/server-plugin-ai-openai': path.resolve(
+                __dirname,
+                'plugins/ai-openai/index.ts',
+            ),
             '@qodalis/server-plugin-content': path.resolve(
                 __dirname,
                 'plugins/content/index.ts',

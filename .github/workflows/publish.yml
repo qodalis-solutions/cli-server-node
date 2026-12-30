@@ -52,6 +52,7 @@ jobs:
           cd ../reports-pdf && npx tsc
           cd ../ai && npx tsc
           cd ../ai-anthropic && npx tsc
+          cd ../ai-openai && npx tsc
           cd ../messaging && npx tsc
           cd ../messaging-smtp && npx tsc
           cd ../messaging-resend && npx tsc
@@ -172,6 +173,7 @@ jobs:
           publish_pkg plugins/reports-pdf
           publish_pkg plugins/ai
           publish_pkg plugins/ai-anthropic
+          publish_pkg plugins/ai-openai
           publish_pkg plugins/messaging
           publish_pkg plugins/messaging-smtp
           publish_pkg plugins/messaging-resend
