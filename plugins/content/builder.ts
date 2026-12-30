@@ -1,6 +1,7 @@
 import type { Router } from 'express';
 import type { AuditEntry, QdEventDeclaration, IQdCache, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { createContentSiteSource } from './site-source';
 import { eventFields } from '@qodalis/server-abstractions';
 import { CliContentCommandProcessor } from './commands';
 import { CONTENT_PERMISSION_ENTRIES, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, createContentController } from './controller';
@@ -58,6 +59,8 @@ export interface QdContentPluginResult {
     mcpProviders: ContentMcpToolProvider[];
     service: ContentService;
     store: ContentStore;
+    /** What the plugin shares with the others: the data source `site.sources:content` (articles for the site plugin). */
+    shared: Array<{ name: string; value: unknown }>;
     /** Resolves once the store is ready, the code sources are saved and the jobs are registered; rejects when the schema fails. */
     ready: Promise<void>;
     setEventBus(eventBus: IQdEventBus): void;
@@ -430,6 +433,7 @@ export class QdContentBuilder {
             installedPlugin: contentInstalledPlugin,
             consolePages: page ? [page] : [],
             mcpProviders: [new ContentMcpToolProvider(service)],
+            shared: [{ name: 'site.sources:content', value: createContentSiteSource(service) }],
             service,
             store,
             ready,

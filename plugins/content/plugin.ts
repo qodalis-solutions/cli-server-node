@@ -9,7 +9,6 @@
 import { addConfigHints, type QdConfigSettingDefinition, type QdPluginContext, QdPluginEntryInfo, QdPluginEntryResult } from '@qodalis/server-abstractions';
 import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import type { ContentAuthorAvatarsHook, ContentCommenterHook, ContentImportHook } from './model';
-import { createContentSiteSource } from './site-source';
 import { QdContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
@@ -83,8 +82,6 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const result = builder.build();
     await result.ready;
     context.services.set('content', result.service);
-    // The site plugin finds the articles as a data source (`site.sources:content`), whichever loads first
-    context.services.set('site.sources:content', createContentSiteSource(result.service));
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('content', () => result.dispose());
     return result;
 }

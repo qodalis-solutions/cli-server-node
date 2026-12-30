@@ -26,7 +26,7 @@ import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-
 import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
 import { QdContentBuilder } from '@qodalis/server-plugin-content';
-import { QdSiteBuilder, SYSTEM_CALLER } from '@qodalis/server-plugin-site';
+import { QdSiteBuilder, SYSTEM_CALLER as SITE_SYSTEM_CALLER } from '@qodalis/server-plugin-site';
 import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
 import { QdReportsBuilder } from '@qodalis/server-plugin-reports';
 import { QdFlowsBuilder, SYSTEM_CALLER as FLOWS_SYSTEM_CALLER } from '@qodalis/server-plugin-flows';
@@ -641,6 +641,7 @@ mountPlugin(contentPlugin);
 // -----------------------------------------------------------
 const sitePlugin = new QdSiteBuilder()
     .useDatabase(databasesPlugin, 'demo')
+    .useServices(builder.pluginServices)
     .mediaDir(path.join(process.env.QD_DEMO_SITE_MEDIA ?? path.join(os.tmpdir(), 'qd-demo-site-media')))
     .useJobs(jobsPlugin.scheduler)
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
@@ -651,10 +652,42 @@ void sitePlugin.ready
     .then(async () => {
         if ((await sitePlugin.store.countSites()) > 0) return;
         const service = sitePlugin.service;
-        const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SYSTEM_CALLER);
-        const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SYSTEM_CALLER);
-        const about = await service.createPage(site.id, { title: 'About', template: 'about' }, SYSTEM_CALLER);
-        await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id], note: 'Seeded by the demo' }, SYSTEM_CALLER);
+        const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SITE_SYSTEM_CALLER);
+        const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SITE_SYSTEM_CALLER);
+        const about = await service.createPage(site.id, { title: 'About', template: 'about' }, SITE_SYSTEM_CALLER);
+        // Dynamic data: the articles of the content plugin. The item page's own path is /site/blog (it answers 404), its articles are at /site/blog/<slug>; the Blog page is the paged list at /site/articles
+        await service.updateSite(site.id, { dataCollections: ['content/articles'], revision: site.revision }, SITE_SYSTEM_CALLER);
+        const article = await service.createPage(
+            site.id,
+            {
+                title: 'Article',
+                slug: 'blog',
+                kind: 'item',
+                itemCollection: 'content/articles',
+                inSitemap: true,
+                document: { version: 1, blocks: [{ id: 'article-cover', type: 'data-image', settings: { field: 'coverUrl' } }, { id: 'article-body', type: 'data-text', settings: { field: 'body' } }] },
+            },
+            SITE_SYSTEM_CALLER,
+        );
+        const blog = await service.createPage(
+            site.id,
+            {
+                title: 'Blog',
+                slug: 'articles',
+                document: {
+                    version: 1,
+                    blocks: [
+                        {
+                            id: 'blog-list',
+                            type: 'data-list',
+                            settings: { collection: 'content/articles', heading: 'Latest articles', layout: 'cards', titleField: 'title', textField: 'excerpt', imageField: 'coverUrl', dateField: 'publishedAt', sortField: 'publishedAt', sortDir: 'desc', size: 6, paged: true, linkTo: 'item', itemPage: { type: 'page', pageId: article.id }, emptyText: 'No articles yet.' },
+                        },
+                    ],
+                },
+            },
+            SITE_SYSTEM_CALLER,
+        );
+        await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id, blog.id, article.id], note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })
     .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)}`));
 
