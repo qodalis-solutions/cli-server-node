@@ -12,7 +12,7 @@ export interface GuideTopic {
     text: string;
 }
 
-/** The guide bundled with the plugin (empty until the operator guide is written). */
+/** The guide bundled with the plugin (built from `web-cli/docs/assistant`). */
 export const BUNDLED_GUIDE: GuideTopic[] = guideFile as GuideTopic[];
 
 /** The most tools `tools_search` answers with, and the most a conversation keeps loaded. */
@@ -88,10 +88,15 @@ export function runBuiltin(name: string, args: Record<string, unknown>, context:
         case 'docs_search': {
             if (!query) return error("Invalid arguments for tool docs_search: argument 'query' must be a non-empty string");
             const wanted = words(query);
+            // Most words matched first, then the most mentions (so the topic about a word beats one that only names it), then the topic id.
+            const mentions = (hay: string, w: string): number => hay.split(w).length - 1;
             const hits = context.guide
-                .map((g) => ({ g, score: wanted.filter((w) => `${g.topic} ${g.title} ${g.text}`.toLowerCase().includes(w)).length }))
+                .map((g) => {
+                    const hay = `${g.topic} ${g.title} ${g.text}`.toLowerCase();
+                    return { g, score: wanted.filter((w) => hay.includes(w)).length, count: wanted.reduce((n, w) => n + mentions(hay, w), 0) };
+                })
                 .filter((h) => h.score > 0)
-                .sort((a, b) => b.score - a.score || (a.g.topic < b.g.topic ? -1 : 1))
+                .sort((a, b) => b.score - a.score || b.count - a.count || (a.g.topic < b.g.topic ? -1 : 1))
                 .slice(0, 5);
             return { text: hits.length ? hits.map((h) => `${h.g.topic}: ${h.g.title}`).join('\n') : `No topic of the guide matches "${query}".`, isError: false };
         }
@@ -99,7 +104,7 @@ export function runBuiltin(name: string, args: Record<string, unknown>, context:
             const topic = typeof args.topic === 'string' ? args.topic.trim() : '';
             if (!topic) return error("Invalid arguments for tool docs_read: argument 'topic' must be a non-empty string");
             const found = context.guide.find((g) => g.topic === topic);
-            return found ? { text: `${found.title}\n\n${found.text}`, isError: false } : error(`Unknown topic: ${topic}`);
+            return found ? { text: `${found.title}\n\n${found.text}`, isError: false } : error(`Unknown topic: ${topic}. Topics: ${context.guide.map((g) => g.topic).join(', ')}`);
         }
         default:
             return error('Unknown tool');

@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { argsHash } from '../../plugins/ai/approvals';
 import { AiError } from '../../plugins/ai/turn';
+import { BUNDLED_GUIDE, runBuiltin } from '../../plugins/ai/builtin-tools';
 import { AiProviderError, type AiChatEvent, type AiChatRequest } from '../../plugins/ai/model';
 import { aiHarness, customProvider, stepFromVector, SECRET_VALUE, type Harness, type HarnessOptions } from './ai-test-helpers';
 
@@ -601,6 +602,18 @@ describe('which tools the model gets', () => {
         expect(results[0].text).toContain('flows: Flows');
         expect(results[1].text).toContain('flows_save_draft');
         expect(results[2]).toMatchObject({ isError: true });
+    });
+
+    it('the bundled operator guide: searching for publish finds the flows topic first, an unknown topic lists the topics', () => {
+        const context = { visible: [], guide: BUNDLED_GUIDE };
+        expect(BUNDLED_GUIDE.map((g) => g.topic)).toEqual(['overview', 'plugins', 'flows', 'jobs', 'reports', 'data', 'tasks', 'messaging', 'commands', 'shell', 'connections-and-secrets']);
+        const found = runBuiltin('docs_search', { query: 'publish' }, context);
+        expect(found.isError).toBe(false);
+        expect(found.text.split('\n')[0]).toMatch(/^flows: /);
+        const unknown = runBuiltin('docs_read', { topic: 'nope' }, context);
+        expect(unknown.isError).toBe(true);
+        for (const g of BUNDLED_GUIDE) expect(unknown.text).toContain(g.topic);
+        expect(runBuiltin('docs_read', { topic: 'flows' }, context).text).toContain('flows_check_yaml');
     });
 
     it('the request carries the model, the effort only for a model that reasons, the provider data only back to its own provider, and the system text', async () => {
