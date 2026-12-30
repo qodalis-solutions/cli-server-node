@@ -238,7 +238,7 @@ export function createFilesystemConfigProvider(storage: string, api: FileSystemA
                         description: 'Most files and folders in one zip',
                         type: 'number',
                         default: api.maxZipEntries ?? DEFAULT_MAX_ZIP_ENTRIES,
-                        validation: { min: 1, max: 1000000 },
+                        validation: { min: 1, max: 65535 },
                         validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
                         apply: (value) => {
                             api.maxZipEntries = typeof value === 'number' ? value : undefined;
@@ -250,7 +250,7 @@ export function createFilesystemConfigProvider(storage: string, api: FileSystemA
                         description: 'Most bytes of the files in one zip',
                         type: 'number',
                         default: api.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES,
-                        validation: { min: 1, max: 100 * 1024 * 1024 * 1024 },
+                        validation: { min: 1, max: 4 * 1024 * 1024 * 1024 },
                         validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
                         apply: (value) => {
                             api.maxZipBytes = typeof value === 'number' ? value : undefined;

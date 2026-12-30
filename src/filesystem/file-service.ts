@@ -43,6 +43,10 @@ export const LIST_SORTS = ['name', 'size', 'modified', 'type'] as const;
 export const LIST_DIRS = ['asc', 'desc'] as const;
 export const LIST_KINDS = ['all', 'file', 'directory', 'image', 'video', 'audio', 'font', 'document'] as const;
 
+/** The limits of the zip format without ZIP64 (16-bit entry count, 32-bit sizes and offsets; 64 MiB of room for the headers). */
+export const ZIP_MAX_ENTRIES = 65_535;
+export const ZIP_MAX_BYTES = 4 * 1024 ** 3 - 64 * 1024 ** 2;
+
 /** The most paths one `move`, `copy` or `rm` call takes. */
 export const MAX_BATCH_ITEMS = 1000;
 /** The most results of a `GET /search` page's source (hits kept before paging). */
@@ -208,11 +212,13 @@ export class FileService {
     get maxUploadTotalBytes(): number {
         return this.options.maxUploadTotalBytes ?? DEFAULT_MAX_UPLOAD_TOTAL_BYTES;
     }
+    /** At most 65 535: the zip writer has no ZIP64, so a larger setting is cut to what the format holds. */
     get maxZipEntries(): number {
-        return this.options.maxZipEntries ?? DEFAULT_MAX_ZIP_ENTRIES;
+        return Math.min(this.options.maxZipEntries ?? DEFAULT_MAX_ZIP_ENTRIES, ZIP_MAX_ENTRIES);
     }
+    /** At most 4 GiB less room for the headers: 32-bit offsets and sizes, no ZIP64. */
     get maxZipBytes(): number {
-        return this.options.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES;
+        return Math.min(this.options.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES, ZIP_MAX_BYTES);
     }
     get maxVisited(): number {
         return this.options.maxVisited ?? DEFAULT_MAX_VISITED;
@@ -270,6 +276,17 @@ export class FileService {
     }
 
     // ----- writing
+    /** Every folder a write would create (the parents that do not exist yet) follows the name rules, as `mkdir` checks them. */
+    private async assertNewParentNames(path: string): Promise<void> {
+        const missing: string[] = [];
+        let folder = parentOf(path);
+        while (folder !== '/' && !(await this.provider.exists(folder))) {
+            missing.push(baseNameOf(folder));
+            folder = parentOf(folder);
+        }
+        for (const name of missing) assertValidName(name);
+    }
+
     /** Creates folders (and missing parents); the new (last) name follows the name rules. */
     async mkdir(rawPath: string): Promise<void> {
         // every segment: the ones that do not exist yet are created with the name given here
@@ -285,6 +302,7 @@ export class FileService {
     async write(rawPath: string, content: Buffer, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
         assertValidName(baseNameOf(rawPath));
         const path = canonicalPath(rawPath);
+        await this.assertNewParentNames(path);
         const max = this.maxUploadBytes;
         if (content.length > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         let etag: string;
@@ -467,7 +485,7 @@ export class FileService {
             } catch (err) {
                 const d = describeError(err);
                 firstError ??= d.status;
-                if (d.status >= 500) logger.error('Upload of %s failed: %s', from, d.message);
+                if (d.status >= 500) logger.error('Upload of %s failed: %s', from, d.detail);
                 outcomes.results.push({ from, error: d.message, code: d.code });
             }
         }
@@ -510,6 +528,7 @@ export class FileService {
     async uploadAt(rawPath: string, file: { size: number; stream(): Readable }): Promise<{ path: string; size: number }> {
         assertValidName(baseNameOf(rawPath));
         const path = canonicalPath(rawPath);
+        await this.assertNewParentNames(path);
         const max = this.maxUploadBytes;
         if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         const existed = this.usage.size > 0 && (await this.provider.exists(path));
@@ -525,6 +544,7 @@ export class FileService {
     async writeStreamed(rawPath: string, file: { size: number; stream(): Readable }, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
         assertValidName(baseNameOf(rawPath));
         const path = canonicalPath(rawPath);
+        await this.assertNewParentNames(path);
         const max = this.maxUploadBytes;
         if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         if (precondition.ifMatch === undefined && precondition.ifNoneMatch === undefined && !precondition.unconditional) {
@@ -607,8 +627,9 @@ export class FileService {
         const tooLarge = (what: string, limit: number): never => {
             throw new FsApiError(413, 'too_large', `The zip would have too many ${what}: the limit is ${limit}`, { limit });
         };
-        const add = (zipName: string, entry: FileEntry, path?: string): void => {
-            if (seen.has(zipName)) return;
+        const add = (rawName: string, entry: FileEntry, path?: string): void => {
+            const zipName = safeZipName(rawName);
+            if (zipName === '' || zipName === '/' || seen.has(zipName)) return;
             seen.add(zipName);
             if (entries.length >= maxEntries) tooLarge('entries', maxEntries);
             if (entry.type === 'file') {
@@ -682,7 +703,7 @@ export class FileService {
             } catch (err) {
                 const d = describeError(err);
                 firstError ??= d.status;
-                if (d.status >= 500) logger.error('Failed on %s: %s', from, d.message);
+                if (d.status >= 500) logger.error('Failed on %s: %s', from, d.detail);
                 results.push({ from, error: d.message, code: d.code, ...(d.code === 'in_use' ? { usages: d.extra.usages as BatchItemResult['usages'] } : {}) });
             }
         }
@@ -791,6 +812,13 @@ export class FileService {
         }
         return { files, truncated: queue.length > 0 };
     }
+}
+
+/** An entry name that unpacks inside the target folder: `\\` becomes `_`, `.`, `..` and empty segments are dropped (a trailing `/` stays). */
+export function safeZipName(name: string): string {
+    const folder = name.endsWith('/');
+    const parts = name.replace(/\\/g, '_').split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
+    return parts.length === 0 ? '' : parts.join('/') + (folder ? '/' : '');
 }
 
 /** The longest folder that contains every one of `folders`. */

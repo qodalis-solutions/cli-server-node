@@ -202,7 +202,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         parent.children = parent.children.filter((c) => c.name !== name);
     }
 
-    private cloneNode(node: FileNode): FileNode {
+    private cloneNode(node: FileNode, keepRev = false): FileNode {
         const clone: FileNode = {
             name: node.name,
             type: node.type,
@@ -215,9 +215,9 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         if (node.type === 'file') {
             clone.content = node.content;
             if (node.encoding) clone.encoding = node.encoding;
-            clone.rev = ++this.counter;
+            clone.rev = keepRev && node.rev !== undefined ? node.rev : ++this.counter;
         } else if (node.children) {
-            clone.children = node.children.map((c) => this.cloneNode(c));
+            clone.children = node.children.map((c) => this.cloneNode(c, keepRev));
         }
 
         return clone;
@@ -407,6 +407,11 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
     }
 
     async copy(src: string, dest: string): Promise<void> {
+        await this.copyNode(src, dest, false);
+    }
+
+    /** `keepRev`: a move keeps each file's revision (its etag); a copy is a new file. */
+    private async copyNode(src: string, dest: string, keepRev: boolean): Promise<void> {
         const normalizedSrc = this.normalizePath(src);
         const normalizedDest = this.normalizePath(dest);
 
@@ -426,7 +431,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             throw new NotADirectoryError(parentPath);
         }
 
-        const cloned = this.cloneNode(srcNode);
+        const cloned = this.cloneNode(srcNode, keepRev);
         cloned.name = name;
 
         // Replace existing child with same name, or add new
@@ -437,7 +442,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
     }
 
     async move(src: string, dest: string): Promise<void> {
-        await this.copy(src, dest);
+        await this.copyNode(src, dest, true);
         await this.remove(src, true);
     }
 

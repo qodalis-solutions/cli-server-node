@@ -30,7 +30,11 @@ function failure(err: unknown): FlowStepError {
  * The flow steps `filesystem.read` and `filesystem.write`, shared with the flows plugin as the service `flows.steps:filesystem`: they go
  * through the server's file storage, so its own path rules (allowed folders, read-only storage) apply as for the API.
  */
-export function createFilesystemFlowSteps(storage: IFileStorageProvider): FlowStepType[] {
+export function createFilesystemFlowSteps(
+    storage: IFileStorageProvider,
+    /** Writes through the server's file service (name rules, canonical paths, usage hooks); without it the step writes to the storage itself. */
+    writer?: (path: string, bytes: Buffer, overwrite: boolean) => Promise<void>,
+): FlowStepType[] {
     return [
         {
             type: 'filesystem.read',
@@ -94,8 +98,12 @@ export function createFilesystemFlowSteps(storage: IFileStorageProvider): FlowSt
                 const bytes = Buffer.from(String(ctx.config.content ?? ''), encoding);
                 if (bytes.length > MAX_WRITE_BYTES) throw new FlowStepError('config_error', `at most ${MAX_WRITE_BYTES} bytes can be written`);
                 try {
-                    if (ctx.config.overwrite !== true && (await storage.exists(path))) throw new FlowStepError('step_error', `${path} exists (set overwrite to replace it)`, { code: 'exists' });
-                    await storage.writeFile(path, bytes);
+                    if (writer) {
+                        await writer(path, bytes, ctx.config.overwrite === true);
+                    } else {
+                        if (ctx.config.overwrite !== true && (await storage.exists(path))) throw new FlowStepError('step_error', `${path} exists (set overwrite to replace it)`, { code: 'exists' });
+                        await storage.writeFile(path, bytes);
+                    }
                     return { port: 'out', output: { size: bytes.length } };
                 } catch (err) {
                     if (err instanceof FlowStepError) throw err;

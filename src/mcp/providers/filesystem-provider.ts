@@ -1,11 +1,18 @@
 import { IFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { BatchOutcome, FileService } from '../../filesystem/file-service';
+import { describeError } from '../../filesystem/fs-errors';
+import { createLogger } from '../../utils/logger';
 import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 export const FS_READ_DEFAULT_MAX_BYTES = 262_144;
 
-const errorMessage = (err: unknown) => (err as Error)?.message ?? String(err);
+/** The text a tool answers: a storage failure's own text (paths, SQL) is logged, not sent. */
+const errorMessage = (err: unknown): string => {
+    const d = describeError(err);
+    if (d.status >= 500) createLogger('FileSystem').error('MCP filesystem tool failed: %s', d.detail);
+    return d.message;
+};
 
 /** Reads at most `maxBytes` from the provider's download stream. */
 async function readBytes(provider: IFileStorageProvider, path: string, maxBytes: number): Promise<Buffer> {

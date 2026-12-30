@@ -166,7 +166,7 @@ export function requiredServerPermissions(method: string, path: string, body: an
     }
     if (path === '/api/qd/fs' || path.startsWith('/api/qd/fs/')) {
         const op = path.slice('/api/qd/fs/'.length);
-        const reads = (method === 'GET' && FS_READ.has(op)) || (method === 'POST' && FS_READ_POST.has(op));
+        const reads = ((method === 'GET' || method === 'HEAD') && FS_READ.has(op)) || (method === 'POST' && FS_READ_POST.has(op));
         return [reads ? P.FilesRead : P.FilesWrite];
     }
     if (path === '/api/qd/data-explorer' || path.startsWith('/api/qd/data-explorer/')) {

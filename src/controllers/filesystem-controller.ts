@@ -21,7 +21,7 @@ function fail(op: string, err: unknown, res: Response): void {
         res.destroy();
         return;
     }
-    if (d.status >= 500) logger.error('Failed to %s: %s', op, d.message);
+    if (d.status >= 500) logger.error('Failed to %s: %s', op, d.detail);
     else logger.warn('Failed to %s: %s', op, d.message);
     // headers set for a download (type, disposition, etag) do not belong to the error
     for (const name of ['Content-Disposition', 'Content-Length', 'Content-Range', 'ETag', 'Last-Modified', 'X-Content-Type-Options', 'Content-Security-Policy', 'Cache-Control', 'Referrer-Policy']) res.removeHeader(name);
@@ -208,6 +208,11 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const filePath = text(req.query.path);
             logger.debug('download path=%s', filePath);
             if (!filePath) throw new FsApiError(400, 'invalid_request', 'Missing required query parameter: path', { field: 'path' });
+            const ticketed = typeof req.query.ticket === 'string' && req.query.ticket !== '';
+            // checked before the file is looked up: a refused request touches no file (also on a server without sign-in)
+            if (ticketed && (req.query.inline === '1') === (req.query.attachment === '1')) {
+                throw new FsApiError(400, 'invalid_request', 'A download ticket needs exactly one of inline=1 or attachment=1');
+            }
             const stat = await files.statFile(filePath);
             const etag = stat.etag!;
             const quoted = `"${etag}"`;
@@ -218,11 +223,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             res.setHeader('Accept-Ranges', 'bytes');
             if (lastModified) res.setHeader('Last-Modified', lastModified);
             res.setHeader('Content-Type', contentTypeOf(stat.mime ?? mimeOf(filename)));
-            const ticketed = typeof req.query.ticket === 'string' && req.query.ticket !== '';
             const mime = stat.mime ?? mimeOf(filename);
-            if (ticketed && (req.query.inline === '1') === (req.query.attachment === '1')) {
-                throw new FsApiError(400, 'invalid_request', 'A download ticket needs exactly one of inline=1 or attachment=1');
-            }
             // `attachment=1` forces a download even when `inline=1` is also sent on a signed-in request
             if (req.query.inline === '1' && req.query.attachment !== '1') {
                 for (const [name, value] of Object.entries(inlineHeadersFor(mime))) res.setHeader(name, value);
