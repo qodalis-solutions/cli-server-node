@@ -10,6 +10,7 @@ import { AiProviderError, AI_SERVICE, type AiChatEvent, type AiChatRequest } fro
 import { AiService } from '../../plugins/ai/service';
 import * as aiEntry from '../../plugins/ai/plugin';
 import { fromOllamaStream, modelFromShow, ollamaProvider, thinkFor, toOllamaBody } from '../../plugins/ai-ollama/provider';
+import { tableCapabilities } from '../../plugins/ai-ollama/models';
 import * as ollamaEntry from '../../plugins/ai-ollama/plugin';
 import { createQdServer } from '../create-qd-server';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
@@ -146,10 +147,11 @@ describe('vectors: capabilities from show', () => {
     for (const c of vectors.capabilityCases) {
         it(c.name, () => {
             expect(c.source).toBe('documentation');
-            const model = modelFromShow(c.tag, c.show);
+            const model = modelFromShow(c.tag, c.show, c.settings);
             expect(model.chat).toBe(c.chat);
             expect(model.numCtx).toBe(c.numCtx);
-            expect(model.info).toEqual({ id: c.tag.name, title: c.tag.name, listed: 'api', capabilities: c.capabilities });
+            expect(model.sendNumCtx).toBe(c.sendNumCtx);
+            expect(model.info).toEqual({ id: c.tag.name, title: c.tag.name, listed: c.listed, capabilities: c.capabilities });
             expect(model.info.capabilities.prices).toBeUndefined();
             expect(model.thinking ?? null).toEqual(c.thinking);
             for (const effort of ['low', 'medium', 'high'] as const) expect(thinkFor(effort, model) ?? null).toBe(c.think[effort]);
@@ -157,8 +159,22 @@ describe('vectors: capabilities from show', () => {
         });
     }
 
-    it('tools are true only when show says tools', () => {
-        for (const c of vectors.capabilityCases) expect(modelFromShow(c.tag, c.show).info.capabilities.tools).toBe(Array.isArray(c.show?.capabilities) && c.show.capabilities.includes('tools'));
+    it('when show lists capabilities, tools are true only when it says tools (the table is not asked)', () => {
+        for (const c of vectors.capabilityCases.filter((x: any) => Array.isArray(x.show?.capabilities))) {
+            expect(modelFromShow(c.tag, c.show, c.settings).info.capabilities.tools).toBe(c.show.capabilities.includes('tools'));
+            expect(modelFromShow(c.tag, c.show, c.settings).info.listed).toBe('api');
+        }
+    });
+
+    it('the table: a family of the documentation, whole name only, namespace and tag dropped; nothing for another model', () => {
+        expect(tableCapabilities('qwen3:8b')).toMatchObject({ tools: true, reasoning: true, images: false });
+        expect(tableCapabilities('qwen3.8:7b')).toMatchObject({ tools: true, reasoning: true, images: true });
+        expect(tableCapabilities('qwen3-coder:30b')).toBeUndefined();
+        expect(tableCapabilities('qwen3')).toMatchObject({ tools: true });
+        expect(tableCapabilities('hf.co/someone/gpt-oss:20b')).toMatchObject({ tools: true, reasoning: true });
+        expect(tableCapabilities('llama3.1:8b')).toMatchObject({ tools: true, reasoning: false });
+        expect(tableCapabilities('llama2:7b')).toBeUndefined();
+        expect(tableCapabilities('molmo3:7b')).toMatchObject({ tools: false, images: true });
     });
 });
 
@@ -317,6 +333,19 @@ describe('chat over HTTP', () => {
         }
     });
 
+    it('a server that says the context it applies (serving_context_length) is not given num_ctx; the connection setting contextLength is sent and wins', async () => {
+        const serving = vectors.capabilityCases.find((c: any) => c.sendNumCtx === false).show;
+        const a = fakeFetch(json(serving), ndjson(textLines));
+        await collect(ollamaProvider({ fetch: a }).chat(request(), connection(), new AbortController().signal));
+        expect(a.calls[1].body.options).toEqual({ num_predict: 100 });
+        const b = fakeFetch(json(serving), ndjson(textLines));
+        await collect(ollamaProvider({ fetch: b }).chat(request(), connection({ contextLength: 16384 }), new AbortController().signal));
+        expect(b.calls[1].body.options).toEqual({ num_ctx: 16384, num_predict: 100 });
+        const c = fakeFetch(json(serving), ndjson(textLines));
+        await collect(ollamaProvider({ fetch: c }).chat(request(), connection({ contextLength: '24000' }), new AbortController().signal));
+        expect(c.calls[1].body.options.num_ctx).toBe(24000);
+    });
+
     it('show answering something odd (a 400 of a proxy) does not stop the chat: the conservative context is sent', async () => {
         const fetchImpl = fakeFetch(new Response('bad', { status: 400 }), ndjson(textLines));
         const { events } = await collect(ollamaProvider({ fetch: fetchImpl }).chat(request(), connection(), new AbortController().signal));
@@ -372,10 +401,11 @@ describe('chat over HTTP', () => {
         expect(events).toEqual([{ type: 'text', delta: 'a×b' }, { type: 'usage', input: 3, output: 2 }, { type: 'end', reason: 'stop' }]);
     });
 
-    it('a body that ends without a done line ends with the reason error (not a thrown error)', async () => {
+    it('a body that ends without a done line throws unavailable (the core retries it), after the events it had', async () => {
         const { events, error } = await collect(ollamaProvider({ fetch: fakeFetch(json(SHOW), ndjson([textLines[0]])) }).chat(request(), connection(), new AbortController().signal));
-        expect(error).toBeUndefined();
-        expect(events.at(-1)).toMatchObject({ type: 'end', reason: 'error' });
+        expect(events).toEqual([{ type: 'text', delta: 'The' }]);
+        expect(error).toBeInstanceOf(AiProviderError);
+        expect((error as AiProviderError).code).toBe('unavailable');
     });
 
     it('a response without a body is unavailable', async () => {
@@ -417,7 +447,7 @@ describe('models', () => {
     });
 
     it('a cloud model of the list has no structured output', async () => {
-        const c = vectors.capabilityCases.at(-1);
+        const c = vectors.capabilityCases.find((x: any) => x.tag.remote_host);
         const models = await ollamaProvider({ fetch: fakeFetch(tags(tag(c.tag.name, { remote_host: c.tag.remote_host })), json(c.show)) }).models(connection());
         expect(models[0].capabilities.structuredOutput).toBe(false);
     });
@@ -492,7 +522,8 @@ describe('the entry point', () => {
             expect(fields.baseUrl).toMatchObject({ type: 'url', endpoint: true, default: 'http://localhost:11434' });
             expect(fields.apiKey).toMatchObject({ type: 'secret' });
             expect(fields.apiKey.validation?.required).not.toBe(true);
-            expect(type.fields.map((f) => f.key)).toEqual(['baseUrl', 'apiKey']);
+            expect(fields.contextLength).toMatchObject({ type: 'number', advanced: true });
+            expect(type.fields.map((f) => f.key)).toEqual(['baseUrl', 'apiKey', 'contextLength']);
 
             const service = cli.builder.pluginServices.get<AiService>(AI_SERVICE)!;
             expect(service.providers.all().find((p) => p.type === 'ollama')).toMatchObject({ type: 'ollama', connectionType: 'ollama' });

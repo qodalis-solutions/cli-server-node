@@ -31,16 +31,26 @@ The list is what the server has pulled (`GET /api/tags`), each model read with `
 - `tools`, `images` (`vision`) and `reasoning` (`thinking`) are true only when `show` reports the capability. A model without `tools` is listed with
   `tools: false` and cannot be the assistant's model (pull one that has the `tools` capability, for example `llama3.1`, `qwen3` or `gpt-oss`).
 - Embedding models (no `completion` capability) are left out. A model whose `show` cannot be read is still listed, with conservative capabilities.
+- A server whose `show` lists no capabilities (an older one) or cannot be read gets the plugin's table of known families (`models.ts`, from the capability filters of
+  ollama.com/search and the documentation: llama3.1+, qwen3, gpt-oss, ...), listed as `table`; a model in no row has `tools: false`. What `show` lists always wins.
 - There is no price: running Ollama on your own machine costs nothing the plugin can see, so usage is counted in tokens only.
 - Structured output (`format` with a JSON schema) is reported for every model except the cloud ones, which do not take it.
 
 ### The context size
 
-Ollama applies a default context length of its own (4096 tokens, or 32k and 256k by the VRAM of the machine, per the documentation), which a client cannot
-read. So the plugin never depends on it: every request carries `options.num_ctx` = the model's own context length (from `show`), **at most 32768** (8192 when
-`show` says nothing). A quarter of it, at most 8192, is kept for the answer (`maxOutput`); the rest is the `contextWindow` the assistant fits the history in
-(it summarises at 70% of it). Models with a very large context therefore use 32768 tokens of memory, not their maximum: a bigger window needs more VRAM, and
-`ollama ps` shows what is allocated. A request asks for the same size on every turn, so the model is not reloaded between turns.
+The context belongs to the operator of the Ollama server (`OLLAMA_CONTEXT_LENGTH`, the app's slider or a Modelfile `PARAMETER num_ctx`, else a default of 4k, 32k
+or 256k by VRAM), and a request whose `num_ctx` differs from the loaded model's reloads it. So the plugin reports, as the context the assistant fits its
+history in (it summarises at 70% of it), the size the server really applies, found in this order:
+
+1. the connection's **`contextLength`** (advanced): reported, cut to the model's own maximum, and sent as `options.num_ctx`;
+2. else what `show` says the server applies (`serving_context_length`, present when the server's configuration makes it known): reported, and **`num_ctx` is not
+   sent**, so the operator's setting is kept and nothing is reloaded;
+3. else nothing is known: the model's own context length, at most 32768 (8192 when `show` says nothing), is reported **and sent**.
+
+A quarter of the context, at most 8192, is kept for the answer (`maxOutput`); the rest is the `contextWindow`. **If your server's `show` does not say its size
+(case 3), set `contextLength`** to the size the server applies or that you want: otherwise the plugin's own number is used and may differ from the server's
+default. A small context (8192 gives a window of 6144, 70% of it about 4300 tokens) can barely hold the tool descriptions; give the assistant at least 32768.
+Ollama truncates a prompt that does not fit instead of refusing it, so `context_too_long` rarely fires: the fit is done by the assistant, from this number.
 
 ## What is sent
 
@@ -55,5 +65,5 @@ read. So the plugin never depends on it: every request carries `options.num_ctx`
 
 Errors map to the contract: `401`, `402` and `403` are `auth`; `429` is `rate_limited` (with `Retry-After`); `503` (the request queue is full) is
 `overloaded`; `404` (the model is not pulled), `400` and other `4xx` are `bad_request`, a prompt that does not fit (`413`, or the wording of the error) is
-`context_too_long`; `5xx`, a lost connection and an `error` line in the stream are `unavailable`. A stream that ends without its final `done` line ends the
-turn with the reason `error`.
+`context_too_long`; `5xx`, a lost connection and an `error` line in the stream are `unavailable`. A stream that ends without its final `done` line is
+`unavailable` (the assistant retries it).
