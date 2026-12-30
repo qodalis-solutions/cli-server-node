@@ -33,7 +33,7 @@ export class MemoryAiStore implements AiStore {
         get: async (id) => copy(this.convs.get(id)),
         update: async (id, patch: AiConversationPatch, expect) => {
             const current = this.convs.get(id);
-            if (!current || (expect && current.status !== expect.status)) return false;
+            if (!current || (expect?.status !== undefined && current.status !== expect.status) || (expect?.ownerId !== undefined && (current.ownerId ?? null) !== expect.ownerId)) return false;
             const next: Record<string, unknown> = { ...current };
             for (const [key, value] of Object.entries(patch)) {
                 if (value === undefined) continue;

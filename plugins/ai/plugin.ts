@@ -5,7 +5,7 @@
  * the accounts are. The conversation loop and the API come with later parts of the plan.
  */
 import express from 'express';
-import { addConfigHints, type QdConfigSettingDefinition, type QdConfigValue, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult } from '@qodalis/server-abstractions';
+import { addConfigHints, type QdConfigSettingDefinition, type QdConfigContext, type QdConfigErrors, type QdConfigValue, type QdPluginContext, type QdPluginEntryInfo, type QdPluginEntryResult } from '@qodalis/server-abstractions';
 import type { QdDatabases } from '@qodalis/server-plugin-databases';
 import { AI_PREFIX, AI_SERVICE, type AiModelInfo } from './model';
 import { MemoryAiStore } from './memory-store';
@@ -97,29 +97,51 @@ addConfigHints(settings, {
     retentionDays: { group: 'Limits', unit: 'days' },
 });
 
+/** The manual models a `models` setting value holds (each marked `manual`). */
+function manualFrom(raw: QdConfigValue | undefined): AiModelInfo[] {
+    return Array.isArray(raw) ? (raw as unknown[]).filter((m): m is AiModelInfo => !!m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string').map((m) => ({ ...m, listed: 'manual' as const })) : [];
+}
+
 export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     if (!context.connections) throw new Error('the ai plugin needs the connections of the server (a server before them cannot run it)');
     const connections = context.connections;
     const service = new AiService();
-    const manualModels = (): AiModelInfo[] => {
-        const raw = provider.value('settings', 'models');
-        return Array.isArray(raw) ? (raw as unknown[]).filter((m): m is AiModelInfo => !!m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string').map((m) => ({ ...m, listed: 'manual' as const })) : [];
-    };
+    const manualModels = (): AiModelInfo[] => manualFrom(provider.value('settings', 'models'));
     const configured = () => connections.forSetting('connection');
 
-    // The model that answers needs tools: a model the lists know without them is refused, naming the capability
-    const toolsCheck = (value: QdConfigValue): string | undefined => {
-        if (typeof value !== 'string' || !value.trim()) return undefined;
-        const id = value.trim();
-        const named = configured()?.name;
-        const known = manualModels().find((m) => m.id === id) ?? (named ? service.providers.cachedModels(named)?.find((m) => m.id === id) : undefined);
-        return known && known.capabilities.tools === false ? `${id} cannot be the assistant model: it has no tools capability (tools is false)` : undefined;
-    };
     const provider = await context.settings({
         title: 'AI assistant',
         description: 'The model provider, the model and the limits of the assistant',
-        settings: settings.map((s) => (s.key === 'model' ? { ...s, validate: toolsCheck } : s)),
+        // Any change of the settings (and the first read of them) drops the cached model lists, on every copy that applies it
+        settings: settings.map((s) => ({ ...s, apply: () => service.providers.invalidate() })),
     });
+
+    /** The model with this id as the provider lists it (cached) or the manual list gives it; undefined when neither knows it or the provider cannot be asked. */
+    const knownModel = async (id: string, changes: Record<string, QdConfigValue>): Promise<AiModelInfo | undefined> => {
+        const manual = 'models' in changes ? manualFrom(changes.models) : manualModels();
+        const named = 'connection' in changes ? changes.connection : provider.value('settings', 'connection');
+        const connection = typeof named === 'string' && named && named !== 'none' ? connections.resolve(named, { kind: 'ai' }) : configured();
+        if (!connection) return manual.find((m) => m.id === id);
+        const list = await service.providers.models(connection, manual).catch(() => manual);
+        return list.find((m) => m.id === id);
+    };
+    // The checks that need the model list ask the provider, so they run after the plain ones, in the async validation of the provider
+    const validate = provider.validate.bind(provider);
+    (provider as { validate: unknown }).validate = async (sectionId: string, changes: Record<string, QdConfigValue>, ctx?: QdConfigContext) => {
+        const errors: QdConfigErrors = { ...validate(sectionId, changes, ctx) };
+        if (sectionId !== 'settings') return errors;
+        const modelOf = (key: string) => (key in changes ? changes[key] : provider.value('settings', key));
+        const model = modelOf('model');
+        if (typeof model === 'string' && model.trim() && !errors.model && ('model' in changes || 'connection' in changes || 'models' in changes)) {
+            const known = await knownModel(model.trim(), changes);
+            if (known && known.capabilities.tools === false) errors.model = `${model.trim()} cannot be the assistant model: it has no tools capability (tools is false)`;
+        }
+        if ('effort' in changes && !errors.effort && typeof model === 'string' && model.trim()) {
+            const known = await knownModel(model.trim(), changes);
+            if (known && known.capabilities.reasoning === false) errors.effort = `${model.trim()} has no reasoning capability: it takes no effort level`;
+        }
+        return errors;
+    };
     if (typeof context.provide === 'function') context.provide(AI_SERVICE, service);
     else context.services.set(AI_SERVICE, service);
 

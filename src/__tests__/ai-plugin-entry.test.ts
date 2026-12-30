@@ -38,6 +38,7 @@ async function start(configure: (b: any) => void = () => undefined, options: QdS
         allowAnonymousAdmin: true,
         configure: (b) => {
             b.addConnectionType({ id: 'ai-test', title: 'Test model', kind: 'ai', fields: [] });
+            b.addConnection('main', { type: 'ai-test' });
             b.addPlugin(aiEntry);
             configure(b);
         },
@@ -115,5 +116,63 @@ describe('ai plugin entry', () => {
         await expect(set({ smallModel: 'no-tools' })).resolves.toBeUndefined();
         await expect(set({ model: 'fine' })).resolves.toBeUndefined();
         expect(service.providers).toBeDefined();
+    });
+
+    const caps = (over: Record<string, unknown> = {}) => ({ tools: true, parallelTools: true, streaming: true, images: false, files: false, reasoning: false, structuredOutput: false, promptCaching: false, contextWindow: 8000, maxOutput: 1000, ...over });
+    const setting = (cli: QdServerResult) => (changes: Record<string, unknown>) => cli.config.update('ai', 'settings', { changes } as never, admin).then(() => undefined);
+    const failure = (run: Promise<unknown>) => run.then(() => undefined, (e: { status?: number; errors?: Record<string, string> }) => e);
+
+    it('offers effort only for a model that reasons: it is refused for one known to lack reasoning', async () => {
+        const cli = await start();
+        const set = setting(cli);
+        await set({ models: [{ id: 'plain', capabilities: caps(), listed: 'manual' }, { id: 'thinker', capabilities: caps({ reasoning: true }), listed: 'manual' }] });
+        await set({ model: 'plain' });
+        const refused = await failure(set({ effort: 'high' }));
+        expect(refused?.errors?.effort).toMatch(/reasoning/);
+        await expect(set({ model: 'thinker', effort: 'high' })).resolves.toBeUndefined();
+        await expect(set({ effort: 'low' })).resolves.toBeUndefined();
+        // an unknown model: nothing to say against it
+        await expect(set({ model: 'unlisted', effort: 'medium' })).resolves.toBeUndefined();
+    });
+
+    it('forgets the cached models when a setting changes', async () => {
+        const cli = await start();
+        const service = cli.builder.pluginServices.get<AiService>(AI_SERVICE)!;
+        const p = scriptedProvider([]);
+        let calls = 0;
+        const inner = p.models.bind(p);
+        p.models = (c) => (calls++, inner(c));
+        service.registerProvider(p);
+        const connection = { name: 'main', type: 'ai-test', kind: 'ai', settings: {} };
+        await service.providers.models(connection, []);
+        await service.providers.models(connection, []);
+        expect(calls).toBe(1);
+        await setting(cli)({ instructions: 'Be brief' });
+        await service.providers.models(connection, []);
+        expect(calls).toBe(2);
+        await setting(cli)({ connection: 'main' });
+        await service.providers.models(connection, []);
+        expect(calls).toBe(3);
+    });
+
+    it('resolves the model list of the connection to refuse a listed model without tools, and accepts an id the provider does not list', async () => {
+        const cli = await start();
+        const service = cli.builder.pluginServices.get<AiService>(AI_SERVICE)!;
+        const p = scriptedProvider([]);
+        p.models = async () => [{ id: 'listed-no-tools', capabilities: caps({ tools: false }), listed: 'api' as const }, { id: 'listed-ok', capabilities: caps(), listed: 'api' as const }];
+        service.registerProvider(p);
+        const set = setting(cli);
+        await set({ connection: 'main' });
+        // nothing was cached before: the check asks the provider
+        const refused = await failure(set({ model: 'listed-no-tools' }));
+        expect(refused?.errors?.model).toMatch(/listed-no-tools.*tools/);
+        await expect(set({ model: 'listed-ok' })).resolves.toBeUndefined();
+        await expect(set({ model: 'brand-new-model' })).resolves.toBeUndefined();
+        // a connection whose provider fails is not a reason to refuse
+        p.models = async () => {
+            throw new Error('down');
+        };
+        service.providers.invalidate();
+        await expect(set({ model: 'whatever' })).resolves.toBeUndefined();
     });
 });
