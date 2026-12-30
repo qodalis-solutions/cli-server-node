@@ -396,14 +396,23 @@ export function createAiController(deps: AiApiDeps): Router {
             const query = req.query as Record<string, unknown>;
             const paging = pagingOf(query);
             const { from, to } = window(query);
-            res.json(pageOf(await store.usage.byDayModel(context.userId, from.toISOString(), to.toISOString()), paging));
+            const rows = await store.usage.byDayModel(context.userId, from.toISOString(), to.toISOString());
+            if (can(context, 'ai:admin')) {
+                res.json(pageOf(rows, paging));
+                return;
+            }
+            // A model id is for ai:admin only: the rows of a day are one
+            const byDay = new Map<string, Totals & Record<string, unknown>>();
+            for (const row of rows) sumInto(byDay, row.day, { day: row.day }, row);
+            res.json(pageOf([...byDay.values()], paging));
         }),
     );
 
     router.get(
         '/usage/all',
         wrap(async (req, res) => {
-            if (!can(asContext(req, deps), 'ai:audit')) throw new AiError('forbidden', 'This needs the permission ai:audit.', 403);
+            const context = asContext(req, deps);
+            if (!can(context, 'ai:audit')) throw new AiError('forbidden', 'This needs the permission ai:audit.', 403);
             const query = req.query as Record<string, unknown>;
             const paging: PageRequest = pagingOf(query);
             const { from, to } = window(query);
@@ -415,7 +424,8 @@ export function createAiController(deps: AiApiDeps): Router {
                 sumInto(byModel, row.model, { model: row.model }, row);
                 sumInto(byDay, row.day, { day: row.day }, row);
             }
-            res.json({ items: people.items, total: people.total, byModel: [...byModel.values()], byDay: [...byDay.values()] });
+            // The totals by model (and so the model ids) only with ai:admin as well
+            res.json({ items: people.items, total: people.total, ...(can(context, 'ai:admin') ? { byModel: [...byModel.values()] } : {}), byDay: [...byDay.values()] });
         }),
     );
 

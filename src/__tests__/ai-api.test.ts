@@ -352,22 +352,40 @@ describe('usage', () => {
             script: [
                 [text('a'), { type: 'usage', input: 100, output: 20 }, END_STOP],
                 [text('b'), { type: 'usage', input: 7, output: 3 }, END_STOP],
+                [text('c'), { type: 'usage', input: 1, output: 1 }, END_STOP],
             ],
         });
         // titled already, so that no model call is made for a title
         await s.say('ann', await s.conversation('ann', 'Ann'), 'one');
         await s.say('dan', await s.conversation('dan', 'Dan'), 'two');
+        await s.say('bob', await s.conversation('bob', 'Bob'), 'three');
         const mine = await s.get('ann', '/usage').expect(200);
         expect(mine.body.total).toBe(1);
-        expect(mine.body.items[0]).toMatchObject({ model: 'test-model', input: 100, output: 20, billable: 120 });
+        expect(mine.body.items[0]).toMatchObject({ input: 100, output: 20, billable: 120 });
         expect(mine.body.items[0].day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         await s.get('ann', '/usage/all').expect(403);
         const all = await s.get('bob', '/usage/all').expect(200);
-        expect(all.body.total).toBe(2);
-        expect(all.body.items.map((r: { billable: number }) => r.billable)).toEqual([120, 10]);
-        expect(all.body.byModel).toEqual([expect.objectContaining({ model: 'test-model', input: 107, output: 23, billable: 130 })]);
+        expect(all.body.total).toBe(3);
+        expect(all.body.items.map((r: { billable: number }) => r.billable)).toEqual([120, 10, 2]);
+        expect(all.body.byModel).toEqual([expect.objectContaining({ model: 'test-model', input: 108, output: 24, billable: 132 })]);
         expect(all.body.byDay).toHaveLength(1);
-        expect(all.body.byDay[0]).toMatchObject({ billable: 130 });
+        expect(all.body.byDay[0]).toMatchObject({ billable: 132 });
+        // without ai:admin no model id anywhere: the rows are merged per day
+        const modelFree = [mine.text, (await s.get('eve', '/usage/all')).text, (await s.get('eve', '/usage')).text];
+        // ann has no usage under the name eve, so also read ann's own and the audit view after both people used the model
+        modelFree.push((await s.get('ann', '/usage')).text);
+        for (const body of modelFree) {
+            expect(body).not.toContain('test-model');
+            expect(body).not.toContain('"model"');
+        }
+        const annRows = (await s.get('ann', '/usage')).body;
+        expect(annRows.items).toHaveLength(1);
+        expect(annRows.items[0]).toMatchObject({ input: 100, output: 20, billable: 120 });
+        const auditor = (await s.get('eve', '/usage/all')).body;
+        expect(auditor.byDay[0]).toMatchObject({ billable: 132 });
+        expect(auditor.byModel).toBeUndefined();
+        // with ai:admin: by day and model
+        expect((await s.get('bob', '/usage')).body.items[0]).toMatchObject({ model: 'test-model', billable: 2 });
         const ranged = await s.get('ann', '/usage?from=2001-01-01&to=2001-01-02').expect(200);
         expect(ranged.body.total).toBe(0);
         await s.get('ann', '/usage?from=yesterday').expect(400);
