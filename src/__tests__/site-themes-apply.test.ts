@@ -170,6 +170,45 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect([asText.status, asText.body.code]).toEqual([400, 'invalid_build']);
     });
 
+    it('a client build may hold only the scripts the server knows: the theme\'s own, byte for byte, under the hash of their body; none under deny, none on the built-in look', async () => {
+        const upload = async (a: ReturnType<typeof api>, site: any, edit: (files: any[]) => any[]) => {
+            const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] })).body;
+            const built = engine.buildSite(reviveBundle(bundle));
+            return a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId], unpublish: [], files: edit(built.files), routes: built.routes });
+        };
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        expect((await upload(a, site, (f) => f)).status).toBe(201);
+        const isScript = (f: any) => /\.js$/.test(f.path);
+        // the same address with another body
+        const swapped = await upload(a, site, (files) => files.map((f) => (isScript(f) ? { ...f, content: 'alert(1)' } : f)));
+        expect([swapped.status, swapped.body.code]).toEqual([400, 'script_unknown']);
+        // another body under its own hash is just as unknown
+        const own = await upload(a, site, (files) => [...files, { path: '/assets/theme.0123456789abcdef0123.js', contentType: 'text/javascript', content: 'alert(1)' }]);
+        expect([own.status, own.body.code]).toEqual([400, 'script_unknown']);
+        // a picture or font whose name is not the hash of its bytes
+        const font = await upload(a, site, (files) => files.map((f) => (/\.woff2$/.test(f.path) ? { ...f, path: f.path.replace(/\.[0-9a-f]{20}\./, '.00000000000000000000.') } : f)));
+        expect([font.status, font.body.code]).toEqual([400, 'invalid_build']);
+        // a script file on a site without a theme
+        const plain = await a.site({ name: 'Plain', pathPrefix: '/plain' });
+        const loose = await upload(a, plain, (files) => [...files, { path: '/assets/theme.0123456789abcdef0123.js', contentType: 'text/javascript', content: 'x' }]);
+        expect([loose.status, loose.body.code]).toEqual([400, 'script_unknown']);
+        // under deny the bundle has no script: the theme's own file is unknown too
+        await h?.dispose();
+        const b = await start((x) => x.themeScripts('deny'));
+        const denied = await b.site({ pathPrefix: '/demo' });
+        await b.post(`/sites/${denied.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        const { bundle } = (await b.post(`/sites/${denied.id}/bundle`, { publish: [denied.homePageId], unpublish: [] })).body;
+
+
+        const own2 = engine.buildSite(reviveBundle(bundle));
+        expect(own2.files.some(isScript)).toBe(false);
+        const stamp = (await b.post(`/sites/${denied.id}/bundle`, { publish: [denied.homePageId], unpublish: [] })).body.stamp;
+        const res = await b.post(`/sites/${denied.id}/versions`, { stamp, publish: [denied.homePageId], unpublish: [], files: [...own2.files, { path: '/assets/theme.0123456789abcdef0123.js', contentType: 'text/javascript', content: 'x' }], routes: own2.routes });
+        expect([res.status, res.body.code]).toEqual([400, 'script_unknown']);
+    });
+
     it('preview: the engine answers html, csp and sandbox, and another theme can be previewed without applying it', async () => {
         const a = await start();
         const site = await a.site({ pathPrefix: '/demo' });

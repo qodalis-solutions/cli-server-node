@@ -186,8 +186,8 @@ export function itemAddress(path: string): string {
 }
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is 16 to 64 hex characters of its SHA-256). */
-export const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{16,64}\.(js|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
-const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
+export const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
+const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
 /** Built files that hold bytes, not text: sent and stored as base64. */
 const isBinaryType = (type: string) => /^(image\/(png|jpeg|webp|gif|avif)|font\/woff2)$/.test(type);
 /**
@@ -2008,7 +2008,7 @@ export class SiteService {
         const stamp = v.text(body, 'stamp', 100, { required: true })!;
         return this.publishWith(siteId, body, caller, (bundle) => {
             if (stampOf(bundle) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
-            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings) };
+            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings), uploaded: true };
         });
     }
 
@@ -2036,14 +2036,44 @@ export class SiteService {
         });
     }
 
-    /** The checks of a build ("Publishing" in the spec): files, paths, types, statuses, routes. */
-    private checkBuild(files: SiteFile[], routes: Array<{ pageId: string; path: string }>, bundle: SiteBundle): void {
+    /**
+     * The scripts this server knows for a site, by built address (`/assets/theme.<hash20>.js`, `/assets/pack.<id>.<hash20>.js`) with their exact body: those of the site's
+     * theme and of the block packs it may use, as the bundle carries them (empty under `themeScripts: deny`, and for an uploaded theme under `official`: the bundle has
+     * no scripts then). A build a client uploads may hold no other script. The seam for more: the site's own scripts (one file per script) are added here.
+     */
+    knownSiteScripts(bundle: SiteBundle): Map<string, string> {
+        const out = new Map<string, string>();
+        const hash = (body: string) => createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 20);
+        for (const js of bundle.theme?.js ?? []) out.set(`/assets/theme.${hash(js.content)}.js`, js.content);
+        for (const pack of bundle.packs ?? []) {
+            for (const path of pack.js ?? []) {
+                const file = pack.files.find((f) => f.path === path);
+                if (file) {
+                    const body = typeof file.content === 'string' ? file.content : Buffer.from(file.content).toString('utf8');
+                    out.set(`/assets/pack.${pack.id}.${hash(body)}.js`, body);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The checks of a build ("Publishing" in the spec): files, paths, types, statuses, routes. `uploaded`: the files came from a client, so every script and built asset is checked against what the server knows. */
+    private checkBuild(files: SiteFile[], routes: Array<{ pageId: string; path: string }>, bundle: SiteBundle, uploaded = false): void {
         const bad = (message: string, field = 'files') => new SiteError(message, 400, field, 'invalid_build');
         if (files.length > LIMITS.maxBuildFiles) throw bad(`a build has at most ${LIMITS.maxBuildFiles} files`);
         let bytes = 0;
         const paths = new Set<string>();
+        const known = uploaded ? this.knownSiteScripts(bundle) : undefined;
         const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path));
         for (const f of files) {
+            if (known && /\.(m?js|cjs)$/i.test(f.path)) {
+                // a client may upload only a script this server knows, byte for byte, under the hash of its body
+                if (known.get(f.path) !== f.content) throw new SiteError(`the script ${f.path} is not one this server knows for the site (a script of its theme or of a block pack it uses, under the hash of its body)`, 400, 'files', 'script_unknown', { path: f.path });
+            } else if (known && THEME_ASSET.test(f.path)) {
+                // a built picture, font or stylesheet: the name holds the hash of the bytes
+                const bytes = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
+                if (createHash('sha256').update(bytes).digest('hex').slice(0, 20) !== /\.([0-9a-f]{20})\.[a-z0-9]+$/.exec(f.path)![1]) throw bad(`the name of ${f.path} is not the hash of its content`);
+            }
             // An item page's file ends in the segment `[key]` (and only that segment may hold brackets)
             const shown = f.path.endsWith('/[key]') ? f.path.slice(0, -'/[key]'.length) || '/' : f.path;
             if (!BUILD_PATH.test(shown) || f.path.includes('//') || f.path.length > LIMITS.maxPathLength || f.path.split('/').some((s) => s === '..')) throw bad(`the file path "${f.path}" is not allowed`);
@@ -2070,7 +2100,7 @@ export class SiteService {
         }
         if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
         // The one script form a page may have: `<script src="<built theme or pack script>" defer></script>`; anything else (an inline script, an event attribute, javascript:, ...) fails the build
-        const allowed = files.filter((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path)).map((f) => `${bundle.site.basePath}${f.path}`);
+        const allowed = files.filter((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path) && (!known || known.has(f.path))).map((f) => `${bundle.site.basePath}${f.path}`);
         for (const f of files) {
             if (expectedContentType(f.path) !== 'text/html') continue;
             const checked = checkBuiltScripts(f.content, allowed);
@@ -2095,7 +2125,7 @@ export class SiteService {
         siteId: string,
         body: Json,
         caller: SiteCaller,
-        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] },
+        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean },
         /** An address change that is rebuilt: the site as it will be, saved right before the version is committed, and put back when the commit fails. */
         change?: { site: SiteRecord; save: () => Promise<void>; revert: () => Promise<void> },
     ) {
@@ -2105,8 +2135,8 @@ export class SiteService {
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = change?.site ?? (await this.requireSite(siteId));
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
-            const { files, routes, warnings } = produce(bundle);
-            this.checkBuild(files, routes, bundle);
+            const { files, routes, warnings, uploaded } = produce(bundle);
+            this.checkBuild(files, routes, bundle, uploaded === true);
             const now = this.iso();
             const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
             const redirects = await this.store.allRedirects(siteId);
