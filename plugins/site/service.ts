@@ -1462,7 +1462,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision };
             const byPage = bundledPages;
             await change?.save();
             try {
@@ -1497,7 +1497,7 @@ export class SiteService {
     }
 
     private versionJson(v: VersionRecord, activeId: string | null) {
-        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, active: v.id === activeId, routes: v.routes };
+        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, ...(v.siteRevision === undefined ? {} : { siteRevision: v.siteRevision }), active: v.id === activeId, routes: v.routes };
     }
 
     async listVersions(siteId: string, query: Json) {

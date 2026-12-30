@@ -289,6 +289,8 @@ export interface VersionRecord {
     note: string;
     /** What the build skipped or replaced (see the engine's `warnings`); empty for a version of before Phase 4. */
     warnings: string[];
+    /** The site's `revision` when the version was built; set once, never changed. Absent on a version made before the field. */
+    siteRevision?: number;
 }
 
 export interface VersionFileRecord {

@@ -146,6 +146,9 @@ const STEP4_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteVersions', ['Warnings', 'long', true]],
 ];
 
+/** Columns the fifth migration step adds: the site's revision a version was built from. Nullable: a version of before reads without it. */
+const STEP5_COLUMNS: Array<[TableBase, Col]> = [['SiteVersions', ['SiteRevision', 'int', true]]];
+
 function tableNames(options: SiteTableOptions): Record<TableBase, string> {
     return Object.fromEntries(SITE_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
 }
@@ -251,6 +254,22 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                 down: async (db) => {
                     if (await tableExists(db, names.SiteParts, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.SiteParts, schema)}`);
                     for (const [base, [name]] of [...STEP4_COLUMNS].reverse()) {
+                        if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names[base], schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+                    }
+                },
+            },
+            {
+                id: '5',
+                name: 'the site revision of a version',
+                up: async (db) => {
+                    const d = db.dialect;
+                    for (const [base, [name, kind, nullable]] of STEP5_COLUMNS) {
+                        if (await columnExists(db, names[base], name, schema)) continue;
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'postgres' || d === 'mysql' ? 'COLUMN ' : ''}${quoteIdent(d, name)} ${TYPES[d][kind]} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                    }
+                },
+                down: async (db) => {
+                    for (const [base, [name]] of [...STEP5_COLUMNS].reverse()) {
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names[base], schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
                     }
                 },
@@ -446,6 +465,7 @@ export class SqlSiteStore implements SiteStore {
     private versionFrom = (r: Row): VersionRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
         routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''), warnings: json<string[]>(r.Warnings, []),
+        ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
     });
     private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag) });
     private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
@@ -798,7 +818,7 @@ export class SqlSiteStore implements SiteStore {
                 const v = commit.version;
                 await this.insert(c, 'SiteVersions', [
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
-                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)],
+                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null],
                 ]);
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);
