@@ -1205,7 +1205,7 @@ export class SiteService {
         const sectionNames = uniqueIds(sections.map((p) => p.name), 'section', 40);
         const header = site.header ? parts.find((p) => p.id === site.header) : undefined;
         const footer = site.footer ? parts.find((p) => p.id === site.footer) : undefined;
-        const documents = [...chosenPages.map((p) => p.document), ...sections.map((p) => p.document), ...(header ? [header.document] : []), ...(footer ? [footer.document] : [])];
+        const documents = [...chosenPages.map((p) => p.document), ...sections.map((p) => p.document), ...parts.filter((p) => p.kind === 'shared').map((p) => p.document), ...(header ? [header.document] : []), ...(footer ? [footer.document] : [])];
         const media = new Map<string, ExportMedia>();
         for (const doc of documents) {
             for (const mediaId of collectRefs(normalizeDocument(doc, catalog), catalog).media) {
@@ -1216,6 +1216,15 @@ export class SiteService {
                 if (record && bytes) media.set(mediaId, { bytes, alt: record.alt, fileName: record.fileName, contentType: record.contentType });
             }
         }
+        // The documents of every shared part (a `shared` block becomes a copy of its part) and the site's own fonts the tokens use
+        const sharedParts = new Map(parts.filter((p) => p.kind === 'shared').map((p) => [p.id, normalizeDocument(p.document, catalog)] as const));
+        const customFonts = new Map<string, Uint8Array>();
+        for (const font of ((site.theme as { fonts?: { custom?: Array<{ id: string; media: string }> } }).fonts?.custom) ?? []) {
+            const record = await this.store.getMedia(font.media);
+            const bytes = record && record.siteId === siteId && record.contentType === 'font/woff2' ? await this.mediaBytes(record) : undefined;
+            if (bytes) customFonts.set(font.id, bytes);
+        }
+        const licence = v.text(body, 'licence', 8000) || undefined;
         const current = site.themeId ? await this.themes.bundleTheme(site.themeId).then(async (b) => (b ? { manifest: b.record.manifest, files: (await this.store.readThemeFiles(b.record.id)).map((f) => ({ path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) })) } : undefined)) : undefined;
         const built = buildExport({
             meta: { id, name, version, author, description },
@@ -1231,6 +1240,9 @@ export class SiteService {
             })),
             sections: sections.map((p, i) => ({ id: sectionNames[i], name: p.name, document: normalizeDocument(p.document, catalog) })),
             media,
+            sharedParts,
+            customFonts,
+            ...(licence ? { licence } : {}),
             catalog,
         });
         // The page ids of links are the ids of the exported pages

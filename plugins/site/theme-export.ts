@@ -23,6 +23,12 @@ export interface ExportInput {
     pages: Array<{ id: string; name: string; description: string; slug: string; seo: { title: string; description: string }; document: PageDocument }>;
     sections: Array<{ id: string; name: string; document: PageDocument }>;
     media: ReadonlyMap<string, ExportMedia>;
+    /** The documents of every shared part of the site by id: a `shared` block is replaced by a copy of its part (a theme has no shared parts). */
+    sharedParts?: ReadonlyMap<string, PageDocument>;
+    /** The woff2 bytes of the site's own fonts by font id (`tokens.fonts.custom`); the ones the tokens use travel in the package. */
+    customFonts?: ReadonlyMap<string, Uint8Array>;
+    /** The licence text of the fonts that travel (written to `licenses/<font>.txt`); optional. */
+    licence?: string;
     catalog: Catalog;
 }
 
@@ -126,6 +132,10 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
     const byType = new Map(input.catalog.blocks.map((b) => [b.type, b]));
     const pageIdOf = new Map(input.pages.map((p) => [p.id, p.id]));
     const dropped = { menus: 0, shared: 0, pictures: 0 };
+    let inlined = 0;
+    let idCounter = 0;
+    /** A copy of a block tree with new ids (a part used twice in one document would repeat them). */
+    const freshIds = (blocks: BlockNode[]): BlockNode[] => blocks.map((b) => ({ ...b, id: `${String(b.id).slice(0, 24)}-s${++idCounter}`, ...(b.children ? { children: freshIds(b.children) } : {}) }));
 
     /** The settings of a block turned into a package's: pictures to paths (with their alt text next to them), page links to the exported pages, no form. */
     const settingsOf = (fields: Field[], values: Record<string, unknown>): Record<string, unknown> => {
@@ -156,7 +166,7 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
     // The own blocks of the theme the site was on are `<that id>:<name>`; in the copy they are `<new id>:<name>`
     const oldPrefix = input.current && input.current.manifest.id !== input.meta.id ? `${input.current.manifest.id}:` : undefined;
     const renamed = (type: string) => (oldPrefix && type.startsWith(oldPrefix) ? `${input.meta.id}:${type.slice(oldPrefix.length)}` : type);
-    const convert = (blocks: BlockNode[] | undefined): BlockNode[] =>
+    const convert = (blocks: BlockNode[] | undefined, depth = 0): BlockNode[] =>
         (blocks ?? []).flatMap((b) => {
             const def = byType.get(b.type);
             const settings = { ...((b.settings ?? {}) as Record<string, unknown>) };
@@ -170,8 +180,14 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
                 settings.menu = name;
             }
             if (b.type === 'shared') {
-                dropped.shared++;
-                return [];
+                // a theme has no shared parts: the block is replaced by a copy of the part where it was used (two levels of shared inside shared at most)
+                const part = depth < 2 ? input.sharedParts?.get(String(settings.part)) : undefined;
+                if (!part) {
+                    dropped.shared++;
+                    return [];
+                }
+                inlined++;
+                return convert(freshIds(structuredClone(part.blocks ?? [])), depth + 1);
             }
             const style = b.style ? structuredClone(b.style) : undefined;
             for (const set of Object.values((style ?? {}) as Record<string, Record<string, unknown>>)) {
@@ -181,7 +197,7 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
                     else delete set.backgroundImage;
                 }
             }
-            return [{ ...b, type: renamed(b.type), settings: def ? settingsOf(def.fields, settings) : settings, ...(style ? { style } : {}), ...(b.children ? { children: convert(b.children) } : {}) } as BlockNode];
+            return [{ ...b, type: renamed(b.type), settings: def ? settingsOf(def.fields, settings) : settings, ...(style ? { style } : {}), ...(b.children ? { children: convert(b.children, depth) } : {}) } as BlockNode];
         });
     const documentOf = (doc: PageDocument): PageDocument => ({ ...doc, blocks: convert(doc.blocks) });
 
@@ -201,15 +217,42 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
     }
     for (const s of input.sections) files.set(`sections/${s.id}.json`, JSON.stringify({ name: s.name, category: 'Shared', blocks: documentOf(s.document).blocks }, null, 2));
     if (dropped.menus) warnings.push(`menu_left_out: ${dropped.menus} menu block(s) of other menus than the site's header and footer menu were left out`);
-    if (dropped.shared) warnings.push(`shared_left_out: ${dropped.shared} shared block(s) were left out (a theme does not carry the site's shared parts)`);
+    if (inlined) warnings.push(`shared_inlined: ${inlined} shared block(s) were replaced by a copy of their part (a theme has no shared parts)`);
+    if (dropped.shared) warnings.push(`shared_left_out: ${dropped.shared} shared block(s) were left out (the part is gone or nested too deeply)`);
     if (dropped.pictures) warnings.push(`picture_left_out: ${dropped.pictures} picture(s) were left out (a type a package does not take, or a file that is gone)`);
 
-    // tokens: as edited; the fonts the site uploaded are not part of the package
+    // tokens: as edited. A package keeps its fonts in `fonts`, not in `tokens.fonts.custom`: the site's own fonts the tokens use become `fonts/site-<id>.woff2`, an `@font-face` in the
+    // manifest, and a stylesheet `css/site-fonts.css` that sets the body and heading family (a font the site has but does not use is left out)
     const tokens = structuredClone(input.tokens) as unknown as Record<string, unknown>;
-    const fonts = tokens.fonts as { custom?: unknown[] } | undefined;
-    if (fonts?.custom?.length) {
-        warnings.push('font_not_exported: the fonts uploaded to the site are not part of the theme; its text uses the standard fonts');
-        for (const key of ['fontBody', 'fontHeading']) if (String(tokens[key]).startsWith('custom:')) tokens[key] = key === 'fontBody' ? 'humanist' : 'classic';
+    const custom = ((tokens.fonts as { custom?: Array<{ id: string; family: string; weight?: number }> } | undefined)?.custom) ?? [];
+    const packageFonts: Array<{ family: string; file: string; weight: string; style: 'normal' }> = [];
+    const families: Record<string, string> = {};
+    for (const key of ['fontBody', 'fontHeading'] as const) {
+        const id = /^custom:(.+)$/.exec(String(tokens[key]))?.[1];
+        const font = custom.find((f) => f.id === id);
+        const bytes = id ? input.customFonts?.get(id) : undefined;
+        if (!font || !bytes) {
+            if (id) {
+                warnings.push(`font_not_exported: the font "${id}" of the site is gone, its text uses a standard font`);
+                tokens[key] = key === 'fontBody' ? 'humanist' : 'classic';
+            }
+            continue;
+        }
+        const path = `fonts/site-${font.id}.woff2`;
+        if (!files.has(path)) {
+            files.set(path, Buffer.from(bytes));
+            packageFonts.push({ family: font.family, file: path, weight: String(font.weight ?? 400), style: 'normal' });
+            warnings.push(`font_included: This theme includes the font ${font.family}. Make sure its licence allows redistribution before you share the package.`);
+            if (input.licence) files.set(`licenses/site-${font.id}.txt`, input.licence.slice(0, 60000));
+        }
+        families[key] = font.family;
+        tokens[key] = key === 'fontBody' ? 'humanist' : 'classic';
+    }
+    let fontCss: string | undefined;
+    if (Object.keys(families).length) {
+        const q = (family: string) => `"${family.replace(/["\\]/g, '')}"`;
+        fontCss = `:root {\n${families.fontBody ? `  --qs-font-body: ${q(families.fontBody)}, system-ui, sans-serif;\n` : ''}${families.fontHeading ? `  --qs-font-heading: ${q(families.fontHeading)}, system-ui, sans-serif;\n` : ''}}\n`;
+        files.set('css/site-fonts.css', fontCss);
     }
     delete tokens.fonts;
 
@@ -225,8 +268,8 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
         engine: input.engineRange,
         tokens,
         ...(current?.schemes ? { schemes: current.schemes } : {}),
-        ...(current?.fonts ? { fonts: current.fonts } : {}),
-        ...(current?.css ? { css: current.css } : {}),
+        ...(current?.fonts || packageFonts.length ? { fonts: [...(current?.fonts ?? []), ...packageFonts] } : {}),
+        ...(current?.css || fontCss ? { css: [...(current?.css ?? []), ...(fontCss ? ['css/site-fonts.css'] : [])] } : {}),
         ...(current?.js ? { js: current.js } : {}),
         ...(current?.blockStyles ? { blockStyles: current.blockStyles } : {}),
         ...(current?.blocks ? { blocks: current.blocks.map((b) => ({ ...b, type: renamed(b.type) })) } : {}),

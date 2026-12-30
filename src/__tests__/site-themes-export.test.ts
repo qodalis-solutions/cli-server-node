@@ -63,6 +63,42 @@ d.each(STORES)('export a site as a theme (%s store)', (kind: StoreKind) => {
         expect(h!.audit.some((e) => e.event === 'site.theme.export')).toBe(true);
     });
 
+    it('the fonts the site uploaded travel with the theme (font_included, licence optional); a shared block is replaced by a copy of its part', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const WOFF2 = Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(60)]);
+        const fontRes = await upload(a, site.id, WOFF2, 'brand.woff2', { alt: '' });
+        const font = fontRes.body.item ?? fontRes.body;
+        expect(fontRes.status).toBe(201);
+        const theme = { ...site.theme, fontBody: 'custom:brand', fonts: { custom: [{ id: 'brand', family: 'Brand Sans', media: font.id, weight: 400 }] } };
+        expect((await a.put(`/sites/${site.id}`, { theme })).status).toBe(200);
+        const shared = (await a.post(`/sites/${site.id}/parts`, { kind: 'shared', name: 'Promo', document: { version: 1, blocks: [{ id: 'p1', type: 'richText', settings: { body: 'Promo text' } }] } })).body;
+        const page = await a.page(site.id, { title: 'Landing', document: { version: 1, blocks: [{ id: 's1', type: 'shared', settings: { part: shared.id } }, { id: 's2', type: 'shared', settings: { part: shared.id } }] } });
+
+        const res = await a.post(`/sites/${site.id}/theme/export`, { id: 'with-font', name: 'With font', version: '1.0.0', author: 'Me', pages: [page.id], licence: 'OFL 1.1 - the font may be redistributed.' });
+        expect([res.status, res.body.error, res.body.errors]).toEqual([201, undefined, undefined]);
+        const codes = res.body.warnings.map((w: any) => w.code);
+        expect(codes).toContain('font_included');
+        expect(codes).toContain('shared_inlined');
+        expect(res.body.warnings.find((w: any) => w.code === 'font_included').message).toMatch(/This theme includes the font Brand Sans\. Make sure its licence allows redistribution/);
+        const download = await a.agent.get(`${ADMIN}/themes/with-font/download`).buffer(true).parse(raw);
+        const files = readArchive(download.body).files;
+        const names = files.map((f) => f.path);
+        expect(names).toEqual(expect.arrayContaining(['fonts/site-brand.woff2', 'css/site-fonts.css', 'licenses/site-brand.txt']));
+        const text = (p: string) => Buffer.from(files.find((f) => f.path === p)!.content as Uint8Array).toString('utf8');
+        expect(text('css/site-fonts.css')).toContain('--qs-font-body: "Brand Sans"');
+        const manifest = JSON.parse(text('theme.json'));
+        expect(manifest.fonts).toContainEqual({ family: 'Brand Sans', file: 'fonts/site-brand.woff2', weight: '400', style: 'normal' });
+        expect(manifest.css).toContain('css/site-fonts.css');
+        expect(manifest.tokens.fonts).toBeUndefined();
+        const doc = JSON.parse(text('pages/landing.json')).document;
+        expect(doc.blocks.map((b: any) => b.type)).toEqual(['richText', 'richText']);
+        expect(new Set(doc.blocks.map((b: any) => b.id)).size).toBe(2);
+        // and without a licence text the export still works
+        const again = await a.post(`/sites/${site.id}/theme/export`, { id: 'with-font-2', name: 'With font 2', version: '1.0.0', author: 'Me', pages: [page.id] });
+        expect(again.status).toBe(201);
+    });
+
     it('a site on the built-in look exports with a generated cover; the id must be free (409) unless replace; bad input is 400', async () => {
         const a = await start();
         const site = await a.site();
