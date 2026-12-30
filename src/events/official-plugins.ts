@@ -5,6 +5,10 @@
  */
 export const OFFICIAL_PLUGIN_IDS: readonly string[] = [
     'admin',
+    'ai',
+    'ai-anthropic',
+    'ai-ollama',
+    'ai-openai',
     'audit',
     'aws',
     'cache-redis',
