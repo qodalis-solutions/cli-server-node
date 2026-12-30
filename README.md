@@ -380,6 +380,7 @@ Every WebSocket is also served without the version (`/ws/qd/events`, ...). Plugi
 | [`@qodalis/server-plugin-docs`](plugins/docs/README.md) | Markdown guides from folders or code (front matter, variables), served as JSON at `/qd/docs` and read with `docs` |
 | [`@qodalis/server-plugin-portal`](plugins/portal/README.md) | The documentation portal (guides and API reference with code samples) at `/qd/portal` |
 | [`@qodalis/server-plugin-jobs`](plugins/jobs/README.md) | Cron and interval background jobs with history and REST management; `maxConcurrentRuns` per job and an overlap policy, never a job started twice; jobs defined at runtime (command, HTTP, flow, plugin step; Console, API, terminal, MCP, YAML and `*.job.yaml` files, versions, `/api/v1/qd/jobs/definitions`) |
+| [`@qodalis/server-plugin-logs-seq`](plugins/logs-seq/README.md) | The server's logs shipped to [Seq](https://datalust.co/seq) (console capture, batched, retried, redacted) and the Console's Logs page and `admin logs` reading their history from there (`logs.store`): persistent, shared by several services |
 | [`@qodalis/server-plugin-filesystem`](plugins/filesystem/README.md) | File storage abstraction with in-memory and OS providers |
 | [`-filesystem-json`](plugins/filesystem-json/README.md), [`-filesystem-sqlite`](plugins/filesystem-sqlite/README.md), [`-filesystem-s3`](plugins/filesystem-s3/README.md) | JSON file, SQLite and Amazon S3 storage providers |
 | [`@qodalis/server-plugin-data-explorer`](plugins/data-explorer/README.md) | Data explorer core |
@@ -536,7 +537,7 @@ tie). `QD_PLUGIN_LOAD_ORDER` (the same values on the Python and .NET servers):
 | `AUTH` 10 | the sign-in; requests wait until these are loaded, so the first one is protected | users (users-postgres at 5: its stores, before it) |
 | `CONFIG_STORE` 20 | config stores: `builder.replaceConfigStore(store)` moves the providers already on the default store (the AUTH plugins' settings wait for it) | config-redis |
 | `CORE` 30 | what others build on | databases, data-explorer (its rules for the sources) |
-| `DEFAULT` 50 | everything else | weather, docker, aws, docs, jobs, audit, filesystem*, public-api |
+| `DEFAULT` 50 | everything else | weather, docker, aws, docs, jobs, audit, filesystem*, public-api, logs-seq |
 | 60 | after docs and public-api | portal |
 | 72, 73 | after users; the provider plugins after identity | identity (72), identity-github (73) |
 | `SOURCE` 70 | data explorer sources | data-explorer-* |
@@ -665,6 +666,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | users, users-postgres | yes | users (`users-plugin`): root password (secret), protect the server, tokens without expiry, link approval page; users-postgres: connection string (required secret), schema, table prefix |
 | identity, identity-github | yes | identity: sign-up, sign-up groups, link by email, allowed email domains, password sign-in; identity-github: client id, client secret (secret), enabled, allowed organizations; `publicUrl`, `secret`, `allowedReturnOrigins`, `onSignUp` from code |
 | config-redis | yes | URL (required secret), key prefix, expiry |
+| logs-seq | yes | Seq URL (required), API key (secret), service name (empty: the host's package name), minimum level (`DEBUG`..`ERROR`, default `INFO`), read history (default on): the logs are sent to Seq and the Console's Logs page reads them from there |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
 | content | yes | database (a databases plugin database; empty: in memory), public base URL, feed title and description, cache seconds; `sources` and `configure(builder)` from code |
 | flows | yes | database (empty: in memory), definition files and directory, definition mode, HTTP allowed hosts, max run seconds, run retention days, worker interval, parallel runs; `steps`, `secrets` and `configure(builder)` as options |

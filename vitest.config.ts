@@ -80,6 +80,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/cache-redis/index.ts',
             ),
+            '@qodalis/server-plugin-logs-seq': path.resolve(
+                __dirname,
+                'plugins/logs-seq/index.ts',
+            ),
             '@qodalis/server-plugin-flows': path.resolve(
                 __dirname,
                 'plugins/flows/index.ts',
