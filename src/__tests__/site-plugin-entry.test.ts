@@ -221,6 +221,8 @@ describe('site builder', () => {
             ['site:page-saved', { permission: 'site:read' }],
             ['site:page-published', { permission: 'site:read' }],
             ['site:theme-applied', { permission: 'site:read' }],
+            ['site:theme-installed', { permission: 'site:themes' }],
+            ['site:theme-removed', { permission: 'site:themes' }],
             ['site:address-changed', { permission: 'site:read' }],
         ]);
         expect(plugin.shared).toEqual([{ name: 'site', value: plugin.service }]);

@@ -28,7 +28,7 @@ describe.each(STORES)('site: sites (%s)', (kind) => {
         expect(res.body.total).toBe(3);
         expect(res.body.items).toHaveLength(1);
         expect(Object.keys(res.body.items[0]).sort()).toEqual(
-            ['id', 'name', 'pathPrefix', 'hosts', 'baseUrl', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'mediaFolder', 'header', 'footer', 'indexable', 'theme', 'dataCollections', 'homePageId', 'activeVersionId', 'revision', 'createdAt', 'updatedAt', 'pageCount', 'url'].sort(),
+            ['id', 'name', 'pathPrefix', 'hosts', 'baseUrl', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'mediaFolder', 'header', 'footer', 'indexable', 'theme', 'themeId', 'themeVersion', 'themeScheme', 'dataCollections', 'homePageId', 'activeVersionId', 'revision', 'createdAt', 'updatedAt', 'pageCount', 'url'].sort(),
         );
     });
 
