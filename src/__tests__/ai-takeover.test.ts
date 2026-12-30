@@ -123,6 +123,92 @@ describe('a copy that lost a conversation writes nothing more to it', () => {
     });
 });
 
+describe('fix round 1', () => {
+    it('1: a decision made on the other copy between the owner\'s read of the pending approvals and its waiting_approval write is not lost: the turn goes on', async () => {
+        const bus = new TestBus();
+        const { store, make } = await copies({ bus, script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [text('went on'), END_STOP]] });
+        const [a, b] = [await make('A'), await make('B')];
+        const conv = await a.conversation();
+        // The owner reads the pending approvals (one), then stalls before it writes waiting_approval
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let held!: () => void;
+        const heldAt = new Promise<void>((r) => (held = r));
+        const pending = store.approvals.pending.bind(store.approvals);
+        let first = true;
+        store.approvals.pending = async (id) => {
+            const rows = await pending(id);
+            if (first) {
+                first = false;
+                held();
+                await gate;
+            }
+            return rows;
+        };
+        await a.runner.send(conv.id, a.caller, message('go'));
+        await heldAt;
+        const approval = (await store.approvals.list(conv.id))[0];
+        await b.runner.decide(conv.id, approval.id, b.caller, { decision: 'approve' });
+        release();
+        await a.runner.idle(conv.id);
+        await b.runner.idle(conv.id);
+        for (let i = 0; i < 100 && (await store.conversations.get(conv.id))!.status !== 'idle'; i++) await new Promise((r) => setTimeout(r, 10));
+        expect((await store.conversations.get(conv.id))!.status).toBe('idle');
+        expect([...a.log.calls, ...b.log.calls].filter((x) => x.tool === 't_change')).toHaveLength(1);
+        expect(await doneOf(a, conv.id)).toMatchObject({ status: 'completed' });
+        expect(bus.published.map((e) => e.type)).toContain('ai:decided');
+    });
+
+    it('3: a shutdown that races a scan leaves the turn restarting: the scan does not take it back and no run starts', async () => {
+        const { store, make } = await copies({ script: [[call('c1', 't_slow'), END_CALLS], [text('never'), END_STOP]] });
+        const a = await make('A');
+        const conv = await a.conversation();
+        await a.runner.send(conv.id, a.caller, message('go'));
+        await a.log.slowStarted;
+        // A scan is in flight (its candidate list waits), the shutdown begins, the scan then sees the conversation A just suspended
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const original = store.conversations.takeOverCandidates;
+        store.conversations.takeOverCandidates = async (now) => {
+            await gate;
+            return original(now);
+        };
+        a.lease!.start();
+        const shutting = a.lease!.shutdown();
+        setTimeout(release, 150);
+        await shutting;
+        expect((await store.conversations.get(conv.id))!.status).toBe('restarting');
+        expect((a.provider as unknown as { requests: unknown[] }).requests).toHaveLength(1);
+        expect((await a.events(conv.id)).map((e) => e.type)).not.toContain('done');
+    });
+
+    it('3: a request that arrives during the shutdown grace starts no run: 503 shutting_down', async () => {
+        const { make } = await copies({ script: [[call('c1', 't_slow'), END_CALLS]], shutdownGraceMs: 300 });
+        const a = await make('A', { shutdownGraceMs: 300 });
+        const conv = await a.conversation();
+        const other = await a.conversation();
+        const interrupted = await a.conversation({ status: 'interrupted' });
+        await a.runner.send(conv.id, a.caller, message('go'));
+        await a.log.slowStarted;
+        const shutting = a.lease!.shutdown();
+        await new Promise((r) => setTimeout(r, 20));
+        await expect(a.runner.send(other.id, a.caller, message('hi'))).rejects.toMatchObject({ code: 'shutting_down', status: 503 });
+        await expect(a.runner.continue(interrupted.id, a.caller)).rejects.toMatchObject({ code: 'shutting_down', status: 503 });
+        await shutting;
+        expect((await a.store.conversations.get(other.id))!.status).toBe('idle');
+        expect((await a.store.conversations.get(conv.id))!.status).toBe('restarting');
+    });
+
+    it('4: a send on a restarting conversation is turn_running 409 and changes nothing', async () => {
+        const { store, c, make } = await copies({ script: [[text('no')]] });
+        const a = await make('A');
+        const conv = await crashed(store, { status: 'restarting', leaseUntil: c.iso(-1) });
+        await expect(a.runner.send(conv.id, a.caller, message('hi'))).rejects.toMatchObject({ code: 'turn_running', status: 409 });
+        expect(await store.conversations.get(conv.id)).toMatchObject({ status: 'restarting' });
+        expect((await a.messages(conv.id)).map((m) => m.role)).toEqual(['user', 'assistant']);
+    });
+});
+
 describe('take-over after a crash', () => {
     it('a running conversation whose lease expired is taken over as interrupted; the open call is answered', async () => {
         const { store, c, make } = await copies();
@@ -203,6 +289,7 @@ describe('graceful shutdown', () => {
         expect(await doneOf(b, conv.id)).toMatchObject({ status: 'completed' });
         const last = (await b.messages(conv.id)).at(-1)!;
         expect(last).toMatchObject({ role: 'assistant', parts: [{ kind: 'text', text: 'finished by B' }] });
+        expect(b.log.calls).toEqual([]);
         // The script's second step was consumed by B
         expect((b.provider as unknown as { requests: unknown[] }).requests).toHaveLength(2);
     });

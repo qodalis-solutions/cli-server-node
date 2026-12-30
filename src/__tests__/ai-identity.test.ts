@@ -118,8 +118,19 @@ describe('AiIdentity', () => {
         expect(stored.context).toEqual(ANON);
         const later = new AiIdentity({ anonymous: () => ANON, now: at(60 * 24) });
         expect(await later.current(stored)).toEqual(ANON);
-        // A provider that protects nothing is the same
-        expect(await new AiIdentity({ auth: { protectServer: false }, anonymous: () => ANON, now: at(60 * 24) }).current(stored)).toEqual(ANON);
+    });
+
+    it('an auth provider that protects nothing (the users plugin in guard-only mode) still has real sessions: they are revalidated, and a signed-out person ends the turn', async () => {
+        const state: { next: QdServerAuthContext | undefined } = { next: session({ permissions: ['t_read'] }) };
+        const auth: IQdServerAuth = { protectServer: false, revalidate: async () => state.next };
+        const identity = new AiIdentity({ auth, anonymous: () => ANON, now: at(0) });
+        const stored = identity.capture(session());
+        expect((await identity.current(stored))?.permissions).toEqual(['t_read']);
+        state.next = undefined;
+        expect(await identity.current(stored)).toBeUndefined();
+        // Without a way to ask, the 15 minutes apply
+        const blind = new AiIdentity({ auth: { protectServer: false }, anonymous: () => ANON, now: at(16) });
+        expect(await blind.current(stored)).toBeUndefined();
     });
 });
 
