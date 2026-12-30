@@ -773,7 +773,7 @@ export class QdAdminBuilder {
                 subscribeReload();
             },
             updates,
-            mcpProviders: [...(updates ? [updatesMcpProvider(updates)] : []), ...(serverMarketplace ? [pluginsMcpProvider(serverMarketplace, builder.config)] : [])],
+            mcpProviders: [...(updates ? [updatesMcpProvider(updates)] : []), ...(serverMarketplace ? [pluginsMcpProvider(serverMarketplace, builder.config, (permissions) => builder.anonymousRefusal?.(permissions))] : [])],
         };
     }
 

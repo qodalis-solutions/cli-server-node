@@ -865,6 +865,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     // This copy's id: the option, else QD_INSTANCE_ID, else a UUID made now. It never goes into an event.
     const instanceId = options.instanceId ?? (process.env.QD_INSTANCE_ID?.trim() || randomUUID());
     builder.instanceId = instanceId;
+    builder.anonymousRefusal = anonymousRefusal;
     const deploymentId = (options.deploymentId ?? process.env.QD_DEPLOYMENT_ID ?? '').trim();
     if (deploymentId && !DEPLOYMENT_ID.test(deploymentId)) throw new Error('deploymentId is letters, digits, - and _, at most 32 characters');
     // The deployment id always exists (`default` without the option): the Redis key prefix and the RabbitMQ exchange always carry it (contract 25)

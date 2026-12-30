@@ -82,6 +82,8 @@ export interface IBuilderLike {
     addConfigProvider?(provider: IQdConfigProvider): unknown;
     /** The server's plugins installed at runtime (`QdBuilder.serverPlugins`): the server marketplace. */
     readonly serverPlugins?: import('@qodalis/server-abstractions').IQdServerPlugins;
+    /** Why the current caller may not use these permissions (anonymous on a server without sign-in), or undefined (`QdBuilder.anonymousRefusal`). */
+    readonly anonymousRefusal?: (permissions: string[]) => string | undefined;
     /** The server's restart service (`QdBuilder.restart`): `admin restart`. */
     readonly restart?: import('@qodalis/server-abstractions').IQdServerRestart;
     /** The server's notifications (`QdBuilder.notifications`): the update checker publishes the updates. */
