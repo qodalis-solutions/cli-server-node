@@ -2,9 +2,13 @@
  * The one place the plugin reads and writes theme archives (`.zip`). The reader is the engine's: the same checks (overlapping entries, bombs, symbolic links,
  * paths, sizes) as `site-engine theme check`, so the three servers accept the same files.
  */
-import { readZip, writeZip, ZipError } from '@qodalis/site-engine/zip';
 import type { PackageFile } from '@qodalis/site-engine';
 import { SiteError } from './model';
+
+// The reader uses node:zlib, so the engine keeps it out of its main entry: the subpath `@qodalis/site-engine/zip`. The types come from its file (the plugin's
+// module resolution does not read `exports`); the module is loaded by its subpath.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { readZip, writeZip, ZipError }: typeof import('@qodalis/site-engine/dist/zip') = require('@qodalis/site-engine/zip');
 
 export { ZipError };
 
