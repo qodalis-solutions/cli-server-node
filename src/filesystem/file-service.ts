@@ -268,7 +268,8 @@ export class FileService {
     // ----- writing
     /** Creates folders (and missing parents); the new (last) name follows the name rules. */
     async mkdir(path: string): Promise<void> {
-        assertValidName(baseNameOf(path));
+        // every segment: the ones that do not exist yet are created with the name given here
+        for (const segment of normalizePath(path).split('/').filter((x) => x !== '')) assertValidName(segment);
         await this.provider.mkdir(path, true);
     }
 

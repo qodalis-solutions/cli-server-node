@@ -40,6 +40,13 @@ function bodyError(err: unknown, limit: number): unknown {
     if (e?.type === 'entity.too.large' || e?.code === 'LIMIT_FILE_SIZE') {
         return new FsApiError(413, 'too_large', `File too large: the upload limit is ${limit} bytes`, { limit });
     }
+    // busboy refuses a part header with a raw control character, which is how a file name with one arrives
+    if (typeof e?.message === 'string' && /^Malformed part header/.test(e.message)) {
+        return new FsApiError(400, 'invalid_name', 'Invalid name: a file name has a control character (or the part header is malformed)');
+    }
+    if (typeof e?.message === 'string' && /^(Unexpected end of form|Malformed|Multipart:|Missing )/.test(e.message)) {
+        return new FsApiError(400, 'invalid_request', 'The multipart body is not valid');
+    }
     if (e?.code === 'LIMIT_FILE_COUNT') return new FsApiError(400, 'too_many_files', 'Too many files in one upload');
     if (e?.code?.startsWith('LIMIT_') || err instanceof multer.MulterError) return new FsApiError(400, 'invalid_request', `Invalid upload: ${e?.message}`);
     if (e?.type === 'entity.parse.failed' || e?.status === 400) return new FsApiError(400, 'invalid_request', 'The request body is not valid');
