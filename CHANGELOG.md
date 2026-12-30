@@ -3,6 +3,14 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.1.1
+
+### Fixed
+
+- A signed-in request to `/api/v1/qd/secrets/*` could crash the server in the published (CommonJS) build. A local variable named `exports` in the secrets router hid the module's own `exports`, so every route checked an undefined permission. The variable is renamed, a test now rejects any local named `exports` or `require` in the compiled output, and a missing permission name is refused instead of being passed to the auth.
+
+Installations on 3.0.0 or 3.1.0 with the users plugin should upgrade. The other packages have no changes of their own: they are released so every Qodalis package keeps one version.
+
 ## 3.1.0
 
 The server product is renamed: **Qodalis server** (`server`) instead of `cli-server`, and `qd` instead of `qcli`. The Python and .NET servers get the same names in the same release. A 3.0.0 install upgrades itself at the first start (nothing is lost); a few things need your action first.

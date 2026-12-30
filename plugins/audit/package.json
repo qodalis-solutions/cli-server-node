@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-audit",
-    "version": "3.1.0",
+    "version": "3.1.1",
     "description": "Audit log plugin for Qodalis server — the audit log, its in-memory store and REST API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
