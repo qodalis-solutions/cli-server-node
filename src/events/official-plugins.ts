@@ -45,6 +45,7 @@ export const OFFICIAL_PLUGIN_IDS: readonly string[] = [
     'secrets-aws',
     'secrets-azure',
     'secrets-hashicorp',
+    'site',
     'tasks',
     'users',
     'users-postgres',

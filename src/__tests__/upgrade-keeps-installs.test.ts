@@ -42,6 +42,7 @@ import * as databasesEntry from '../../plugins/databases/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as contentEntry from '../../plugins/content/plugin';
+import * as siteEntry from '../../plugins/site/plugin';
 import * as messagingEntry from '../../plugins/messaging/plugin';
 import * as flowsEntry from '../../plugins/flows/plugin';
 import * as reportsEntry from '../../plugins/reports/plugin';
@@ -161,6 +162,7 @@ interface SqlRow {
 }
 const SQL: SqlRow[] = [
     { id: 'content', provider: 'content', key: 'database', entry: contentEntry, before: [databasesEntry, jobsEntry], old: 'none' },
+    { id: 'site', provider: 'site', key: 'database', entry: siteEntry, before: [databasesEntry, jobsEntry], old: 'none' },
     { id: 'messaging', provider: 'messaging', key: 'database', entry: messagingEntry, before: [databasesEntry, jobsEntry], old: 'none' },
     { id: 'jobs', provider: 'jobs-definitions', key: 'database', entry: jobsEntry, before: [databasesEntry], old: 'none' },
     { id: 'flows', provider: 'flows', key: 'database', entry: flowsEntry, before: [databasesEntry, jobsEntry], old: 'none' },
@@ -511,7 +513,7 @@ describe('none', () => {
     });
 
     it('every plugin that takes a connection offers none with its own wording', () => {
-        for (const entry of [contentEntry, messagingEntry, flowsEntry, jobsEntry, reportsEntry, tasksEntry, eventsDatabaseEntry, dataExplorerEntry, eventsRabbitmqEntry, cacheRedisEntry, usersPostgresEntry, databasesEntry]) {
+        for (const entry of [contentEntry, siteEntry, messagingEntry, flowsEntry, jobsEntry, reportsEntry, tasksEntry, eventsDatabaseEntry, dataExplorerEntry, eventsRabbitmqEntry, cacheRedisEntry, usersPostgresEntry, databasesEntry]) {
             const connectionSettings = (entry.settings as unknown as Array<{ type: string; key: string; connection?: { optional?: boolean; noneLabel?: string } }>).filter((s) => s.type === 'connection');
             expect(connectionSettings.length).toBeGreaterThan(0);
             for (const setting of connectionSettings) expect(setting.connection, setting.key).toMatchObject({ optional: true, noneLabel: expect.stringMatching(/^None/) });

@@ -45,6 +45,7 @@ import * as databasesEntry from '../../plugins/databases/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as contentEntry from '../../plugins/content/plugin';
+import * as siteEntry from '../../plugins/site/plugin';
 import * as messagingEntry from '../../plugins/messaging/plugin';
 import * as flowsEntry from '../../plugins/flows/plugin';
 import * as reportsEntry from '../../plugins/reports/plugin';
@@ -143,6 +144,7 @@ interface SqlPlugin {
 
 const SQL: SqlPlugin[] = [
     { id: 'content', provider: 'content', key: 'database', entry: contentEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
+    { id: 'site', provider: 'site', key: 'database', entry: siteEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
     { id: 'messaging', provider: 'messaging', key: 'database', entry: messagingEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
     { id: 'jobs', provider: 'jobs-definitions', key: 'database', entry: jobsEntry, optional: true, emptyMeans: 'none', before: [databasesEntry] },
     { id: 'flows', provider: 'flows', key: 'database', entry: flowsEntry, optional: true, emptyMeans: 'none', before: [databasesEntry, jobsEntry] },
@@ -521,6 +523,7 @@ describe('without the connections service', () => {
 
     it.each([
         ['content', contentEntry],
+        ['site', siteEntry],
         ['messaging', messagingEntry],
         ['jobs', jobsEntry],
     ])('%s keeps its string setting and its old rule: a name that does not exist fails to start, empty is memory', async (id, entry) => {

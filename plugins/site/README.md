@@ -1,0 +1,210 @@
+# @qodalis/server-plugin-site
+
+A site builder for the Qodalis server: several sites, each a tree of pages made of blocks, with drafts and publishing,
+revisions, site versions with rollback, automatic redirects, menus, forms, uploads, a sitemap and a `robots.txt`, a zip
+export, and the published sites themselves, served by the server at its root by host name or path. Managed from the
+Qodalis Console (a Site page, the module `@qodalis/console-module-site`), the web terminal (`site`), MCP and the admin
+API. Pages are rendered by `@qodalis/site-engine` (the same engine builds in the Console and with `site-engine publish`).
+The contract shared with the Python and .NET servers is `web-cli/docs/superpowers/specs/2026-12-30-site-builder-design.md`,
+pinned by `src/__tests__/site-contract.test.ts`.
+
+```bash
+npm install @qodalis/server-plugin-site
+```
+
+## Use
+
+```ts
+import { createQdServer } from '@qodalis/server-node';
+import { QdSiteBuilder } from '@qodalis/server-plugin-site';
+
+const { mountPlugin } = createQdServer();
+mountPlugin(
+    new QdSiteBuilder()
+        .useDatabase(databases, 'main') // the databases plugin's result or its QdDatabases; without it: in memory
+        .mediaDir('/data/site-media') // uploads are files here (default <dataDir>/site/media)
+        .useJobs(jobsPlugin.scheduler) // the job site-purge-submissions (hourly); without it a timer runs it
+        .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+        .setNotifications(() => builder.notifications) // holders of site:forms are told about new form submissions
+        .build(),
+);
+```
+
+or from the plugin loader, next to the databases and jobs plugins (load order 60):
+
+```ts
+builder.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'app.db', name: 'main' });
+builder.addPlugin(jobsEntry);
+builder.addPlugin(siteEntry, { database: 'main' });
+```
+
+| Setting (`site.settings.<key>`) | Default | Meaning |
+|---|---|---|
+| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection; `none`: in memory (lost on a restart, uploads included). A server without the connections service reads it as the name of a database of the databases plugin |
+| `mediaDir` | empty | Where uploaded files are kept, one file per media id; empty: `<dataDir>/site/media` |
+| `maxUploadMb` | 10 | The largest upload |
+| `cacheSeconds` | 60 | `Cache-Control: public, max-age` of the served pages |
+| `submissionsPerHour` | 10 | Form posts from one address to one form per hour |
+| `keepVersions` | 20 | Versions kept per site, newest first (the live one is never deleted) |
+
+Code options of the same names (`.maxUploadMb(...)`, `.cacheSeconds(...)`, ...) are the defaults of the settings. Two builder
+options have no setting: `.render('client')` (this server does not render: the Console builds and uploads, see Publishing)
+and `.background(false)` (no purge job or timer in this process).
+
+A server **without sign-in** refuses host names it does not know before any plugin sees the request, so the hosts of
+your sites must be in the server's allowed hosts (`allowedHosts` or `QD_ALLOWED_HOSTS`). The admin plugin's
+`redirectRoot` should be off when a site is served at `/`.
+
+## What a site is
+
+- **Address.** `pathPrefix` is empty or one to three segments like `/blog` (`[a-z0-9-]`, up to 63 characters each; never
+  `api`, `ws` or `qd` first), `hosts` are up to 20 lowercase host names. Two sites conflict (409 `address_taken`) when their
+  prefixes are equal and either has no hosts or they share a host. `baseUrl` is empty or the full public address
+  (`https://example.com/blog`, no trailing slash); it only feeds absolute links (canonical, sitemap).
+- **Pages.** A site has a home page (empty slug, made with the site; it cannot be deleted, moved or be a parent) and
+  pages in a tree up to four levels deep, 2000 at most. A slug is `[a-z0-9-]{1,100}`, made from the title when not given
+  (`-2`, `-3` on a collision); `api`, `ws`, `qd`, `assets` and `404` are refused at the root. A page's `path` is its
+  parent's path + `/` + slug.
+- **Saving.** Every save writes a revision (the last 50 and the published one are kept); the body carries the `revision` it
+  read and a stale one is 409 `conflict`. The document is normalized and validated by the engine with the references of
+  the site (media, forms and pages); errors are 400 `invalid_document` with `errors: [{ path, blockId?, code, message }]`.
+- **State.** `draft` (never published), `published`, or `changed` (saved after its last publish).
+- **Menus, forms, uploads, redirects.** Menus hold up to 50 items with one level of children; forms 1 to 30 typed fields;
+  uploads are PNG, JPEG, GIF, WebP, AVIF or PDF recognised by their first bytes (the declared type and extension are
+  ignored; SVG is refused), images need an alt text; a file, form or menu in use cannot be deleted (409 `in_use` with
+  `usage: { pages: [{ id, title, path }], siteFields: [...] }`).
+
+## Publishing
+
+Publishing always builds the whole site and makes the result the active version. A request names the page ids to
+`publish` and to `unpublish` (both may be empty to publish the site again after a menu or theme change); the pages named in
+`publish` are taken at their current revision, the others at their published revision.
+
+- **On the server** (default): `POST /sites/{id}/publish` makes the bundle, builds it with the engine and stores the
+  version. A bundle the engine cannot build is 400 `invalid_build`.
+- **On the client** (`.render('client')`, or the Console's choice): `POST /sites/{id}/bundle` answers `{ bundle, stamp }`
+  (the stamp is the SHA-256 of the canonical JSON of the bundle), the client builds with `buildSite`, and
+  `POST /sites/{id}/versions { stamp, publish, unpublish, note?, files, routes }` makes the bundle again; a different stamp is
+  409 `stale`. The server path and the client path run the same code after the bundle: one transaction writes the pages'
+  status and published revision, the version and its files, the site's active version and the redirects, then prunes old versions.
+- An uploaded build is checked (400 `invalid_build`): at most 2500 files and 20 MB, paths `^/[A-Za-z0-9._~/-]*$` without
+  `//` or `..`, content types `text/html`, `text/css`, `application/xml`, `text/plain`, `status` only 404 and only on `/404`,
+  every route's page in the bundle with a file.
+- **Redirects.** A page whose path changed between the previous and the new active version gets an automatic redirect
+  old -> new (older redirects to it are retargeted); a redirect whose path is a live page again is removed; manual
+  redirects (a path or an absolute http(s) URL) are never overwritten.
+- **Rollback.** `POST /versions/{id}/activate` switches the live version; it does not change the pages in the editor.
+- `POST /sites/{id}/bundle { draft: true }` (permission `site:read`) returns every page at its current revision, without a
+  stamp: the Console's preview.
+- **Export.** `GET /versions/{id}/export` is a zip of the version (`/` -> `index.html`, `/about` -> `about/index.html`,
+  `/404` -> `404.html`, assets, and the uploads the pages use at `api/qd/site/public/media/<id>/<name>`), written by a
+  small store-only zip writer (`zip.ts`, with a reader for tests).
+
+## Serving
+
+One handler at the server's root (the plugin's `rootHandler`), for `GET` and `HEAD`, never for `/api/`, `/ws/` or `/qd/`.
+Among the sites with a live version whose prefix matches, a site listing the request's host wins over one with no hosts,
+then the longest prefix; no site: the request goes on to the host application. Inside the site: a trailing slash is a 301 to
+the path without it; a file of the live version is 200 (`ETag`, 304 on `If-None-Match`); else a redirect is a 301 (to the
+site's prefix + target, or the external URL); else the version's `/404` file with status 404 (except for a site with no prefix
+and no hosts, where the request goes on). Every response has the site's `Content-Security-Policy`
+(`default-src 'none'; img-src 'self' data: https:; style-src 'self'; frame-src https://www.youtube-nocookie.com
+https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'`), `X-Content-Type-Options: nosniff`
+and `Referrer-Policy: strict-origin-when-cross-origin`; `Cache-Control` is `public, max-age=<cacheSeconds>` for pages and
+`public, max-age=31536000, immutable` under `/assets/`. The routing table (sites, prefixes, hosts, live version) is kept for
+5 seconds and dropped on every write and on the internal event `site:changed`, so other copies of the server follow.
+
+## Public routes (`/api/qd/site/public`, no sign-in)
+
+- `GET /media/{id}/{fileName}`: the uploaded file (`immutable`, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`).
+- `POST /forms/{formId}` (`application/x-www-form-urlencoded`, at most 64 KB): a filled `website` field is stored as `spam` and
+  answered as a success; more than `submissionsPerHour` from one hashed address is 429; values are validated against the form;
+  unknown fields are dropped. The answer is `303` to the site's prefix + `_page` (when it is a path of the live version, else the
+  site's root) + `#<_block>-sent` or `-error`; with `Accept: application/json` it is `201 { ok: true }` or
+  `{ error, code, field? }` with 400 / 429. A stored submission publishes `site:form-submitted` and, when the form has `notify`,
+  a notification `site.form.submission` for the holders of `site:forms`.
+
+## Security, in plain words
+
+- Pages are **generated by the engine**: text is escaped, links are limited to http(s), mailto, tel, `/` and `#`, videos to
+  YouTube (no-cookie) and Vimeo, and the site's CSP forbids every script and inline style, so a page cannot run code even if a
+  value slipped through.
+- **Uploads** are typed by their first bytes, never by name or declared type; SVG (which can carry script) is refused; they are
+  served with `nosniff` and a `sandbox` CSP, under a file name reduced to `[A-Za-z0-9._-]`; the bytes are on disk under
+  `mediaDir`, one file per id, and never executed.
+- **Form posts** are anonymous by design, so they are small (64 KB), validated field by field, rate limited per hashed address
+  (a salted SHA-256: the address itself is not kept), caught by a honeypot, and never echoed. CSV exports neutralise cells that
+  start with `=`, `+`, `-`, `@`, tab or carriage return.
+- The admin API is behind the server's sign-in: every route needs `site:read`, and each action its own permission (below).
+  Changing a site's address needs `site:admin`: whoever sets it decides what the server serves at that address.
+- Public pages are served without sign-in; they only carry what was published, never drafts.
+
+## Permissions
+
+| Permission | Allows |
+|---|---|
+| `site:read` | read everything except submissions; the Console page. Every admin route needs it |
+| `site:edit` | pages (create, save, move, delete, restore), menus, forms' definitions, uploads |
+| `site:publish` | publish and unpublish, activate versions, redirects, a bundle for publishing |
+| `site:design` | a site's name, texts, logo, theme, and menus in use |
+| `site:forms` | submissions (read, mark, delete, export), with `site:read` |
+| `site:admin` | create and delete sites, addresses (`pathPrefix`, `hosts`, `baseUrl`, `indexable`), delete versions, export |
+
+`PUT /sites/{id}` checks the permission per changed field (a field sent with its current value is not a change).
+
+## Admin API (`/api/v1/qd/site`)
+
+Every list takes `page` (>= 1) and `size` (1..100, default 20; anything else is 400) and answers `{ items, total }`; errors are
+`{ error, code, field? }`. Creates answer 201 (so do publish and `/versions`), deletes 204.
+
+```
+GET    /info   /catalog   /stats
+GET|POST /sites                      GET|PUT|DELETE /sites/{id}
+GET|POST /sites/{id}/pages           GET|PUT|DELETE /pages/{id}          POST /pages/{id}/move|duplicate
+GET    /pages/{id}/revisions[/{rev}] POST /pages/{id}/revisions/{rev}/restore
+POST   /sites/{id}/bundle|publish|versions   GET /sites/{id}/versions   GET|DELETE /versions/{id}
+POST   /versions/{id}/activate       GET /versions/{id}/export
+GET|POST /sites/{id}/menus           GET|PUT|DELETE /menus/{id}
+GET|POST /sites/{id}/forms           GET|PUT|DELETE /forms/{id}
+GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
+GET|POST /sites/{id}/media (multipart: file, alt, width?, height?)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
+GET|POST /sites/{id}/redirects       DELETE /redirects/{id}
+```
+
+Events: `site:changed` (internal), `site:published` (`{ siteId, versionId, number }`), `site:form-submitted` (`{ siteId, formId,
+submissionId }`), the last two usable as flow triggers. Audit events: `site.site.*`, `site.page.*`, `site.publish`,
+`site.version.*`, `site.menu.*`, `site.form.*`, `site.submission.delete`, `site.media.*`, `site.redirect.*`.
+
+## Terminal commands
+
+`site sites list`, `site pages list <site> [--state]`, `site pages publish|unpublish <page>...`, `site pages rm <page>...`,
+`site publish <site>`, `site versions list <site>`, `site versions activate <version>`, `site redirects list <site>` /
+`add <site> <from> <to>` / `rm <id>`, `site forms list <site>`, `site forms submissions <form> [--status]`,
+`site media list <site> [--q]`, `site media rm <id>...`, `site export <site>` (prints the export address). Lists take
+`--json` and the paging parameters. On a server that does not render, the publishing commands end with 1 and say to publish
+from the Console or with `site-engine publish`.
+
+## MCP tools
+
+`site_sites_list`, `site_pages_list`, `site_page_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
+`site_page_create`, `site_page_update`, `site_publish` (not on a read-only server; `site_publish` is an error where the
+server does not render).
+
+## Data
+
+Tables `QdSiteSites`, `QdSitePages`, `QdSiteRevisions`, `QdSiteMenus`, `QdSiteForms`, `QdSiteSubmissions`, `QdSiteMedia`,
+`QdSiteVersions`, `QdSiteVersionFiles`, `QdSiteRedirects` (the `tablePrefix` option applies), migration source `qd-site`,
+created when the plugin starts; SQLite, PostgreSQL, MySQL and SQL Server through the databases plugin. Ids are uppercase
+ULIDs, times UTC ISO text. A page's `ParentId` is `''` at the root in the table and `null` in the API. Slug and path columns
+are case-sensitive.
+
+## Console
+
+The Site page (`@qodalis/console-module-site`) is copied into the package at build time (`npm run copy-console`, looking in
+the sibling `qodalis-console/modules/site/dist` first and then in the npm package) and served at `/qd/modules/site`; without
+it the plugin works the same, only without the page.
+
+## Notes for the Python and .NET ports
+
+See `src/__tests__/site-contract.test.ts` for what must be identical, and the notes in the final report of the Node
+implementation: choices where the spec was silent are listed in `CHOICES.md` next to this file.
