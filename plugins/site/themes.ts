@@ -70,6 +70,8 @@ export interface SiteThemesOptions {
     scripts(): ThemeScriptsMode;
     /** The route prefix the cover and file addresses of an item start with. */
     prefix: string;
+    /** Raises a server event (`site:theme-installed`, `site:theme-removed`); a failure is the host's to log. */
+    emit(type: string, data: Record<string, unknown>): Promise<void>;
 }
 
 export interface InstallFlags {
@@ -260,6 +262,7 @@ export class SiteThemes {
         if (!flags.silent) await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
             themeId: record.id, version: record.version, source, ...(previous ? { previousVersion: previous.version } : {}),
         });
+        if (!flags.silent) await this.o.emit('site:theme-installed', { themeId: record.id, name: record.name, version: record.version, source, updated: !created, ...(previous ? { previousVersion: previous.version } : {}) });
         const notes = this.scriptsNote(record);
         const extra = { ...(created ? {} : { previousVersion: previous!.version }), warnings: warnings.map(issue), ...(notes ? { notes: [notes] } : {}) };
         return { theme: { ...(await this.item(record)), ...extra }, created };
@@ -353,6 +356,7 @@ export class SiteThemes {
             if (sites.length) throw new SiteError(`the theme "${id}" is used by ${sites.length} site${sites.length === 1 ? '' : 's'}: ${sites.map((s) => s.name).join(', ')}`, 409, undefined, 'theme_in_use', { sites });
             await this.store.deleteTheme(id);
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
+            await this.o.emit('site:theme-removed', { themeId: id, name: theme.name, version: theme.version, source: theme.source });
         });
         // A bundled theme that an upload replaced goes back to the bundled copy: the server always has its ten
         const bundled = this.bundled.get(id);

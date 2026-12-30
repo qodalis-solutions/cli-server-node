@@ -3,7 +3,7 @@ import { SitePermissions, SiteError, SUBMISSION_STATUSES } from './model';
 import type { SiteCaller, SiteService } from './service';
 
 /** The part of the service the steps use. */
-export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission'>;
+export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme'>;
 
 /** The run's identity as the site service knows it: what the flow grants (a flow lists the permissions it holds), nothing more. */
 const callerOf = (ctx: FlowStepContext): SiteCaller => ({ name: ctx.caller.userName, userId: ctx.caller.userId, signedIn: true, can: (permission) => hasQdPermission(ctx.caller.permissions, permission) });
@@ -19,7 +19,7 @@ const siteProperty = { type: 'string', title: 'Site', description: 'The site (it
 
 /**
  * The flow steps of the site plugin, shared with the flows plugin as the service `flows.steps:site` (nothing reads it without the flows plugin): `site.publish`,
- * `site.page.unpublish`, `site.rebuild` and `site.submission.mark`. Each runs as the flow: the flow must grant the permission the step lists, and the service checks
+ * `site.page.unpublish`, `site.rebuild`, `site.theme.apply` and `site.submission.mark`. Each runs as the flow: the flow must grant the permission the step lists, and the service checks
  * it again for the run's identity.
  */
 export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
@@ -95,6 +95,38 @@ export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
                     if (!page) throw new FlowStepError('config_error', `unknown page: ${ref}`);
                     const version = await service.publish(site.id, { publish: [], unpublish: [page.id], note: `Unpublished ${page.path}` }, callerOf(ctx));
                     return { port: 'out', output: { versionId: version.id, number: version.number, pageId: page.id } };
+                });
+            },
+        },
+        {
+            type: 'site.theme.apply',
+            title: 'Apply a theme to a site',
+            group: 'Site',
+            icon: '🎨',
+            description: 'Puts an installed theme on a site (its colours and fonts, and its header and footer unless you keep them). Nothing is published: add a Publish step to make it live.',
+            ports: ['out'],
+            configSchema: {
+                type: 'object',
+                properties: {
+                    site: siteProperty,
+                    theme: { type: 'string', title: 'Theme', description: 'The id of an installed theme (base is the built-in look)' },
+                    scheme: { type: 'string', title: 'Colour scheme', description: 'A colour scheme of the theme; empty: the theme\'s own colours' },
+                    tokens: { type: 'string', title: 'Colours and fonts', description: 'theme (default) takes the theme\'s, keep leaves the site\'s own', enum: ['theme', 'keep'] },
+                    chrome: { type: 'string', title: 'Header and footer', description: 'theme (default) adds the theme\'s, keep leaves the site\'s own', enum: ['theme', 'keep'] },
+                },
+                required: ['site', 'theme'],
+            },
+            outputSchema: { type: 'object', properties: { themeId: { type: 'string' }, themeVersion: { type: 'string' }, tokens: { type: 'boolean' }, chrome: { type: 'boolean' } } },
+            requiredPermissions: [SitePermissions.Design],
+            async execute(ctx) {
+                const site = await siteOf(ctx);
+                const theme = String(ctx.config.theme ?? '').trim();
+                if (!theme) throw new FlowStepError('config_error', 'the theme is required');
+                return run(async () => {
+                    const body: Record<string, unknown> = { themeId: theme };
+                    for (const key of ['scheme', 'tokens', 'chrome'] as const) if (typeof ctx.config[key] === 'string' && ctx.config[key]) body[key] = ctx.config[key];
+                    const done = await service.applyTheme(site.id, body, callerOf(ctx));
+                    return { port: 'out', output: { themeId: String(done.site.themeId), themeVersion: String(done.site.themeVersion ?? ''), tokens: done.changes.tokens, chrome: done.changes.chrome } };
                 });
             },
         },

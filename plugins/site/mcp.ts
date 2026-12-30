@@ -108,6 +108,38 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_themes_list',
+                description: 'Lists the installed themes (the looks a site can have): id, name, version, source, whether it brings scripts, and how many sites use it. `base` is the built-in look',
+                inputSchema: schema({ q: { type: 'string', description: 'Text to search in the id, name, author and description' }, ...PAGING }),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const result = await s.themes.list({ ...paging(args), ...(typeof args.q === 'string' ? { q: args.q } : {}) });
+                    return json({ ...result }, result.items.map((x) => `${x.id} ${x.name} ${x.version} (${x.source}, used by ${x.usedBy})`).join('\n') || 'No themes');
+                }),
+            },
+            {
+                name: 'site_theme_apply',
+                description: 'Puts an installed theme on a site: its colours and fonts and its header and footer (each can be kept as it is). Nothing is published: publish the site afterwards. The answer has `undo`, which restores the earlier look when sent as `restore`',
+                inputSchema: schema(
+                    {
+                        siteId: { type: 'string', description: 'The site id' },
+                        themeId: { type: 'string', description: 'The id of an installed theme (base: the built-in look)' },
+                        scheme: { type: 'string', description: 'A colour scheme of the theme' },
+                        tokens: { type: 'string', description: 'theme (default) or keep', enum: ['theme', 'keep'] },
+                        chrome: { type: 'string', description: 'theme (default) or keep', enum: ['theme', 'keep'] },
+                        restore: { type: 'object', description: 'The `undo` of an earlier answer: puts that look back instead of applying a theme' },
+                    },
+                    ['siteId'],
+                ),
+                requiredPermissions: [SitePermissions.Design],
+                call: guarded(async (args, caller) => {
+                    const { siteId, ...body } = args;
+                    const done = await s.applyTheme(String(siteId ?? ''), body, caller);
+                    return json({ ...done }, `Theme ${String(done.site.themeId)} is on the site (not published)`);
+                }),
+            },
+            {
                 name: 'site_blocks_catalog',
                 description: 'The block catalogue: every block type with its category, whether it holds other blocks, and its settings (name, type, required, limits, options). A page document is `{ version: 1, blocks: [{ id, type, settings, children? }] }`',
                 inputSchema: schema({}),

@@ -95,11 +95,12 @@ describe('site flows', () => {
     it('the steps are listed with their group, permission and settings', async () => {
         await start();
         const steps = (await request(h.cli.app).get(`${F}/steps`)).body as any[];
-        for (const type of ['site.publish', 'site.page.unpublish', 'site.rebuild', 'site.submission.mark']) {
+        for (const type of ['site.publish', 'site.page.unpublish', 'site.rebuild', 'site.theme.apply', 'site.submission.mark']) {
             expect(steps.find((s) => s.type === type), type).toMatchObject({ group: 'Site', available: true });
         }
         expect(steps.find((s) => s.type === 'site.publish').requiredPermissions).toEqual(['site:publish']);
         expect(steps.find((s) => s.type === 'site.submission.mark').requiredPermissions).toEqual(['site:forms']);
+        expect(steps.find((s) => s.type === 'site.theme.apply').requiredPermissions).toEqual(['site:design']);
         expect(steps.find((s) => s.type === 'site.publish').configSchema.required).toEqual(['site']);
     });
 
@@ -128,6 +129,16 @@ describe('site flows', () => {
         expect((await a.get(`/versions/${rebuilt.output?.versionId ?? (await a.get(`/sites/${site.id}/versions`)).body.items[0].id}`)).body.note).toBe('Rebuilt');
         // a rebuild publishes no draft: the edited page is still "changed"
         expect((await a.get(`/pages/${about.id}`)).body.state).toBe('changed');
+    });
+
+    it('site.theme.apply puts a bundled theme on a site and publishes nothing', async () => {
+        const a = await start();
+        const site = await a.site({ name: 'Shop', pathPrefix: '/shop' });
+        const run1 = await run('theme', flowOf([['t', 'site.theme.apply', { site: 'Shop', theme: 'base', chrome: 'keep' }]], ['site:design']));
+        expect(run1.status).toBe('completed');
+        const bad = await run('theme-bad', flowOf([['t', 'site.theme.apply', { site: site.id, theme: 'nope' }]], ['site:design']));
+        expect(bad.status).not.toBe('completed');
+        expect((await a.get(`/sites/${site.id}/versions`)).body.items).toEqual([]);
     });
 
     it('a step runs as the flow: without the permission it fails; a wrong site or page is a config error', async () => {

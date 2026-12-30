@@ -381,6 +381,13 @@ export class SiteService {
             now: () => this.now(),
             scripts: () => this.options.themeScripts ?? 'allow',
             prefix: '/api/v1/qd/site',
+            emit: async (type, data) => {
+                try {
+                    await this.options.publishEvent?.(type, data);
+                } catch (err) {
+                    this.options.logger?.warn(`site: publishing the event ${type} failed: ${String(err)}`);
+                }
+            },
         });
         this.data = new SiteData({
             store: options.store,
