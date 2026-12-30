@@ -750,18 +750,22 @@ export class FlowsService {
      * definition source switches by its file (`enabledBySource`) is left alone. Done by the plugin on its own account (`by` names who asked); answers how many were disabled.
      */
     async disableScope(scope: FlowScope, by: string): Promise<number> {
-        let disabled = 0;
+        // The rows are collected first and changed after: paging a filtered list while its rows leave the filter would skip every other page
+        const rows: FlowRecord[] = [];
         for (let page = 1; ; page++) {
-            const rows = await this.store.listFlows({ scope, enabled: true, paging: { page, size: 200, skip: (page - 1) * 200 } });
-            for (const row of rows.items) {
-                if (row.enabledBySource) continue;
-                await this.store.setFlowState(row.id, { enabled: false }, { updatedAt: this.now(), updatedBy: by });
-                await this.audit('flows.disable', SYSTEM_CALLER, `flow:${row.name}`, `Disabled flow ${row.name}: ${scope.plugin} ${scope.id} was deleted`, { flowId: row.id, scope });
-                await this.emit('flow:disabled', row as FlowRecord);
-                disabled++;
-            }
-            if (page * 200 >= rows.total) return disabled;
+            const found = await this.store.listFlows({ scope, enabled: true, paging: { page, size: 200, skip: (page - 1) * 200 } });
+            rows.push(...(found.items as unknown as FlowRecord[]));
+            if (page * 200 >= found.total) break;
         }
+        let disabled = 0;
+        for (const row of rows) {
+            if ((row as unknown as { enabledBySource?: boolean }).enabledBySource) continue;
+            await this.store.setFlowState(row.id, { enabled: false }, { updatedAt: this.now(), updatedBy: by });
+            await this.audit('flows.disable', SYSTEM_CALLER, `flow:${row.name}`, `Disabled flow ${row.name}: ${scope.plugin} ${scope.id} was deleted`, { flowId: row.id, scope });
+            await this.emit('flow:disabled', row);
+            disabled++;
+        }
+        return disabled;
     }
 
     async versions(caller: FlowsCaller, idOrName: string, query: Record<string, unknown> = {}) {

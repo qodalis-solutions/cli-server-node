@@ -74,6 +74,10 @@ describe('site flows', () => {
         for (const e of seen.filter((x) => EVENTS.includes(x.type))) expect(e.data).toMatchObject({ siteId: site.id });
         expect(by('site:published')[0]).toMatchObject({ siteName: 'Shop', number: 1 });
         expect(by('site:page-saved').map((d) => d.action)).toEqual(expect.arrayContaining(['create', 'update']));
+        const copy = await a.post(`/pages/${page.id}/duplicate`, {});
+        expect(copy.status).toBe(201);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(by('site:page-saved').map((d) => d.action)).toContain('duplicate');
         expect(by('site:page-published').map((d) => d.path).sort()).toEqual(['/', '/about']);
         expect(by('site:form-submitted')[0]).toMatchObject({ siteName: 'Shop', formName: 'Contact', pagePath: '/about', data: { email: 'ana@example.com' } });
         expect(by('site:address-changed')[0]).toMatchObject({ pathPrefix: '/store', previousPathPrefix: '/shop', rebuilt: true });
@@ -274,6 +278,20 @@ describe('site flows', () => {
             const yaml = (await flows!.service.toYaml(SYSTEM_CALLER, { ids: [f1.id] })).yaml;
             expect(yaml).toMatch(/scope:\n\s+plugin: site\n\s+id: /);
         });
+
+        it('deleting a site with more than 200 flows disables every one of them (the pages of the list are not skipped while it shrinks)', async () => {
+            const a = await start();
+            const site = await a.site({ pathPrefix: '/many' });
+            for (let i = 0; i < 450; i++) {
+                const flow = await flows!.service.create(SYSTEM_CALLER, { name: `many-${i}`, definition: scoped(site.id) });
+                await flows!.service.publish(SYSTEM_CALLER, flow.id, {});
+                await flows!.service.setEnabled(SYSTEM_CALLER, flow.id, true);
+            }
+            const res = await a.del(`/sites/${site.id}`);
+            expect(res.status).toBeLessThan(300);
+            const left = (await request(h.cli.app).get(`${F}?scope=site:${site.id}&enabled=true&size=1`)).body;
+            expect(left.total).toBe(0);
+        }, 60_000);
 
         it('deleting a site disables its flows and the answer says how many; flows of other sites and unscoped flows stay', async () => {
             const a = await start();

@@ -1980,7 +1980,7 @@ export class SiteService {
         this.checkSlug(slug, page.parentId, page.parentId ? (paths.get(page.parentId) ?? '/') : '/');
         await this.writePage(copy, { create: true, revision: { pageId: copy.id, revision: 1, snapshot: snapshotOf(copy), createdAt: now, createdBy: actorName(caller) } });
         await this.audit('site.page.create', caller, `page:${copy.id}`, `Page "${copy.title}" created by duplicating "${page.title}"`, { siteId: site.id, pageId: copy.id, from: id });
-        void this.emit('site:page-saved', site, { pageId: copy.id, title: copy.title, slug: copy.slug, revision: copy.revision, action: 'create' });
+        void this.emit('site:page-saved', site, { pageId: copy.id, title: copy.title, slug: copy.slug, revision: copy.revision, action: 'duplicate' });
         return this.pageView(copy);
     }
 
