@@ -14,17 +14,17 @@ export {
     AiError,
     AiTurnRunner,
     MAX_TURNS_PER_USER,
-    defaultInstructions,
     type AiAuditEvent,
     type AiEventBus,
-    type AiPageContext,
     type AiSettings,
     type AiToolService,
     type AiTurnDeps,
-    type InstructionsInput,
 } from './turn';
 export { AiIdentity, UNREVALIDATED_MS, type StoredIdentity, type IQdServerAuth, type QdServerAuthContext } from './identity';
 export { AiLease, AI_DECIDED_EVENT, AI_EVENTS, AI_STOP_EVENT, EVENTS_KEPT_MS, LEASE_MS, RENEW_MS, SCAN_MS, type AiLeaseDeps, type AiLeaseHandlers } from './lease';
 export { scriptedProvider, type ScriptStep } from './testing/scripted-provider';
 /** The plugin's entry point (`builder.addPlugin(aiPluginEntry, options)`). */
 export * as aiPluginEntry from './plugin';
+export { AiCompletion, UNKNOWN_CAPABILITIES, type AiCompleteRequest, type AiCompleteResult, type AiCompletionDeps, type AiModelChoice } from './completion';
+export { buildInstructions, type AiPageContext, type InstructionsInput, type ServerInfo } from './instructions';
+export { fitHistory, estimateTokens, toModelMessages, SUMMARISE_AT, SUMMARISE_TO, type FitHistoryInput, type FittedHistory } from './history';

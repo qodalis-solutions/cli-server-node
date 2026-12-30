@@ -163,6 +163,16 @@ export class MemoryAiStore implements AiStore {
             for (const r of this.range(userId, from, to)) add(days, r.at.slice(0, 10), r);
             return [...days.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, t]) => ({ day, ...t }));
         },
+        byDayModel: async (userId, from, to) => {
+            const keys = new Map<string, AiUsageTotals>();
+            for (const r of this.range(userId, from, to)) add(keys, `${r.at.slice(0, 10)}\u0000${r.model}`, r);
+            return [...keys.entries()]
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([key, t]) => {
+                    const [day, model] = key.split('\u0000');
+                    return { day, model, ...t };
+                });
+        },
         byUser: async (from, to, paging) => {
             const users = new Map<string, AiUsageTotals>();
             for (const r of this.range(undefined, from, to)) add(users, r.userId, r);

@@ -1,11 +1,14 @@
 /** The ai plugin from its entry point: manifest, needsConfiguration, the model's capabilities in the settings, the shared service. */
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import * as aiEntry from '../../plugins/ai/plugin';
 import { AiService } from '../../plugins/ai/service';
 import { scriptedProvider } from '../../plugins/ai/testing/scripted-provider';
 import { AI_SERVICE } from '../../plugins/ai/model';
+import { AI_CONSOLE_MODULE, aiConsolePage } from '../../plugins/ai/console-page';
+import { AI_PERMISSION_ENTRIES } from '../../plugins/ai/plugin';
 import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
 
@@ -195,5 +198,19 @@ describe('ai plugin entry', () => {
         };
         service.providers.invalidate();
         await expect(set({ model: 'whatever' })).resolves.toBeUndefined();
+    });
+});
+
+describe('the Console and permissions of the plugin', () => {
+    it('declares the Console module ai: group operations, panel and palette widgets, permission ai:use', () => {
+        expect(AI_CONSOLE_MODULE).toMatchObject({ id: 'ai', group: 'operations', widgets: ['panel', 'palette'], permission: 'ai:use' });
+        const dir = mkdtempSync(join(tmpdir(), 'ai-console-'));
+        dirs.push(dir);
+        writeFileSync(join(dir, 'extension.js'), '// built');
+        expect(aiConsolePage(dir)).toMatchObject({ prefix: '/qd/modules/ai', extension: { id: 'ai', group: 'operations', permission: 'ai:use', widgets: ['panel', 'palette'] } });
+        expect(aiConsolePage(false)).toBeUndefined();
+    });
+    it('the permissions ai:use, ai:admin and ai:audit are in the catalog group "AI assistant"', () => {
+        expect(AI_PERMISSION_ENTRIES.map((p) => [p.name, p.group])).toEqual([['ai:use', 'AI assistant'], ['ai:admin', 'AI assistant'], ['ai:audit', 'AI assistant']]);
     });
 });
