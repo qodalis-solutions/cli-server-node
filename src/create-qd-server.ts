@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { createRequire } from 'module';
+import { installAsyncHandlerSupport } from './express-async';
 import { createErrorPages, isApiPath, wantsHtmlPage, type ServerErrorPagesService } from './error-pages/error-pages';
 import { CustomEventTypes } from './events/custom-event-types';
 import { createChoicesRouter } from './config/choices-controller';
@@ -315,7 +316,14 @@ function installFinalHandler(app: express.Express, pages: ServerErrorPagesServic
         if (res.headersSent) return framework(req, res, err);
         if (err) {
             const status = Number((err as { status?: number; statusCode?: number }).status ?? (err as { statusCode?: number }).statusCode);
-            if ((Number.isFinite(status) && status >= 400 && status < 500) || !wantsHtmlPage(req) || isApiPath(req.path)) return framework(req, res, err);
+            if (Number.isFinite(status) && status >= 400 && status < 500) return framework(req, res, err);
+            // Under /api an unexpected error is JSON, with no message and no stack (the detail goes to the log once)
+            if (isApiPath(req.path)) {
+                logger.error('request failed: %s', String((err as Error)?.stack ?? err));
+                res.status(500).json({ error: 'Internal server error', code: 'internal' });
+                return;
+            }
+            if (!wantsHtmlPage(req)) return framework(req, res, err);
             // Never the message or the stack: a page of the server shows no detail
             logger.error('request failed: %s', String((err as Error)?.stack ?? err));
             return pages.render(req, res, 500);
@@ -634,6 +642,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         logger.warn('shell options are set but enableShell is false: the shell stays disabled');
     }
 
+    installAsyncHandlerSupport();
     const app = express();
     // The server's own pages (404, 403, 500, 503); the admin plugin plugs its settings in, a plugin that owns an address answers an unmatched request first (`server.errorPages`)
     const errorPages = createErrorPages({ appName: () => builder.appInfo?.name });
