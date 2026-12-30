@@ -33,7 +33,8 @@ import {
     type ValidationError,
 } from '@qodalis/site-engine';
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
-import { BASE_THEME_ID } from './themes';
+import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
+import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
 import { hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -1134,6 +1135,68 @@ export class SiteService {
         }
     }
 
+    /**
+     * `POST /sites/{id}/theme/export` `{ id, name, version, author, description?, pages?: [pageId], sections?: [partId], replace? }`: the site as a theme package, installed with source
+     * `export` (download it like any theme). Needs `site:design` and `site:themes` (403 first). The answer is the installed theme with the `warnings` of the export.
+     */
+    async exportTheme(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Design);
+        this.require(caller, SitePermissions.Themes);
+        const site = await this.requireSite(siteId);
+        const id = v.text(body, 'id', 40, { required: true })!;
+        if (!THEME_ID_PATTERN.test(id) || id === BASE_THEME_ID) throw new SiteError('id must be 2 to 40 characters from a-z, 0-9 and hyphens, starting with a letter, and not "base"', 400, 'id', 'invalid_id');
+        const name = v.text(body, 'name', 100, { required: true })!;
+        const version = v.text(body, 'version', 40, { required: true })!;
+        if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) throw new SiteError('version must be a semantic version like 1.0.0', 400, 'version', 'invalid_version');
+        const author = v.text(body, 'author', 100, { required: true })!;
+        const description = v.text(body, 'description', 500) || `${name}, made from the site "${site.name}".`;
+        const pageIds = this.readIdList(body, 'pages');
+        const sectionIds = this.readIdList(body, 'sections');
+        const replace = v.boolean(body, 'replace') ?? false;
+        const [pages, parts] = await Promise.all([this.store.listPages(siteId), this.store.listParts(siteId)]);
+        for (const pageId of pageIds) if (!pages.some((p) => p.id === pageId)) throw new SiteError(`the page ${pageId} does not exist in this site`, 400, 'pages', 'unknown_page');
+        for (const partId of sectionIds) if (!parts.some((p) => p.id === partId && p.kind === 'shared')) throw new SiteError(`the shared part ${partId} does not exist in this site`, 400, 'sections', 'unknown_part');
+        const catalog = await this.catalogOf(siteId);
+        const paths = this.pathsOf(pages);
+        const chosenPages = pageIds.map((pageId) => pages.find((p) => p.id === pageId)!);
+        const ids = uniqueIds(chosenPages.map((p) => (p.id === site.homePageId ? 'home' : p.slug || p.title)), 'page', 40);
+        const sections = sectionIds.map((partId) => parts.find((p) => p.id === partId)!);
+        const sectionNames = uniqueIds(sections.map((p) => p.name), 'section', 40);
+        const header = site.header ? parts.find((p) => p.id === site.header) : undefined;
+        const footer = site.footer ? parts.find((p) => p.id === site.footer) : undefined;
+        const documents = [...chosenPages.map((p) => p.document), ...sections.map((p) => p.document), ...(header ? [header.document] : []), ...(footer ? [footer.document] : [])];
+        const media = new Map<string, ExportMedia>();
+        for (const doc of documents) {
+            for (const mediaId of collectRefs(normalizeDocument(doc, catalog), catalog).media) {
+                const record = media.has(mediaId) ? undefined : await this.store.getMedia(mediaId);
+                const bytes = record && record.siteId === siteId && record.contentType.startsWith('image/') ? await this.mediaBytes(record) : undefined;
+                if (record && bytes) media.set(mediaId, { bytes, alt: record.alt, fileName: record.fileName, contentType: record.contentType });
+            }
+        }
+        const current = site.themeId ? await this.themes.bundleTheme(site.themeId).then(async (b) => (b ? { manifest: b.record.manifest, files: (await this.store.readThemeFiles(b.record.id)).map((f) => ({ path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) })) } : undefined)) : undefined;
+        const built = buildExport({
+            meta: { id, name, version, author, description },
+            engineRange: `^${ENGINE_VERSION.split('.')[0]}.${ENGINE_VERSION.split('.')[1]}.0`,
+            tokens: site.theme,
+            menus: { header: site.headerMenuId, footer: site.footerMenuId },
+            current,
+            ...(header ? { header: { name: header.name, document: normalizeDocument(header.document, catalog) } } : {}),
+            ...(footer ? { footer: { name: footer.name, document: normalizeDocument(footer.document, catalog) } } : {}),
+            pages: chosenPages.map((p, i) => ({
+                id: ids[i], name: p.title, description: '', slug: p.id === site.homePageId ? '/' : (paths.get(p.id) ?? `/${p.slug}`).slice(1).replace(/\//g, '-'),
+                seo: { title: p.seoTitle, description: p.seoDescription }, document: normalizeDocument(p.document, catalog),
+            })),
+            sections: sections.map((p, i) => ({ id: sectionNames[i], name: p.name, document: normalizeDocument(p.document, catalog) })),
+            media,
+            catalog,
+        });
+        // The page ids of links are the ids of the exported pages
+        const { theme, created } = await this.themes.installPackage(built.files, caller, { source: 'export', replace });
+        await this.audit('site.theme.export', caller, `site:${siteId}`, `Site "${site.name}" exported as theme "${id}" ${version}`, { siteId, themeId: id, version, pages: chosenPages.length, sections: sections.length });
+        return { theme: { ...theme, warnings: [...built.warnings.map((message) => ({ code: message.split(':')[0], message })), ...(theme.warnings as unknown[])] }, created };
+    }
+
     /** The engine's build of a bundle; it throws for a bundle it cannot build (400 `invalid_build`). */
     private buildOrThrow(bundle: SiteBundle): { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] } {
         try {
@@ -1604,7 +1667,7 @@ export class SiteService {
 
     // ---------------------------------------------------------------- bundle and publishing
 
-    private readIdList(body: Json, field: 'publish' | 'unpublish'): string[] {
+    private readIdList(body: Json, field: 'publish' | 'unpublish' | 'pages' | 'sections'): string[] {
         const value = body[field];
         if (value === undefined || value === null) return [];
         if (!Array.isArray(value) || value.some((x) => typeof x !== 'string')) throw new SiteError(`${field} must be a list of page ids`, 400, field);

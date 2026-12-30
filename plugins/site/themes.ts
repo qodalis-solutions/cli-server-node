@@ -222,6 +222,17 @@ export class SiteThemes {
         return this.install(manifest, files, bytes, caller, { source: 'upload', ...flags }, warnings);
     }
 
+    /** Packs files made by the server (an export of a site), reads them back through the same checks as an upload and installs them: a package that fails is 409 `export_invalid`. */
+    async installPackage(files: PackageFile[], caller: SiteCaller, flags: InstallFlags): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        await this.starting;
+        const bytes = writeArchive(files);
+        const read = this.evaluate(bytes);
+        if (read.errors.length || !read.manifest) {
+            throw new SiteError(`the theme made from the site is not valid (${read.errors.length} problem${read.errors.length === 1 ? '' : 's'}): ${read.errors[0]?.message ?? 'no theme.json'}`, 409, undefined, 'export_invalid', { errors: read.errors.map(issue), warnings: read.warnings.map(issue) });
+        }
+        return this.install(read.manifest, read.files, bytes, caller, flags, read.warnings);
+    }
+
     /** Stores a checked package. Also used by the export of a site and by the bundled themes. */
     async install(manifest: ThemeManifest, files: PackageFile[], packed: Uint8Array, caller: SiteCaller, flags: InstallFlags, warnings: PackageIssue[] = []): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         const source = flags.source ?? 'upload';
