@@ -160,7 +160,7 @@ export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
                 type: 'object',
                 properties: {
                     submission: { type: 'string', title: 'Submission', description: 'The id of the submission (the event site:form-submitted has it as submissionId)' },
-                    status: { type: 'string', title: 'Mark as', enum: ['read', 'spam'], default: 'read' },
+                    status: { type: 'string', title: 'Mark as', enum: ['read', 'spam', 'approved'], default: 'read' },
                 },
                 required: ['submission', 'status'],
             },
@@ -170,7 +170,7 @@ export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
                 const id = String(ctx.config.submission ?? '').trim();
                 const status = String(ctx.config.status ?? '');
                 if (!id) throw new FlowStepError('config_error', 'the submission is required');
-                if (!(['read', 'spam'] as readonly string[]).includes(status) || !(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new FlowStepError('config_error', 'status must be read or spam');
+                if (!(['read', 'spam', 'approved'] as readonly string[]).includes(status) || !(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new FlowStepError('config_error', 'status must be read, spam or approved');
                 return run(async () => {
                     await service.updateSubmission(id, { status }, callerOf(ctx));
                     return { port: 'out', output: { submissionId: id, status } };

@@ -191,8 +191,11 @@ describe('site flows', () => {
         const read = await run('mark-read', flowOf([['m', 'site.submission.mark', { submission: sub.id, status: 'read' }]], ['site:forms']));
         expect(read.status).toBe('completed');
         expect((await a.get(`/forms/${form.id}/submissions`)).body.items[0].status).toBe('read');
-        // a status other than read or spam is refused when the flow is saved for publishing
-        const bad = await flows!.service.create(SYSTEM_CALLER, { name: 'mark-bad', definition: flowOf([['m', 'site.submission.mark', { submission: sub.id, status: 'approved' }]], ['site:forms']) });
+        // approved (what a moderation flow does: the entry then shows in a public list) works; another status is refused when the flow is saved for publishing
+        const approved = await run('mark-approved', flowOf([['m', 'site.submission.mark', { submission: sub.id, status: 'approved' }]], ['site:forms']));
+        expect(approved.status).toBe('completed');
+        expect((await a.get(`/forms/${form.id}/submissions`)).body.items[0].status).toBe('approved');
+        const bad = await flows!.service.create(SYSTEM_CALLER, { name: 'mark-bad', definition: flowOf([['m', 'site.submission.mark', { submission: sub.id, status: 'new' }]], ['site:forms']) });
         expect(bad.issues.map((i: any) => [i.code, i.field])).toContainEqual(['invalid_field', 'status']);
     });
 

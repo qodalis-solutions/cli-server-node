@@ -1891,12 +1891,20 @@ A demo that is not started with a variable behaves as before (events and cache i
 
 ### Site flows in the demo
 
-The demo's site Harbor (`/site`) has a Contact page (in the main menu, beside the Guestbook) with a "Contact" form (name, email, message, consent) and three enabled site flows, made once as ordinary flows (editable; the site's Flows tab lists them; a record that exists is left alone). Try:
+The demo site Harbor (`/site`) has four pages in its main menu whose forms start flows, and three flows that need no visitor. All are made once, as ordinary flows (editable; the site's Flows tab lists them; a record that exists is left alone). The code is `demo/src/demo-site-interactions.ts`; `src/__tests__/site-demo-interactions.test.ts` runs every row below.
 
-- Fill in the form at `/site/contact`: the flow `site-demo-contact` sends an email through the capture provider (`GET /api/v1/qd/messaging/capture`, or the Messaging page) and creates a task in the project DEMO.
-- Publish a page (Console, or `site publish`): `site-demo-published` notifies everyone with `admin:access`.
-- `site-demo-rebuild` publishes the site every Monday at 03:00: run it now from the flow with Run.
-- The dynamic sources: Blog (content articles), Customers (a data set of the demo's SQLite table `customers`) and Guestbook (the answers of a form).
+| Page | Do | Expected | Where to look |
+|---|---|---|---|
+| `/site/contact` | topic *sales* | a captured email and a task in DEMO | Messaging, Captured; Tasks, DEMO |
+| | topic *support* | an urgent-priority task | Tasks, DEMO |
+| | topic *other* | a notification (people with `admin:access`) | the Console bell |
+| | topic *break* | the run fails on purpose | Flows, Runs (red run, step `boom`) |
+| `/site/newsletter` | subscribe | the run waits one minute, then a welcome email | Flows, Runs (waiting); Messaging, Captured |
+| `/site/guestbook` | sign it | an approval task in DEMO; move it to *Done* and the entry shows on the page, to *Cancelled* and it never does | Tasks, DEMO; the page |
+| `/site/quote` | ask for a quote | the estimate (9, 29 or 79 EUR per seat by plan, times the seats) in a captured email; the request appears in the list on the page | Messaging, Captured; the page |
+| Console | publish a page | a notification | the Console bell |
+| Console | publish the site | an HTTP call to Open-Meteo (allowed host) | Flows, Runs, step `call` |
+| (Monday 03:00) | run `site-demo-rebuild` now | the site is published again | Flows, Runs |
 
 ### Flows and runtime jobs in the demo
 
