@@ -772,3 +772,96 @@ describe('fix round 1', () => {
         expect(Buffer.byteLength(utf8.text, 'utf8')).toBeGreaterThan(1024 * 1024 - 100);
     });
 });
+
+describe('fix round 2: stop and a send against a decision (A6)', () => {
+    /** Holds the first call of `fn` of the object until the returned release function is called; `reached` resolves when it is held. */
+    function hold<T extends object, K extends keyof T>(target: T, key: K): { reached: Promise<void>; release: () => void } {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let reachedNow!: () => void;
+        const reached = new Promise<void>((r) => (reachedNow = r));
+        const original = (target[key] as unknown as (...a: unknown[]) => Promise<unknown>).bind(target);
+        let held = false;
+        (target as Record<K, unknown>)[key] = async (...args: unknown[]) => {
+            if (!held) {
+                held = true;
+                reachedNow();
+                await gate;
+            }
+            return original(...args);
+        };
+        return { reached, release };
+    }
+
+    async function waiting(h: Harness, script: AiChatEvent[][]) {
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        return { conv, approval: (await h.approvalOf(conv.id, 'c1'))! };
+    }
+
+    it('a: a stop that arrives while decide holds the run slot ends the turn stopped and the approved call never runs', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS]] });
+        const { conv, approval } = await waiting(h, []);
+        const gate = hold(h.store.approvals, 'pending');
+        const deciding = h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve' });
+        await gate.reached;
+        const stopping = h.runner.stop(conv.id);
+        gate.release();
+        await deciding;
+        await stopping;
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toHaveLength(0);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'stopped' });
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        // The call never ran: its decision no longer stands, and the next request is valid
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('expired');
+        const result = (await h.messages(conv.id)).find((m) => m.role === 'tool')!.result!;
+        expect(result).toMatchObject({ callId: 'c1', isError: true, text: vectors.turns.sentences.stopped });
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(1);
+    });
+
+    it('b: a send that registered first wins over a late decision: the decided call has its own sentence and its approval ends expired', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const { conv, approval } = await waiting(h, []);
+        const gate = hold(h.store.usage, 'sumBillable');
+        const sending = h.runner.send(conv.id, h.caller, message('again'));
+        await gate.reached;
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve' });
+        gate.release();
+        await sending;
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toHaveLength(0);
+        const result = (await h.messages(conv.id)).find((m) => m.role === 'tool')!.result!;
+        expect(result).toMatchObject({ callId: 'c1', isError: true, text: vectors.turns.sentences.supersededDecided });
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('expired');
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+        // A call nobody had decided keeps the sentence of an undecided one
+        const h2 = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [END_STOP]] });
+        const w2 = await waiting(h2, []);
+        await h2.runner.send(w2.conv.id, h2.caller, message('again'));
+        await h2.runner.idle(w2.conv.id);
+        expect((await h2.messages(w2.conv.id)).find((m) => m.role === 'tool')!.result!.text).toBe(vectors.turns.sentences.superseded);
+        expect((await h2.store.approvals.get(w2.approval.id))!.status).toBe('expired');
+    });
+
+    it('b: a send that fails after it claimed the slot does not leave the conversation waiting with nothing pending: the decided turn goes on', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const { conv, approval } = await waiting(h, []);
+        const gate = hold(h.store.usage, 'sumBillable');
+        const sending = failure(h.runner.send(conv.id, h.caller, message('again')));
+        await gate.reached;
+        // The budget runs out while the send holds the slot
+        await h.store.usage.add({ userId: 'u1', conversationId: conv.id, purpose: 'assistant', providerType: 'test', model: 'm', input: 5_000_000, output: 0, cacheRead: 0, cacheWrite: 0, at: new Date().toISOString() });
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve' });
+        gate.release();
+        expect(await sending).toMatchObject({ code: 'budget_user', status: 429 });
+        await h.runner.idle(conv.id);
+        const status = (await h.store.conversations.get(conv.id))!.status;
+        expect(status).toBe('idle');
+        // The approved call ran (the person decided it), and nothing waits
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toHaveLength(1);
+        expect(await h.store.approvals.pending(conv.id)).toEqual([]);
+        expect((await h.messages(conv.id)).filter((m) => m.role === 'user')).toHaveLength(1);
+    });
+});

@@ -120,6 +120,11 @@ describe.each(['memory', 'sql'] as const)('AI store (%s)', (kind) => {
         expect(await store.approvals.expire(c.id)).toBe(1);
         expect((await store.approvals.get(other.id))?.status).toBe('expired');
         expect((await store.approvals.list(c.id)).map((a) => a.status).sort()).toEqual(['approved', 'approved', 'expired']);
+        // An approved decision whose call never ran expires; one of another call, or a pending one, does not
+        expect(await store.approvals.expireApproved(c.id, [])).toBe(0);
+        expect(await store.approvals.expireApproved(c.id, ['c9', 'nope'])).toBe(1);
+        expect((await store.approvals.get(reclassed.id))?.status).toBe('expired');
+        expect((await store.approvals.get(ap.id))?.status).toBe('approved');
     });
 
     it('deleteForUser removes conversations, messages, approvals and events and keeps usage rows', async () => {

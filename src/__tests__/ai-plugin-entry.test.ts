@@ -52,6 +52,27 @@ async function start(configure: (b: any) => void = () => undefined, options: QdS
 const manifest = () => JSON.parse(readFileSync(join(ROOT, 'plugins', 'ai', 'package.json'), 'utf8'));
 const admin = { hasPermission: () => true, via: 'api' } as never;
 
+describe('ai plugin entry: ownership and restart (A6)', () => {
+    it('a configured plugin is running (its turns, lease and scan start), declares the event ai:stop (internal) and stops its turns in a shutdown hook', async () => {
+        const cli = createQdServer({
+            dataDir: dataDir(),
+            allowAnonymousAdmin: true,
+            configure: (b) => {
+                b.addConnectionType({ id: 'ai-test', title: 'Test model', kind: 'ai', fields: [] });
+                b.addConnection('main', { type: 'ai-test' });
+                b.addPlugin(aiEntry, { connection: 'main', model: 'test-model' });
+            },
+        });
+        servers.push(cli);
+        await cli.serverPlugins.ready();
+        expect(cli.serverPlugins.states().find((s) => s.name === 'ai')!.status).toBe('loaded');
+        const catalog = cli.builder.pluginServices.get<{ find(type: string): { audience?: unknown; source?: string } | undefined }>('events.catalog');
+        expect(catalog?.find('ai:stop')).toMatchObject({ audience: 'internal' });
+        // The shutdown hook runs the lease's shutdown, the runner's dispose and the store's close without error
+        await expect(cli.restart.runHooks()).resolves.toBeUndefined();
+    });
+});
+
 describe('ai plugin entry', () => {
     it('the package.json block equals what the entry declares: order 66, optional databases and users, provides ai, the settings of the spec', () => {
         const pkg = manifest();
