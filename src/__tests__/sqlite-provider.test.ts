@@ -454,11 +454,12 @@ describe('SqliteFileStorageProvider table names (Qd + PascalCase)', () => {
         expect(tables).not.toContain('files');
         expect(tables).not.toContain('idx_files_parent');
         expect(check.prepare('PRAGMA table_info("QdFiles")').all().map((c: { name: string }) => c.name)).toEqual([
-            'Id', 'Path', 'Name', 'Type', 'Content', 'Size', 'Permissions', 'CreatedAt', 'ModifiedAt', 'ParentPath',
+            'Id', 'Path', 'Name', 'Type', 'Content', 'Size', 'Permissions', 'CreatedAt', 'ModifiedAt', 'ParentPath', 'Revision',
         ]);
         expect(check.prepare('SELECT "Source", "Id" FROM "QdMigrations" ORDER BY "Id"').all()).toEqual([
             { Source: 'qd-filesystem', Id: '1' },
             { Source: 'qd-filesystem', Id: '2' },
+            { Source: 'qd-filesystem', Id: '3' },
         ]);
         check.close();
     });

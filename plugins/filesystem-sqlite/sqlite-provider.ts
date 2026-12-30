@@ -11,6 +11,8 @@ import {
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
+    WriteConflictError,
+    type WriteCondition,
 } from '@qodalis/server-plugin-filesystem';
 import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemSqliteInstalledPlugin } from './package-info';
@@ -19,6 +21,7 @@ import {
     QdMigrationRunner,
     adoptLegacyTable,
     codeSource,
+    columnExists,
     sqliteConnection,
     tableExists,
     type QdMigrationSource,
@@ -39,7 +42,7 @@ export interface SqliteProviderOptions extends Pick<QdTableNameOptions, 'tablePr
  * so every column is aliased.
  */
 const ROW_COLUMNS_OF = (c: Columns) =>
-    `id AS id, path AS path, name AS name, type AS type, content AS content, size AS size, permissions AS permissions, "${c.CreatedAt}" AS created_at, "${c.ModifiedAt}" AS modified_at, "${c.ParentPath}" AS parent_path`;
+    `id AS id, path AS path, name AS name, type AS type, content AS content, size AS size, permissions AS permissions, "${c.CreatedAt}" AS created_at, "${c.ModifiedAt}" AS modified_at, "${c.ParentPath}" AS parent_path, "${c.Revision}" AS revision`;
 
 const LEGACY_COLUMNS = {
     id: 'Id',
@@ -54,7 +57,7 @@ const LEGACY_COLUMNS = {
     parent_path: 'ParentPath',
 } as const;
 
-type Columns = { CreatedAt: string; ModifiedAt: string; ParentPath: string };
+type Columns = { CreatedAt: string; ModifiedAt: string; ParentPath: string; Revision: string };
 
 /** The schema of the files table as migrations (source `qd-filesystem`); `table` is unquoted. */
 export function filesystemSqliteMigrations(table: string, legacy = false): QdMigrationSource {
@@ -88,6 +91,15 @@ export function filesystemSqliteMigrations(table: string, legacy = false): QdMig
                 const parent = legacy ? 'parent_path' : 'ParentPath';
                 if (!legacy) await db.exec('DROP INDEX IF EXISTS "idx_files_parent"');
                 await db.exec(`CREATE INDEX IF NOT EXISTS "${legacy ? 'idx_files_parent' : `IX_${table}_ParentPath`}" ON "${table}" ("${parent}")`);
+            },
+        },
+        {
+            id: '3',
+            name: 'revision counter (etags)',
+            up: async (db) => {
+                // A change counter per file: the etag is `<id>-<revision>`, so it changes with every write without reading the content
+                const revision = legacy ? 'revision' : 'Revision';
+                if (!(await columnExists(db, table, revision))) await db.exec(`ALTER TABLE "${table}" ADD COLUMN "${revision}" INTEGER NOT NULL DEFAULT 0`);
             },
         },
     ], { tables: legacy ? [] : [table] });
@@ -130,8 +142,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         const name = qdTableName('Files', { tablePrefix: options.tablePrefix, tables: options.tables, legacyTableNames: legacy }, 'files');
         this.table = `"${name}"`;
         this.c = legacy
-            ? { CreatedAt: 'created_at', ModifiedAt: 'modified_at', ParentPath: 'parent_path' }
-            : { CreatedAt: 'CreatedAt', ModifiedAt: 'ModifiedAt', ParentPath: 'ParentPath' };
+            ? { CreatedAt: 'created_at', ModifiedAt: 'modified_at', ParentPath: 'parent_path', Revision: 'revision' }
+            : { CreatedAt: 'CreatedAt', ModifiedAt: 'ModifiedAt', ParentPath: 'ParentPath', Revision: 'Revision' };
         this.connection = sqliteConnection(this.db);
         this.migrationSource = filesystemSqliteMigrations(name, legacy);
         // The schema is versioned: the first start after an upgrade renames `files` and its columns, keeping the data
@@ -196,7 +208,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         }
 
         const rows = this.db.prepare(
-            `SELECT name AS name, type AS type, size AS size, ${this.c.ModifiedAt} AS modified_at, permissions AS permissions FROM ${this.table} WHERE ${this.c.ParentPath} = ? ORDER BY name`
+            `SELECT id AS id, name AS name, type AS type, size AS size, ${this.c.ModifiedAt} AS modified_at, permissions AS permissions, "${this.c.Revision}" AS revision FROM ${this.table} WHERE ${this.c.ParentPath} = ? ORDER BY name`
         ).all(normalized) as FileRow[];
 
         return rows.map((r) => ({
@@ -205,6 +217,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             size: r.size,
             modified: r.modified_at,
             permissions: r.permissions,
+            ...(r.type === 'file' ? { etag: etagOfRow(r) } : {}),
         }));
     }
 
@@ -226,6 +239,10 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
 
     async writeFile(path: string, content: string | Buffer): Promise<void> {
         await this.ready;
+        this.writeSync(path, content);
+    }
+
+    private writeSync(path: string, content: string | Buffer): void {
         const normalized = this.normalizePath(path);
         const parentPath = this.getParentPath(normalized);
         const name = this.getBaseName(normalized);
@@ -252,7 +269,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
 
         if (existing) {
             this.db.prepare(
-                `UPDATE ${this.table} SET content = ?, size = ?, ${this.c.ModifiedAt} = ? WHERE path = ?`
+                `UPDATE ${this.table} SET content = ?, size = ?, ${this.c.ModifiedAt} = ?, "${this.c.Revision}" = "${this.c.Revision}" + 1 WHERE path = ?`
             ).run(contentStr, size, now, normalized);
         } else {
             this.db.prepare(
@@ -278,7 +295,33 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             created: node.created_at,
             modified: node.modified_at,
             permissions: node.permissions,
+            ...(node.type === 'file' ? { etag: etagOfRow(node) } : {}),
         };
+    }
+
+    async etag(path: string): Promise<string> {
+        await this.ready;
+        const normalized = this.normalizePath(path);
+        const node = this.getRow(normalized);
+        if (!node) throw new FileNotFoundError(normalized);
+        if (node.type === 'directory') throw new IsADirectoryError(normalized);
+        return etagOfRow(node);
+    }
+
+    /** Writes a file when the condition holds, checked and written in one transaction (and `WHERE` the revision is the one read). */
+    async writeFileIf(path: string, content: Buffer, condition: WriteCondition): Promise<{ etag: string }> {
+        await this.ready;
+        const normalized = this.normalizePath(path);
+        const run = this.db.transaction(() => {
+            const row = this.getRow(normalized);
+            const current = row && row.type === 'file' ? etagOfRow(row) : null;
+            if (row && row.type === 'directory') throw new IsADirectoryError(normalized);
+            if (condition.ifNoneMatch === '*' && current !== null) throw new FileExistsError(normalized);
+            if (condition.ifMatch !== undefined && (current === null || current !== condition.ifMatch)) throw new WriteConflictError(normalized, current);
+            this.writeSync(normalized, content);
+            return etagOfRow(this.getRow(normalized)!);
+        });
+        return { etag: run.immediate() };
     }
 
     async mkdir(path: string, recursive: boolean = false): Promise<void> {
@@ -500,6 +543,11 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
     }
 }
 
+/** The etag of a file row: its id (never reused) and its change counter, which every write raises. */
+function etagOfRow(row: { id: number; revision?: number }): string {
+    return `${row.id.toString(16)}-${(row.revision ?? 0).toString(16)}`;
+}
+
 /** Raw row shape returned by the provider's queries (aliased to these names). */
 interface FileRow {
     id: number;
@@ -512,4 +560,5 @@ interface FileRow {
     created_at: string;
     modified_at: string;
     parent_path: string | null;
+    revision?: number;
 }

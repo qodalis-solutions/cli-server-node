@@ -94,7 +94,7 @@ describe('MCP fs tools (mcp-1)', () => {
         const created = await call(tools, 'fs_write', { path: '/docs/a.txt', content: 'one', createOnly: true });
         expect(created.isError).toBe(false);
         const etag = (created.structured as { etag: string }).etag;
-        expect(etag).toMatch(/^[0-9a-f]{32}$/);
+        expect(etag).toMatch(/^[0-9A-Za-z._-]+$/);
         expect((await call(tools, 'fs_write', { path: '/docs/a.txt', content: 'two', createOnly: true })).isError).toBe(true);
         expect((await call(tools, 'fs_write', { path: '/docs/a.txt', content: 'stale', ifMatch: 'nope' })).isError).toBe(true);
         expect((await call(tools, 'fs_write', { path: '/docs/a.txt', content: 'second', ifMatch: etag })).isError).toBe(false);

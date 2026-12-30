@@ -59,7 +59,7 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             expect(byName['unknown.zzz'].mime).toBe('application/octet-stream');
             expect(byName['noext'].mime).toBe('application/octet-stream');
             expect(byName['.hidden'].mime).toBe('application/octet-stream');
-            expect(byName['alpha.PNG'].etag).toMatch(/^[0-9a-f]{32}$/);
+            expect(byName['alpha.PNG'].etag).toMatch(/^[0-9A-Za-z._-]+$/);
             expect(byName['dir a'].etag).toBeUndefined();
             expect(byName['dir a'].mime).toBeUndefined();
             expect(res.body.items).toBeUndefined();
@@ -151,13 +151,13 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             await h.put('a/pic.jpeg', 'jpegdata');
             const file = await request(app()).get('/fs/stat').query({ path: h.p('a/pic.jpeg') }).expect(200);
             expect(file.body).toMatchObject({ name: 'pic.jpeg', type: 'file', size: 8, mime: 'image/jpeg' });
-            expect(file.body.etag).toMatch(/^[0-9a-f]{32}$/);
+            expect(file.body.etag).toMatch(/^[0-9A-Za-z._-]+$/);
             expect(file.headers.etag).toBe(`"${file.body.etag}"`);
             const dir = await request(app()).get('/fs/stat').query({ path: h.p('a') }).expect(200);
             expect(dir.body.type).toBe('directory');
             expect(dir.body.etag).toBeUndefined();
             expect(dir.body.mime).toBeUndefined();
-            expect(dir.headers.etag ?? '').not.toMatch(/^"[0-9a-f]{32}"$/);
+            expect(dir.headers.etag ?? '').not.toMatch(/^"[0-9A-Za-z._-]+"$/);
         });
 
         it('stat-2: the etag is the same in ls, stat, cat and download, stable while unchanged, different after a change', async () => {
@@ -188,7 +188,7 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             await h.put('t.txt', 'héllo\nwörld');
             const res = await request(app()).get('/fs/cat').query({ path: h.p('t.txt') }).expect(200);
             expect(res.body).toEqual({ content: 'héllo\nwörld' });
-            expect(res.headers.etag).toMatch(/^"[0-9a-f]{32}"$/);
+            expect(res.headers.etag).toMatch(/^"[0-9A-Za-z._-]+"$/);
         });
 
         it('cat-2: over maxTextBytes is 413 too_large (before reading); exactly the limit is fine', async () => {
@@ -231,7 +231,7 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             expect(res.headers['content-length']).toBe('10');
             expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
             expect(res.headers['content-disposition']).toBe('attachment; filename="r.txt"');
-            expect(res.headers.etag).toMatch(/^"[0-9a-f]{32}"$/);
+            expect(res.headers.etag).toMatch(/^"[0-9A-Za-z._-]+"$/);
             expect(res.headers['content-security-policy']).toBeUndefined();
         });
 
@@ -358,7 +358,7 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             expect(res.body.items.map((e: { path: string }) => e.path)).toEqual([h.p('docs/deep/er/report-final.md'), h.p('docs/Report.txt'), h.p('REPORTS')].sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1)));
             const first = res.body.items.find((e: { name: string }) => e.name === 'Report.txt');
             expect(first).toMatchObject({ type: 'file', size: 1, mime: 'text/plain' });
-            expect(first.etag).toMatch(/^[0-9a-f]{32}$/);
+            expect(first.etag).toMatch(/^[0-9A-Za-z._-]+$/);
             const page = await request(app()).get('/fs/search').query({ path: h.p(), q: 'report', page: 2, size: 2 }).expect(200);
             expect(page.body.items).toHaveLength(1);
             expect(page.body.total).toBe(3);
@@ -430,7 +430,7 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
         it('write-2: If-None-Match: * creates a file from raw bytes (all 256 values) and answers { etag, size, modified } with an ETag header', async () => {
             const res = await request(app()).put('/fs/write').query({ path: h.p('new.bin') }).set('If-None-Match', '*').set('Content-Type', 'application/octet-stream').send(ALL_BYTES).expect(200);
             expect(res.body).toMatchObject({ size: 256 });
-            expect(res.body.etag).toMatch(/^[0-9a-f]{32}$/);
+            expect(res.body.etag).toMatch(/^[0-9A-Za-z._-]+$/);
             expect(typeof res.body.modified).toBe('string');
             expect(res.headers.etag).toBe(`"${res.body.etag}"`);
             const back = await getBytes(app(), `/fs/download?path=${encodeURIComponent(h.p('new.bin'))}`).expect(200);
@@ -724,8 +724,8 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             const send = () => request(app()).post('/fs/upload').field('path', h.p('up')).attach('file', Buffer.from('one'), 'a.txt').attach('file', Buffer.from('two'), 'b.txt');
             const first = await send().expect(200);
             expect(first.body.results).toEqual([
-                { from: 'a.txt', path: h.p('up/a.txt'), size: 3, etag: expect.stringMatching(/^[0-9a-f]{32}$/) },
-                { from: 'b.txt', path: h.p('up/b.txt'), size: 3, etag: expect.stringMatching(/^[0-9a-f]{32}$/) },
+                { from: 'a.txt', path: h.p('up/a.txt'), size: 3, etag: expect.stringMatching(/^[0-9A-Za-z._-]+$/) },
+                { from: 'b.txt', path: h.p('up/b.txt'), size: 3, etag: expect.stringMatching(/^[0-9A-Za-z._-]+$/) },
             ]);
             const again = await send().expect(409);
             expect(again.body.results.map((r: { code: string }) => r.code)).toEqual(['exists', 'exists']);

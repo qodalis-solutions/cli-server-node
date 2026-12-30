@@ -10,6 +10,8 @@ import {
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
+    WriteConflictError,
+    type WriteCondition,
 } from '@qodalis/server-plugin-filesystem';
 import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemJsonInstalledPlugin } from './package-info';
@@ -31,6 +33,8 @@ interface FileNode {
     modifiedAt: string;
     size: number;
     permissions: string;
+    /** Files: the change counter this file got when its content last changed (unique in the storage, so it is the etag). */
+    rev?: number;
 }
 
 function createDirNode(name: string): FileNode {
@@ -70,6 +74,11 @@ function createFileNode(name: string, content: Buffer): FileNode {
     };
 }
 
+/** The etag of a file node: its change counter, raised by every write. */
+function etagOfNode(node: FileNode): string {
+    return (node.rev ?? 0).toString(16);
+}
+
 /**
  * File storage provider that persists a virtual filesystem tree to a single JSON file.
  * The entire tree is loaded on construction and flushed to disk after every mutation.
@@ -82,10 +91,24 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
 
     private root: FileNode;
     private readonly filePath: string;
+    /** The last change counter handed out; saved with the tree, so an etag is never used twice (not even by a file that was deleted). */
+    private counter = 0;
 
     constructor(options: JsonFileProviderOptions) {
         this.filePath = nodePath.resolve(options.filePath);
         this.root = this.load();
+        if (this.numberFiles(this.root)) this.save();
+    }
+
+    /** Gives every file without a counter one (a tree saved before counters existed); true when it did. */
+    private numberFiles(node: FileNode): boolean {
+        let changed = false;
+        if (node.type === 'file' && node.rev === undefined) {
+            node.rev = ++this.counter;
+            changed = true;
+        }
+        for (const child of node.children ?? []) changed = this.numberFiles(child) || changed;
+        return changed;
     }
 
     private load(): FileNode {
@@ -93,7 +116,11 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             if (fs.existsSync(this.filePath)) {
                 const raw = fs.readFileSync(this.filePath, 'utf-8');
                 const data = JSON.parse(raw);
-                return data.root ?? createDirNode('');
+                this.counter = Number.isSafeInteger(data.counter) ? data.counter : 0;
+                const root: FileNode = data.root ?? createDirNode('');
+                // never below the highest counter on a file (a tree edited by hand, or saved by an older release)
+                this.counter = Math.max(this.counter, this.highestRev(root));
+                return root;
             }
         } catch {
             // If file is corrupt or unreadable, start fresh
@@ -101,12 +128,16 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         return createDirNode('');
     }
 
+    private highestRev(node: FileNode): number {
+        return Math.max(node.rev ?? 0, ...(node.children ?? []).map((c) => this.highestRev(c)));
+    }
+
     private save(): void {
         const dir = nodePath.dirname(this.filePath);
         if (!fs.existsSync(dir)) {
             fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(this.filePath, JSON.stringify({ root: this.root }, null, 2), 'utf-8');
+        fs.writeFileSync(this.filePath, JSON.stringify({ counter: this.counter, root: this.root }, null, 2), 'utf-8');
     }
 
     private normalizePath(p: string): string {
@@ -184,6 +215,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
         if (node.type === 'file') {
             clone.content = node.content;
             if (node.encoding) clone.encoding = node.encoding;
+            clone.rev = ++this.counter;
         } else if (node.children) {
             clone.children = node.children.map((c) => this.cloneNode(c));
         }
@@ -212,6 +244,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
                     size: child.size,
                     modified: child.modifiedAt,
                     permissions: child.permissions,
+                    ...(child.type === 'file' ? { etag: etagOfNode(child) } : {}),
                 });
             }
         }
@@ -260,8 +293,11 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             else delete existing.encoding;
             existing.size = bytes.length;
             existing.modifiedAt = new Date().toISOString();
+            existing.rev = ++this.counter;
         } else {
-            this.addChild(parent, createFileNode(name, bytes));
+            const created = createFileNode(name, bytes);
+            created.rev = ++this.counter;
+            this.addChild(parent, created);
         }
 
         this.save();
@@ -282,7 +318,28 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             created: node.createdAt,
             modified: node.modifiedAt,
             permissions: node.permissions,
+            ...(node.type === 'file' ? { etag: etagOfNode(node) } : {}),
         };
+    }
+
+    async etag(path: string): Promise<string> {
+        const normalized = this.normalizePath(path);
+        const node = this.resolve(normalized);
+        if (!node) throw new FileNotFoundError(normalized);
+        if (node.type === 'directory') throw new IsADirectoryError(normalized);
+        return etagOfNode(node);
+    }
+
+    /** The condition is checked and the file written without an await in between, so no other write comes between them. */
+    async writeFileIf(path: string, content: Buffer, condition: WriteCondition): Promise<{ etag: string }> {
+        const normalized = this.normalizePath(path);
+        const node = this.resolve(normalized);
+        if (node && node.type === 'directory') throw new IsADirectoryError(normalized);
+        const current = node ? etagOfNode(node) : null;
+        if (condition.ifNoneMatch === '*' && current !== null) throw new FileExistsError(normalized);
+        if (condition.ifMatch !== undefined && (current === null || current !== condition.ifMatch)) throw new WriteConflictError(normalized, current);
+        await this.writeFile(normalized, content);
+        return { etag: etagOfNode(this.resolve(normalized)!) };
     }
 
     async mkdir(path: string, recursive: boolean = false): Promise<void> {
