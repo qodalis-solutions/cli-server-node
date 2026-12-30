@@ -115,6 +115,7 @@ class EventsCatalogProcessor extends CliCommandProcessor {
 
 class EventsPublishProcessor extends CliCommandProcessor {
     command = 'publish';
+    destructive = true;
     description = "Publishes an event (events publish <type> [--data <json>]); who receives it is the catalog entry's audience";
     acceptsValue = true;
     valueRequired = true;
@@ -488,7 +489,7 @@ class EventsStatsProcessor extends CliCommandProcessor {
 
 class EventsTypesProcessor extends CliCommandProcessor {
     command = 'types';
-    readOnly = true;
+    destructive = true; // add, update and remove of custom event types (by the first word)
     description = 'Custom event types: events types [add|update|remove <type>]';
     requiredPermissions = [READ];
     acceptsValue = true;
@@ -613,7 +614,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
-        this.destructive = command === 'discard';
+        if (command === 'discard') this.destructive = true;
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -709,7 +710,7 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
         private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
-        this.destructive = command === 'purge' || command === 'discard-all';
+        if (command === 'purge' || command === 'discard-all') this.destructive = true;
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

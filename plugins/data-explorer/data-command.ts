@@ -409,8 +409,8 @@ interface LeafSpec {
     usage: string;
     parameters?: CliCommandParameterDescriptor[];
     examples: { command: string; description: string }[];
-    /** R: reads only, D: deletes or cannot be undone, C: changes something (stated where the parent is R, so the sub-command does not inherit it); none: changes something */
-    mark?: 'R' | 'D' | 'C';
+    /** R: reads only, D: deletes or cannot be undone; none: changes something */
+    mark?: 'R' | 'D';
     run: (env: Env) => Promise<number>;
 }
 
@@ -433,7 +433,6 @@ class DataLeaf extends CliCommandProcessor {
         this.aliases = spec.aliases;
         if (spec.mark === 'R') this.readOnly = true;
         if (spec.mark === 'D') this.destructive = true;
-        if (spec.mark === 'C') this.readOnly = false;
         this.documentation = `Usage: data ${path} ${spec.usage}\n\n${spec.documentation ?? spec.description}`;
         this.parameters = [...(spec.parameters ?? []), jsonParam];
         this.examples = spec.examples;
@@ -580,7 +579,6 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const add = make(
         {
             command: 'add',
-            mark: 'C',
             description: 'Create a stored data source on a connection (needs data:admin)',
             usage: '<name> --connection <name> [--type <type>] [--description <text>] [--read-write] [--max-rows <n>] [--timeout <ms>] [--json]',
             documentation: 'A source holds no credential: it names a connection (`connections add`). It is read-only unless you give --read-write.',
@@ -598,7 +596,6 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const set = make(
         {
             command: 'set',
-            mark: 'C',
             description: 'Change a stored data source: only the options you give change (needs data:admin)',
             usage: '<name> [--connection <name>] [--type <type>] [--description <text>] [--read-write | --read-only] [--max-rows <n>] [--timeout <ms>] [--json]',
             parameters: sourceOptions,
@@ -668,7 +665,6 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const sources = make({
         command: 'sources',
-        mark: 'R',
         description: 'List the data sources you may use',
         usage: '[--json]',
         examples: [{ command: 'data sources', description: 'The sources, their language, kind, capabilities and row cap' }, { command: 'data sources --json', description: 'The same as the GET /sources JSON' }],

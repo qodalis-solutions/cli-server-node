@@ -429,8 +429,7 @@ class ActionProcessor extends DockerProcessor {
         private readonly action: ContainerAction,
     ) {
         super(service);
-        this.destructive = action === 'stop' || action === 'restart' || action === 'kill';
-        if (!this.destructive) this.readOnly = false;
+        if (action === 'stop' || action === 'restart' || action === 'kill') this.destructive = true;
         this.command = action;
         this.description = `${action[0].toUpperCase()}${action.slice(1)}s one or more containers`;
         this.examples = [{ command: `docker ${action} web db` }];
@@ -670,7 +669,6 @@ abstract class CreateProcessor extends DockerProcessor {
 
 class RunProcessor extends CreateProcessor {
     command = 'run';
-    readOnly = false;
     description = 'Creates and starts a container from an image';
     documentation =
         'docker run [options] <image> [command...]. Options (as the docker CLI spells them: --name, -p, -e, -v, --network, --restart, -m, --cpus, ...) go BEFORE the image; everything after it is the command. ' +
@@ -685,7 +683,6 @@ class RunProcessor extends CreateProcessor {
 
 class CreateContainerProcessor extends CreateProcessor {
     command = 'create';
-    readOnly = false;
     description = 'Creates a container from an image without starting it';
     documentation = 'docker create [options] <image> [command...]: the same options as docker run; the container is created and left stopped.';
     examples = [{ command: 'docker create --name web -p 8080:80 nginx:1.27' }];
@@ -694,7 +691,6 @@ class CreateContainerProcessor extends CreateProcessor {
 
 class UpdateProcessor extends DockerProcessor {
     command = 'update';
-    readOnly = false;
     description = 'Changes the restart policy and resource limits of a container in place';
     documentation = 'docker update [--restart <policy>[:<n>]] [--memory <size>] [--memory-reservation <size>] [--memory-swap <size>] [--cpus <n>] [--cpu-shares <n>] [--cpuset-cpus <list>] [--pids-limit <n>] <container>. An in-place change only; nothing is recreated.';
     acceptsValue = true;
@@ -754,7 +750,6 @@ class ImagesPruneProcessor extends DockerProcessor {
 
 class ImagesProcessor extends DockerProcessor {
     command = 'images';
-    readOnly = true;
     description = 'Lists images (images prune removes unused ones)';
     parameters = [hostParam, jsonParam];
     processors: ICliCommandProcessor[];
@@ -781,7 +776,6 @@ class ImagesProcessor extends DockerProcessor {
 
 class PullProcessor extends DockerProcessor {
     command = 'pull';
-    readOnly = false;
     description = 'Pulls an image';
     acceptsValue = true;
     valueRequired = true;
@@ -869,8 +863,7 @@ class StackActionProcessor extends DockerProcessor {
         aliases: string[] = [],
     ) {
         super(service);
-        this.destructive = action === 'stop' || action === 'restart';
-        if (!this.destructive) this.readOnly = false;
+        if (action === 'stop' || action === 'restart') this.destructive = true;
         this.command = action;
         this.aliases = aliases.length ? aliases : undefined;
         this.description = `${action[0].toUpperCase()}${action.slice(1)}s the containers of a stack`;
@@ -892,7 +885,6 @@ class StackActionProcessor extends DockerProcessor {
 
 class StackPullProcessor extends DockerProcessor {
     command = 'pull';
-    readOnly = false;
     description = 'Pulls the images of a stack';
     acceptsValue = true;
     valueRequired = true;
@@ -940,7 +932,6 @@ class StackDownProcessor extends DockerProcessor {
 
 class StackUpProcessor extends DockerProcessor {
     command = 'up';
-    readOnly = false;
     description = 'Deploys a stack from its compose file (docker compose up -d)';
     acceptsValue = true;
     valueRequired = true;
@@ -992,7 +983,6 @@ class StackRmProcessor extends DockerProcessor {
 
 class StacksProcessor extends DockerProcessor {
     command = 'stacks';
-    readOnly = true;
     description = 'Lists the compose stacks (the containers with a compose project label)';
     aliases = ['stack', 'compose'];
     parameters = [hostParam, jsonParam];
@@ -1063,7 +1053,6 @@ class VolumesInspectProcessor extends DockerProcessor {
 
 class VolumesCreateProcessor extends DockerProcessor {
     command = 'create';
-    readOnly = false;
     description = 'Creates a volume';
     acceptsValue = true;
     valueRequired = true;
@@ -1136,7 +1125,6 @@ class VolumesPruneProcessor extends DockerProcessor {
 
 class VolumesProcessor extends DockerProcessor {
     command = 'volumes';
-    readOnly = true;
     description = 'Lists volumes';
     aliases = ['volume'];
     parameters = [hostParam, jsonParam];
@@ -1196,7 +1184,6 @@ class NetworksInspectProcessor extends DockerProcessor {
 
 class NetworksCreateProcessor extends DockerProcessor {
     command = 'create';
-    readOnly = false;
     description = 'Creates a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1228,7 +1215,6 @@ function listArg(command: CliProcessCommand, name: string): string[] {
 
 class NetworksConnectProcessor extends DockerProcessor {
     command = 'connect';
-    readOnly = false;
     description = 'Connects a container to a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1248,7 +1234,6 @@ class NetworksConnectProcessor extends DockerProcessor {
 
 class NetworksDisconnectProcessor extends DockerProcessor {
     command = 'disconnect';
-    readOnly = false;
     description = 'Disconnects a container from a network';
     acceptsValue = true;
     valueRequired = true;
@@ -1320,7 +1305,6 @@ class NetworksPruneProcessor extends DockerProcessor {
 
 class NetworksProcessor extends DockerProcessor {
     command = 'networks';
-    readOnly = true;
     description = 'Lists networks';
     aliases = ['network'];
     parameters = [hostParam, jsonParam];
@@ -1473,7 +1457,6 @@ class RegistriesProcessor extends DockerProcessor {
 
 class LoginProcessor extends DockerProcessor {
     command = 'login';
-    readOnly = false;
     description = 'Saves the login to a private registry (the password is asked)';
     acceptsValue = true;
     valueRequired = true;
@@ -1505,7 +1488,7 @@ class LoginProcessor extends DockerProcessor {
 
 class LogoutProcessor extends DockerProcessor {
     command = 'logout';
-    readOnly = false;
+    destructive = true;
     description = 'Removes the login to a registry';
     acceptsValue = true;
     valueRequired = true;
@@ -1535,7 +1518,6 @@ class LogoutProcessor extends DockerProcessor {
 
 class DockerRootProcessor extends DockerProcessor {
     command = 'docker';
-    readOnly = true;
     description = 'Docker containers, images, stacks, volumes and networks';
     module = 'docker';
     icon = '🐳';

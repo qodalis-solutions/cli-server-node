@@ -124,7 +124,7 @@ class ArticleStatusProcessor extends ContentProcessor {
     acceptsValue = true;
     constructor(service: ContentService, readonly command: string, readonly description: string, private readonly action: 'publish' | 'hide' | 'delete', readonly requiredPermissions: string[]) {
         super(service);
-        this.destructive = action === 'delete';
+        if (action === 'delete') this.destructive = true;
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -275,7 +275,7 @@ class CommentActionProcessor extends ContentProcessor {
     requiredPermissions = [ContentPermissions.ModerateComments];
     constructor(service: ContentService, readonly command: string, readonly description: string, private readonly action: 'approve' | 'spam' | 'delete') {
         super(service);
-        this.destructive = action === 'delete';
+        if (action === 'delete') this.destructive = true;
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

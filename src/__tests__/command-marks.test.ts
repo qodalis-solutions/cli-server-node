@@ -57,11 +57,6 @@ describe('command marks', () => {
         });
     });
 
-    it('ends the inheritance with a mark set to false: the sub-command changes something', async () => {
-        const parent = new Leaf('mk6', { readOnly: true }, [new Leaf('look'), new Leaf('edit', { readOnly: false })]);
-        expect(await annotationsOf(parent)).toEqual({ mk6_look: { readOnlyHint: true }, mk6_edit: undefined });
-    });
-
     it('refuses a processor that is both readOnly and destructive, naming its path', () => {
         const cli = createQdServer({ allowAnonymousAdmin: true });
         running.push(cli);

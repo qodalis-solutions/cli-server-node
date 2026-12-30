@@ -61,6 +61,7 @@ class SnsTopicsProcessor extends CliCommandProcessor {
 /** Sub-processor that publishes a message to an SNS topic. */
 class SnsPublishProcessor extends CliCommandProcessor {
     command = 'publish';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Publish a message to an SNS topic';
     valueRequired = true;

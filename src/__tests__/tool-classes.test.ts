@@ -2,7 +2,7 @@
  * The class of every tool of a server with all the plugins that load here: the table in the vectors file (`toolClasses`),
  * which the three servers share. The classes come from `QdTools.classify`, the same call the assistant's approval rules use.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { join, resolve } from 'path';
 import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
@@ -15,11 +15,33 @@ import * as flowsEntry from '../../plugins/flows/plugin';
 import * as reportsEntry from '../../plugins/reports/plugin';
 import * as tasksEntry from '../../plugins/tasks/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
+import * as identityEntry from '../../plugins/identity/plugin';
+import * as docsEntry from '../../plugins/docs/plugin';
+import * as portalEntry from '../../plugins/portal/plugin';
+import * as publicApiEntry from '../../plugins/public-api/plugin';
+import * as weatherEntry from '../../plugins/weather/plugin';
+import { AwsModule } from '@qodalis/server-plugin-aws';
+import { CliHttpCommandProcessor } from '../processors/cli-http-command-processor';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { QdDockerBuilder, readDockerSettings } from '../../plugins/docker/index';
 import { QdAdminBuilder } from '../../plugins/admin';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
+
+// The AWS SDK is not needed to list the aws commands: every package is a module of stand-in classes
+const sdkStandIn = vi.hoisted(() => () => new Proxy({ __esModule: true } as Record<string | symbol, unknown>, { get: (target, key) => (key in target || key === 'then' || typeof key === 'symbol' ? target[key] : class {}) }));
+vi.mock('@aws-sdk/client-cloudwatch-logs', sdkStandIn);
+vi.mock('@aws-sdk/client-cloudwatch', sdkStandIn);
+vi.mock('@aws-sdk/client-dynamodb', sdkStandIn);
+vi.mock('@aws-sdk/client-ec2', sdkStandIn);
+vi.mock('@aws-sdk/client-ecs', sdkStandIn);
+vi.mock('@aws-sdk/client-iam', sdkStandIn);
+vi.mock('@aws-sdk/client-lambda', sdkStandIn);
+vi.mock('@aws-sdk/client-s3', sdkStandIn);
+vi.mock('@aws-sdk/client-sns', sdkStandIn);
+vi.mock('@aws-sdk/client-sqs', sdkStandIn);
+vi.mock('@aws-sdk/client-sts', sdkStandIn);
+vi.mock('@aws-sdk/s3-request-presigner', sdkStandIn);
 
 const ROOT = resolve(__dirname, '..', '..');
 const VECTORS = join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json');
@@ -53,6 +75,13 @@ async function fullServer(): Promise<QdServerResult> {
             b.addPlugin(flowsEntry);
             b.addPlugin(reportsEntry);
             b.addPlugin(tasksEntry);
+            b.addPlugin(identityEntry);
+            b.addPlugin(docsEntry);
+            b.addPlugin(portalEntry);
+            b.addPlugin(publicApiEntry);
+            b.addPlugin(weatherEntry);
+            b.addProcessor(new CliHttpCommandProcessor());
+            b.addModule(new AwsModule());
         },
     });
     servers.push(cli);
@@ -87,6 +116,28 @@ async function currentClasses(): Promise<Record<string, string>> {
 }
 
 describe('tool classes', () => {
+    it('never has a command that opts out of its parent mark (readOnly === false), and no mark on both sides', async () => {
+        const cli = await fullServer();
+        const walk = (p: { command: string; readOnly?: boolean; destructive?: boolean; processors?: unknown[] }, path: string[]): string[] => [
+            ...(p.readOnly === false || p.destructive === false || (p.readOnly && p.destructive) ? [path.join(' ')] : []),
+            ...(p.processors ?? []).flatMap((c) => walk(c as never, [...path, (c as { command: string }).command])),
+        ];
+        expect(cli.registry.processors.flatMap((r) => walk(r, [r.command]))).toEqual([]);
+    }, 60_000);
+
+    it('classes flows_import by its overwrite argument', async () => {
+        const cli = await fullServer();
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        expect(await tools.classify(administrator, 'flows_import', { yaml: 'x' })).toBe('change');
+        expect(await tools.classify(administrator, 'flows_import', { yaml: 'x', overwrite: false })).toBe('change');
+        expect(await tools.classify(administrator, 'flows_import', { yaml: 'x', overwrite: true })).toBe('destructive');
+    }, 60_000);
+
+    it('keeps every effect out of read: http and a mount test that connect to a given address are not read', async () => {
+        const classes = await currentClasses();
+        for (const name of ['http_get', 'http_post', 'secrets_mount-test', 'messaging_send', 'fs_write', 'events_types']) expect(classes[name], name).not.toBe('read');
+    }, 60_000);
+
     it('match the vectors file for every tool of the server with all plugins', async () => {
         const classes = await currentClasses();
         const expected = JSON.parse(readFileSync(VECTORS, 'utf8')).toolClasses as Record<string, string>;

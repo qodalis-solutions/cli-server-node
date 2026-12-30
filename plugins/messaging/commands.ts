@@ -49,6 +49,7 @@ abstract class MessagingProcessor extends CliCommandProcessor {
 
 class SendProcessor extends MessagingProcessor {
     command = 'send';
+    destructive = true;
     description = 'Sends a message (queued; the log shows what happened)';
     requiredPermissions = [MessagingPermissions.Send];
     parameters = [
@@ -177,6 +178,7 @@ class ShowProcessor extends MessagingProcessor {
 
 class RetryProcessor extends MessagingProcessor {
     command = 'retry';
+    destructive = true;
     description = 'Retries a failed message';
     acceptsValue = true;
     requiredPermissions = [MessagingPermissions.Manage];

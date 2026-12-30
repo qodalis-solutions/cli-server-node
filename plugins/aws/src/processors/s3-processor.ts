@@ -142,6 +142,7 @@ class S3LsProcessor extends CliCommandProcessor {
 /** Sub-processor that copies objects between S3 locations (S3-to-S3 only). */
 class S3CpProcessor extends CliCommandProcessor {
     command = 'cp';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Copy objects between S3 locations (S3-to-S3 only)';
     valueRequired = true;

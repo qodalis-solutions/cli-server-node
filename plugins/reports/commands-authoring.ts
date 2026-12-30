@@ -547,6 +547,7 @@ class BlocksMoveProcessor extends AuthoringProcessor {
 
 class ImportProcessor extends AuthoringProcessor {
     command = 'import';
+    destructive = true;
     description = 'Imports a report definition from JSON text, a file of the file storage or an https URL';
     requiredPermissions = [P.Write];
     parameters = [str('json', 'The definition as JSON text'), str('url', 'An https URL of a definition'), str('file', "A file with the definition, read through the server's file storage"), new CliCommandParameterDescriptor('overwrite', 'Replace a report with the same id', false, 'boolean')];
@@ -668,7 +669,6 @@ const CHANNELS = ['email', 'sms', 'push', 'chat'];
 
 class ScheduleAddProcessor extends AuthoringProcessor {
     command = 'add';
-    readOnly = false;
     description = 'Adds a schedule to a report: a wizard (cron, time zone, parameters, formats, delivery)';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
@@ -777,7 +777,6 @@ class ScheduleToggleProcessor extends ScheduleActionProcessor {
         readonly command: 'enable' | 'disable',
     ) {
         super(service, deps);
-        this.readOnly = false;
     }
     get description() {
         return this.command === 'enable' ? 'Resumes a schedule' : 'Pauses a schedule';
@@ -793,7 +792,7 @@ class ScheduleToggleProcessor extends ScheduleActionProcessor {
 
 class ScheduleRunNowProcessor extends ScheduleActionProcessor {
     command = 'run';
-    readOnly = false;
+    destructive = true;
     description = 'Runs a schedule now: the report, its files and the delivery';
     usageText = 'reports schedules run <schedule-id>';
     async act(w: Wizard, out: ICliOutput, s: ReportSchedule) {

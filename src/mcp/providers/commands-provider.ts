@@ -100,7 +100,6 @@ export function buildCliCommand(path: string[], positional: boolean, args: Recor
 export function commandAnnotations(processor: ICliCommandProcessor, inherited?: McpToolAnnotations): McpToolAnnotations | undefined {
     if (processor.destructive === true) return { destructiveHint: true };
     if (processor.readOnly === true) return { readOnlyHint: true };
-    if (processor.readOnly === false || processor.destructive === false) return undefined;
     return inherited;
 }
 

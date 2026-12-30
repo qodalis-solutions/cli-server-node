@@ -18,6 +18,8 @@ export interface FlowsMcpTool {
     inputSchema: { type: 'object'; properties: Record<string, PropertySchema>; required: string[]; additionalProperties: false };
     requiredPermissions: string[];
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    /** The class of a call when the annotations do not say it */
+    classify?(args: Record<string, unknown>): 'read' | 'change' | 'destructive';
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
 
@@ -120,6 +122,8 @@ export class FlowsMcpToolProvider {
                 description: 'Imports the flows of a YAML text as drafts, all or none (a problem anywhere imports nothing and returns invalid_yaml with the errors). A flow with enabled: true is published and enabled. overwrite replaces the draft of an existing flow of the same name',
                 inputSchema: schema({ yaml: { type: 'string', description: 'The flows as YAML, documents separated by ---' }, overwrite: { type: 'boolean', description: 'Replace the draft of a flow of the same name', default: false } }, ['yaml']),
                 requiredPermissions: [FlowsPermissions.edit],
+                // overwrite replaces a draft that is not kept elsewhere
+                classify: (args) => (args.overwrite === true ? 'destructive' : 'change'),
                 call: guarded(async (args, caller) => json(await s.importYaml(caller, { yaml: args.yaml, overwrite: args.overwrite }))),
             },
             {

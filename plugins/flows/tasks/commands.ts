@@ -93,7 +93,6 @@ class ClaimProcessor extends TaskProcessor {
 
     constructor(tasks: FlowTasksService, private readonly verb: 'claim' | 'release') {
         super(tasks);
-        this.readOnly = false;
         this.command = verb;
         this.description = verb === 'claim' ? 'Takes a task: nobody else can complete it until you release it' : 'Gives your claim on a task up';
     }
@@ -113,7 +112,6 @@ class ClaimProcessor extends TaskProcessor {
 
 class CompleteProcessor extends TaskProcessor {
     command = 'complete';
-    readOnly = false;
     description = 'Completes a task with an outcome: --outcome <name> [--values <json>] [--comment <text>]';
     acceptsValue = true;
     requiredPermissions = [TASKS_PERMISSION];
@@ -149,7 +147,6 @@ class CompleteProcessor extends TaskProcessor {
 /** `flows tasks [--all]`, `show <id>`, `claim <id>`, `release <id>`, `complete <id> --outcome <name>`. */
 export class FlowsTasksProcessor extends CliCommandProcessor {
     command = 'tasks';
-    readOnly = true;
     description = 'Tasks for people in flows: your open tasks (default), show, claim, release, complete';
     requiredPermissions = [TASKS_PERMISSION];
     processors: ICliCommandProcessor[];

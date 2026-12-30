@@ -546,8 +546,8 @@ describe('MCP: tool providers', () => {
         s.mountPlugin(new QdJobsBuilder().build());
         const tools = Object.fromEntries((await listTools(s.app)).map((t) => [t.name, t.annotations]));
         for (const n of ['server_info', 'fs_list', 'fs_stat', 'fs_read', 'jobs_list', 'jobs_get', 'jobs_history']) expect(tools[n], n).toEqual({ readOnlyHint: true });
-        for (const n of ['fs_delete', 'jobs_stop', 'jobs_cancel', 'jobs_delete_runs']) expect(tools[n], n).toEqual({ destructiveHint: true });
-        for (const n of ['fs_write', 'fs_mkdir', 'jobs_trigger', 'jobs_pause', 'jobs_resume', 'echo']) expect(tools[n], n).toBeUndefined();
+        for (const n of ['fs_delete', 'fs_write', 'jobs_stop', 'jobs_cancel', 'jobs_delete_runs']) expect(tools[n], n).toEqual({ destructiveHint: true });
+        for (const n of ['fs_mkdir', 'jobs_trigger', 'jobs_pause', 'jobs_resume', 'echo']) expect(tools[n], n).toBeUndefined();
     });
 
     it('no filesystem/data/jobs tools when those features are off', async () => {
