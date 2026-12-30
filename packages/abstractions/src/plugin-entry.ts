@@ -63,7 +63,7 @@ import type { IQdServerRestart } from './restart';
 import type { IQdNotifications } from './notifications';
 import type { QdPluginDependencyDeclaration, QdPluginDependencyState } from './plugin-dependencies';
 import type { AuditEntry } from './audit';
-import type { QdPluginSetupManifest, QdPluginSetupRecord } from './plugin-setup';
+import type { IQdPluginSetupAnswers, QdPluginSetupManifest, QdPluginSetupRecord } from './plugin-setup';
 
 /** The kind of a server plugin package (`qodalis.kind`). */
 export const QD_SERVER_PLUGIN_KIND = 'server';
@@ -522,4 +522,8 @@ export interface IQdServerPlugins {
     states(): QdServerPluginState[];
     /** Resolves once the installed plugins are loaded (or failed). */
     ready(): Promise<QdServerPluginState[]>;
+    /** The setup answers kept for plugins that have not loaded yet (`setup-answers.json`); applied when they load. */
+    readonly setupAnswers?: IQdPluginSetupAnswers;
+    /** Whether a plugin of this load order gets no answers before its first load (it loads before the settings store and the vault settle). */
+    isEarlyOrder?(order: number): boolean;
 }

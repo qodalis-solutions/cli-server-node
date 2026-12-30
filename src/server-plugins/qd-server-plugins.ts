@@ -56,6 +56,8 @@ import {
     qdEventBusWithSource,
 } from '@qodalis/server-abstractions';
 import { createLogger } from '../utils/logger';
+import { QdSetupAnswers } from './qd-setup-answers';
+import { applyKeptAnswers, finishKeptAnswers, type SetupApplyHost } from './setup-apply';
 import { reinstallOfficialPlugins } from '../upgrade/qd-upgrade';
 import { MCP_SERVER_VERSION } from '../mcp/mcp-controller';
 import { legacyConnectionSettings, upgradePluginSettings, type QdLegacySources, type QdUpgradeSecrets } from '../connections/connection-upgrade';
@@ -395,6 +397,13 @@ export class QdServerPlugins implements IQdServerPlugins {
     /** Which plugin shared a service (`context.provide`). */
     private readonly providers = new Map<string, string>();
     private readonly logger = createLogger('ServerPlugins');
+    /** The setup wizard's answers for plugins that have not loaded yet: applied inside `context.settings(...)`. */
+    readonly setupAnswers: QdSetupAnswers;
+
+    /** A plugin of this load order loads before the settings store and the vault settle: it gets no setup answers before its first load. */
+    isEarlyOrder(order: number): boolean {
+        return order <= QD_PLUGIN_LOAD_ORDER.CONFIG_STORE;
+    }
 
     constructor(dataDir: string, options: QdServerPluginsOptions | false = {}) {
         this.dataDir = resolve(dataDir);
@@ -402,6 +411,7 @@ export class QdServerPlugins implements IQdServerPlugins {
         this.enabled = options !== false;
         this.autoLoad = options === false || options.autoLoad !== false;
         this.dir = resolve(options !== false && options.dir ? options.dir : join(this.dataDir, QD_SERVER_PLUGINS_DIR));
+        this.setupAnswers = new QdSetupAnswers(this.dir);
     }
 
     /**
@@ -801,6 +811,17 @@ export class QdServerPlugins implements IQdServerPlugins {
         mkdirSync(dataDir, { recursive: true });
         const logger = createLogger(`plugin:${candidate.name}`) as QdPluginLogger;
         let missing: string[] | undefined;
+        // The setup wizard's kept answers of this plugin (installed ones only, never for a plugin that loads before the store and the vault settle)
+        const early = this.isEarlyOrder(resolved?.effectiveOrder ?? candidate.order);
+        const keptHost: SetupApplyHost | undefined =
+            candidate.source === 'marketplace' && !early
+                ? {
+                      config: host.config,
+                      ...(host.builder.secrets ? { secrets: host.builder.secrets as unknown as NonNullable<SetupApplyHost['secrets']> } : {}),
+                      answers: this.setupAnswers,
+                      logger: this.logger,
+                  }
+                : undefined;
         /** The settings providers this plugin registered: `connections.forSetting` reads their `connection` settings. */
         const ownProviders: QdStoredConfigProvider[] = [];
         const context: QdPluginContext = {
@@ -861,6 +882,14 @@ export class QdServerPlugins implements IQdServerPlugins {
                 ownProviders.push(provider);
                 state.settings = id;
                 await provider.ready();
+                // The kept setup answers go in before anything reads a value (the plugin's own `context.settings` result)
+                if (keptHost) {
+                    try {
+                        await applyKeptAnswers(keptHost, candidate.name, id, sections);
+                    } catch (err) {
+                        this.logger.warn(`${candidate.name}: applying the setup answers failed: ${(err as Error).message}`);
+                    }
+                }
                 // The per-plugin upgrade of old connection settings: only for a version that declares it, once the connections service exists
                 const connections = host.builder.connections;
                 if (connections && (options.legacySource || legacyConnectionSettings(sections).length > 0)) {
@@ -907,6 +936,11 @@ export class QdServerPlugins implements IQdServerPlugins {
             const sources = host.builder.dataExplorerBuilder?.registry;
             for (const name of sources?.names() ?? []) if (!sourcesBefore.has(name) && sources!.get(name)?.options.origin !== 'code') sources!.setOrigin(name, 'plugin');
             this.completeInfo(host, candidate, state, result);
+            // Whatever no `settings` call claimed is dropped now; an early plugin takes none before its first load
+            if (candidate.source === 'marketplace') {
+                const dropper: SetupApplyHost = keptHost ?? { config: host.config, ...(host.builder.secrets ? { secrets: host.builder.secrets as unknown as NonNullable<SetupApplyHost['secrets']> } : {}), answers: this.setupAnswers, logger: this.logger };
+                await finishKeptAnswers(dropper, candidate.name, early ? 'the plugin loads before the settings store and the vault settle' : undefined);
+            }
             // A plugin waiting for its settings registers nothing, whatever it returned
             if (!missing) this.register(host, result);
         } catch (err) {

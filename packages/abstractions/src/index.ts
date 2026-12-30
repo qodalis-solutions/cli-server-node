@@ -329,6 +329,10 @@ export {
     QdPluginSetupStep,
     QdPluginSetupPlan,
     QdPluginSetupPlanOptions,
+    QdPluginSetupAnswer,
+    IQdPluginSetupAnswers,
+    qdPluginSetupSecretName,
+    qdPluginSetupSecretPrefix,
     parsePluginSetupManifest,
     pluginSetupPlan,
 } from './plugin-setup';
