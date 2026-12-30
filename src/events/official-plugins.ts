@@ -31,6 +31,7 @@ export const OFFICIAL_PLUGIN_IDS: readonly string[] = [
     'identity',
     'identity-github',
     'jobs',
+    'logs-seq',
     'messaging',
     'messaging-fcm',
     'messaging-resend',

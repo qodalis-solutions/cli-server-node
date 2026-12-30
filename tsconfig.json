@@ -35,6 +35,7 @@
             "@qodalis/server-plugin-events-database": ["./plugins/events-database/index.ts"],
             "@qodalis/server-plugin-events-rabbitmq": ["./plugins/events-rabbitmq/index.ts"],
             "@qodalis/server-plugin-cache-redis": ["./plugins/cache-redis/index.ts"],
+            "@qodalis/server-plugin-logs-seq": ["./plugins/logs-seq/index.ts"],
             "@qodalis/server-plugin-messaging": ["./plugins/messaging/index.ts"],
             "@qodalis/server-plugin-messaging-smtp": ["./plugins/messaging-smtp/index.ts"],
             "@qodalis/server-plugin-messaging-resend": ["./plugins/messaging-resend/index.ts"],

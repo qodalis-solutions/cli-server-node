@@ -69,6 +69,7 @@ jobs:
           cd ../identity-github && npx tsc
           cd ../config-redis && npx tsc
           cd ../cache-redis && npx tsc
+          cd ../logs-seq && npx tsc
           cd ../secrets-hashicorp && npx tsc
           cd ../secrets-azure && npx tsc
           cd ../secrets-aws && npx tsc
@@ -180,6 +181,7 @@ jobs:
           publish_pkg plugins/identity-github
           publish_pkg plugins/config-redis
           publish_pkg plugins/cache-redis
+          publish_pkg plugins/logs-seq
           publish_pkg plugins/secrets-hashicorp
           publish_pkg plugins/secrets-azure
           publish_pkg plugins/secrets-aws
