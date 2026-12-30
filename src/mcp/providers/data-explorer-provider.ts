@@ -1,9 +1,10 @@
-import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS } from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS, isReadOnly, outsideAccessError, queryParseError, readOnlyError, splitSqlStatements, statementKind } from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import type { DataAnswer, DataCall, DataExplorerSavedQueryStore, SavedQueryAuditEntry } from '@qodalis/server-plugin-data-explorer';
 import { DataExplorerCaller } from '@qodalis/server-abstractions';
 import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { renderRows } from '../mcp-render';
-import { McpPropertySchema, McpTool, McpToolCallContext, McpToolProvider, McpToolResult, mcpJson, mcpObjectSchema } from '../mcp-types';
+import { McpPropertySchema, McpTool, McpToolCallContext, McpToolProvider, McpToolResult, QdToolClass, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 /** Rows an export tool returns as text unless the call asks for fewer or more (the source's own `exportMaxRows` still applies). */
 export const MCP_EXPORT_DEFAULT_ROWS = EXPORT_DEFAULT_ROWS;
@@ -122,7 +123,7 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
     readonly facade: DataExplorerFacade;
 
     constructor(
-        registry: DataExplorerRegistry,
+        private readonly registry: DataExplorerRegistry,
         executor: DataExplorerExecutor,
         /** Who makes a call (the source's permissions, rate limit and audit apply to it). */
         private readonly caller: (context: McpToolCallContext) => DataExplorerCaller | undefined = () => undefined,
@@ -134,6 +135,39 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
 
     private callOf(context: McpToolCallContext): DataCall {
         return { caller: this.caller(context), signal: context.signal };
+    }
+
+    /**
+     * The class of running `query` on `source`, from the statement (spec 5.1):
+     * - `read` when the source itself only reads (it refuses a write whatever the text), or the data explorer's read-only guard says the text only reads;
+     * - `change` for one statement that inserts, updates, deletes or changes the schema;
+     * - `destructive` for anything that cannot be told apart from the worst: no source or text, an unknown source, several statements (a script),
+     *   a text the policy cannot read, a routine call (`exec`, `call`) and every other write (a Mongo or Redis command that is no insert or update).
+     * It never answers `read` for a statement it could not check.
+     */
+    classifyStatement(source: unknown, query: unknown): QdToolClass {
+        if (typeof source !== 'string' || typeof query !== 'string' || query.trim() === '') return 'destructive';
+        const entry = this.registry.get(source);
+        if (!entry) return 'destructive';
+        const options = entry.options;
+        if (isReadOnly(options)) return 'read';
+        const language = options.language;
+        const refusal = entry.provider.readOnlyQueries ? outsideAccessError(language, query, options.dialect) : readOnlyError(language, query, options.dialect);
+        if (!refusal && !queryParseError(language, query)) return 'read';
+        // A script: one of its statements may be a write whatever the others are
+        if (language === DataExplorerLanguage.Sql && splitSqlStatements(query, options.dialect).length !== 1) return 'destructive';
+        switch (statementKind(language, query, options.dialect)) {
+            case 'insert':
+            case 'update':
+            case 'delete':
+            case 'ddl':
+                return 'change';
+            case 'read':
+                // A read the guard refuses (it reaches outside the database): not a read
+                return 'change';
+            default:
+                return 'destructive';
+        }
     }
 
     // ── The tools ───────────────────────────────────────────────────
@@ -178,6 +212,8 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
                 ),
                 requiredPermissions: [P.DataQuery],
                 annotations: { ...DESTRUCTIVE },
+                // The class follows the statement; the annotation stays the worst case for clients that read only that
+                classify: (args) => this.classifyStatement(args.source, args.query),
                 call: async (args, context) => queryResult(await facade.execute(args, callOf(context))),
             },
             {
@@ -412,6 +448,11 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
                 }),
                 requiredPermissions: [P.DataQuery],
                 annotations: { ...DESTRUCTIVE },
+                // From the saved statement, found as the run finds it; a query that cannot be found or is not tied to a source is the worst case
+                classify: async (args, context) => {
+                    const saved = await facade.savedStatement(args, callOf(context));
+                    return saved ? this.classifyStatement(saved.source, saved.query) : 'destructive';
+                },
                 call: async (args, context) => queryResult(await facade.savedRun(args, callOf(context))),
             },
         ];

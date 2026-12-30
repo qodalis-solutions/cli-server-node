@@ -63,7 +63,7 @@ export interface McpTool {
     /** Called with arguments already validated against `inputSchema`. */
     call(args: Record<string, unknown>, context: McpToolCallContext): Promise<McpToolResult>;
     /** The class of this call; without it the class comes from the annotations (`destructiveHint`, `readOnlyHint`, else `change`). */
-    classify?(args: Record<string, unknown>, context: McpToolCallContext): QdToolClass;
+    classify?(args: Record<string, unknown>, context: McpToolCallContext): QdToolClass | Promise<QdToolClass>;
     /** A dry run that changes nothing, as output v2 blocks (text, table, key-value, code, diff, callout). */
     preview?(args: Record<string, unknown>, context: McpToolCallContext): Promise<{ blocks: CliOutputBlock[] }>;
 }

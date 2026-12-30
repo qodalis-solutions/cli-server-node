@@ -1,3 +1,4 @@
+import { diffBlock, type CliOutputBlock } from '@qodalis/server-abstractions';
 import { jobsCallerFromAuth } from './controller';
 import { JobDefinitionError } from './errors';
 import { JobsPermissions, type JobDefinitionsService, type JobsCaller } from './service';
@@ -14,6 +15,8 @@ export interface JobsMcpTool {
     requiredPermissions: string[];
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+    /** A dry run that saves nothing, as output blocks (a refusal is a callout, never a throw) */
+    preview?(args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }>;
 }
 
 const schema = (properties: Record<string, PropertySchema>, required: string[] = []): JobsMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
@@ -82,6 +85,30 @@ export class JobDefinitionsMcpToolProvider {
                 description: 'Creates a job, or replaces it when it exists (every save is a version): give `definition` (an object) or `yaml` (one job). Check the YAML first with jobs_definitions_check_yaml',
                 inputSchema: schema({ definition: { type: 'object', description: 'The definition as JSON (camelCase keys)' }, yaml: { type: 'string', description: 'The definition as YAML, instead of definition' }, expectedRevision: { type: 'integer', description: 'The revision you read, to replace a job' } }),
                 requiredPermissions: [JobsPermissions.edit],
+                preview: async (args, context) => {
+                    try {
+                        const caller = jobsCallerFromAuth(context.auth);
+                        // The same reading of the arguments as the call
+                        let definition = args.definition;
+                        if (definition === undefined && typeof args.yaml === 'string') {
+                            const read = await s.yamlCheck(caller, { yaml: args.yaml });
+                            if (read.errors.length > 0) throw new JobDefinitionError(400, 'invalid_yaml', 'the YAML has errors', undefined, { errors: read.errors });
+                            if (read.jobs.length !== 1) throw JobDefinitionError.invalidField('yaml', 'yaml must hold exactly one job');
+                            definition = read.jobs[0].definition;
+                        }
+                        const checked = await s.checkSave(caller, definition, typeof args.expectedRevision === 'number' ? args.expectedRevision : undefined);
+                        const before = checked.current ? (await s.toYaml(caller, { ids: [checked.definition.name] })).yaml : '';
+                        const after = (await s.toYaml(caller, { definition: checked.definition })).yaml;
+                        const check: CliOutputBlock = checked.warnings.length
+                            ? ({ type: 'callout', tone: 'warning', title: 'The job is valid, with warnings', value: checked.warnings.map((w) => `${w.field}: ${w.message} (${w.code})`).join('\n') } as CliOutputBlock)
+                            : ({ type: 'callout', tone: 'success', value: `The job ${checked.definition.name} is valid` } as CliOutputBlock);
+                        return { blocks: [check, diffBlock(before, after, 'yaml')] };
+                    } catch (err) {
+                        const errors = err instanceof JobDefinitionError ? ((err.toBody().errors ?? err.toBody().issues) as Array<{ line?: number; column?: number; message?: string; code?: string; field?: string }> | undefined) : undefined;
+                        const detail = errors?.length ? `\n${errors.map((e) => `${e.line !== undefined ? `${e.line}:${e.column ?? 1} ` : e.field ? `${e.field}: ` : ''}${e.message ?? e.code ?? ''}`).join('\n')}` : '';
+                        return { blocks: [{ type: 'callout', tone: 'danger', value: `${err instanceof Error ? err.message : String(err)}${detail}` } as CliOutputBlock] };
+                    }
+                },
                 call: guarded(async (args, caller) => {
                     let definition = args.definition;
                     if (definition === undefined && typeof args.yaml === 'string') {

@@ -66,7 +66,7 @@ export interface QdToolsDeps {
 }
 
 /** The class of a call: the tool's own `classify`, else its annotations. */
-function classOf(tool: McpTool, args: Record<string, unknown>, context: McpToolCallContext): QdToolClass {
+function classOf(tool: McpTool, args: Record<string, unknown>, context: McpToolCallContext): QdToolClass | Promise<QdToolClass> {
     if (tool.classify) return tool.classify(args, context);
     if (tool.annotations?.destructiveHint === true) return 'destructive';
     if (tool.annotations?.readOnlyHint === true) return 'read';

@@ -1,4 +1,4 @@
-import { hasQdPermission } from '@qodalis/server-abstractions';
+import { diffBlock, hasQdPermission, type CliOutputBlock } from '@qodalis/server-abstractions';
 import { ReportError, type ReportRun } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
 import { SYSTEM_CALLER, type ReportsService } from './service';
@@ -18,6 +18,8 @@ export interface ReportsMcpTool {
     /** The class of a call when the annotations do not say it (the MCP read-only mode keeps going by the annotations). */
     classify?(args: Record<string, unknown>): 'read' | 'change' | 'destructive';
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+    /** A dry run that saves nothing, as output blocks (a refusal is a callout, never a throw) */
+    preview?(args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }>;
 }
 
 const schema = (properties: Record<string, PropertySchema>, required: string[] = []): ReportsMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
@@ -40,6 +42,11 @@ function errorResult(err: unknown): ToolResult {
 }
 
 const objectOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** A definition as the text the diff compares: pretty JSON without what the server stamps on every save */
+const STAMPS = ['version', 'createdAt', 'updatedAt', 'updatedBy', 'origin', 'originSource', 'originTitle', 'originDetail'];
+const definitionText = (def: unknown): string => JSON.stringify(Object.fromEntries(Object.entries(objectOf(def)).filter(([k]) => !STAMPS.includes(k))), null, 2);
+const callout = (tone: 'danger' | 'success', value: string, title?: string): CliOutputBlock => ({ type: 'callout', tone, value, ...(title ? { title } : {}) }) as CliOutputBlock;
 
 /** A run as the tools answer it: status, stats, texts and the first rows of each dataset. */
 function runSummary(run: ReportRun): Record<string, unknown> {
@@ -72,6 +79,15 @@ export class ReportsMcpToolProvider {
                     return await fn(args, callerOf(context));
                 } catch (err) {
                     return errorResult(err);
+                }
+            };
+        const previewed =
+            (fn: (args: Record<string, unknown>, caller: ReportsCaller) => Promise<CliOutputBlock[]>) =>
+            async (args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }> => {
+                try {
+                    return { blocks: await fn(args, callerOf(context)) };
+                } catch (err) {
+                    return { blocks: [callout('danger', errorResult(err).text)] };
                 }
             };
         const paramsOf = (args: Record<string, unknown>): Record<string, unknown> => (args.params && typeof args.params === 'object' ? (args.params as Record<string, unknown>) : {});
@@ -180,6 +196,11 @@ export class ReportsMcpToolProvider {
                 description: 'Creates a UI report from a full definition ({ id, title, parameters, datasets, blocks, ... }); the same validation as the API. A definition error answers the path and message',
                 inputSchema: schema({ definition: { type: 'object', description: 'The report definition (id, title, description?, category?, requiredPermission?, parameters, datasets, blocks)' } }, ['definition']),
                 requiredPermissions: [P.Write],
+                preview: previewed(async (args, caller) => {
+                    // The checks of the save (permission, definition, sources, free id); the datasets are not run
+                    const def = await s.checkCreate(args.definition, caller);
+                    return [callout('success', `The definition of "${def.id}" is valid: ${def.parameters.length} parameter(s), ${def.datasets.length} dataset(s), ${def.blocks.length} block(s)`), diffBlock('', definitionText(def), 'json')];
+                }),
                 call: guarded(async (args, caller) => json({ ...(await s.createReport(args.definition, caller)) })),
             },
             {
@@ -187,6 +208,10 @@ export class ReportsMcpToolProvider {
                 description: 'Replaces a UI report with a full definition. The definition carries the `version` you read with reports_get; a stale version fails (read it again and re-apply your change)',
                 inputSchema: schema({ id: { type: 'string', description: 'The report id' }, definition: { type: 'object', description: 'The full definition, with its version' } }, ['id', 'definition']),
                 requiredPermissions: [P.Write],
+                preview: previewed(async (args, caller) => {
+                    const { def, current } = await s.checkUpdate(String(args.id ?? ''), args.definition, caller);
+                    return [callout('success', `The definition of "${def.id}" is valid: ${def.parameters.length} parameter(s), ${def.datasets.length} dataset(s), ${def.blocks.length} block(s)`), diffBlock(definitionText(current), definitionText(def), 'json')];
+                }),
                 call: guarded(async (args, caller) => json({ ...(await s.updateReport(String(args.id ?? ''), args.definition, caller)) })),
             },
             {

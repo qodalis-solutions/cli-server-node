@@ -545,6 +545,21 @@ export class DataExplorerFacade {
         return matches[0];
     }
 
+    /**
+     * The source and the text `savedRun` would run for these arguments (found as it finds them, with the caller's rights to see the query), or undefined
+     * when they cannot be told (no such query, not visible, not tied to a source). Runs nothing.
+     */
+    async savedStatement(args: Record<string, unknown>, call: DataCall): Promise<{ source: string; query: string } | undefined> {
+        try {
+            if ((args.id === undefined || args.id === null) === (args.name === undefined || args.name === null)) return undefined;
+            const query = await this.savedToRun(this.savedService(), args, call);
+            const source = query.source ?? (typeof args.source === 'string' && args.source ? args.source : undefined);
+            return source ? { source, query: query.query } : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
     /** Runs a saved query by `id` or `name`, as {@link execute} does (the same confirmation rule). */
     async savedRun(args: Record<string, unknown>, call: DataCall): Promise<DataAnswer> {
         return this.guard(async () => {
