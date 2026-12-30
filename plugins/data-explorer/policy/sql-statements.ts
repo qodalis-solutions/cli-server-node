@@ -307,9 +307,9 @@ export function sqlStatementKind(statement: string, dialect?: DataExplorerDialec
  * Whether one SQL statement cannot be undone, or cannot be told to: `DROP`, `TRUNCATE`, `ALTER` with a `DROP` clause, and `DELETE` or `UPDATE` with no
  * `WHERE` of its own at the top level (a `WHERE` inside parentheses is a subquery's). Read under every reading ({@link SQL_READINGS}) as the other
  * checks are, after a `WITH` prefix: a reading that sees no condition, a character no database reads the same way, or text that does not start with a
- * statement word counts. `MERGE` and a MySQL executable comment (slash, star, bang) are not told apart: they count too.
+ * statement word counts; so does a second statement start with no `;` before it where the dialect allows it (SQL Server, unknown). `MERGE` and a MySQL executable comment (slash, star, bang) are not told apart: they count too.
  */
-export function sqlIrreversible(statement: string): boolean {
+export function sqlIrreversible(statement: string, dialect?: DataExplorerDialect): boolean {
     if (statement.includes('/*!') || statement.includes('/*M!')) return true;
     for (const reading of SQL_READINGS) {
         const tokens = tokenizeSql(statement, reading);
@@ -322,6 +322,16 @@ export function sqlIrreversible(statement: string): boolean {
         const first = at < 0 ? undefined : part[at];
         if (first?.kind !== 'word') return true;
         if (first.value === 'DROP' || first.value === 'TRUNCATE' || first.value === 'MERGE') return true;
+        // SQL Server (and an unknown dialect) runs a statement that follows another with no `;`: a second statement start inside the text is several statements
+        if (isTransactSql(dialect) && isTsqlTokens(part)) {
+            let nest = 0;
+            for (let i = at + 1; i < part.length; i++) {
+                const t = part[i];
+                if (isPunctToken(t, '(')) nest++;
+                else if (isPunctToken(t, ')')) nest--;
+                else if (nest === 0 && t.kind === 'word' && t.value !== 'SELECT' && t.value !== 'WITH' && !(t.value === 'SET' && first.value === 'UPDATE') && SQL_STATEMENT_START_WORDS.has(t.value) && (!isNameUse(part, i, dialect) || SQL_TSQL_RESERVED_WORDS.has(t.value))) return true;
+            }
+        }
         if (first.value === 'ALTER') {
             if (part.some((t) => isWord(t, 'DROP'))) return true;
             continue;
