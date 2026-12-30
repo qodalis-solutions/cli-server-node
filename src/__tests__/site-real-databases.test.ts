@@ -56,7 +56,7 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
         const stepwise = await open();
         for (const [r, one] of [[all, false], [stepwise, true]] as const) {
             const list = await steps(r);
-            expect(list.map((s: any) => s.id)).toEqual(['1', '2', '3', '4', '5', '6']);
+            expect(list.map((s: any) => s.id)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
             for (const step of list) for (let i = 0; i < 2; i++) await r.connection.session((s: any) => step.up(s));
             void one;
         }

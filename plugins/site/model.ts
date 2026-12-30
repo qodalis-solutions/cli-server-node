@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import type { PageDocument, ThemeTokens, FormField, MenuItem } from '@qodalis/site-engine';
+import type { PageDocument, ThemeTokens, FormField, MenuItem, ThemeManifest } from '@qodalis/site-engine';
 
 /** Permissions of the site plugin (the API, the terminal commands and the MCP tools check them). */
 export const SitePermissions = {
@@ -9,6 +9,8 @@ export const SitePermissions = {
     Design: 'site:design',
     Forms: 'site:forms',
     Admin: 'site:admin',
+    /** Installing, uploading, removing, downloading and exporting themes (a theme can carry scripts). */
+    Themes: 'site:themes',
 } as const;
 
 /** Limits of the spec ("Data model", "Publishing"), shared by the service and the tests. */
@@ -127,6 +129,12 @@ export interface SiteRecord {
     footer: string | null;
     /** The collections (`<source>/<collection>`) the site may show; its own form collections are always allowed. */
     dataCollections: string[];
+    /** The installed theme the site uses; null: the built-in look (`base`). */
+    themeId: string | null;
+    /** The version of that theme the site was last applied or published with. */
+    themeVersion: string | null;
+    /** The colour scheme of the theme the site picked; null: the theme's own tokens. */
+    themeScheme: string | null;
     activeVersionId: string | null;
     revision: number;
     createdAt: string;
@@ -291,6 +299,44 @@ export interface VersionRecord {
     warnings: string[];
     /** The site's `revision` when the version was built; set once, never changed. Absent on a version made before the field. */
     siteRevision?: number;
+    /** The theme (id and version) the version was built with; absent for the built-in look and for a version of before themes. */
+    themeId?: string;
+    themeVersion?: string;
+}
+
+export const THEME_SOURCES = ['bundled', 'store', 'upload', 'export'] as const;
+export type ThemeSource = (typeof THEME_SOURCES)[number];
+
+/** An installed theme package (one version per id per server). The files and the archive are kept next to it. */
+export interface ThemeRecord {
+    /** `[a-z][a-z0-9-]{1,39}` and never `base`. */
+    id: string;
+    version: string;
+    name: string;
+    author: string;
+    description: string;
+    source: ThemeSource;
+    /** The npm name of the package when it came from the Plugin store. */
+    package: string | null;
+    /** `sha512-<base64>` of the packed file as it was installed. */
+    integrity: string;
+    manifest: ThemeManifest;
+    hasScripts: boolean;
+    /** The size of the packed file in bytes. */
+    size: number;
+    installedAt: string;
+    installedBy: string | null;
+}
+
+/** A file of an installed theme, as stored: the bytes are base64 text so every database holds them the same way. */
+export interface ThemeFileRecord {
+    path: string;
+    contentType: string;
+    size: number;
+    /** SHA-256 of the bytes, 64 lowercase hex characters. */
+    hash: string;
+    /** Base64 of the bytes. */
+    content: string;
 }
 
 export interface VersionFileRecord {

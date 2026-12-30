@@ -14,6 +14,8 @@ import {
     type SiteRecord,
     type SubmissionRecord,
     type SubmissionStatus,
+    type ThemeFileRecord,
+    type ThemeRecord,
     type VersionFileRecord,
     type VersionRecord,
 } from './model';
@@ -38,6 +40,9 @@ export class MemorySiteStore implements SiteStore {
     private readonly versionFiles = new Map<string, Map<string, VersionFileRecord>>();
     private readonly redirects = new Map<string, RedirectRecord>();
     private readonly datasets = new Map<string, DatasetRecord>();
+    private readonly themes = new Map<string, ThemeRecord>();
+    private readonly themeFiles = new Map<string, Map<string, ThemeFileRecord>>();
+    private readonly themeArchives = new Map<string, string>();
 
     // Sites
     async getSite(id: string) {
@@ -306,6 +311,55 @@ export class MemorySiteStore implements SiteStore {
     }
     async deleteMedia(id: string) {
         this.media.delete(id);
+    }
+
+    // Themes
+    async getTheme(id: string) {
+        const t = this.themes.get(id);
+        return t ? copy(t) : undefined;
+    }
+    async listThemes(q: string | undefined, skip: number, take: number) {
+        const needle = q?.trim().toLowerCase();
+        const all = [...this.themes.values()]
+            .filter((t) => !needle || [t.id, t.name, t.author, t.description].some((x) => x.toLowerCase().includes(needle)))
+            .sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id));
+        return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async allThemes() {
+        return [...this.themes.values()].sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map(copy);
+    }
+    async listThemeFiles(themeId: string) {
+        return [...(this.themeFiles.get(themeId)?.values() ?? [])].sort((a, b) => byText(a.path, b.path)).map(({ content: _content, ...rest }) => ({ ...rest }));
+    }
+    async getThemeFile(themeId: string, path: string) {
+        const f = this.themeFiles.get(themeId)?.get(path);
+        return f ? copy(f) : undefined;
+    }
+    async readThemeFiles(themeId: string) {
+        return [...(this.themeFiles.get(themeId)?.values() ?? [])].sort((a, b) => byText(a.path, b.path)).map(copy);
+    }
+    async getThemeArchive(themeId: string) {
+        return this.themeArchives.get(themeId);
+    }
+    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], archive: string, options: { replace: boolean }) {
+        if (!options.replace && this.themes.has(theme.id)) throw new StoreConflictError('theme');
+        if (new Set(files.map((f) => f.path)).size !== files.length) throw new StoreConflictError('theme file');
+        this.themes.set(theme.id, copy(theme));
+        this.themeFiles.set(theme.id, new Map(files.map((f) => [f.path, copy(f)])));
+        this.themeArchives.set(theme.id, archive);
+    }
+    async deleteTheme(id: string) {
+        this.themes.delete(id);
+        this.themeFiles.delete(id);
+        this.themeArchives.delete(id);
+    }
+    async sitesUsingTheme(themeId: string) {
+        return [...this.sites.values()].filter((s) => s.themeId === themeId).sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map((s) => ({ id: s.id, name: s.name }));
+    }
+    async themeUsage() {
+        const usage: Record<string, number> = {};
+        for (const s of this.sites.values()) if (s.themeId) usage[s.themeId] = (usage[s.themeId] ?? 0) + 1;
+        return usage;
     }
 
     // Versions

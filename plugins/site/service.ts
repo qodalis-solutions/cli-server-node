@@ -674,7 +674,7 @@ export class SiteService {
             };
             const record: SiteRecord = {
                 id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
-                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: null, themeVersion: null, themeScheme: null, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });

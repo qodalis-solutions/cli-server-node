@@ -30,6 +30,8 @@ import {
     type SiteRecord,
     type SubmissionRecord,
     type SubmissionStatus,
+    type ThemeFileRecord,
+    type ThemeRecord,
     type VersionFileRecord,
     type VersionRecord,
 } from './model';
@@ -39,17 +41,17 @@ import type { PublishCommit, SiteStore } from './store';
 export const SITE_MIGRATION_SOURCE = 'qd-site';
 
 /** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
-export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts'] as const;
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles'] as const;
 type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-type Kind = 'key' | 'ctype' | 'ascii' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
+type Kind = 'key' | 'tid' | 'tpath' | 'ctype' | 'ascii' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
 const TYPES: Record<QdSqlDialect, Record<Kind, string>> = {
-    postgres: { ascii: 'varchar(200)', key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
-    mysql: { ascii: 'varchar(200)', key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
-    mssql: { ascii: 'nvarchar(200)', key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(400)', title: 'nvarchar(1000)', path: 'nvarchar(400)', url: 'nvarchar(1400)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
-    sqlite: { ascii: 'TEXT', key: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+    postgres: { ascii: 'varchar(200)', key: 'varchar(32)', tid: 'varchar(40)', tpath: 'varchar(160)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { ascii: 'varchar(200)', key: 'varchar(32)', tid: 'varchar(40)', tpath: 'varchar(160)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { ascii: 'nvarchar(200)', key: 'nvarchar(32)', tid: 'nvarchar(40)', tpath: 'nvarchar(160)', ctype: 'nvarchar(100)', short: 'nvarchar(400)', title: 'nvarchar(1000)', path: 'nvarchar(400)', url: 'nvarchar(1400)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { ascii: 'TEXT', key: 'TEXT', tid: 'TEXT', tpath: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
 /** Case-sensitive comparison where the database's default is not (MySQL, SQL Server): slugs and paths differing in case are different. */
@@ -121,6 +123,21 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
         since: 4,
         indexes: [{ name: 'SiteId_Kind', cols: ['SiteId', 'Kind'] }],
     },
+    // Installed themes (step 7). `Id` is a validated lowercase id of at most 40 characters; the manifest and the packed file are text (base64 for the file).
+    SiteThemes: {
+        cols: [
+            ['Id', 'tid'], ['Version', 'ctype'], ['Name', 'short'], ['Author', 'short'], ['Description', 'title'], ['Source', 'key'], ['Package', 'short', true], ['Integrity', 'ctype'],
+            ['Manifest', 'long'], ['HasScripts', 'int'], ['Size', 'int'], ['Archive', 'long'], ['InstalledAt', 'time'], ['InstalledBy', 'short', true],
+        ],
+        pk: ['Id'],
+        since: 7,
+    },
+    // The primary key is (ThemeId, Path): 40 + 160 characters, 400 bytes on SQL Server (900 allowed). Package paths are at most 160 characters (the engine's limit).
+    SiteThemeFiles: {
+        cols: [['ThemeId', 'tid'], ['Path', 'tpath', false, true], ['ContentType', 'ctype'], ['Size', 'int'], ['Hash', 'ctype'], ['Content', 'long']],
+        pk: ['ThemeId', 'Path'],
+        since: 7,
+    },
     SiteDatasets: {
         cols: [['Id', 'key'], ['Name', 'short'], ['Source', 'short'], ['Query', 'long'], ['KeyField', 'short', true], ['Fields', 'long'], ['CreatedAt', 'time'], ['UpdatedAt', 'time']],
         pk: ['Id'],
@@ -164,6 +181,17 @@ const STEP6_INDEXES: Array<[TableBase, string, string[], boolean]> = [
     ['SiteMedia', 'SiteId_Path', ['SiteId', 'Path'], true],
     ['SiteMedia', 'Path', ['Path'], false],
 ];
+
+/** Columns the seventh migration step adds (themes): the theme a site uses and the theme a version was built with. All nullable, no default: a row of before is on the built-in look. */
+const STEP7_COLUMNS: Array<[TableBase, Col]> = [
+    ['SiteSites', ['ThemeId', 'tid', true]],
+    ['SiteSites', ['ThemeVersion', 'ctype', true]],
+    ['SiteSites', ['ThemeScheme', 'tid', true]],
+    ['SiteVersions', ['ThemeId', 'tid', true]],
+    ['SiteVersions', ['ThemeVersion', 'ctype', true]],
+];
+/** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
+const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
 
 async function indexExists(db: QdSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
     switch (db.dialect) {
@@ -341,6 +369,47 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     }
                 },
             },
+            {
+                id: '7',
+                name: 'site themes: installed themes and their files, the theme of a site and of a version',
+                up: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    // Re-runnable after a failure part-way (MySQL commits DDL at once): a table, column or index that is there stays
+                    for (const base of SITE_TABLES) {
+                        const spec = SPECS[base];
+                        if (spec.since !== 7 || (await tableExists(db, names[base], schema))) continue;
+                        const qt = quoteTable(d, names[base], schema);
+                        const columns = spec.cols.map(([name, kind, nullable, cs]) => `${q(name)} ${cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind]} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                        await db.exec(`CREATE TABLE ${qt} (${[...columns, `CONSTRAINT ${q(`PK_${names[base]}`)} PRIMARY KEY (${spec.pk.map(q).join(', ')})`].join(', ')})`);
+                    }
+                    for (const [base, [name, kind, nullable, cs]] of STEP7_COLUMNS) {
+                        if (await columnExists(db, names[base], name, schema)) continue;
+                        const type = cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind];
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'postgres' || d === 'mysql' ? 'COLUMN ' : ''}${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                    }
+                    for (const [base, name, cols, unique] of STEP7_INDEXES) {
+                        const indexName = `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`;
+                        if (await indexExists(db, names[base], indexName, schema)) continue;
+                        await db.exec(`CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(indexName)} ON ${quoteTable(d, names[base], schema)} (${cols.map(q).join(', ')})`);
+                    }
+                },
+                down: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    for (const [base, name, , unique] of [...STEP7_INDEXES].reverse()) {
+                        const indexName = `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`;
+                        if (!(await indexExists(db, names[base], indexName, schema))) continue;
+                        await db.exec(d === 'mysql' || d === 'mssql' ? `DROP INDEX ${q(indexName)} ON ${quoteTable(d, names[base], schema)}` : `DROP INDEX ${d === 'postgres' && schema ? `${q(schema)}.` : ''}${q(indexName)}`);
+                    }
+                    for (const [base, [name]] of [...STEP7_COLUMNS].reverse()) {
+                        if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${q(name)}`);
+                    }
+                    for (const base of ['SiteThemeFiles', 'SiteThemes'] as const) {
+                        if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(d, names[base], schema)}`);
+                    }
+                },
+            },
         ],
         { tables: Object.values(names) },
     );
@@ -483,14 +552,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
-            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -533,6 +602,7 @@ export class SqlSiteStore implements SiteStore {
         id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
         routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''), warnings: json<string[]>(r.Warnings, []),
         ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
+        ...(r.ThemeId === null || r.ThemeId === undefined ? {} : { themeId: String(r.ThemeId), themeVersion: String(r.ThemeVersion ?? '') }),
     });
     private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag) });
     private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
@@ -852,6 +922,98 @@ export class SqlSiteStore implements SiteStore {
         await this.tx((c) => this.remove(c, 'SiteMedia', [['Id', id]]));
     }
 
+    // ------------------------------------------------------------ themes
+
+    /** The columns of a listing: everything but the packed file. */
+    private static readonly THEME_COLUMNS = ['Id', 'Version', 'Name', 'Author', 'Description', 'Source', 'Package', 'Integrity', 'Manifest', 'HasScripts', 'Size', 'InstalledAt', 'InstalledBy'];
+    private themeFrom = (r: Row): ThemeRecord => ({
+        id: String(r.Id), version: String(r.Version), name: String(r.Name), author: String(r.Author ?? ''), description: String(r.Description ?? ''), source: String(r.Source) as ThemeRecord['source'],
+        package: str(r.Package), integrity: String(r.Integrity ?? ''), manifest: json(r.Manifest, {} as ThemeRecord['manifest']), hasScripts: flag(r.HasScripts), size: num(r.Size),
+        installedAt: toIso(r.InstalledAt) ?? '', installedBy: str(r.InstalledBy),
+    });
+    private themeFileFrom = (r: Row): ThemeFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), size: num(r.Size), hash: String(r.Hash), content: String(r.Content ?? '') });
+
+    getTheme(id: string) {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT ${SqlSiteStore.THEME_COLUMNS.map(q).join(', ')} FROM ${t('SiteThemes')} WHERE ${q('Id')} = ?`, [id]);
+            return rows[0] ? this.themeFrom(rows[0]) : undefined;
+        });
+    }
+    async listThemes(queryText: string | undefined, skip: number, take: number) {
+        return this.session(async ({ db, t, q }) => {
+            const needle = queryText?.trim().toLowerCase();
+            const like = needle ? `%${likeEscape(needle)}%` : undefined;
+            const where = like ? `(${['Id', 'Name', 'Author', 'Description'].map((c) => `LOWER(${q(c)}) LIKE ? ESCAPE '!'`).join(' OR ')})` : '1 = 1';
+            const params = like ? [like, like, like, like] : [];
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteThemes')} WHERE ${where}`, params))[0]?.N);
+            const page = SqlSiteStore.page(db.dialect, skip, take);
+            const rows = await db.query<Row>(`SELECT ${SqlSiteStore.THEME_COLUMNS.map(q).join(', ')} FROM ${t('SiteThemes')} WHERE ${where} ORDER BY ${q('Name')}, ${q('Id')}${page.sql}`, [...params, ...page.params]);
+            return { items: rows.map(this.themeFrom), total };
+        });
+    }
+    async allThemes() {
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT ${SqlSiteStore.THEME_COLUMNS.map(q).join(', ')} FROM ${t('SiteThemes')} ORDER BY ${q('Name')}, ${q('Id')}`)).map(this.themeFrom));
+    }
+    async listThemeFiles(themeId: string) {
+        return this.session(async ({ db, t, q }) =>
+            (await db.query<Row>(`SELECT ${['Path', 'ContentType', 'Size', 'Hash'].map(q).join(', ')} FROM ${t('SiteThemeFiles')} WHERE ${q('ThemeId')} = ? ORDER BY ${q('Path')}`, [themeId])).map((r) => {
+                const { content: _content, ...rest } = this.themeFileFrom(r);
+                return rest;
+            }),
+        );
+    }
+    getThemeFile(themeId: string, path: string) {
+        return this.one('SiteThemeFiles', [['ThemeId', themeId], ['Path', path]], this.themeFileFrom);
+    }
+    readThemeFiles(themeId: string) {
+        return this.many('SiteThemeFiles', [['ThemeId', themeId]], [quoteIdent(this.connection.dialect, 'Path')], this.themeFileFrom);
+    }
+    async getThemeArchive(themeId: string) {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT ${q('Archive')} FROM ${t('SiteThemes')} WHERE ${q('Id')} = ?`, [themeId]);
+            return rows[0] ? String(rows[0].Archive ?? '') : undefined;
+        });
+    }
+    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], archive: string, options: { replace: boolean }) {
+        try {
+            await this.tx(async (c) => {
+                const { db, t, q } = c;
+                const exists = (await db.query<Row>(`SELECT 1 AS ${q('X')} FROM ${t('SiteThemes')} WHERE ${q('Id')} = ?`, [theme.id])).length > 0;
+                if (exists && !options.replace) throw new StoreConflictError('theme');
+                if (exists) {
+                    await this.remove(c, 'SiteThemeFiles', [['ThemeId', theme.id]]);
+                    await this.remove(c, 'SiteThemes', [['Id', theme.id]]);
+                }
+                await this.insert(c, 'SiteThemes', [
+                    ['Id', theme.id], ['Version', theme.version], ['Name', theme.name], ['Author', theme.author], ['Description', theme.description], ['Source', theme.source], ['Package', theme.package],
+                    ['Integrity', theme.integrity], ['Manifest', JSON.stringify(theme.manifest)], ['HasScripts', theme.hasScripts ? 1 : 0], ['Size', theme.size], ['Archive', archive], ['InstalledAt', theme.installedAt], ['InstalledBy', theme.installedBy],
+                ]);
+                // One file per insert: a file is up to 5 MB of text, never batch them
+                for (const f of files) await this.insert(c, 'SiteThemeFiles', [['ThemeId', theme.id], ['Path', f.path], ['ContentType', f.contentType], ['Size', f.size], ['Hash', f.hash], ['Content', f.content]]);
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError('theme');
+            throw err;
+        }
+    }
+    async deleteTheme(id: string) {
+        await this.tx(async (c) => {
+            await this.remove(c, 'SiteThemeFiles', [['ThemeId', id]]);
+            await this.remove(c, 'SiteThemes', [['Id', id]]);
+        });
+    }
+    async sitesUsingTheme(themeId: string) {
+        return this.session(async ({ db, t, q }) =>
+            (await db.query<Row>(`SELECT ${q('Id')}, ${q('Name')} FROM ${t('SiteSites')} WHERE ${q('ThemeId')} = ? ORDER BY ${q('Name')}, ${q('Id')}`, [themeId])).map((r) => ({ id: String(r.Id), name: String(r.Name) })),
+        );
+    }
+    async themeUsage() {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT ${q('ThemeId')}, COUNT(*) AS ${q('N')} FROM ${t('SiteSites')} WHERE ${q('ThemeId')} IS NOT NULL GROUP BY ${q('ThemeId')}`);
+            return Object.fromEntries(rows.map((r) => [String(r.ThemeId), num(r.N)]));
+        });
+    }
+
     // ------------------------------------------------------------ versions
 
     getVersion(id: string) {
@@ -885,7 +1047,7 @@ export class SqlSiteStore implements SiteStore {
                 const v = commit.version;
                 await this.insert(c, 'SiteVersions', [
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
-                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null],
+                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null],
                 ]);
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);
