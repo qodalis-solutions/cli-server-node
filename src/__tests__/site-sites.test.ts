@@ -152,6 +152,6 @@ describe.each(STORES)('site: sites (%s)', (kind) => {
         const site = await a.site();
         await a.put(`/sites/${site.id}`, { title: 'T' });
         await a.del(`/sites/${site.id}`);
-        expect(h.audit.map((e) => e.action ?? e.event ?? e.type)).toEqual(expect.arrayContaining(['site.site.create', 'site.site.update', 'site.site.delete']));
+        expect(h.audit.map((e) => e.event)).toEqual(expect.arrayContaining(['site.site.create', 'site.site.update', 'site.site.delete']));
     });
 });

@@ -129,7 +129,7 @@ describe.each(STORES)('site: pages (%s)', (kind) => {
         expect(restored.body.document.blocks[0].settings.body).toBe('one');
         expect((await a.get(`/pages/${page.id}/revisions/99`)).status).toBe(404);
         expect((await a.post(`/pages/${page.id}/revisions/99/restore`)).status).toBe(404);
-        expect(h.audit.map((e) => e.action)).toEqual(expect.arrayContaining(['site.page.create', 'site.page.update', 'site.page.restore']));
+        expect(h.audit.map((e) => e.event)).toEqual(expect.arrayContaining(['site.page.create', 'site.page.update', 'site.page.restore']));
     });
 
     it('keeps the last 50 revisions (and the published one)', async () => {
