@@ -233,7 +233,7 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         // the parent page is a page of its own; the item page's slug is in no address
         expect((await get('/demo/blog')).status).toBe(200);
         expect((await get('/demo/blog/')).status).toBe(301);
-        expect((await get('/demo/blog/alpha')).status).toBe(404);
+        expect((await get('/demo/post/alpha')).status).toBe(404);
         expect((await get('/demo/blog/about')).status).toBe(200);
         expect((await get('/demo/blog/[key]')).status).toBe(404);
         expect((await get('/demo/blog/a%20b')).status).toBe(404);

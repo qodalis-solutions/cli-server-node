@@ -118,6 +118,10 @@ const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId'
 const SITE_IP_HASH_PREFIX = 'qd-site:';
 const PREFIX_PATTERN = /^(\/[a-z0-9][a-z0-9-]{0,62}){1,3}$/;
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+/** The address pattern of an item page named `path` in the tree: its parent's path and `[key]` (`/blog/post` is `/blog/[key]`, `/post` is `/[key]`). */
+export function itemAddress(path: string): string {
+    return `${path.slice(0, path.lastIndexOf('/'))}/[key]`;
+}
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /**
  * The content type a build file's path implies (what the engine emits): `.css` is text/css, `.xml` application/xml, `.txt` text/plain, a path whose last
@@ -512,9 +516,7 @@ export class SiteService {
             const known = paths.get(p.id);
             if (known !== undefined) return known;
             const parent = p.parentId ? byId.get(p.parentId) : undefined;
-            const parentPath = p.parentId === '' || !parent || depth > LIMITS.maxDepth + 2 ? '/' : resolve(parent, depth + 1);
-            // An item page is addressed under its parent, never by its own slug: `<parent path>/[key]`
-            const path = p.kind === 'item' ? joinPath(parentPath, '[key]') : joinPath(parentPath, slugOf(p));
+            const path = p.parentId === '' || !parent || depth > LIMITS.maxDepth + 2 ? joinPath('/', slugOf(p)) : joinPath(resolve(parent, depth + 1), slugOf(p));
             paths.set(p.id, path);
             return path;
         };
@@ -550,7 +552,7 @@ export class SiteService {
 
     private summary(p: PageRecord, path: string, childCount: number) {
         return {
-            id: p.id, siteId: p.siteId, parentId: p.parentId || null, slug: p.slug, path, title: p.title, position: p.position, layout: p.layout, kind: p.kind, itemCollection: p.itemCollection || null, state: stateOf(p), publishedAt: p.publishedAt,
+            id: p.id, siteId: p.siteId, parentId: p.parentId || null, slug: p.slug, path: p.kind === 'item' ? itemAddress(path) : path, title: p.title, position: p.position, layout: p.layout, kind: p.kind, itemCollection: p.itemCollection || null, state: stateOf(p), publishedAt: p.publishedAt,
             updatedAt: p.updatedAt, updatedBy: p.updatedBy, childCount,
         };
     }
@@ -1067,7 +1069,9 @@ export class SiteService {
             routePaths.add(r.path);
             const page = pageById.get(r.pageId);
             if (!page) throw bad(`the route of ${r.pageId} names a page that is not in the bundle`, 'routes');
-            if (page.path !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
+            // An item page's own path (its name in the tree, which the engine takes in the bundle) is in no address: its route is `<parent path>/[key]`
+            const expected = page.kind === 'item' ? itemAddress(page.path) : page.path;
+            if (expected !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
         }
     }
 
