@@ -1,4 +1,4 @@
-import { Router, RequestHandler, static as expressStatic } from 'express';
+import { Router, RequestHandler, Request, static as expressStatic } from 'express';
 import { redactUrl, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
@@ -539,9 +539,17 @@ export class QdAdminBuilder {
         const consoleConfig = createConsoleConfigProvider().setStore(this._configStore) as ReturnType<typeof createConsoleConfigProvider>;
         if (this._redirectRoot !== undefined) consoleConfig.setRuntimeDefault('address', 'redirectRoot', this._redirectRoot);
         // `/` goes to the Console while the setting is on (read on every request: a change applies without a restart); nothing else is handled
+        const rootService = builder.pluginServices?.get<{ consoleRedirect?: () => boolean; owners: Array<(req: Request) => Promise<boolean>> }>('server.root');
+        if (rootService) rootService.consoleRedirect = () => consoleConfig.redirectRoot();
         const rootHandler: RequestHandler = (req, res, next) => {
             if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/' && consoleConfig.redirectRoot()) {
-                res.redirect(302, `${req.baseUrl}/qd/admin/`);
+                // A live site at the root wins; the Console stays at /qd/admin
+                void (async () => {
+                    for (const owns of rootService?.owners ?? []) {
+                        if (await owns(req).catch(() => false)) return next();
+                    }
+                    res.redirect(302, `${req.baseUrl}/qd/admin/`);
+                })();
                 return;
             }
             next();

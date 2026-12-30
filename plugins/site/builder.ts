@@ -1,5 +1,5 @@
 import { join } from 'path';
-import type { Router, RequestHandler } from 'express';
+import type { Router, RequestHandler, Request } from 'express';
 import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT, eventFields } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
@@ -176,6 +176,7 @@ export class QdSiteBuilder {
         this.serviceOptions.sources = sourcesOf(services);
         this.serviceOptions.explorer = explorerOf(services);
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
+        this.serviceOptions.rootCheck = () => services?.get<{ consoleRedirect?: () => boolean }>('server.root');
         return this;
     }
 
@@ -299,6 +300,9 @@ export class QdSiteBuilder {
             // The server hands its services over when the plugin is mounted: the host check of the address check comes from them
             setServices: (services) => {
                 service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
+                service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');
+                // A live site at the root wins over the Console redirect of `/` (whatever the order the plugins are mounted in)
+                services.get<{ owners: Array<(req: Request) => Promise<boolean>> }>('server.root')?.owners.push((req) => service.servesRoot(req.hostname || String(req.headers.host ?? '')));
             },
             setEventBus: (eventBus) => {
                 bus = eventBus;

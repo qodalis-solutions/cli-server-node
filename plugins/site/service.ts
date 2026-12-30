@@ -71,6 +71,7 @@ import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
 import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
+import { hostnameOf, pickSite } from './serve';
 
 /** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
 export interface SiteCaller {
@@ -123,11 +124,16 @@ export interface SiteServiceOptions {
     now?: () => Date;
     /** What the server says about a host name: `enforcing` (an unprotected server answers only the listed hosts) and `knows(host)`. */
     hostCheck?: () => { enforcing: boolean; knows(host: string): boolean } | undefined;
+    /** The server's `server.root` service: whether `GET /` goes to the Console (see `ServerRootService`). */
+    rootCheck?: () => { consoleRedirect?: () => boolean } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
 
 type Json = Record<string, unknown>;
 const ROUTING_TTL_MS = 5000;
+/** The note of the version made when a live site's address changes. */
+const ADDRESS_CHANGED_NOTE = 'Address changed';
+
 const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections'] as const;
 /** At most 32 characters: the column of the id is 32 wide on every database. (A collection id may be longer, which is why a data set's id is the shorter.) */
 const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -564,7 +570,15 @@ export class SiteService {
                 addresses.push({ url: `${hosts.length ? `https://${host}` : origin}${pathPrefix || '/'}`, host, state, ...(taken ? { takenBy: { id: taken.id, name: taken.name } } : {}) });
             }
         }
-        return { ok: errors.length === 0, addresses, errors };
+        // Notes: not problems, things the person should know about the address
+        const notes: string[] = [];
+        if (errors.length === 0 && pathPrefix === '' && this.options.rootCheck?.()?.consoleRedirect?.()) notes.push('console_root_redirect');
+        return { ok: errors.length === 0, addresses, errors, notes };
+    }
+
+    /** Whether a live site answers `GET /` for this `Host`. */
+    async servesRoot(host: string): Promise<boolean> {
+        return !!pickSite(await this.routingTable(), hostnameOf(host), '/');
     }
 
     /** The theme of a request, validated with the engine; a custom font must be a `font/woff2` upload of the site (`unknown_media` otherwise). */
@@ -620,7 +634,7 @@ export class SiteService {
             if (canonicalJson(raw) === canonicalJson(first[key])) continue;
             this.requireField(caller, (ADMIN_FIELDS as readonly string[]).includes(key) ? SitePermissions.Admin : SitePermissions.Design, key);
         }
-        const { site, next, touched } = await this.lockSite(id, async () => {
+        const { site, next, touched, version, rebuildNeeded } = await this.lockSite(id, async () => {
             const site = await this.requireSite(id);
             const next: SiteRecord = { ...site, hosts: [...site.hosts] };
             const touched = new Set<string>();
@@ -671,23 +685,51 @@ export class SiteService {
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
             if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
             if (touched.has('theme')) await this.checkPaletteRemoval(site, next.theme);
-            if (touched.size === 0) return { site, next: site, touched };
+            if (touched.size === 0) return { site, next: site, touched, version: undefined as ReturnType<SiteService['versionJson']> | undefined, rebuildNeeded: false };
             next.revision = site.revision + 1;
             next.updatedAt = this.iso();
-            await this.locked('addresses', async () => {
-                if (touched.has('pathPrefix') || touched.has('hosts')) await this.checkAddress({ id: site.id, pathPrefix: next.pathPrefix, hosts: next.hosts });
+            const save = async () => {
                 try {
                     await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
                 } catch (err) {
                     if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
                     throw err;
                 }
+            };
+            // What the build bakes into its files (the prefix of every link, the canonical and sitemap addresses): a live site is built again for the new value
+            const baked = touched.has('pathPrefix') || touched.has('baseUrl');
+            let version: ReturnType<SiteService['versionJson']> | undefined;
+            let rebuildNeeded = false;
+            await this.locked('addresses', async () => {
+                if (touched.has('pathPrefix') || touched.has('hosts')) await this.checkAddress({ id: site.id, pathPrefix: next.pathPrefix, hosts: next.hosts });
+                if (!baked || !site.activeVersionId) return save();
+                if (this.render !== 'server') {
+                    rebuildNeeded = true;
+                    return save();
+                }
+                // The same pages at the revisions published now: what "publish the site again" does, saved with the address in one step
+                const revert = async () => {
+                    await this.store.saveSite({ ...site, revision: next.revision + 1, updatedAt: next.updatedAt }, { create: false, expectedRevision: next.revision }).catch(() => undefined);
+                };
+                version = await this.publishWith(site.id, { publish: [], unpublish: [], note: ADDRESS_CHANGED_NOTE }, caller, (bundle) => this.buildOrThrow(bundle), { site: next, save, revert });
             });
-            return { site, next, touched };
+            return { site, next, touched, version, rebuildNeeded };
         });
         if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
-        return this.siteJson(next);
+        const json = await this.siteJson(next);
+        if (version) return { ...json, rebuilt: true, version };
+        return rebuildNeeded ? { ...json, rebuilt: false, rebuildNeeded: true } : { ...json, rebuilt: false };
+    }
+
+    /** The engine's build of a bundle; it throws for a bundle it cannot build (400 `invalid_build`). */
+    private buildOrThrow(bundle: SiteBundle): { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] } {
+        try {
+            const built = buildSite(bundle);
+            return { files: built.files, routes: built.routes, warnings: built.warnings };
+        } catch (err) {
+            throw new SiteError(`the site cannot be built: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
+        }
     }
 
     /** `dataCollections`: a list of `<source>/<collection>` (at most 100, no repeats); what the sources offer is not checked here, a source may load later. */
@@ -1285,15 +1327,8 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Publish);
         if (this.render !== 'server') throw new SiteError('this server does not render sites; build in the Console or with site-engine publish and upload with /versions', 409, undefined, 'render_on_client');
-        return this.publishWith(siteId, body, caller, (bundle) => {
-            // The engine throws for a bundle it cannot build (spec: a publish that makes the engine throw answers 400 invalid_build)
-            try {
-                const built = buildSite(bundle);
-                return { files: built.files, routes: built.routes, warnings: built.warnings };
-            } catch (err) {
-                throw new SiteError(`the site cannot be built: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
-            }
-        });
+        // The engine throws for a bundle it cannot build (spec: a publish that makes the engine throw answers 400 invalid_build)
+        return this.publishWith(siteId, body, caller, (bundle) => this.buildOrThrow(bundle));
     }
 
     /** `POST /sites/{id}/versions` (client render): the stamp must match the bundle the server makes again now. */
@@ -1372,12 +1407,19 @@ export class SiteService {
         }
     }
 
-    private async publishWith(siteId: string, body: Json, caller: SiteCaller, produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] }) {
+    private async publishWith(
+        siteId: string,
+        body: Json,
+        caller: SiteCaller,
+        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] },
+        /** An address change that is rebuilt: the site as it will be, saved right before the version is committed, and put back when the commit fails. */
+        change?: { site: SiteRecord; save: () => Promise<void>; revert: () => Promise<void> },
+    ) {
         const publish = this.readIdList(body, 'publish');
         const unpublish = this.readIdList(body, 'unpublish');
         const note = v.text(body, 'note', 500) ?? '';
         const result = await this.locked(`publish:${siteId}`, async () => {
-            const site = await this.requireSite(siteId);
+            const site = change?.site ?? (await this.requireSite(siteId));
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
             const { files, routes, warnings } = produce(bundle);
             this.checkBuild(files, routes, bundle);
@@ -1410,6 +1452,7 @@ export class SiteService {
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
             const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings) };
             const byPage = bundledPages;
+            await change?.save();
             try {
                 const pruned = await this.store.commitPublish({
                     siteId,
@@ -1423,6 +1466,7 @@ export class SiteService {
                 });
                 void pruned;
             } catch (err) {
+                await change?.revert().catch((e) => this.options.logger?.warn(`site: putting the address back failed: ${String(e)}`));
                 if (err instanceof StoreConflictError) {
                     if (err.what === 'version number') throw new SiteError('another publish was made at the same moment; try again', 409, undefined, 'conflict');
                     throw new SiteError(`the version could not be saved: a ${err.what} exists already`, 409, undefined, 'conflict');

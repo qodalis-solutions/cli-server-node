@@ -902,6 +902,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     builder.pluginServices.set(HEALTH_SERVICE, builder.serviceHealth);
     // Which host names the server answers (`enforcing`, `knows(host)`): the site plugin tells an address whose host the server would refuse
     builder.pluginServices.set('server.hosts', { get enforcing() { return hostPolicy.enforcing; }, knows: (host: string) => hostPolicy.knows(host) });
+    // Who answers `GET /`: the admin plugin redirects it to the Console while its setting is on, a plugin that serves a site there says so (`owners`) and wins
+    builder.pluginServices.set('server.root', { consoleRedirect: undefined, owners: [] } as ServerRootService);
     // The attention list is this machine's health: kept in the process-memory cache, one computation at a time (contract 35.5)
     builder.attention.useCache(() => cache.local.namespace('attention'));
     let cacheStoreOwner: string | undefined;
@@ -2078,4 +2080,13 @@ function isJobScheduler(value: unknown): value is QdJobScheduler {
         typeof s.triggerAsync === 'function' &&
         typeof s.cancelCurrentAsync === 'function'
     );
+}
+
+/**
+ * The plugin service `server.root`: who answers `GET /`. The admin plugin sets `consoleRedirect` (true while "Open the Console at the server's address" is on); a plugin that serves
+ * pages at the root adds an owner (true when it answers that request). An owner wins over the redirect, whatever the order the plugins are mounted in.
+ */
+export interface ServerRootService {
+    consoleRedirect?: () => boolean;
+    owners: Array<(req: import('express').Request) => Promise<boolean>>;
 }
