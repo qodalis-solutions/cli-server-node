@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { createRequire } from 'module';
+import { createErrorPages, isApiPath, wantsHtmlPage, type ServerErrorPagesService } from './error-pages/error-pages';
 import { CustomEventTypes } from './events/custom-event-types';
 import { createChoicesRouter } from './config/choices-controller';
 import express, { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
@@ -285,6 +287,59 @@ export interface QdServerMcp {
 }
 
 const logger = createLogger('Server');
+
+/**
+ * What answers a request no route took, and an error no handler took: the server's own page for a browser (`GET`/`HEAD` accepting `text/html`, outside `/api` and `/ws`), the framework's
+ * answer otherwise. It is installed on the app's own `handle`, so it runs after every route, also those mounted later (plugins installed at runtime, the host's routes added after
+ * `createQdServer`). Order for an unmatched request: the plugins that own an address (`server.errorPages.notFound`: a site), maintenance (503), the 404 page.
+ */
+function installFinalHandler(app: express.Express, pages: ServerErrorPagesService): void {
+    const original = (app as any).handle.bind(app) as (req: express.Request, res: express.Response, callback?: (err?: unknown) => void) => void;
+    let defaultFinal: ((req: express.Request, res: express.Response, err?: unknown) => void) | undefined;
+    const framework = (req: express.Request, res: express.Response, err?: unknown) => {
+        if (!defaultFinal) {
+            try {
+                const finalhandler = createRequire(require.resolve('express'))('finalhandler') as (r: unknown, s: unknown, o: unknown) => (e?: unknown) => void;
+                defaultFinal = (rq, rs, e) => finalhandler(rq, rs, { env: app.get('env'), onerror: (er: unknown) => logger.error('request failed: %s', String((er as Error)?.stack ?? er)) })(e);
+            } catch {
+                defaultFinal = (_rq, rs, e) => {
+                    if (rs.headersSent) return void rs.destroy();
+                    rs.status(e ? 500 : 404).type('text/plain').send(e ? 'Internal Server Error' : 'Not Found');
+                };
+            }
+        }
+        defaultFinal(req, res, err);
+    };
+    const reserved = /^\/(api|ws|qd)(\/|$)/i;
+    const done = async (req: express.Request, res: express.Response, err?: unknown): Promise<void> => {
+        if (res.headersSent) return framework(req, res, err);
+        if (err) {
+            const status = Number((err as { status?: number; statusCode?: number }).status ?? (err as { statusCode?: number }).statusCode);
+            if ((Number.isFinite(status) && status >= 400 && status < 500) || !wantsHtmlPage(req) || isApiPath(req.path)) return framework(req, res, err);
+            // Never the message or the stack: a page of the server shows no detail
+            logger.error('request failed: %s', String((err as Error)?.stack ?? err));
+            return pages.render(req, res, 500);
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') return framework(req, res);
+        if (isApiPath(req.path)) return framework(req, res);
+        if (!reserved.test(req.path)) {
+            if (pages.maintenance?.()) return pages.render(req, res, 503);
+            for (const owner of pages.notFound) if (await owner(req, res)) return;
+        }
+        if (res.headersSent) return;
+        if (wantsHtmlPage(req)) return pages.render(req, res, 404);
+        framework(req, res);
+    };
+    (app as any).handle = function (req: express.Request, res: express.Response, callback?: (err?: unknown) => void) {
+        if (callback) return original(req, res, callback);
+        original(req, res, (err?: unknown) => {
+            done(req, res, err).catch((e) => {
+                logger.error('the error page failed: %s', String(e));
+                framework(req, res, e);
+            });
+        });
+    };
+}
 
 /** Options for creating a standalone CLI server instance. */
 /** A deployment id (contract 20.1). */
@@ -580,6 +635,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     }
 
     const app = express();
+    // The server's own pages (404, 403, 500, 503); the admin plugin plugs its settings in, a plugin that owns an address answers an unmatched request first (`server.errorPages`)
+    const errorPages = createErrorPages({ appName: () => builder.appInfo?.name });
     // In-flight requests, which a restart's graceful shutdown waits for (the builder is created below)
     app.use((req, res, next) => builder.restart.trackRequests(req, res, next));
     // Requests wait for the sign-in plugins (users, added in code or installed at runtime) before anything answers
@@ -597,6 +654,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         if (hostPolicy.allowsRequest(req, trustProxy)) return next();
         // The probes of a load balancer or ingress carry the public name of the service and answer no data and no session (contract 31)
         if ((req.method === 'GET' || req.method === 'HEAD') && /^\/api\/(v\d+\/)?qd\/status\/(live|ready)\/?$/i.test(req.path)) return next();
+        if (wantsHtmlPage(req) && !isApiPath(req.path)) {
+            void errorPages.render(req, res, 403).catch(next);
+            return;
+        }
         res.status(403).json({ error: 'forbidden: this host name is not allowed on a server without sign-in (set allowedHosts or QD_ALLOWED_HOSTS)', code: 'host_not_allowed' });
     });
     // The request's origin for code without the request (terminal commands, MCP tools): getRequestOrigin()
@@ -904,6 +965,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     builder.pluginServices.set('server.hosts', { get enforcing() { return hostPolicy.enforcing; }, knows: (host: string) => hostPolicy.knows(host) });
     // Who answers `GET /`: the admin plugin redirects it to the Console while its setting is on, a plugin that serves a site there says so (`owners`) and wins
     builder.pluginServices.set('server.root', { consoleRedirect: undefined, owners: [] } as ServerRootService);
+    builder.pluginServices.set('server.errorPages', errorPages);
     // The attention list is this machine's health: kept in the process-memory cache, one computation at a time (contract 35.5)
     builder.attention.useCache(() => cache.local.namespace('attention'));
     let cacheStoreOwner: string | undefined;
@@ -2068,6 +2130,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     setImmediate(() => {
         void serverPlugins.whenLoaded().then((states) => syncPluginNotifications(notifications, states));
     });
+
+    installFinalHandler(app, errorPages);
 
     return { app, registry, builder, instanceId, cache, startEvents, executor, eventSocketManager, logSocketManager, copies, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
 }

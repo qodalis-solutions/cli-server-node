@@ -1,4 +1,4 @@
-import type { Router, RequestHandler, Request } from 'express';
+import type { Router, RequestHandler, Request, Response } from 'express';
 import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT, eventFields } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
@@ -13,7 +13,7 @@ import { explorerOf, sourcesOf } from './data';
 import { SITE_PUBLIC_PREFIX, SitePermissions } from './model';
 import { siteInstalledPlugin } from './package-info';
 import { createPublicSiteController } from './public-controller';
-import { createSiteHandler } from './serve';
+import { createSiteHandler, siteNotFoundOwner } from './serve';
 import { SiteService, type SiteServiceOptions } from './service';
 import { SqlSiteStore, type SiteTableOptions } from './sql-store';
 import type { SiteStore } from './store';
@@ -183,6 +183,7 @@ export class QdSiteBuilder {
         this.serviceOptions.explorer = explorerOf(services);
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
         this.serviceOptions.rootCheck = () => services?.get<{ consoleRedirect?: () => boolean }>('server.root');
+        this.serviceOptions.errorPages = () => services?.get<NonNullable<ReturnType<NonNullable<SiteServiceOptions['errorPages']>>>>('server.errorPages');
         return this;
     }
 
@@ -313,6 +314,9 @@ export class QdSiteBuilder {
                 service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');
                 // A live site at the root wins over the Console redirect of `/` (whatever the order the plugins are mounted in)
                 services.get<{ owners: Array<(req: Request) => Promise<boolean>> }>('server.root')?.owners.push((req) => service.servesRoot(req.hostname || String(req.headers.host ?? '')));
+                // Maintenance, and the root site's own 404 for what no route serves (the server runs its not-found owners after every route)
+                service.options.errorPages = () => services.get<NonNullable<ReturnType<NonNullable<typeof service.options.errorPages>>>>('server.errorPages');
+                services.get<{ notFound: Array<(req: Request, res: Response) => Promise<boolean>> }>('server.errorPages')?.notFound.push(siteNotFoundOwner(service));
             },
             setEventBus: (eventBus) => {
                 bus = eventBus;

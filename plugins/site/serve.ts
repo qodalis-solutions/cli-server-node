@@ -88,6 +88,9 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             const host = hostnameOf(req.hostname || String(req.headers.host ?? ''));
             const site = pickSite(await service.routingTable(), host, path);
             if (!site) return next();
+            // Maintenance: every site answers the server's 503 page (the address of the Console, the API and the sockets are reserved above)
+            const pages = service.options.errorPages?.();
+            if (pages?.maintenance?.()) return void (await pages.render(req, res, 503));
             const maxAge = `public, max-age=${service.cacheSeconds}`;
             const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
             const unsafe = isUnsafeRequestPath(path);
@@ -147,12 +150,32 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                     }
                 }
             }
-            if (site.pathPrefix === '' && site.hosts.length === 0) return next();
-            const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
-            baseHeaders(res, maxAge);
-            res.status(404).type('text/html; charset=utf-8');
-            res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? 'Not found'));
+            // A root site without hosts hands the request on: a route of another plugin, mounted after this handler, may serve it. What nobody serves comes back through
+            // `siteNotFoundOwner` (the server's not-found handler, after every route), which answers with this site's 404 page
+            if (site.pathPrefix === '' && site.hosts.length === 0 && service.options.errorPages?.()) return next();
+            await sendSiteNotFound(service, site, req, res);
         })().catch(next);
+    };
+}
+
+async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
+    const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
+    baseHeaders(res, `public, max-age=${service.cacheSeconds}`);
+    res.status(404).type('text/html; charset=utf-8');
+    res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? 'Not found'));
+}
+
+/**
+ * Registered with `server.errorPages.notFound`: runs after every route of the server for a request nobody answered. A live site at the root without hosts answers its own 404
+ * page for every address except `/api`, `/ws` and `/qd`; `true` when it did.
+ */
+export function siteNotFoundOwner(service: SiteService): (req: import('express').Request, res: Response) => Promise<boolean> {
+    return async (req, res) => {
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || RESERVED.test(req.path)) return false;
+        const site = pickSite(await service.routingTable(), hostnameOf(req.hostname || String(req.headers.host ?? '')), req.path);
+        if (!site || site.pathPrefix !== '' || site.hosts.length > 0) return false;
+        await sendSiteNotFound(service, site, req, res);
+        return true;
     };
 }
 

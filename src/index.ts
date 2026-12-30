@@ -334,6 +334,19 @@ export { Logger, createLogger } from './utils/logger';
 // Server factory
 export { getQdCaller, runAsQdCaller } from './auth/qd-caller';
 export { createQdServer, QdServerOptions, QdServerResult, QdServerMcp, MountablePlugin } from './create-qd-server';
+export {
+    ServerErrorPagesService,
+    ErrorPageStatus,
+    ERROR_PAGE_STATUSES,
+    ERROR_PAGE_MAX_BYTES,
+    ERROR_PAGE_CSP,
+    ERROR_PAGE_LANGUAGES,
+    defaultErrorPage,
+    fillErrorPage,
+    errorPageRefusal,
+    pickLanguage,
+    wantsHtmlPage,
+} from './error-pages/error-pages';
 
 // Restart: the pending list, the modes and the graceful shutdown
 export {

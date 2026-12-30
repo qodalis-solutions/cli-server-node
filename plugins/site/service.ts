@@ -131,6 +131,8 @@ export interface SiteServiceOptions {
     hostCheck?: () => { enforcing: boolean; knows(host: string): boolean } | undefined;
     /** The server's `server.root` service: whether `GET /` goes to the Console (see `ServerRootService`). */
     rootCheck?: () => { consoleRedirect?: () => boolean } | undefined;
+    /** The server's `server.errorPages` service: maintenance (503) and the server's pages. */
+    errorPages?: () => { maintenance?: () => boolean; render(req: import('express').Request, res: import('express').Response, status: 403 | 404 | 500 | 503): Promise<void> } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
 

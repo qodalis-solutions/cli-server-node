@@ -109,6 +109,9 @@ export function createLogsConfigProvider(buffer: LogRingBuffer): QdStoredConfigP
     });
 }
 
+/** The settings of section `errorPages` that hold a page. */
+export type ErrorPageSetting = 'notFound' | 'noAccess' | 'serverError' | 'maintenancePage';
+
 /** The most pages the `console` provider's `hiddenPages` holds. */
 export const CONSOLE_HIDDEN_PAGES_MAX = 100;
 
@@ -118,7 +121,21 @@ export const CONSOLE_HIDDEN_PAGES_MAX = 100;
  * At most 100 ids, each 1 to 100 characters of `[A-Za-z0-9._-]`; duplicates are removed when the value is applied.
  * Section `address`, with `redirectRoot`: the server's root address (`/`) redirects to the Console (for a server that only serves it).
  */
-export function createConsoleConfigProvider(): QdStoredConfigProvider & { hiddenPages(): Set<string>; redirectRoot(): boolean } {
+export function createConsoleConfigProvider(
+    errorPageDeps: { refusal?: () => ((html: unknown) => string | undefined) | undefined } = {},
+): QdStoredConfigProvider & { hiddenPages(): Set<string>; redirectRoot(): boolean; errorPage(setting: ErrorPageSetting): string | undefined; maintenance(): boolean } {
+    const pageSetting = (key: ErrorPageSetting, label: string, description: string) => ({
+        key,
+        label,
+        description: `${description} One HTML document; the tokens {{path}}, {{status}}, {{serverName}} and {{homeUrl}} are filled in (escaped). At most 256 KB; no script, iframe, object, embed, base, http-equiv or on... attributes. Empty: the built-in page.`,
+        type: 'string' as const,
+        default: null,
+        editor: 'html',
+        validate: (value: unknown) => {
+            if (value === null || value === undefined || value === '') return undefined;
+            return errorPageDeps.refusal?.()?.(value) ?? (typeof value === 'string' ? undefined : 'must be text');
+        },
+    });
     const provider = new QdStoredConfigProvider({
         id: 'console',
         title: 'Qodalis Console',
@@ -162,9 +179,36 @@ export function createConsoleConfigProvider(): QdStoredConfigProvider & { hidden
                     },
                 ],
             },
+            {
+                id: 'errorPages',
+                title: 'Error pages',
+                description: "The pages the server answers itself in a browser: an address nobody serves, no access, an error and maintenance. Under /api and /ws, and for requests that do not accept HTML, the answers stay JSON.",
+                settings: [
+                    pageSetting('notFound', '404 Not found', 'Shown for an address nobody serves.'),
+                    pageSetting('noAccess', '403 No access', 'Shown when the server refuses the visitor.'),
+                    pageSetting('serverError', '500 Something went wrong', 'Shown when a request fails; it never shows the cause.'),
+                    pageSetting('maintenancePage', '503 Maintenance', 'Shown to every site and unmatched address while Maintenance is on.'),
+                    {
+                        key: 'maintenance',
+                        label: 'Maintenance',
+                        description: 'While on, every site and unmatched address answers 503 with Retry-After; /qd, /api and /ws keep working.',
+                        type: 'boolean',
+                        default: false,
+                    },
+                ],
+            },
         ],
     });
     return Object.assign(provider, {
+        /** The customized page of a kind now (stored setting, else the builder's default), or undefined for the built-in one. */
+        errorPage(setting: ErrorPageSetting): string | undefined {
+            const value = provider.value('errorPages', setting);
+            return typeof value === 'string' && value.trim() ? value : undefined;
+        },
+        /** Whether maintenance is on now. */
+        maintenance(): boolean {
+            return provider.value('errorPages', 'maintenance') === true;
+        },
         /** Whether the server's root address (`/`) redirects to the Console now (a stored setting, else the builder's default, else off). */
         redirectRoot(): boolean {
             return provider.value('address', 'redirectRoot') === true;

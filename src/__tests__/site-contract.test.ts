@@ -105,7 +105,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
             sorted(['childCount', 'createdAt', 'createdBy', 'document', 'footer', 'header', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
         );
         expect(keys((await a.get(`/pages/${page.id}`)).body.seo)).toEqual(sorted(['canonicalUrl', 'description', 'noindex', 'ogImageMediaId', 'title']));
-        expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId', 'warnings']));
+        expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId', 'siteRevision', 'warnings']));
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
         expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
@@ -269,12 +269,14 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect((await get('/demo/away')).headers.location).toBe('https://example.com/x');
     });
 
-    it('5b. choosing the site: the host-listing site wins, then the longest prefix; a site with no prefix and no hosts passes unknown paths on', async () => {
+    it('5b. choosing the site: the host-listing site wins, then the longest prefix; a site with no prefix and no hosts answers its own 404 for what no route serves', async () => {
         const a = await start();
         const one = await a.site({ name: 'Plain', pathPrefix: '' });
         await publish(a, one.id, [one.homePageId]);
         expect((await a.agent.get('/')).status).toBe(200);
-        expect((await a.agent.get('/unknown-path')).headers['content-security-policy']).not.toBe(CSP);
+        // a root site has the server's not-found handler answer its own 404 page (it still hands the request on first, so a route of another plugin can serve it)
+        const unknown = await a.agent.get('/unknown-path');
+        expect([unknown.status, unknown.headers['content-security-policy']]).toEqual([404, CSP]);
         // the same prefix as another site is a conflict when either has no hosts; another prefix is fine, and the site listing the host wins
         expect((await a.post('/sites', { name: 'Clash', pathPrefix: '', hosts: ['demo.example.com'] })).body.code).toBe('address_taken');
         const hosted = await a.site({ name: 'Hosted', pathPrefix: '/x', hosts: ['demo.example.com'] });
@@ -282,8 +284,8 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const res = await a.agent.get('/x/unknown-path').set('Host', 'demo.example.com');
         expect([res.status, res.headers['content-security-policy']]).toEqual([404, CSP]);
         expect(/<title>([^<]*)<\/title>/.exec((await a.agent.get('/x').set('Host', 'demo.example.com')).text)![1]).toBe('Hosted');
-        // for other hosts the plain site has no /x: the request goes on
-        expect((await a.agent.get('/x')).headers['content-security-policy']).not.toBe(CSP);
+        // for other hosts the plain site has no /x: it answers its own 404 (after every route)
+        expect((await a.agent.get('/x')).status).toBe(404);
     });
 
     // ------------------------------------------------------------------ 6. public routes

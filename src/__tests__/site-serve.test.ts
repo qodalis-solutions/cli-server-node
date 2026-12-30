@@ -112,12 +112,14 @@ describe.each(STORES)('site: serving (%s)', (kind) => {
         expect(res.headers['content-security-policy']).not.toBe(CSP);
     });
 
-    it('a site with no prefix and no hosts passes unknown paths on to the host application (no site 404)', async () => {
+    it('a site with no prefix and no hosts hands unknown paths on, and answers its own 404 when no route serves them', async () => {
         const { a } = await start({ pathPrefix: '' });
         expect((await a.agent.get('/')).status).toBe(200);
         expect((await a.agent.get('/about')).status).toBe(200);
+        h.cli.app.get('/host-route', (_req, res) => void res.send('host'));
+        expect((await a.agent.get('/host-route')).text).toBe('host');
         const unknown = await a.agent.get('/nothing-here');
-        expect(unknown.headers['content-security-policy']).not.toBe(CSP);
+        expect([unknown.status, unknown.headers['content-security-policy']]).toEqual([404, CSP]);
     });
 
     it('a site that was never published is not served: the request goes on', async () => {

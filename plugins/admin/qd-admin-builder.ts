@@ -17,6 +17,14 @@ import { AdminConfig } from './services/admin-config';
 import { createAdminAuthConfigProvider, createConsoleConfigProvider, createLogsConfigProvider } from './services/admin-config-providers';
 import { resolveConsoleDir } from './services/console-dir';
 import { AdminTheme, AdminThemeDocument, validateAdminTheme } from './services/admin-theme';
+type ErrorPagesService = {
+    custom?: (status: 403 | 404 | 500 | 503) => string | undefined;
+    maintenance?: () => boolean;
+    serverName?: () => string | undefined;
+    homeUrl?: (req: Request) => Promise<string> | string;
+    refusal(html: unknown): string | undefined;
+    defaultPage(status: 403 | 404 | 500 | 503, language?: string): string;
+};
 import { AdminBranding, AdminBrandingDocument, validateAdminBranding } from './services/admin-branding';
 import { adminInstalledPlugin, QdInstalledPlugin } from './services/package-info';
 import { ADMIN_MODULE_NAME, CliAdminCommandProcessor, AttentionProcessor } from './commands/admin-command';
@@ -158,6 +166,7 @@ export class QdAdminBuilder {
     private _authProvider?: AdminAuthProvider;
     private _allowFraming: string[] = [];
     private _redirectRoot: boolean | undefined;
+    private readonly _errorPages = new Map<number, string>();
     private _theme: AdminThemeDocument = validateAdminTheme(undefined);
     private _branding?: AdminBrandingDocument;
     private _configStore?: IQdConfigStore;
@@ -269,6 +278,18 @@ export class QdAdminBuilder {
      */
     setRedirectRoot(value: boolean): QdAdminBuilder {
         this._redirectRoot = value;
+        return this;
+    }
+
+    /**
+     * The default HTML of a page the server answers itself (404, 403, 500 or 503; setting `console` / `errorPages`): a value stored from the Console wins over it.
+     * The tokens `{{path}}`, `{{status}}`, `{{serverName}}` and `{{homeUrl}}` are filled in escaped; at most 256 KB; no script, iframe, object, embed, base, http-equiv or on... attributes
+     * (`build()` throws on such a page). `html: undefined` takes the default back.
+     */
+    setErrorPage(status: 404 | 403 | 500 | 503, html: string | undefined): QdAdminBuilder {
+        if (![404, 403, 500, 503].includes(status)) throw new Error(`no error page for status ${String(status)}`);
+        if (html === undefined) this._errorPages.delete(status);
+        else this._errorPages.set(status, html);
         return this;
     }
 
@@ -536,7 +557,27 @@ export class QdAdminBuilder {
         if (folderWarning) console.warn(folderWarning);
 
         // The `console` config provider (settings of the Console for every user): `navigation.hiddenPages` marks pages `menu: false`
-        const consoleConfig = createConsoleConfigProvider().setStore(this._configStore) as ReturnType<typeof createConsoleConfigProvider>;
+        const errorPages = builder.pluginServices?.get<ErrorPagesService>('server.errorPages');
+        const consoleConfig = createConsoleConfigProvider({ refusal: () => errorPages?.refusal }).setStore(this._configStore) as ReturnType<typeof createConsoleConfigProvider>;
+        const PAGE_SETTINGS = { 404: 'notFound', 403: 'noAccess', 500: 'serverError', 503: 'maintenancePage' } as const;
+        for (const [status, html] of this._errorPages) {
+            const refusal = errorPages?.refusal(html);
+            if (refusal) throw new Error(`the ${status} page ${refusal}`);
+            consoleConfig.setRuntimeDefault('errorPages', PAGE_SETTINGS[status as 404], html);
+        }
+        if (errorPages) {
+            errorPages.custom = (status) => consoleConfig.errorPage(PAGE_SETTINGS[status]);
+            errorPages.maintenance = () => consoleConfig.maintenance();
+            errorPages.serverName = () => this._branding?.name;
+            // The start address: `/` while a site or the Console redirect answers it, else the Console
+            errorPages.homeUrl = async (req) => {
+                const root = rootService;
+                const base = req.baseUrl ?? '';
+                if (root?.consoleRedirect?.()) return `${base}/`;
+                for (const owns of root?.owners ?? []) if (await owns(req).catch(() => false)) return `${base}/`;
+                return `${base}/qd/admin/`;
+            };
+        }
         if (this._redirectRoot !== undefined) consoleConfig.setRuntimeDefault('address', 'redirectRoot', this._redirectRoot);
         // `/` goes to the Console while the setting is on (read on every request: a change applies without a restart); nothing else is handled
         const rootService = builder.pluginServices?.get<{ consoleRedirect?: () => boolean; owners: Array<(req: Request) => Promise<boolean>> }>('server.root');
@@ -566,6 +607,14 @@ export class QdAdminBuilder {
                 return hidden.has(e.id) ? { ...entry, menu: false } : entry;
             });
             res.json({ extensions });
+        });
+
+        // The built-in error pages, for the editor of the settings (`console` / `errorPages`) to start from and to preview "Reset to default"
+        router.get('/console/error-pages/defaults', authMiddleware, (req, res) => {
+            res.setHeader('Cache-Control', 'no-cache');
+            const language = typeof req.query.language === 'string' ? req.query.language : String(req.headers['accept-language'] ?? '');
+            const kinds = [[404, 'notFound'], [403, 'noAccess'], [500, 'serverError'], [503, 'maintenancePage']] as const;
+            res.json({ items: kinds.map(([status, setting]) => ({ status, setting, html: errorPages?.defaultPage(status, language) ?? '' })), total: kinds.length });
         });
 
         // Plugins
