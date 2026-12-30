@@ -157,6 +157,9 @@ export function createSiteController(service: SiteService): Router {
     router.post('/sites/:id/theme', wrap(async (req, res) => {
         res.json(await service.applyTheme(req.params.id, req.body, caller(req)));
     }));
+    router.post('/sites/:id/theme/add', wrap(async (req, res) => {
+        res.status(201).json(await service.addFromTheme(req.params.id, req.body, caller(req)));
+    }));
     router.post('/sites/:id/theme/export', wrap(async (req, res) => {
         const { theme, created } = await service.exportTheme(req.params.id, req.body, caller(req));
         res.status(created ? 201 : 200).json(theme);

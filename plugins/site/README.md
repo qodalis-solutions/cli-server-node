@@ -239,6 +239,7 @@ wins). On a server that does not render, the publishing commands end with 1 and 
 | `site themes list [--q]`, `show <theme>` | installed themes; one theme (what it brings, who uses it) | `site:read` |
 | `site themes install <file in Files> [--replace] [--downgrade]`, `download <theme>`, `rm <theme> --yes` | installs a zip (needs `files:read`); prints the address of the zip; removes | `site:themes` |
 | `site themes apply <site> <theme> [--scheme] [--keep-tokens] [--keep-chrome]` | puts a theme on a site (nothing is published) | `site:design` |
+| `site themes add <site> <theme> [--pages a,b] [--sections a,b]`, `apply ... --pages --sections` | adds ready pages and sections of a theme (drafts) | `site:edit` |
 | `site themes preview <site> <page> [<theme>] [--scheme]` | the page rendered with a theme, nothing changed | `site:read` |
 | `site themes export <site> <id> --name [--version --author --description --pages --sections --replace]` | saves a site as a theme | `site:design` + `site:themes` |
 | `site flows list <site>` | the flows scoped to the site (only with the flows plugin) | `site:read` (+ `flows:read`) |
@@ -270,6 +271,7 @@ format and the checks belong to `@qodalis/site-engine` (`readThemePackage`); the
 | `POST /sites/{id}/theme` `{ themeId, scheme?, tokens: theme\|keep, chrome: theme\|keep, revision? }` or `{ restore, revision? }` | applies a theme (never publishes): `{ site, changes { theme, tokens, chrome }, addedParts, warnings, unpublished: true, undo }`; send `undo` back as `restore` to undo | `site:design` |
 | `POST /sites/{id}/preview` `{ pageId, themeId?, scheme? }` | `{ html, csp, sandbox, scripts: run\|off\|none, notes[] }` for an opaque-origin iframe: fonts, pictures and styles inline, the theme's script at `<origin>/api/qd/site/public/theme-scripts/{theme}/{sha256}/{file}` (public, immutable, `nosniff`, sandbox CSP; the `csp` names it; only where `themeScripts` lets the theme run); at most 8 MB (413 `preview_too_large`) | `site:read` |
 | `POST /sites/{id}/theme/export` `{ id, name, version, author, description?, licence?, pages[], sections[], replace? }` | the site as a package (its own fonts and shared blocks travel with it), installed with source `export`; the answer is the theme item plus `warnings` | `site:design` + `site:themes` |
+| `POST /sites/{id}/theme/add` `{ themeId?, pages?: [theme page id], sections?: [theme section id] }` | adds ready pages (top-level drafts, free address) and sections (shared parts `<Theme>: <Section>`) of an installed theme to a site; 201 `{ pages, parts, warnings }`; 400 `unknown_theme_page`, `unknown_theme_section`, `required` | `site:edit` |
 | `POST /sites` with `{ themeId, scheme?, pages: [theme page ids] }` | a new site from a theme (home page, chosen pages as drafts, chrome parts, pictures in `theme/<id>/`); the answer has `warnings` | `site:admin` |
 | `GET /catalog?site={id}` | the block catalogue of the site's theme (the theme's own blocks and variants) | `site:read` |
 

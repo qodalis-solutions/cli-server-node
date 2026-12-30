@@ -42,6 +42,12 @@ d('site themes', () => {
         expect((await a.get(`/sites/${site.id}`)).body).toMatchObject({ themeId: 'harbor', themeScheme: 'pine' });
         expect((await run('site themes apply Demo nope')).plain).toMatch(/unknown|not found|theme/i);
         expect((await run('site themes apply Demo')).plain).toMatch(/usage: site themes apply/);
+        // add ready pages and sections
+        expect((await run('site themes add Demo harbor')).plain).toMatch(/name at least one page or section/);
+        expect((await run('site themes add Demo harbor --pages nope')).plain).toMatch(/no page "nope"/);
+        const added = await run('site themes add Demo harbor --pages pricing --sections cta-band');
+        expect(added.plain).toMatch(/Added 1 page\(s\) and 1 section\(s\)/);
+        expect((await run('site themes apply Demo harbor --keep-tokens --keep-chrome --pages contact')).plain).toMatch(/Added 1 page/);
         // the theme is in use
         const guard = await run('site themes rm harbor');
         expect(guard.exitCode).toBe(1);

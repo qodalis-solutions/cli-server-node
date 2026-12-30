@@ -259,6 +259,37 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect([served.status, served.headers['content-type'], served.headers['content-security-policy']]).toEqual([200, 'image/svg+xml', "sandbox; default-src 'none'; style-src 'unsafe-inline'"]);
     });
 
+    it('pages and sections of the theme can be added to a site later ("From the theme"): drafts with free addresses, pictures with their alt, links kept; nothing published', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await a.page(site.id, { title: 'Pricing already', slug: 'pricing', document: { version: 1, blocks: [] } });
+        const res = await a.post(`/sites/${site.id}/theme/add`, { pages: ['pricing', 'contact', 'about'], sections: ['cta-band'] });
+        expect(res.status).toBe(201);
+        expect(res.body.parts.length).toBe(1);
+        expect(res.body.pages.map((p: any) => p.slug)).toEqual(['pricing-2', 'contact', 'about']);
+        expect(res.body.warnings.some((w: string) => w.startsWith('form_created'))).toBe(true);
+        const pages = (await a.get(`/sites/${site.id}/pages?size=100`)).body.items;
+        expect(pages.filter((p: any) => p.state === 'draft').length).toBe(5); // the home page and the pages: 'Pricing already' and the three added
+        const media = (await a.get(`/sites/${site.id}/media?size=100`)).body.items;
+        expect(media.some((m: any) => m.alt.startsWith('Abstract interior'))).toBe(true);
+        expect((await a.get(`/sites/${site.id}/versions`)).body.items).toEqual([]);
+    });
+
+    it('adding from a theme: a section becomes a shared part; unknown ids, an empty request and a site on the built-in look are 400; site:edit is needed', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const manifest = (await a.get('/themes/harbor')).body.manifest;
+        const section = manifest.sections[0];
+        const ok = await a.post(`/sites/${site.id}/theme/add`, { themeId: 'harbor', sections: [section] });
+        expect([ok.status, ok.body.parts.length]).toEqual([201, 1]);
+        expect((await a.get(`/sites/${site.id}/parts?kind=shared`)).body.items[0].name).toMatch(/^Harbor: /);
+        for (const [body, code] of [[{ themeId: 'harbor', pages: ['nope'] }, 'unknown_theme_page'], [{ themeId: 'harbor', sections: ['nope'] }, 'unknown_theme_section'], [{ themeId: 'harbor' }, 'required'], [{ pages: ['home'] }, 'required']] as const) {
+            const res = await a.post(`/sites/${site.id}/theme/add`, body);
+            expect([JSON.stringify(body), res.status, res.body.code]).toEqual([JSON.stringify(body), 400, code]);
+        }
+    });
+
     it('a new site with an unknown theme, scheme or page is 400 and leaves no site behind', async () => {
         const a = await start();
         for (const [body, code] of [[{ themeId: 'nope' }, 'unknown_theme'], [{ themeId: 'harbor', scheme: 'neon' }, 'unknown_scheme'], [{ themeId: 'harbor', pages: ['nope'] }, 'unknown_theme_page'], [{ pages: ['home'] }, 'required']] as const) {

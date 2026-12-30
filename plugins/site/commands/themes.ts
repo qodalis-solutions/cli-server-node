@@ -33,6 +33,14 @@ const noteWarnings = (c: Ctx, warnings: unknown): void => {
     for (const w of Array.isArray(warnings) ? warnings : []) c.out.warning(typeof w === 'string' ? w : String((w as Json).message ?? w));
 };
 
+const listOf = (c: Ctx, key: string): string[] => (arg(c, key) ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+
+async function addContent(c: Ctx, siteId: string, themeId: string): Promise<void> {
+    const done = await c.service.addFromTheme(siteId, { themeId, pages: listOf(c, 'pages'), sections: listOf(c, 'sections') }, c.caller);
+    c.out.success(`Added ${done.pages.length} page(s) and ${done.parts.length} section(s) from the theme ${themeId} as drafts; publish to put them live.`);
+    noteWarnings(c, done.warnings);
+}
+
 export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
@@ -107,13 +115,15 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     const apply = command(service, {
         command: 'apply',
         description: 'Puts an installed theme on a site (needs site:design): its colours and fonts and its header and footer; nothing is published. `base` is the built-in look',
-        usage: 'site themes apply <site> <theme> [--scheme id] [--keep-tokens] [--keep-chrome]',
+        usage: 'site themes apply <site> <theme> [--scheme id] [--keep-tokens] [--keep-chrome] [--pages a,b] [--sections a,b]',
         example: 'site themes apply shop harbor --scheme pine',
         permission: SitePermissions.Read,
         parameters: [
             new CliCommandParameterDescriptor('scheme', 'A colour scheme of the theme', false, 'string'),
             new CliCommandParameterDescriptor('keep-tokens', "Keep the site's own colours and fonts", false, 'boolean'),
             new CliCommandParameterDescriptor('keep-chrome', "Keep the site's own header and footer", false, 'boolean'),
+            new CliCommandParameterDescriptor('pages', 'Also add these ready pages of the theme (ids, separated by commas; needs site:edit)', false, 'string'),
+            new CliCommandParameterDescriptor('sections', 'Also add these ready sections of the theme as shared parts (ids, separated by commas)', false, 'string'),
         ],
         async run(c) {
             const usage = 'site themes apply <site> <theme>';
@@ -123,6 +133,23 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
             const done = (await service.applyTheme(site.id, { themeId, ...(scheme ? { scheme } : {}), tokens: flag(c, 'keep-tokens') ? 'keep' : 'theme', chrome: flag(c, 'keep-chrome') ? 'keep' : 'theme' }, c.caller)) as Json;
             c.out.success(`Theme ${done.site.themeId} is on "${done.site.name}" (revision ${done.site.revision}); publish to put it live.`);
             noteWarnings(c, done.warnings);
+            if (arg(c, 'pages') || arg(c, 'sections')) await addContent(c, site.id, themeId);
+        },
+    });
+    const add = command(service, {
+        command: 'add',
+        description: 'Adds ready pages and sections of an installed theme to a site (drafts and shared parts; needs site:edit); nothing is published',
+        usage: 'site themes add <site> <theme> [--pages a,b] [--sections a,b]',
+        example: 'site themes add shop harbor --pages pricing,contact --sections cta-band',
+        permission: SitePermissions.Read,
+        parameters: [
+            new CliCommandParameterDescriptor('pages', 'Ids of ready pages of the theme, separated by commas', false, 'string'),
+            new CliCommandParameterDescriptor('sections', 'Ids of ready sections of the theme, separated by commas', false, 'string'),
+        ],
+        async run(c) {
+            const usage = 'site themes add <site> <theme> [--pages a,b] [--sections a,b]';
+            const site = await resolveSite(c, need(c, 0, usage));
+            await addContent(c, site.id, need(c, 1, usage));
         },
     });
     const preview = command(service, {
@@ -184,10 +211,10 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
             noteWarnings(c, theme.warnings);
         },
     });
-    return [list, show, install, download, rm, apply, preview, exportCmd];
+    return [list, show, install, download, rm, apply, add, preview, exportCmd];
 }
 
 export const themesGroup = (service: SiteService): ICliCommandProcessor => {
     const subs = themesCommands(service);
-    return group('themes', 'Installed themes (the looks of sites): list, show, install, download, rm, apply, preview, export', subs, { fallback: subs[0], example: 'site themes list' });
+    return group('themes', 'Installed themes (the looks of sites): list, show, install, download, rm, apply, add, preview, export', subs, { fallback: subs[0], example: 'site themes list' });
 };

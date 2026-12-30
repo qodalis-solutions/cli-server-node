@@ -1,6 +1,6 @@
 /**
  * Themes on a protected server: reading needs site:read; installing, checking, downloading and removing a theme need site:themes (checked before the upload is read);
- * applying a theme, previewing, exporting: site:design, site:read, site:design + site:themes; a new site from a theme: site:admin. 403 comes before 400.
+ * applying a theme, previewing, exporting: site:design, site:read, site:design + site:themes; adding its pages and sections: site:edit; a new site from a theme: site:admin. 403 comes before 400.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
@@ -59,6 +59,7 @@ d('theme permissions', () => {
             ['post', `/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' }, ['designer', 'designThemes']],
             ['post', `/sites/${site.id}/theme`, { themeId: 'base', chrome: 'keep' }, ['designer', 'designThemes']],
             ['post', `/sites/${site.id}/theme/export`, { id: 'x-copy', name: 'X', version: '1.0.0', author: 'A' }, ['designThemes']],
+            ['post', `/sites/${site.id}/theme/add`, { themeId: 'harbor', pages: ['contact'] }, []],
             ['post', '/sites', { name: 'From theme', pathPrefix: '/from', themeId: 'harbor', pages: ['contact'] }, ['admin']],
             ['post', '/themes/upload', undefined, themes, Buffer.from('x')],
             ['delete', '/themes/harbor', undefined, themes],

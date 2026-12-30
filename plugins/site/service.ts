@@ -22,6 +22,7 @@ import {
     validateTheme,
     type BundlePart,
     type Catalog,
+    type BlockNode,
     type BundleTheme,
     type BundleForm,
     type FormField,
@@ -894,40 +895,12 @@ export class SiteService {
         const next: SiteRecord = { ...site };
         const home = (await this.store.listPages(site.id))[0];
         const catalogOfTheme = catalogFor((await this.themes.bundleTheme(from.themeId))?.theme ?? null);
-        // Pictures first: the pages need their media ids
-        const wanted = new Map<string, string>();
-        for (const p of from.pages) for (const [path, alt] of packagePathsOf(p.json.document)) if (!wanted.has(path)) wanted.set(path, alt);
-        const media = new Map<string, string>();
-        const skipped: string[] = [];
         const everyone: SiteCaller = { ...caller, can: () => true };
-        for (const [path, alt] of wanted) {
-            const bytes = await this.themes.fileBytes(from.themeId, path);
-            if (!bytes || !sniffMediaType(bytes)) {
-                skipped.push(path);
-                continue;
-            }
-            const name = path.slice(path.lastIndexOf('/') + 1);
-            try {
-                const stored = await this.uploadMedia(site.id, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${from.themeId}`);
-                media.set(path, stored.item.id);
-            } catch (err) {
-                // a picture the site media refuses (an SVG that does not pass the check, say) leaves its field empty; the rest is still made
-                if (!(err instanceof SiteError) || err.status >= 500) throw err;
-                skipped.push(path);
-            }
-        }
-        if (skipped.length) warnings.push(`media_skipped: ${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
-        // A form block of a theme page names no form: the site gets one contact form (name, email, message) for all of them
-        let formId: string | undefined;
-        if (from.pages.some((p) => hasOpenForm(p.json.document))) {
-            const fields = [
-                { name: 'name', label: 'Name', type: 'text', required: true },
-                { name: 'email', label: 'Email', type: 'email', required: true },
-                { name: 'message', label: 'Message', type: 'textarea', required: true },
-            ];
-            formId = (await this.createForm(site.id, { name: 'Contact', fields }, everyone)).id;
-            warnings.push('form_created: the form blocks of the theme use a new form "Contact" (name, email, message)');
-        }
+        const { media, warnings: pictureWarnings } = await this.importThemePictures(site.id, from.themeId, from.pages.map((p) => p.json.document), everyone);
+        warnings.push(...pictureWarnings);
+        const form = await this.themeForm(site.id, from.pages.map((p) => p.json.document), everyone, false);
+        warnings.push(...form.warnings);
+        const formId = form.formId;
         // The pages: `/` is the home page; the ids are made first so that links between them resolve
         const ids = new Map<string, string>(from.pages.map((p) => [p.id, p.json.slug === '/' ? home.id : newId()]));
         let position = 1;
@@ -955,6 +928,141 @@ export class SiteService {
         next.updatedAt = now;
         await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
         return { site: next, warnings };
+    }
+
+    /** The pictures of the package that the documents name, copied into the site's media folder `theme/<id>/` with the alt text of the package; a picture the media refuse is skipped (`media_skipped`). */
+    private async importThemePictures(siteId: string, themeId: string, docs: PageDocument[], everyone: SiteCaller): Promise<{ media: Map<string, string>; warnings: string[] }> {
+        const wanted = new Map<string, string>();
+        for (const doc of docs) for (const [path, alt] of packagePathsOf(doc)) if (!wanted.has(path)) wanted.set(path, alt);
+        const media = new Map<string, string>();
+        const skipped: string[] = [];
+        for (const [path, alt] of wanted) {
+            const bytes = await this.themes.fileBytes(themeId, path);
+            if (!bytes || !sniffMediaType(bytes)) {
+                skipped.push(path);
+                continue;
+            }
+            const name = path.slice(path.lastIndexOf('/') + 1);
+            try {
+                const stored = await this.uploadMedia(siteId, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${themeId}`);
+                media.set(path, stored.item.id);
+            } catch (err) {
+                // a picture the site media refuses (an SVG that does not pass the check, say) leaves its field empty; the rest is still made
+                if (!(err instanceof SiteError) || err.status >= 500) throw err;
+                skipped.push(path);
+            }
+        }
+        const warnings = skipped.length ? [`media_skipped: ${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`] : [];
+        return { media, warnings };
+    }
+
+    /** A form block of a theme page names no form: the blocks use one form, the site's first when `reuse` (adding to a site that has forms), else a new "Contact" (name, email, message). */
+    private async themeForm(siteId: string, docs: PageDocument[], everyone: SiteCaller, reuse: boolean): Promise<{ formId?: string; warnings: string[] }> {
+        if (!docs.some((d) => hasOpenForm(d))) return { warnings: [] };
+        if (reuse) {
+            const existing = (await this.store.listForms(siteId))[0];
+            if (existing) return { formId: existing.id, warnings: [`form_reused: the form blocks of the theme use the form "${existing.name}" of the site`] };
+        }
+        const fields = [
+            { name: 'name', label: 'Name', type: 'text', required: true },
+            { name: 'email', label: 'Email', type: 'email', required: true },
+            { name: 'message', label: 'Message', type: 'textarea', required: true },
+        ];
+        const form = await this.createForm(siteId, { name: 'Contact', fields }, everyone);
+        return { formId: form.id, warnings: ['form_created: the form blocks of the theme use a new form "Contact" (name, email, message)'] };
+    }
+
+    /**
+     * `POST /sites/{id}/theme/add` `{ themeId?, pages?: [theme page id], sections?: [theme section id] }`: adds ready pages (top-level drafts, a free address from the page's own) and
+     * sections (shared parts named `<Theme>: <Section>`) of an installed theme to a site, as "From the theme" does in the Console. Pictures come into the media folder `theme/<id>/`
+     * with their alt text; links between the pages added, and to pages of the site with the same address, are kept, any other becomes `#`. Needs `site:edit`; nothing is published.
+     */
+    async addFromTheme(siteId: string, body: unknown, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const site = await this.requireSite(siteId);
+        const themeId = body.themeId === undefined || body.themeId === null ? site.themeId : v.text(body, 'themeId', 40, { required: true })!;
+        if (!themeId || themeId === BASE_THEME_ID) throw new SiteError('the site is on the built-in look: name a themeId', 400, 'themeId', 'required');
+        const manifest = await this.themes.manifestOf(themeId);
+        if (!manifest) throw new SiteError(`the theme "${themeId}" is not installed`, 400, 'themeId', 'unknown_theme');
+        const list = (field: string): string[] => {
+            const value = body[field];
+            if (value === undefined || value === null) return [];
+            if (!Array.isArray(value) || value.some((x) => typeof x !== 'string') || new Set(value).size !== value.length || value.length > LIMITS.maxPagesPerSite) throw new SiteError(`${field} must be a list of ids of the theme`, 400, field);
+            return value as string[];
+        };
+        const pageIds = list('pages');
+        const sectionIds = list('sections');
+        if (!pageIds.length && !sectionIds.length) throw new SiteError('name at least one page or section of the theme', 400, 'pages', 'required');
+        const pages: Array<{ id: string; json: ThemePageJson }> = [];
+        for (const id of pageIds) {
+            const json = manifest.pages?.includes(id) ? await this.themes.readJson<ThemePageJson>(themeId, 'pages', id) : undefined;
+            if (!json?.document) throw new SiteError(`the theme "${themeId}" has no page "${id}"`, 400, 'pages', 'unknown_theme_page');
+            pages.push({ id, json });
+        }
+        const sections: Array<{ id: string; json: { name?: string; blocks?: BlockNode[] } }> = [];
+        for (const id of sectionIds) {
+            const json = manifest.sections?.includes(id) ? await this.themes.readJson<{ name?: string; blocks?: BlockNode[] }>(themeId, 'sections', id) : undefined;
+            if (!json?.blocks) throw new SiteError(`the theme "${themeId}" has no section "${id}"`, 400, 'sections', 'unknown_theme_section');
+            sections.push({ id, json });
+        }
+        const sectionDocs: PageDocument[] = sections.map((s) => ({ version: 1, blocks: s.json.blocks! }) as PageDocument);
+        // No lock around the whole: the pictures and the form are made through routes that take the site's lock themselves (a page that appears meanwhile with the same address is a 409 from the store)
+        return (async () => {
+            const everyone: SiteCaller = { ...caller, can: () => true };
+            const existing = await this.store.listPages(siteId);
+            if (existing.length + pages.length > LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
+            const catalogOfTheme = catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null);
+            const docs = [...pages.map((p) => p.json.document), ...sectionDocs];
+            const { media, warnings } = await this.importThemePictures(siteId, themeId, docs, everyone);
+            const form = await this.themeForm(siteId, docs, everyone, true);
+            warnings.push(...form.warnings);
+            // links: the pages added, then the pages of the site that have the address of a page of the theme
+            const ids = new Map<string, string>();
+            for (const id of manifest.pages ?? []) {
+                const slug = String((await this.themes.readJson<{ slug?: string }>(themeId, 'pages', id))?.slug ?? '');
+                const found = slug === '/' ? site.homePageId : existing.find((p) => p.parentId === '' && p.slug === slug.replace(/^\//, ''))?.id;
+                if (found) ids.set(id, found);
+            }
+            const taken = new Set(existing.filter((p) => p.parentId === '').map((p) => p.slug));
+            const made: PageRecord[] = [];
+            const newSlugs: string[] = [];
+            const now = this.iso();
+            for (const p of pages) {
+                const wanted = String(p.json.slug ?? p.id).replace(/^\//, '') || 'home';
+                const slug = await uniqueSlug(slugify(wanted) || 'page', (s) => taken.has(s) || (RESERVED_ROOT_SLUGS as readonly string[]).includes(s));
+                taken.add(slug);
+                newSlugs.push(slug);
+                ids.set(p.id, newId());
+            }
+            let position = Math.max(0, ...existing.filter((p) => p.parentId === '').map((p) => p.position)) + 1;
+            for (const [i, p] of pages.entries()) {
+                const id = ids.get(p.id)!;
+                const slug = newSlugs[i];
+                const document = await this.checkDocument(siteId, remapDocument(p.json.document, media, ids, form.formId), { kind: 'page', itemCollection: '' }, undefined, catalogOfTheme, [...ids.values()]);
+                const record: PageRecord = {
+                    id, siteId, parentId: '', slug, title: p.json.name ?? slug, position: position++, layout: 'default', document, seoTitle: p.json.seo?.title ?? '', seoDescription: p.json.seo?.description ?? '', seoOgImageMediaId: null,
+                    seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, header: 'default', footer: 'default', kind: 'page', itemCollection: '', status: 'draft', publishedRevision: null, publishedAt: null, revision: 1, createdAt: now, updatedAt: now,
+                    createdBy: actorName(caller), updatedBy: actorName(caller),
+                };
+                await this.store.savePage(record, { create: true, revision: { pageId: id, revision: 1, snapshot: snapshotOf(record), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
+                await this.audit('site.page.create', caller, `page:${id}`, `Page "${record.title}" added from the theme "${themeId}"`, { siteId, pageId: id, themeId });
+                made.push(record);
+            }
+            const addedParts: Array<{ id: string; name: string }> = [];
+            for (const [i, s] of sections.entries()) {
+                const all = await this.store.listParts(siteId);
+                if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
+                const name = this.freePartName(all, 'shared', `${manifest.name}: ${s.json.name ?? s.id}`);
+                const document = await this.checkPartDocument(siteId, 'shared', remapDocument(sectionDocs[i], media, ids, form.formId), catalogOfTheme);
+                const now2 = this.iso();
+                const part: PartRecord = { id: newId(), siteId, kind: 'shared', name, document, revision: 1, createdAt: now2, updatedAt: now2, createdBy: actorName(caller), updatedBy: actorName(caller) };
+                await this.writePart(part, { create: true });
+                await this.audit('site.part.create', caller, `part:${part.id}`, `Part "${name}" (shared) added from the theme "${themeId}"`, { siteId, partId: part.id, kind: 'shared', themeId });
+                addedParts.push({ id: part.id, name });
+            }
+            return { pages: made.map((p) => ({ id: p.id, title: p.title, slug: p.slug })), parts: addedParts, warnings };
+        })();
     }
 
     /** Palette colour ids that a page, a published revision or a part of the site still uses. */
