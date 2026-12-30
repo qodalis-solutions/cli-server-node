@@ -41,6 +41,7 @@ function modeText(status: QdServerRestartStatus): string {
 
 class AdminRestartStatusProcessor extends CliCommandProcessor {
     command = 'status';
+    readOnly = true;
     description = 'Whether the server can restart itself, how, since when it runs, and the changes waiting for a restart';
     parameters = [jsonParam];
 
@@ -68,6 +69,7 @@ class AdminRestartStatusProcessor extends CliCommandProcessor {
  */
 export class AdminRestartProcessor extends CliCommandProcessor {
     command = 'restart';
+    destructive = true;
     description = 'Restarts the server after a confirm (--yes skips it; needs server:restart); restart status shows the changes waiting for it';
     parameters = [
         new CliCommandParameterDescriptor('yes', 'Restart without asking', false, 'boolean', ['y']),

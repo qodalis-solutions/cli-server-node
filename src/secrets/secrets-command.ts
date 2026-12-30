@@ -165,6 +165,7 @@ abstract class SecretsProcessor extends CliCommandProcessor {
 
 class SecretsListProcessor extends SecretsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the secrets: names, types, owners and state, never values';
     requiredPermissions = [SECRETS_READ];
     parameters = [
@@ -218,6 +219,7 @@ class SecretsListProcessor extends SecretsProcessor {
 
 class SecretsStatusProcessor extends SecretsProcessor {
     command = 'status';
+    readOnly = true;
     description = 'The vault: where the master key comes from, unreadable secrets, plain-text settings';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
@@ -378,6 +380,7 @@ class SecretsSetProcessor extends SecretsProcessor {
 
 class SecretsRmProcessor extends SecretsProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Deletes a secret (refused while a setting or connection uses it, unless --force)';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
@@ -439,6 +442,7 @@ class SecretsRevealProcessor extends SecretsProcessor {
 
 class SecretsVersionsProcessor extends SecretsProcessor {
     command = 'versions';
+    readOnly = true;
     description = 'Lists the versions of a secret: who changed it, when and which fields, never values';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -594,6 +598,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
 
 class SecretsActivityProcessor extends SecretsProcessor {
     command = 'activity';
+    readOnly = true;
     description = 'Shows who changed or revealed a secret (the audit) and which consumers used it, never values';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -703,6 +708,7 @@ const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<QdS
 
 class SecretsFoldersProcessor extends SecretsProcessor {
     command = 'folders';
+    readOnly = true;
     description = 'Lists the folders: how many secrets each holds (only what you may read)';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
@@ -729,6 +735,7 @@ const folderDetail = (options: QdSecretsApiOptions, path: string) => {
 
 class SecretsFolderProcessor extends SecretsProcessor {
     command = 'folder';
+    readOnly = true;
     description = 'Shows a folder: its description, rules and how many secrets it holds';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -780,6 +787,7 @@ class SecretsFolderProcessor extends SecretsProcessor {
 
 class SecretsFolderSetProcessor extends SecretsFolderProcessor {
     command = 'folder-set';
+    readOnly = false;
     description = 'Makes or changes a folder: a description and the rules of everything below it (rules need secrets:admin or the admin right)';
     requiredPermissions = [SECRETS_WRITE];
     protected readonly writes: boolean = true;
@@ -787,6 +795,7 @@ class SecretsFolderSetProcessor extends SecretsFolderProcessor {
 
 class SecretsFolderRmProcessor extends SecretsProcessor {
     command = 'folder-rm';
+    destructive = true;
     description = 'Deletes an empty folder (no secret and no folder below it)';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
@@ -835,6 +844,7 @@ class SecretsFolderRenameProcessor extends SecretsProcessor {
 
 class SecretsRulesProcessor extends SecretsProcessor {
     command = 'rules';
+    readOnly = true;
     description = 'Shows who may use, read, reveal, change and administer a secret';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -871,6 +881,7 @@ class SecretsRulesProcessor extends SecretsProcessor {
 
 class SecretsRulesSetProcessor extends SecretsRulesProcessor {
     command = 'rules-set';
+    readOnly = false;
     description = 'Sets who may use, read, reveal, change and administer a secret (needs secrets:admin or the admin right on it)';
     requiredPermissions = [SECRETS_WRITE];
     protected readonly writes: boolean = true;
@@ -878,6 +889,7 @@ class SecretsRulesSetProcessor extends SecretsRulesProcessor {
 
 class SecretsAccessProcessor extends SecretsProcessor {
     command = 'access';
+    readOnly = true;
     description = 'Who can do what with a secret: the rules that apply, or --check <kind:id> --action <action> for one subject';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -917,6 +929,7 @@ class SecretsAccessProcessor extends SecretsProcessor {
 
 class SecretsEnvsProcessor extends SecretsProcessor {
     command = 'envs';
+    readOnly = true;
     description = 'The environment this server runs in and the environments a secret can have a value for';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
@@ -1121,6 +1134,7 @@ const mountsOf = (options: QdSecretsApiOptions, out: ICliOutput) => {
 
 class SecretsMountsProcessor extends SecretsProcessor {
     command = 'mounts';
+    readOnly = true;
     description = 'Lists the mounts: folders of the vault that hold the secrets of an external backend, with their state';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
@@ -1148,6 +1162,7 @@ class SecretsMountsProcessor extends SecretsProcessor {
 
 class SecretsMountBackendsProcessor extends SecretsProcessor {
     command = 'mount-backends';
+    readOnly = true;
     description = 'Lists the kinds of external vault this server can mount, with what each takes';
     requiredPermissions = [SECRETS_READ];
     parameters = [jsonParam];
@@ -1265,6 +1280,7 @@ class SecretsMountAddProcessor extends SecretsProcessor {
 
 class SecretsMountTestProcessor extends SecretsProcessor {
     command = 'mount-test';
+    readOnly = true;
     description = 'Tries a saved mount (its id), or a backend with settings before saving it (--backend); a message never holds a credential';
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;
@@ -1320,6 +1336,7 @@ class SecretsMountRefreshProcessor extends SecretsProcessor {
 
 class SecretsMountRmProcessor extends SecretsProcessor {
     command = 'mount-rm';
+    destructive = true;
     description = 'Removes a mount: its secrets leave the vault (the backend is not touched); its credentials are deleted';
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;

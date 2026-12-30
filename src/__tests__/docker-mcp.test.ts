@@ -39,7 +39,10 @@ describe('docker MCP tools', () => {
         expect(list.map((t) => t.name).filter(STRUCTURED_ONLY).sort()).toEqual([...READ, ...MANAGE, 'docker_exec'].sort());
         for (const t of list.filter((x) => READ.includes(x.name))) expect(t.annotations).toEqual({ readOnlyHint: true });
         expect(list.find((t) => t.name === 'docker_exec').annotations).toEqual({ destructiveHint: true });
-        expect(list.find((t) => t.name === 'docker_stop').annotations).toBeUndefined();
+        // start only changes; stop and restart interrupt what runs in the container
+        expect(list.find((t) => t.name === 'docker_start').annotations).toBeUndefined();
+        expect(list.find((t) => t.name === 'docker_stop').annotations).toEqual({ destructiveHint: true });
+        expect(list.find((t) => t.name === 'docker_restart').annotations).toEqual({ destructiveHint: true });
         // the commands are tools too (the structured ones win where the names are the same), with their own permissions
         const all = (await rpc('tools/list', {})).body.result.tools.map((t: any) => t.name);
         expect(all).toEqual(expect.arrayContaining(['docker', 'docker_ps', 'docker_rm', 'docker_system_df']));

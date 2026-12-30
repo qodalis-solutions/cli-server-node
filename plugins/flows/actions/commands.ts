@@ -33,6 +33,7 @@ abstract class ActionProcessor extends CliCommandProcessor {
 
 class ListProcessor extends ActionProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the custom actions: name, title, group, origin and revision';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [jsonParam, ...QdPaging.parameters()];
@@ -55,6 +56,7 @@ class ListProcessor extends ActionProcessor {
 
 class ShowProcessor extends ActionProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows a custom action and its definition';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -83,6 +85,7 @@ class ShowProcessor extends ActionProcessor {
 
 class CreateProcessor extends ActionProcessor {
     command = 'create';
+    readOnly = false;
     description = 'Creates a custom action from YAML or JSON text';
     requiredPermissions = [FlowsPermissions.edit];
     parameters = [definitionParam, jsonParam];
@@ -130,6 +133,7 @@ class UpdateProcessor extends CreateProcessor {
 
 class DeleteProcessor extends ActionProcessor {
     command = 'delete';
+    destructive = true;
     description = 'Deletes a custom action (needs --yes; --force also when flows use it)';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.edit];
@@ -150,6 +154,7 @@ class DeleteProcessor extends ActionProcessor {
 
 class TestProcessor extends ActionProcessor {
     command = 'test';
+    readOnly = false;
     description = 'Runs a custom action once as you with --input <json> (nothing is stored); exit code 1 when it fails';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.run];
@@ -186,6 +191,7 @@ class TestProcessor extends ActionProcessor {
 /** `flows actions list | show | create | update | delete | test`. */
 export class FlowsActionsProcessor extends CliCommandProcessor {
     command = 'actions';
+    readOnly = true;
     description = 'Custom actions: step types defined without code (list, show, create, update, delete, test)';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [jsonParam];

@@ -90,6 +90,7 @@ export function formatRunLine(run: QdMigrationRun): string {
 
 class DatabasesListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the databases: size, applied and pending migrations';
     requiredPermissions = [DatabasesPermissions.Read];
 
@@ -116,6 +117,7 @@ class DatabasesListProcessor extends CliCommandProcessor {
 
 class DatabasesStatsProcessor extends CliCommandProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'Shows the size, connections, load counters and largest tables of a database';
     acceptsValue = true;
     requiredPermissions = [DatabasesPermissions.Read];
@@ -167,6 +169,7 @@ class DatabasesStatsProcessor extends CliCommandProcessor {
 
 class MigrationsStatusProcessor extends CliCommandProcessor {
     command = 'migrations';
+    readOnly = true;
     description = 'Shows the migrations of a database and their status';
     acceptsValue = true;
     requiredPermissions = [DatabasesPermissions.Read];
@@ -209,6 +212,7 @@ class MigrationsRunProcessor extends CliCommandProcessor {
         readonly direction: 'up' | 'down',
     ) {
         super();
+        this.destructive = true;
         this.command = direction;
         if (direction === 'down') this.parameters = [toParam, dryRunParam, forceParam, yesParam];
         this.description = direction === 'up' ? 'Applies the pending migrations of a database' : 'Rolls back migrations of a database to --to';
@@ -257,6 +261,7 @@ class MigrationsRunProcessor extends CliCommandProcessor {
 
 class MigrationRunsProcessor extends CliCommandProcessor {
     command = 'runs';
+    readOnly = true;
     description = 'Shows the migration run history of a database: time, direction, status, count, who ran it, error';
     acceptsValue = true;
     requiredPermissions = [DatabasesPermissions.Read];

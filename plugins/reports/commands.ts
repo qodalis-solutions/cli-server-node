@@ -57,6 +57,7 @@ abstract class ReportsProcessor extends CliCommandProcessor {
 
 class ListProcessor extends ReportsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists reports: id, title, category, origin';
     requiredPermissions = [P.Read];
     parameters = [new CliCommandParameterDescriptor('category', 'Only this category', false, 'string'), new CliCommandParameterDescriptor('q', 'Text in the id, title or description', false, 'string'), jsonParam, ...QdPaging.parameters()];
@@ -90,6 +91,7 @@ class ListProcessor extends ReportsProcessor {
 
 class ShowProcessor extends ReportsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows a report: parameters, datasets and blocks';
     acceptsValue = true;
     requiredPermissions = [P.Read];
@@ -262,6 +264,7 @@ class ExportProcessor extends ReportsProcessor {
 
 class RunStatusProcessor extends ReportsProcessor {
     command = 'run-status';
+    readOnly = true;
     description = 'How a run handed to a worker is going (queued, running, done with its link, failed)';
     acceptsValue = true;
     requiredPermissions = [P.Read];
@@ -283,6 +286,7 @@ class RunStatusProcessor extends ReportsProcessor {
 
 class RunsProcessor extends ReportsProcessor {
     command = 'runs';
+    readOnly = true;
     description = 'The stored runs of a report, newest first';
     acceptsValue = true;
     requiredPermissions = [P.Read];
@@ -312,6 +316,7 @@ class RunsProcessor extends ReportsProcessor {
 
 class SchedulesProcessor extends ReportsProcessor {
     command = 'schedules';
+    readOnly = true;
     description = 'The schedules of a report (reports schedules <id>), and add, rm, enable, disable, run';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
@@ -383,6 +388,7 @@ class ScheduleProcessor extends ReportsProcessor {
 
 class OriginsReloadProcessor extends ReportsProcessor {
     command = 'reload';
+    readOnly = false;
     description = 'Reloads a definition source now (reports origins reload <id>)';
     acceptsValue = true;
     requiredPermissions = [P.Admin];
@@ -402,6 +408,7 @@ class OriginsReloadProcessor extends ReportsProcessor {
 
 class OriginsProcessor extends ReportsProcessor {
     command = 'origins';
+    readOnly = true;
     description = 'Lists the report definition sources (code, plugins, configuration, files, ...) with their state; `origins reload <id>` reloads one';
     requiredPermissions = [P.Admin];
     parameters = [jsonParam];

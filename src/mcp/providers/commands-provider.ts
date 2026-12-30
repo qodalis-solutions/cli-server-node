@@ -6,7 +6,7 @@ import { publishCommandExecuted } from '../../services/cli-command-events';
 import { CliServerResponse } from '../../models';
 import type { IQdEventBus } from '@qodalis/server-abstractions';
 import { commandResult } from '../mcp-render';
-import { McpInputSchema, McpPropertySchema, McpTool, McpToolProvider, mcpObjectSchema } from '../mcp-types';
+import { McpInputSchema, McpPropertySchema, McpToolAnnotations, McpTool, McpToolProvider, mcpObjectSchema } from '../mcp-types';
 
 /** Maximum MCP tool name length. */
 export const MCP_TOOL_NAME_MAX_LENGTH = 64;
@@ -94,6 +94,17 @@ export function buildCliCommand(path: string[], positional: boolean, args: Recor
 }
 
 /**
+ * The annotations of a command: its own mark (`destructive`, `readOnly`), else the parent's. A mark set to `false` on
+ * the processor ends the inheritance: the command changes something (a sub-command of a read-only command).
+ */
+export function commandAnnotations(processor: ICliCommandProcessor, inherited?: McpToolAnnotations): McpToolAnnotations | undefined {
+    if (processor.destructive === true) return { destructiveHint: true };
+    if (processor.readOnly === true) return { readOnlyHint: true };
+    if (processor.readOnly === false || processor.destructive === false) return undefined;
+    return inherited;
+}
+
+/**
  * One tool per command: every root processor and sub-processor that has no
  * sub-processors, declares parameters or takes a value. Calls run through the
  * same executor as `/execute`.
@@ -111,15 +122,16 @@ export class CommandsMcpToolProvider implements McpToolProvider {
 
     getTools(): McpTool[] {
         const tools: McpTool[] = [];
-        const walk = (processor: ICliCommandProcessor, path: string[], permissions: string[]) => {
+        const walk = (processor: ICliCommandProcessor, path: string[], permissions: string[], inherited?: McpToolAnnotations) => {
+            const own = commandAnnotations(processor, inherited);
             const chainPermissions = [...permissions, ...(processor.requiredPermissions ?? [])];
             const children = processor.processors ?? [];
             if (children.length === 0 || (processor.parameters?.length ?? 0) > 0 || takesValue(processor)) {
                 const name = mcpToolName(path);
-                if (name) tools.push(this.toTool(processor, name, [...path], chainPermissions));
+                if (name) tools.push(this.toTool(processor, name, [...path], chainPermissions, own));
             }
             for (const child of children) {
-                if (child?.command) walk(child, [...path, child.command], chainPermissions);
+                if (child?.command) walk(child, [...path, child.command], chainPermissions, own);
             }
         };
         for (const root of this.registry.processors) {
@@ -128,13 +140,14 @@ export class CommandsMcpToolProvider implements McpToolProvider {
         return tools;
     }
 
-    private toTool(processor: ICliCommandProcessor, name: string, path: string[], permissions: string[]): McpTool {
+    private toTool(processor: ICliCommandProcessor, name: string, path: string[], permissions: string[], annotations?: McpToolAnnotations): McpTool {
         const positional = takesValue(processor) && !(processor.parameters ?? []).some((p) => p?.name === 'value');
         return {
             name,
             description: processor.description || `Run '${path.join(' ')}'`,
             inputSchema: commandInputSchema(processor),
             requiredPermissions: [P.CommandsExecute, ...permissions],
+            ...(annotations ? { annotations } : {}),
             call: async (args, context) => {
                 const started = Date.now();
                 let response: CliServerResponse | undefined;

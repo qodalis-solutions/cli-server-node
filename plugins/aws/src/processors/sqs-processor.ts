@@ -31,6 +31,7 @@ import {
 /** Sub-processor that lists SQS queues. */
 class SqsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'List SQS queues';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -160,6 +161,7 @@ class SqsReceiveProcessor extends CliCommandProcessor {
 /** Sub-processor that purges all messages from an SQS queue, with optional dry-run support. */
 class SqsPurgeProcessor extends CliCommandProcessor {
     command = 'purge';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Purge all messages from an SQS queue';
     valueRequired = true;

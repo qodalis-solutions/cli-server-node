@@ -22,6 +22,7 @@ import { ALARM_STATE_TONES, errorText, isoDate, regionOf, withProgress, writeErr
 /** Sub-processor that lists CloudWatch alarms. */
 class CloudWatchAlarmsProcessor extends CliCommandProcessor {
     command = 'alarms';
+    readOnly = true;
     description = 'List CloudWatch alarms';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -64,6 +65,7 @@ class CloudWatchAlarmsProcessor extends CliCommandProcessor {
 /** Sub-processor that fetches log events from a CloudWatch log group. */
 class CloudWatchLogsProcessor extends CliCommandProcessor {
     command = 'logs';
+    readOnly = true;
     description = 'Fetch log events from a CloudWatch log group';
     valueRequired = true;
     parameters = [
@@ -114,6 +116,7 @@ class CloudWatchLogsProcessor extends CliCommandProcessor {
 /** Sub-processor that lists CloudWatch metrics for a given namespace. */
 class CloudWatchMetricsProcessor extends CliCommandProcessor {
     command = 'metrics';
+    readOnly = true;
     description = 'List CloudWatch metrics for a namespace';
     valueRequired = true;
     parameters = [
@@ -162,6 +165,7 @@ class CloudWatchMetricsProcessor extends CliCommandProcessor {
 /** Parent processor for CloudWatch sub-commands (alarms, logs, metrics). */
 export class AwsCloudWatchProcessor extends CliCommandProcessor {
     command = 'cloudwatch';
+    readOnly = true;
     description = 'Amazon CloudWatch — alarms, logs, and metrics';
     processors: ICliCommandProcessor[];
 

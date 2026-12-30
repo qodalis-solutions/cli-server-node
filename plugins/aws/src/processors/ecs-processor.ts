@@ -34,6 +34,7 @@ import {
 /** Sub-processor that lists ECS clusters with their status and task counts. */
 class EcsClustersProcessor extends CliCommandProcessor {
     command = 'clusters';
+    readOnly = true;
     description = 'List ECS clusters';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
@@ -91,6 +92,7 @@ class EcsClustersProcessor extends CliCommandProcessor {
 /** Sub-processor that lists ECS services within a specified cluster. */
 class EcsServicesProcessor extends CliCommandProcessor {
     command = 'services';
+    readOnly = true;
     description = 'List ECS services in a cluster';
     valueRequired = true;
     parameters = [
@@ -159,6 +161,7 @@ class EcsServicesProcessor extends CliCommandProcessor {
 /** Sub-processor that lists ECS tasks within a specified cluster. */
 class EcsTasksProcessor extends CliCommandProcessor {
     command = 'tasks';
+    readOnly = true;
     description = 'List ECS tasks in a cluster';
     valueRequired = true;
     parameters = [
@@ -218,6 +221,7 @@ class EcsTasksProcessor extends CliCommandProcessor {
 /** Parent processor for ECS sub-commands (clusters, services, tasks). */
 export class AwsEcsProcessor extends CliCommandProcessor {
     command = 'ecs';
+    readOnly = true;
     description = 'AWS ECS operations — clusters, services, tasks';
     processors: ICliCommandProcessor[];
 

@@ -111,6 +111,7 @@ const nameOf = (command: CliProcessCommand, usage: string): string => {
 
 class ListProcessor extends FlowsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the flows: name, state, trigger and last run';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [
@@ -147,6 +148,7 @@ class ListProcessor extends FlowsProcessor {
 
 class ShowProcessor extends FlowsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'One flow: state, trigger, steps and the problems of its draft';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -188,6 +190,7 @@ class ShowProcessor extends FlowsProcessor {
 
 class ValidateProcessor extends FlowsProcessor {
     command = 'validate';
+    readOnly = true;
     description = 'Checks the draft of a flow and lists the problems';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -280,6 +283,7 @@ class DuplicateProcessor extends FlowsProcessor {
 
 class DeleteProcessor extends FlowsProcessor {
     command = 'delete';
+    destructive = true;
     description = 'Deletes a flow and its runs (needs --yes; --force also when runs are active)';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.edit];
@@ -370,6 +374,7 @@ class RunProcessor extends FlowsProcessor {
 
 class RunShowProcessor extends FlowsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'A run: its status and, when it is queued or waiting, what it waits for';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -396,6 +401,7 @@ class RunShowProcessor extends FlowsProcessor {
 
 class RunTraceProcessor extends FlowsProcessor {
     command = 'trace';
+    readOnly = true;
     description = 'The trace of a debug run: per step its evaluations, decision and events (--step <id> for one step)';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -455,6 +461,7 @@ class RunDebugProcessor extends FlowsProcessor {
 
 class StepsProcessor extends FlowsProcessor {
     command = 'steps';
+    readOnly = true;
     description = 'The step catalog: type, group, title, availability and the permissions it needs';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [jsonParam];
@@ -479,6 +486,7 @@ class StepsProcessor extends FlowsProcessor {
 
 class StatsProcessor extends FlowsProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'How the flows are doing: runs now, runs in a range by status, durations, the busiest and the failing flows';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [new CliCommandParameterDescriptor('range', 'The range: 1h, 24h (default) or 7d', false, 'string'), jsonParam];
@@ -541,6 +549,7 @@ class StatsProcessor extends FlowsProcessor {
 
 class SourcesReloadProcessor extends FlowsProcessor {
     command = 'reload';
+    readOnly = false;
     description = 'Reloads a definition source now (flows reload <id>); a fault keeps the previous flows and exits 1';
     requiredPermissions = [FlowsPermissions.admin];
     parameters = [jsonParam];
@@ -561,6 +570,7 @@ class SourcesReloadProcessor extends FlowsProcessor {
 
 class SourcesProcessor extends FlowsProcessor {
     command = 'sources';
+    readOnly = true;
     description = 'The flow definition sources (code, files, directory, package, plugins) with their state; `sources reload <id>` reloads one';
     requiredPermissions = [FlowsPermissions.admin];
     parameters = [jsonParam];
@@ -594,6 +604,7 @@ const definitionParam = new CliCommandParameterDescriptor('definition', 'The flo
 
 class CheckProcessor extends FlowsProcessor {
     command = 'check';
+    readOnly = true;
     description = 'Checks YAML text and lists the problems as line:column code message; nothing is saved (exit 1 when there are any)';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [definitionParam, jsonParam];
@@ -614,6 +625,7 @@ class CheckProcessor extends FlowsProcessor {
 
 class ExportProcessor extends FlowsProcessor {
     command = 'export';
+    readOnly = true;
     description = 'Prints a flow as YAML (--json: { yaml })';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -656,6 +668,7 @@ class ImportProcessor extends FlowsProcessor {
 
 class RunsListProcessor extends FlowsProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists runs, newest first';
     requiredPermissions = [FlowsPermissions.read];
     parameters = [
@@ -694,6 +707,7 @@ class RunsListProcessor extends FlowsProcessor {
 
 class RunsShowProcessor extends FlowsProcessor {
     command = 'show';
+    readOnly = true;
     description = 'One run with its steps';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
@@ -760,6 +774,7 @@ class RunsActionProcessor extends FlowsProcessor {
 
 class RunsPruneProcessor extends FlowsProcessor {
     command = 'prune';
+    destructive = true;
     description = 'Deletes finished runs older than a duration (needs --yes)';
     requiredPermissions = [FlowsPermissions.admin];
     parameters = [new CliCommandParameterDescriptor('older', 'Older than: 30d, 12h, 90m (at least 1m)', true, 'string'), yesParam, jsonParam];

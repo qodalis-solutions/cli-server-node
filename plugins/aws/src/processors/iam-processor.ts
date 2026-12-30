@@ -18,6 +18,7 @@ const listParameters = () => [
 /** Sub-processor that lists IAM users. */
 class IamUsersProcessor extends CliCommandProcessor {
     command = 'users';
+    readOnly = true;
     description = 'List IAM users';
     parameters = listParameters();
 
@@ -58,6 +59,7 @@ class IamUsersProcessor extends CliCommandProcessor {
 /** Sub-processor that lists IAM roles. */
 class IamRolesProcessor extends CliCommandProcessor {
     command = 'roles';
+    readOnly = true;
     description = 'List IAM roles';
     parameters = listParameters();
 
@@ -98,6 +100,7 @@ class IamRolesProcessor extends CliCommandProcessor {
 /** Sub-processor that lists customer-managed IAM policies. */
 class IamPoliciesProcessor extends CliCommandProcessor {
     command = 'policies';
+    readOnly = true;
     description = 'List IAM policies (local/customer-managed)';
     parameters = listParameters();
 
@@ -133,6 +136,7 @@ class IamPoliciesProcessor extends CliCommandProcessor {
 /** Parent processor for IAM sub-commands (users, roles, policies). */
 export class AwsIamProcessor extends CliCommandProcessor {
     command = 'iam';
+    readOnly = true;
     description = 'AWS IAM operations — users, roles, policies';
     processors: ICliCommandProcessor[];
 

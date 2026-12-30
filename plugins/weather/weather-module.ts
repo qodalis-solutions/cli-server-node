@@ -90,6 +90,7 @@ const locationParam: ICliCommandParameterDescriptor = new CliCommandParameterDes
 /** Processor for the `weather current` sub-command. */
 class WeatherCurrentProcessor extends CliCommandProcessor {
     command = 'current';
+    readOnly = true;
     description = 'Shows current weather conditions';
     examples = [
         { command: 'weather current Berlin', description: 'Current weather in Berlin' },
@@ -112,6 +113,7 @@ class WeatherCurrentProcessor extends CliCommandProcessor {
 /** Processor for the `weather forecast` sub-command. */
 class WeatherForecastProcessor extends CliCommandProcessor {
     command = 'forecast';
+    readOnly = true;
     description = 'Shows a 3-day weather forecast';
     aliases = ['fc'];
     examples = [
@@ -135,6 +137,7 @@ class WeatherForecastProcessor extends CliCommandProcessor {
 /** Root processor for the `weather` command, delegating to current/forecast sub-commands. */
 class CliWeatherCommandProcessor extends CliCommandProcessor {
     command = 'weather';
+    readOnly = true;
     description = 'Shows weather information for a location';
     module = 'weather';
     icon = '🌤';

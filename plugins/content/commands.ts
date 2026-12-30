@@ -40,6 +40,7 @@ abstract class ContentProcessor extends CliCommandProcessor {
 
 class ArticlesListProcessor extends ContentProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists articles: status, kind, language, publish date and comments';
     requiredPermissions = [ContentPermissions.Read];
     parameters = [
@@ -82,6 +83,7 @@ class ArticlesListProcessor extends ContentProcessor {
 
 class ArticlesShowProcessor extends ContentProcessor {
     command = 'show';
+    readOnly = true;
     description = 'Shows an article by id or slug';
     acceptsValue = true;
     requiredPermissions = [ContentPermissions.Read];
@@ -122,6 +124,7 @@ class ArticleStatusProcessor extends ContentProcessor {
     acceptsValue = true;
     constructor(service: ContentService, readonly command: string, readonly description: string, private readonly action: 'publish' | 'hide' | 'delete', readonly requiredPermissions: string[]) {
         super(service);
+        this.destructive = action === 'delete';
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -167,6 +170,7 @@ class ArticlesProcessor extends CliCommandProcessor {
 
 class SourcesListProcessor extends ContentProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists the feed importer sources: interval, last fetch and last error';
     requiredPermissions = [ContentPermissions.Sources];
     parameters = [jsonParam, ...QdPaging.parameters()];
@@ -236,6 +240,7 @@ class SourcesProcessor extends CliCommandProcessor {
 
 class CommentsQueueProcessor extends ContentProcessor {
     command = 'queue';
+    readOnly = true;
     description = 'Lists the comments awaiting moderation';
     requiredPermissions = [ContentPermissions.ModerateComments];
     parameters = [jsonParam, ...QdPaging.parameters()];
@@ -270,6 +275,7 @@ class CommentActionProcessor extends ContentProcessor {
     requiredPermissions = [ContentPermissions.ModerateComments];
     constructor(service: ContentService, readonly command: string, readonly description: string, private readonly action: 'approve' | 'spam' | 'delete') {
         super(service);
+        this.destructive = action === 'delete';
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -307,6 +313,7 @@ class CommentsProcessor extends CliCommandProcessor {
 
 class StatsProcessor extends ContentProcessor {
     command = 'stats';
+    readOnly = true;
     description = 'Articles per status, comments awaiting moderation, sources and the last import';
     requiredPermissions = [ContentPermissions.Read];
     parameters = [jsonParam];

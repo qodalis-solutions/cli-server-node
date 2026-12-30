@@ -49,6 +49,7 @@ abstract class IdentityProcessor extends CliCommandProcessor {
 
 class ProvidersProcessor extends IdentityProcessor {
     command = 'providers';
+    readOnly = true;
     description = 'Lists the sign-in providers: id, title, configured, enabled';
     parameters = [];
 
@@ -68,6 +69,7 @@ class ProvidersProcessor extends IdentityProcessor {
 
 class LinksProcessor extends IdentityProcessor {
     command = 'links';
+    readOnly = true;
     description = 'Lists the accounts linked to you (or to --user)';
     parameters = [userParam];
     examples = [{ command: 'identity links', description: 'Your linked sign-in accounts' }];
@@ -94,6 +96,7 @@ class LinksProcessor extends IdentityProcessor {
 
 class UnlinkProcessor extends IdentityProcessor {
     command = 'unlink';
+    destructive = true;
     description = 'Unlinks a provider from you (or from --user)';
     acceptsValue = true;
     parameters = [userParam];
@@ -120,6 +123,7 @@ class UnlinkProcessor extends IdentityProcessor {
 /** `identity`: `providers`, `links`, `unlink`. */
 export class CliIdentityCommandProcessor extends CliCommandProcessor {
     command = 'identity';
+    readOnly = true;
     description = 'Sign-in providers and the accounts linked to a user';
     module = 'identity';
     icon = '🪪';

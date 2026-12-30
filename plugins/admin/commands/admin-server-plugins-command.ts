@@ -66,6 +66,7 @@ const platformsOf = (p: MarketplaceServerItem & ServerPluginAnnotations) => [...
 
 class SearchProcessor extends CliCommandProcessor {
     command = 'search';
+    readOnly = true;
     description = "Searches the plugin store's server plugins: this server's package, version, platforms, whether it can be installed";
     acceptsValue = true;
     parameters = [
@@ -116,6 +117,7 @@ class SearchProcessor extends CliCommandProcessor {
 
 class InfoProcessor extends CliCommandProcessor {
     command = 'info';
+    readOnly = true;
     description = "Shows a server plugin of the plugin store: this server's package, the versions, what each needs, whether it is installed";
     acceptsValue = true;
     valueRequired = true;
@@ -185,6 +187,7 @@ class InfoProcessor extends CliCommandProcessor {
 
 class InstalledProcessor extends CliCommandProcessor {
     command = 'installed';
+    readOnly = true;
     description = 'Lists the server plugins installed from the plugin store: package, version, status (loaded, pending restart, failed)';
     parameters = [jsonParam];
 
@@ -326,6 +329,7 @@ function planProblems(plan: ServerPluginPlan): string {
 
 class InstallProcessor extends CliCommandProcessor {
     command = 'install';
+    readOnly = false;
     description =
         "Installs a server plugin from the plugin store (this server's package, the newest compatible version or name@version) with the plugins it requires; runs after a restart";
     acceptsValue = true;
@@ -407,6 +411,7 @@ class InstallProcessor extends CliCommandProcessor {
 
 class UpdateProcessor extends CliCommandProcessor {
     command = 'update';
+    readOnly = false;
     description =
         'Updates an installed server plugin to the newest compatible version (or name@version) with what it requires; refused when installed plugins need the current version, unless --force; runs after a restart';
     acceptsValue = true;
@@ -477,6 +482,7 @@ class UpdateProcessor extends CliCommandProcessor {
 
 class RemoveProcessor extends CliCommandProcessor {
     command = 'remove';
+    destructive = true;
     aliases = ['uninstall'];
     description = 'Removes a server plugin installed from the plugin store after a confirm (--yes skips it; refused while installed plugins require it, unless --force); it runs until a restart';
     acceptsValue = true;

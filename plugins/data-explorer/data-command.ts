@@ -409,6 +409,8 @@ interface LeafSpec {
     usage: string;
     parameters?: CliCommandParameterDescriptor[];
     examples: { command: string; description: string }[];
+    /** R: reads only, D: deletes or cannot be undone, C: changes something (stated where the parent is R, so the sub-command does not inherit it); none: changes something */
+    mark?: 'R' | 'D' | 'C';
     run: (env: Env) => Promise<number>;
 }
 
@@ -429,6 +431,9 @@ class DataLeaf extends CliCommandProcessor {
         this.command = spec.command;
         this.description = spec.description;
         this.aliases = spec.aliases;
+        if (spec.mark === 'R') this.readOnly = true;
+        if (spec.mark === 'D') this.destructive = true;
+        if (spec.mark === 'C') this.readOnly = false;
         this.documentation = `Usage: data ${path} ${spec.usage}\n\n${spec.documentation ?? spec.description}`;
         this.parameters = [...(spec.parameters ?? []), jsonParam];
         this.examples = spec.examples;
@@ -534,6 +539,7 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const list = make(
         {
             command: 'list',
+            mark: 'R',
             description: 'List every data source with its type, origin and state (needs data:admin)',
             usage: '[--q <text>] [--page <n>] [--size <n>] [--json]',
             parameters: [new CliCommandParameterDescriptor('q', 'Only sources whose name, description, type or connection contains this text', false, 'string'), pageParam, sizeParam],
@@ -554,6 +560,7 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const types = make(
         {
             command: 'types',
+            mark: 'R',
             description: 'The source types this server can open (needs data:admin)',
             usage: '[--json]',
             examples: [{ command: 'data sources types', description: 'The types and the connection types they read' }],
@@ -573,6 +580,7 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const add = make(
         {
             command: 'add',
+            mark: 'C',
             description: 'Create a stored data source on a connection (needs data:admin)',
             usage: '<name> --connection <name> [--type <type>] [--description <text>] [--read-write] [--max-rows <n>] [--timeout <ms>] [--json]',
             documentation: 'A source holds no credential: it names a connection (`connections add`). It is read-only unless you give --read-write.',
@@ -590,6 +598,7 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const set = make(
         {
             command: 'set',
+            mark: 'C',
             description: 'Change a stored data source: only the options you give change (needs data:admin)',
             usage: '<name> [--connection <name>] [--type <type>] [--description <text>] [--read-write | --read-only] [--max-rows <n>] [--timeout <ms>] [--json]',
             parameters: sourceOptions,
@@ -616,6 +625,7 @@ function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf)
     const rm = make(
         {
             command: 'rm',
+            mark: 'D',
             aliases: ['remove', 'delete'],
             description: 'Delete a stored data source (needs data:admin)',
             usage: '<name> [--json]',
@@ -658,6 +668,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const sources = make({
         command: 'sources',
+        mark: 'R',
         description: 'List the data sources you may use',
         usage: '[--json]',
         examples: [{ command: 'data sources', description: 'The sources, their language, kind, capabilities and row cap' }, { command: 'data sources --json', description: 'The same as the GET /sources JSON' }],
@@ -678,6 +689,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const schema = make({
         command: 'schema',
+        mark: 'R',
         description: 'The tables (or collections) of a source and their columns',
         usage: '<source> [--json]',
         examples: [{ command: 'data schema main', description: 'Every allowed table of the source main with its columns' }],
@@ -697,6 +709,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const objects = make({
         command: 'objects',
+        mark: 'R',
         description: 'List the objects of a source: tables, views, collections, keys or indices',
         usage: '<source> [--search <text>] [--namespace <name>] [--kind <type>] [--page <n>] [--size <n>] [--cursor <c>] [--json]',
         documentation: 'List the objects of a source, filtered by its allowed objects. --search matches the name, --namespace narrows to a schema or database. --kind keeps only objects of that type (table, view, collection, key, index) among the page that came back.',
@@ -734,6 +747,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const describe = make({
         command: 'describe',
+        mark: 'R',
         description: 'Describe one object: fields, indexes, references, properties and a sample',
         usage: '<source> <object> [--json]',
         examples: [{ command: 'data describe main users', description: 'The fields, indexes and foreign keys of users' }],
@@ -771,6 +785,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const count = make({
         command: 'count',
+        mark: 'R',
         description: 'Count the rows of an object (exact, or an estimate: the answer says which)',
         usage: '<source> <object> [--json]',
         examples: [{ command: 'data count main users', description: 'How many rows users has' }],
@@ -784,6 +799,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const browse = make({
         command: 'browse',
+        mark: 'R',
         description: 'Read a page of rows of an object, without writing a query',
         usage: '<source> <object> [--fields a,b] [--sort <field> [--desc]] [--page <n>] [--size <n>] [--cursor <c>] [--request-id <id>] [--json]',
         documentation: 'Read a page of an object. --sort names a field data describe lists (--desc sorts descending). --fields shows only those columns (not with --json, which prints the whole answer).',
@@ -830,6 +846,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const query = make({
         command: 'query',
+        mark: 'D',
         description: 'Run a query or a script against a source',
         usage: '<source> <text...> [--param name[:type]=value ...] [--max-rows <n>] [--statement <n|all>] [--request-id <id>] [--confirm <token>] [--json]',
         documentation:
@@ -848,6 +865,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const explain = make({
         command: 'explain',
+        mark: 'R',
         description: 'Show the execution plan of a query without running it',
         usage: '<source> <text...> [--param name[:type]=value ...] [--request-id <id>] [--json]',
         parameters: [queryParam, paramParam, requestIdParam],
@@ -884,6 +902,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const exporter = make({
         command: 'export',
+        mark: 'R',
         description: 'Export the rows of a query or an object as csv, json or ndjson text',
         usage: '<source> (<text...> | --object <name>) [--format csv|json|ndjson] [--max-rows <n>] [--param name[:type]=value ...] [--request-id <id>] [--json]',
         documentation:
@@ -921,6 +940,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const relations = make({
         command: 'relations',
+        mark: 'R',
         description: 'The objects of a relational source with their fields and the foreign keys among them',
         usage: '<source> [--namespace <name>] [--search <text>] [--limit <n>] [--json]',
         parameters: [new CliCommandParameterDescriptor('namespace', 'Only objects of this schema', false, 'string'), new CliCommandParameterDescriptor('search', 'Only objects whose name contains this text', false, 'string', ['q']), new CliCommandParameterDescriptor('limit', 'Most objects to list, 1 to 500 (default 200)', false, 'number')],
@@ -955,6 +975,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
 
     const access = make({
         command: 'access',
+        mark: 'R',
         description: 'Who a source connects as and what that database account may do',
         usage: '<source> [--search <text>] [--page <n>] [--size <n>] [--refresh] [--json]',
         documentation: 'A summary (read, write, ddl, admin) and the privileges per object. The grants and roles are included only for a caller with the data:manage permission. The answer is cached for 60 seconds; --refresh reads the account again.',
@@ -1019,6 +1040,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
     const savedList = make(
         {
             command: 'list',
+            mark: 'R',
             description: 'List the saved queries you may see',
             usage: '[--scope mine|shared|all] [--source <name>] [--search <text>] [--page <n>] [--size <n>] [--json]',
             parameters: [new CliCommandParameterDescriptor('scope', 'mine, shared or all (default)', false, 'string', undefined, 'all', ['mine', 'shared', 'all']), new CliCommandParameterDescriptor('source', 'Only queries of this source', false, 'string'), new CliCommandParameterDescriptor('search', 'Only queries whose name or text contains this', false, 'string', ['q']), pageParam, sizeParam],
@@ -1039,6 +1061,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
     const savedShow = make(
         {
             command: 'show',
+            mark: 'R',
             aliases: ['get'],
             description: 'Show one saved query: its text, source, default parameters, owner and version',
             usage: '<id> [--json]',
@@ -1080,6 +1103,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
     const savedUpdate = make(
         {
             command: 'update',
+            mark: 'D',
             description: 'Change a saved query (the fields you give replace the saved ones; a shared query needs data:manage)',
             usage: '<id> [--name <n>] [--query <text>] [--source <name>] [--clear-source] [--language <l>] [--description <t>] [--shared|--shared false] [--param name=value ...] [--expected-version <n>] [--json]',
             documentation: 'Reads the saved query, replaces the fields you give and saves it with the version you read (--expected-version, default the one just read; --version is accepted as an alias, but clients keep a global --version flag, so prefer --expected-version). When someone changed it meanwhile the answer is a version_conflict error that holds the current query.',
@@ -1114,6 +1138,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
     const savedDelete = make(
         {
             command: 'delete',
+            mark: 'D',
             description: 'Delete a saved query for good (a shared query needs data:manage)',
             usage: '<id> [--json]',
             examples: [{ command: 'data saved delete 3f2a', description: 'Deletes the saved query' }],
@@ -1127,6 +1152,7 @@ function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () 
     const savedRun = make(
         {
             command: 'run',
+            mark: 'D',
             description: 'Run a saved query by its id or --name, with values for its parameters',
             usage: '(<id> | --name <name>) [--source <name>] [--param name[:type]=value ...] [--max-rows <n>] [--statement <n|all>] [--request-id <id>] [--confirm <token>] [--json]',
             documentation: 'Runs like data query (the same confirmation rule: a statement that changes data answers a token and exit code 2, then --confirm <token>). --param values replace the defaults saved with the query.',

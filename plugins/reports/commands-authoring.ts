@@ -338,6 +338,7 @@ class ParamsAddProcessor extends AuthoringProcessor {
 
 class ParamsRmProcessor extends AuthoringProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes a parameter: reports params rm <id> <key>';
     acceptsValue = true;
     requiredPermissions = [P.Write];
@@ -409,6 +410,7 @@ class DatasetsEditProcessor extends AuthoringProcessor {
 
 class DatasetsRmProcessor extends AuthoringProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes a dataset: reports datasets rm <id> <dataset-id>';
     acceptsValue = true;
     requiredPermissions = [P.Write];
@@ -502,6 +504,7 @@ function blockFlagsOf(b: ReportBlock): Flag[] {
 
 class BlocksRmProcessor extends AuthoringProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Removes a block: reports blocks rm <id> <block-id>';
     acceptsValue = true;
     requiredPermissions = [P.Write];
@@ -585,6 +588,7 @@ async function fetchDefinition(url: string): Promise<string> {
 
 class DefinitionProcessor extends AuthoringProcessor {
     command = 'definition';
+    readOnly = true;
     description = 'Prints the JSON definition of a report (to copy, save or import elsewhere)';
     acceptsValue = true;
     requiredPermissions = [P.Read];
@@ -614,6 +618,7 @@ class DuplicateProcessor extends AuthoringProcessor {
 
 class RmProcessor extends AuthoringProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Deletes a UI report with its runs and schedules';
     acceptsValue = true;
     requiredPermissions = [P.Write];
@@ -635,6 +640,7 @@ class RmProcessor extends AuthoringProcessor {
 
 class PreviewProcessor extends AuthoringProcessor {
     command = 'preview';
+    readOnly = true;
     description = 'Runs the current definition of a report without storing the run';
     acceptsValue = true;
     requiredPermissions = [P.Write];
@@ -662,6 +668,7 @@ const CHANNELS = ['email', 'sms', 'push', 'chat'];
 
 class ScheduleAddProcessor extends AuthoringProcessor {
     command = 'add';
+    readOnly = false;
     description = 'Adds a schedule to a report: a wizard (cron, time zone, parameters, formats, delivery)';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
@@ -749,6 +756,7 @@ abstract class ScheduleActionProcessor extends AuthoringProcessor {
 
 class ScheduleRmProcessor extends ScheduleActionProcessor {
     command = 'rm';
+    destructive = true;
     description = 'Deletes a schedule';
     usageText = 'reports schedules rm <schedule-id>';
     parameters = [yes];
@@ -769,6 +777,7 @@ class ScheduleToggleProcessor extends ScheduleActionProcessor {
         readonly command: 'enable' | 'disable',
     ) {
         super(service, deps);
+        this.readOnly = false;
     }
     get description() {
         return this.command === 'enable' ? 'Resumes a schedule' : 'Pauses a schedule';
@@ -784,6 +793,7 @@ class ScheduleToggleProcessor extends ScheduleActionProcessor {
 
 class ScheduleRunNowProcessor extends ScheduleActionProcessor {
     command = 'run';
+    readOnly = false;
     description = 'Runs a schedule now: the report, its files and the delivery';
     usageText = 'reports schedules run <schedule-id>';
     async act(w: Wizard, out: ICliOutput, s: ReportSchedule) {

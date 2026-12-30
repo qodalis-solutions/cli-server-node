@@ -76,6 +76,7 @@ function consoleStoreStatus(p: Awaited<ReturnType<ConsoleMarketplace['search']>>
 
 class AdminConsoleListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     aliases = ['ls'];
     description = 'Lists the Console plugins installed from the plugin store: page id, package, version, who installed them';
     parameters = [jsonParam];
@@ -112,6 +113,7 @@ class AdminConsoleListProcessor extends CliCommandProcessor {
 
 class AdminConsoleSearchProcessor extends CliCommandProcessor {
     command = 'search';
+    readOnly = true;
     description = "Searches the plugin store's Console plugins: package, version, publisher, whether it can be installed";
     acceptsValue = true;
     parameters = [jsonParam];
@@ -146,6 +148,7 @@ class AdminConsoleSearchProcessor extends CliCommandProcessor {
 
 class AdminConsoleInstallProcessor extends CliCommandProcessor {
     command = 'install';
+    readOnly = false;
     description = 'Installs a Console plugin from the plugin store (the newest version this Console runs, or name@version)';
     acceptsValue = true;
     valueRequired = true;
@@ -196,6 +199,7 @@ class AdminConsoleInstallProcessor extends CliCommandProcessor {
 
 class AdminConsoleUpdateProcessor extends CliCommandProcessor {
     command = 'update';
+    readOnly = false;
     description = 'Updates an installed Console plugin to the newest version this Console runs (settings the new version still accepts are kept)';
     acceptsValue = true;
     valueRequired = true;
@@ -242,6 +246,7 @@ class AdminConsoleUpdateProcessor extends CliCommandProcessor {
 
 class AdminConsoleRemoveProcessor extends CliCommandProcessor {
     command = 'remove';
+    destructive = true;
     aliases = ['uninstall'];
     description = 'Removes an installed Console plugin after a confirm (--yes skips it): its page, its files and its settings';
     acceptsValue = true;
@@ -283,6 +288,7 @@ class AdminConsoleRemoveProcessor extends CliCommandProcessor {
 
 class AdminConsoleInfoProcessor extends CliCommandProcessor {
     command = 'info';
+    readOnly = true;
     description = "Shows an installed Console plugin: version, page, files, and its settings with their values; --store: the plugin store's entry and versions";
     acceptsValue = true;
     valueRequired = true;
@@ -365,6 +371,7 @@ class AdminConsoleInfoProcessor extends CliCommandProcessor {
 
 class AdminConsoleConfigProcessor extends CliCommandProcessor {
     command = 'config';
+    readOnly = true;
     aliases = ['settings'];
     description = "Shows an installed Console plugin's settings and their values (they live in the config provider console-plugins: change them with config set)";
     acceptsValue = true;
@@ -408,6 +415,7 @@ class AdminConsoleConfigProcessor extends CliCommandProcessor {
 /** `admin console [list|search|info|config|install|update|remove]`. */
 export class AdminConsoleProcessor extends CliCommandProcessor {
     command = 'console';
+    readOnly = true;
     description = 'Console plugins from the plugin store: list the installed ones, search, info, config, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];

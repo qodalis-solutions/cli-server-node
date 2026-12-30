@@ -15,6 +15,8 @@ export interface ReportsMcpTool {
     inputSchema: { type: 'object'; properties: Record<string, PropertySchema>; required: string[]; additionalProperties: false };
     requiredPermissions: string[];
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    /** The class of a call when the annotations do not say it (the MCP read-only mode keeps going by the annotations). */
+    classify?(args: Record<string, unknown>): 'read' | 'change' | 'destructive';
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
 
@@ -110,6 +112,8 @@ export class ReportsMcpToolProvider {
                 inputSchema: schema({ id: { type: 'string', description: 'The report id' }, params: { type: 'object', description: 'Parameter values by key' }, timeZone: { type: 'string', description: 'IANA time zone, default UTC' } }, ['id']),
                 requiredPermissions: [P.Run],
                 annotations: { readOnlyHint: true },
+                // A run is stored (and counted): a change, although a read-only MCP client may run reports
+                classify: () => 'change',
                 call: guarded(async (args, caller) => {
                     const run = await s.runReportById(String(args.id ?? ''), { params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC' }, caller);
                     return json(runSummary(run));
@@ -124,6 +128,8 @@ export class ReportsMcpToolProvider {
                 ),
                 requiredPermissions: [P.Run],
                 annotations: { readOnlyHint: true },
+                // Stores a run and issues a signed link that works without signing in
+                classify: () => 'change',
                 call: guarded(async (args, caller) => {
                     const id = String(args.id ?? '');
                     const format = String(args.format ?? '');
@@ -199,6 +205,8 @@ export class ReportsMcpToolProvider {
                 description: `Runs a definition without saving it (at most 200 rows per dataset): the status, stats, texts and the first ${MCP_ROWS} rows of each dataset. Use it to check a definition before reports_create`,
                 inputSchema: schema({ definition: { type: 'object' }, params: { type: 'object', description: 'Parameter values by key' }, timeZone: { type: 'string', description: 'IANA time zone, default UTC' }, maxRows: { type: 'integer', description: 'Rows per dataset, up to 200' } }, ['definition']),
                 requiredPermissions: [P.Write],
+                // Runs an unsaved definition (hidden in the MCP read-only mode) but writes nothing
+                classify: () => 'read',
                 call: guarded(async (args, caller) => {
                     const run = await s.preview({ definition: args.definition, params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC', maxRows: Number(args.maxRows) || undefined }, caller);
                     return json(runSummary(run));
@@ -209,6 +217,7 @@ export class ReportsMcpToolProvider {
                 description: 'Compiles a visual builder model to the query it runs ({ query, language, parameters })',
                 inputSchema: schema({ provider: { type: 'string' }, source: { type: 'string' }, model: { type: 'object', description: 'The builder model: from, columns, where, orderBy, limit' } }, ['provider', 'source', 'model']),
                 requiredPermissions: [P.Write],
+                classify: () => 'read',
                 call: guarded(async (args, caller) => json({ ...(await s.compile({ provider: String(args.provider ?? ''), source: String(args.source ?? ''), model: args.model as never }, caller)) })),
             },
             {

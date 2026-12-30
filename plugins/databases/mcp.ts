@@ -147,6 +147,7 @@ export class DatabasesMcpToolProvider {
                 description: 'Apply the pending migrations of a database (all, or up to one), under its lock; refused while a migration is changed or missing unless force',
                 inputSchema: schema({ ...dbProp, to: toUp, force: { type: 'boolean', description: 'Run although a migration is changed or missing' } }, ['database']),
                 requiredPermissions: [DatabasesPermissions.Migrate],
+                annotations: { destructiveHint: true },
                 call: run('up'),
             },
             {

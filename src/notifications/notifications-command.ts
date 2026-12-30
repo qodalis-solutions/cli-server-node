@@ -36,6 +36,7 @@ function findByIdOrPrefix(service: QdNotificationService, viewer: QdNotification
 
 class NotificationsListProcessor extends CliCommandProcessor {
     command = 'list';
+    readOnly = true;
     description = 'Lists your notifications, newest first (* unread)';
     parameters = [
         new CliCommandParameterDescriptor('unread', 'Only the unread ones', false, 'boolean'),
@@ -114,6 +115,7 @@ class NotificationsReadProcessor extends CliCommandProcessor {
 
 class NotificationsClearProcessor extends CliCommandProcessor {
     command = 'clear';
+    destructive = true;
     description = `Dismisses a notification for you (notifications clear <id>); --all clears it for everyone (${QD_NOTIFICATIONS_MANAGE_PERMISSION})`;
     acceptsValue = true;
     valueRequired = true;
