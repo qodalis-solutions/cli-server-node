@@ -1,5 +1,5 @@
 /**
- * The tools the plugin gives the model itself (spec section 4.5): `tools_search`, `docs_search` and `docs_read`. They are not server tools (they are not
+ * The tools the plugin gives the model itself (spec section 4.5): `tools_search`, `guide_search` and `guide_read`. They are not server tools (they are not
  * registered with the tool service, so the MCP endpoint does not list them); their class is read.
  */
 import guideFile from './assistant-guide.json';
@@ -36,8 +36,8 @@ export const BUILTIN_TOOLS: AiToolInfo[] = [
         { query: { type: 'string', description: 'Words to look for' }, limit: { type: 'integer', description: `The most tools to return (default ${TOOLS_SEARCH_LIMIT})` } },
         ['query'],
     ),
-    info('docs_search', 'Searches the operator guide (how to do common requests on this server) for words; returns the matching topics.', { query: { type: 'string', description: 'Words to look for' } }, ['query']),
-    info('docs_read', 'Reads one topic of the operator guide by its topic id.', { topic: { type: 'string', description: 'The topic id from docs_search' } }, ['topic']),
+    info('guide_search', 'Searches the operator guide (how to do common requests on this server) for words; returns the matching topics.', { query: { type: 'string', description: 'Words to look for' } }, ['query']),
+    info('guide_read', 'Reads one topic of the operator guide by its topic id.', { topic: { type: 'string', description: 'The topic id from guide_search' } }, ['topic']),
 ];
 
 export const BUILTIN_NAMES: readonly string[] = BUILTIN_TOOLS.map((t) => t.name);
@@ -85,8 +85,8 @@ export function runBuiltin(name: string, args: Record<string, unknown>, context:
             const text = found.map((t) => `${t.name} (${t.provider})\n${t.description}\nArguments: ${JSON.stringify(t.inputSchema)}`).join('\n\n');
             return { text, isError: false, loaded: found.map((t) => t.name) };
         }
-        case 'docs_search': {
-            if (!query) return error("Invalid arguments for tool docs_search: argument 'query' must be a non-empty string");
+        case 'guide_search': {
+            if (!query) return error("Invalid arguments for tool guide_search: argument 'query' must be a non-empty string");
             const wanted = words(query);
             // Most words matched first, then the most mentions (so the topic about a word beats one that only names it), then the topic id.
             const mentions = (hay: string, w: string): number => hay.split(w).length - 1;
@@ -100,9 +100,9 @@ export function runBuiltin(name: string, args: Record<string, unknown>, context:
                 .slice(0, 5);
             return { text: hits.length ? hits.map((h) => `${h.g.topic}: ${h.g.title}`).join('\n') : `No topic of the guide matches "${query}".`, isError: false };
         }
-        case 'docs_read': {
+        case 'guide_read': {
             const topic = typeof args.topic === 'string' ? args.topic.trim() : '';
-            if (!topic) return error("Invalid arguments for tool docs_read: argument 'topic' must be a non-empty string");
+            if (!topic) return error("Invalid arguments for tool guide_read: argument 'topic' must be a non-empty string");
             const found = context.guide.find((g) => g.topic === topic);
             return found ? { text: `${found.title}\n\n${found.text}`, isError: false } : error(`Unknown topic: ${topic}. Topics: ${context.guide.map((g) => g.topic).join(', ')}`);
         }
