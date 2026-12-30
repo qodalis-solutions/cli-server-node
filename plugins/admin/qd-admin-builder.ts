@@ -22,6 +22,7 @@ import { adminInstalledPlugin, QdInstalledPlugin } from './services/package-info
 import { ADMIN_MODULE_NAME, CliAdminCommandProcessor, AttentionProcessor } from './commands/admin-command';
 import { createConsoleMarketplaceController } from './controllers/console-marketplace-controller';
 import { createServerMarketplaceController } from './controllers/server-marketplace-controller';
+import { PluginSetupService, type PluginSetupDirectory } from './services/plugin-setup-service';
 import { DEFAULT_NPM_REGISTRY, PLUGINS_INSTALL_PERMISSION, SERVER_CORE_PACKAGE, ServerPluginMarketplace } from './services/server-plugin-marketplace';
 import { UpdateChecker, UpdateCheckOptions, UpdateCheckScheduler, UPDATES_FILE } from './services/update-checker';
 import { createUpdatesController, canReadUpdates } from './controllers/updates-controller';
@@ -463,13 +464,22 @@ export class QdAdminBuilder {
                 installedPlugins: () => builder.installedPlugins ?? [],
                 restart: builder.restart,
                 audit: () => builder.auditSink,
+                secrets: () => (builder as unknown as { secrets?: never }).secrets,
                 publish: (type, data) => {
                     if (bus) void bus.publish(type, data);
                     else eventSocketManager.broadcastMessage({ type, ...data });
                     updates?.refreshInstalled();
                 },
             });
-            router.use('/server/marketplace', authMiddleware, createServerMarketplaceController(serverMarketplace));
+            // The setup wizard of an installed plugin: its settings, vault, connections and the users plugin's groups, read when asked (they start after this plugin)
+            const setupService = new PluginSetupService({
+                marketplace: serverMarketplace,
+                config: () => builder.config,
+                secrets: () => (builder as unknown as { secrets?: never }).secrets,
+                connections: () => (builder as unknown as { connections?: never }).connections,
+                directory: () => builder.pluginServices?.get<{ directory?: PluginSetupDirectory }>('users')?.directory,
+            });
+            router.use('/server/marketplace', authMiddleware, createServerMarketplaceController(serverMarketplace, setupService));
         }
 
         // Updates: the marketplace's newer versions and the server package's, checked every 6 hours and on demand

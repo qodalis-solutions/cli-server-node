@@ -7,6 +7,9 @@ import { dirname, join, resolve, sep } from 'path';
 import { gunzipSync } from 'zlib';
 import {
     normalizePluginDependencies,
+    pluginSetupPlan,
+    parsePluginSetupManifest,
+    qdPluginSetupSecretPrefix,
     pluginDependencyEntries,
     pluginDependencyFields,
     pluginIdOfPackage,
@@ -153,6 +156,8 @@ export interface ServerPluginMarketplaceDeps {
     restart?: IQdServerRestart;
     audit?: () => ((entry: ConsoleMarketplaceAuditEntry) => Promise<void>) | undefined;
     publish?: (type: string, data: Record<string, unknown>) => void;
+    /** The unscoped vault: the typed secret answers of a removed plugin are deleted with it. */
+    secrets?: () => { list(filter: { owner?: string | null; size?: number }): Promise<{ items: Array<{ name: string }> }>; delete(name: string): Promise<boolean> } | undefined;
     /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QD_DATA_DIR`). */
     folderHint?: string;
 }
@@ -284,6 +289,8 @@ export interface InstalledServerPlugin {
     dependents?: string[];
     /** Installed as a dependency of another plugin. */
     auto?: true;
+    /** Where its setup wizard stands; absent for a plugin without setup (and installs from before the wizard). */
+    setup?: 'pending' | 'skipped' | 'done';
 }
 
 /** What an install, update or removal answers (202); `installed`: every package the call installed or updated, in order. */
@@ -890,7 +897,78 @@ export class ServerPluginMarketplace {
             ...(dependencies?.length ? { dependencies: dependencies.map((d) => ({ ...d })) } : {}),
             ...(dependents.length ? { dependents } : {}),
             ...(record.auto ? { auto: true as const } : {}),
+            ...(record.setup ? { setup: record.setup.state } : {}),
         };
+    }
+
+    /** Runs a change of the installed list after the changes in progress, one at a time (the setup wizard's state shares it with installs). */
+    runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+        return this.exclusive(fn);
+    }
+
+    /** The installed record of a plugin. */
+    installedRecord(name: string): QdServerPluginRecord | undefined {
+        return this.recordOf(name);
+    }
+
+    /** The `qodalis` block of an installed package's package.json (read from disk, so it is there before the plugin ever loads); undefined when unreadable. */
+    packageManifest(record: QdServerPluginRecord): Record<string, unknown> | undefined {
+        try {
+            const pkg = JSON.parse(readFileSync(join(this.packageDir(record.package), 'package.json'), 'utf8')) as { qodalis?: unknown };
+            return pkg.qodalis && typeof pkg.qodalis === 'object' ? (pkg.qodalis as Record<string, unknown>) : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** The server's runtime plugins (the installed list, what this process loaded, the kept setup answers). */
+    get serverPlugins(): IQdServerPlugins {
+        return this.deps.plugins;
+    }
+
+    /** What this process loaded for an installed plugin (whatever its status), undefined when it did not load it. */
+    loadedState(name: string): QdServerPluginState | undefined {
+        return this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === name && isRunning(s));
+    }
+
+    /** True when the installed list differs from what this process runs for the plugin (a restart brings it in). */
+    restartPendingFor(name: string): boolean {
+        return this.restartPending(name);
+    }
+
+    /** What the audit log and the event stream record for a plugin's setup (never a value). */
+    async auditSetup(actor: ConsoleMarketplaceActor, record: QdServerPluginRecord, properties: Record<string, unknown>, details: string): Promise<void> {
+        const sink = this.deps.audit?.();
+        if (!sink) return;
+        try {
+            await sink({
+                timestamp: Date.now(),
+                event: 'server.plugin.setup',
+                username: actor.userName,
+                ...(actor.userId ? { userId: actor.userId, actorId: actor.userId } : {}),
+                actor: actor.userName,
+                target: record.name,
+                details,
+                properties: { name: record.name, package: record.package, version: record.version, ...properties },
+            });
+        } catch (err) {
+            console.error('[qd-admin] audit of a server plugin setup failed:', (err as Error)?.message ?? err);
+        }
+    }
+
+    /** Removes the kept setup answers of a plugin and every `setup:<id>:*` secret in the vault. */
+    private async forgetSetup(name: string): Promise<void> {
+        try {
+            await this.deps.plugins.setupAnswers?.delete(name);
+            const secrets = this.deps.secrets?.();
+            if (secrets) {
+                const prefix = qdPluginSetupSecretPrefix(name);
+                const { items } = await secrets.list({ owner: name, size: 200 });
+                for (const item of items) if (item.name.startsWith(prefix)) await secrets.delete(item.name);
+            }
+        } catch (err) {
+            console.error('[qd-admin] removing the setup answers of a plugin failed:', (err as Error)?.message ?? err);
+        }
     }
 
     /** `GET /installed`: the installed plugins, then the removed ones still running; `updateAvailable` when the marketplace answers. */
@@ -970,6 +1048,9 @@ export class ServerPluginMarketplace {
             await this.runSteps(steps, actor, installed);
             const record = await this.installPackage(plugin, own, target, actor);
             if (current.auto) record.auto = true;
+            // Updating keeps where the wizard stands (a new version that asks for more shows `needs-configuration`, the wizard reopens by hand)
+            if (current.setup) record.setup = current.setup;
+            else delete record.setup;
             await rm(this.tarballPath(current.package, current.version), { force: true });
             await this.deps.plugins.save(this.deps.plugins.records().map((r) => (r.name === record.name ? record : r)));
             const restartRequired = this.syncRestart(record.name, `Update ${record.name} ${current.version} -> ${record.version}`);
@@ -999,6 +1080,7 @@ export class ServerPluginMarketplace {
             await rm(this.packageDir(current.package), { recursive: true, force: true });
             await rm(this.tarballPath(current.package, current.version), { force: true });
             await this.deps.plugins.save(this.deps.plugins.records().filter((r) => r.name !== current.name));
+            await this.forgetSetup(current.name);
             const restartRequired = this.syncRestart(current.name, `Remove ${current.name} ${current.version}`);
             await this.changed('remove', current, actor);
             const view = this.view(current);
@@ -1369,6 +1451,8 @@ export class ServerPluginMarketplace {
             throw err instanceof ConsoleMarketplaceError ? err : new ConsoleMarketplaceError(502, `install failed: ${(err as Error).message}`);
         }
         const title = [plugin.title, plugin.name].find((t) => typeof t === 'string' && t.trim()) as string;
+        const hasSetup = pluginSetupPlan(q).hasSetup;
+        if (q.setup !== undefined) parsePluginSetupManifest(q.setup, (reason) => console.warn(`[qd-admin] ${pkgName}: the qodalis.setup block is ignored: ${reason}`));
         return {
             name: plugin.name,
             package: pkgName,
@@ -1381,6 +1465,7 @@ export class ServerPluginMarketplace {
             installedBy: actor.userName,
             // Its dependencies on other plugins, from the package: its dependents are known without loading it
             ...pluginDependencyFields(normalizePluginDependencies(q)),
+            ...(hasSetup ? { setup: { state: 'pending' as const, at: new Date().toISOString(), by: actor.userName } } : {}),
             ...(dependencies.length
                 ? { dependencies: dependencies.map(({ id, version, integrity, source, path }) => ({ id, version, integrity, source, ...(path !== id ? { path } : {}) })) }
                 : {}),
