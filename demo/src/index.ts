@@ -25,7 +25,7 @@ import { ElasticsearchDataExplorerProvider } from '@qodalis/server-plugin-data-e
 import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
-import { QdContentBuilder } from '@qodalis/server-plugin-content';
+import { QdContentBuilder, SYSTEM_CALLER as SYSTEM_CONTENT_CALLER } from '@qodalis/server-plugin-content';
 import { aboutDocument, homeDocument, landingDocument } from './demo-site';
 import { seedSiteInteractions } from './demo-site-interactions';
 import { QdSiteBuilder, SYSTEM_CALLER as SITE_SYSTEM_CALLER } from '@qodalis/server-plugin-site';
@@ -635,6 +635,20 @@ const contentPlugin = new QdContentBuilder()
     .setNotifications(() => builder.notifications)
     .build();
 mountPlugin(contentPlugin);
+// Three published articles on a new database, so the site's Blog list (and its row button) show something at once
+void contentPlugin.ready
+    .then(async () => {
+        const service = contentPlugin.service;
+        const existing = await service.listArticles(service.parseArticleQuery({ size: 1 }, { pub: false }));
+        if (existing.total > 0) return;
+        const articles = [
+            { title: 'Shared inboxes without the chaos', excerpt: 'Five habits that keep a team from answering the same email twice.', body: 'When two people answer the same customer, the customer notices. Put every conversation in one place, show who is typing, and let replies wait for a name.' },
+            { title: 'What a calm inbox looks like', excerpt: 'Fewer tabs, one queue, and a clear owner for every message.', body: 'A calm inbox is not an empty one. It is one where every message has an owner, a status and a next step, and where nothing needs to be forwarded to be seen.' },
+            { title: 'Harbor 4: shared drafts', excerpt: 'Write a reply together before it goes out.', body: 'Shared drafts let a colleague suggest a sentence or approve a tricky answer, without copying text between chats and mail.' },
+        ];
+        for (const article of articles) await service.createArticle({ ...article, status: 'published', language: 'en', authors: ['Harbor team'] }, SYSTEM_CONTENT_CALLER);
+    })
+    .catch((err) => console.error('[demo] seeding the demo articles failed:', err));
 
 // -----------------------------------------------------------
 // Site: a site builder in the demo SQLite database (tables QdSite*, migration source qd-site); the Console's Site page,
