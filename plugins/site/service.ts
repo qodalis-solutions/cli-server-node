@@ -2066,6 +2066,11 @@ export class SiteService {
         const known = uploaded ? this.knownSiteScripts(bundle) : undefined;
         const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path));
         for (const f of files) {
+            const type = f.contentType.split(';')[0].trim().toLowerCase();
+            if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
+            const expected = expectedContentType(f.path);
+            if (expected === undefined) throw bad(`the file ${f.path} is not a kind of file a site has (a page, /404, .css, .xml or .txt)`);
+            if (type !== expected) throw bad(`the content type of ${f.path} must be ${expected}`);
             if (known && /\.(m?js|cjs)$/i.test(f.path)) {
                 // a client may upload only a script this server knows, byte for byte, under the hash of its body
                 if (known.get(f.path) !== f.content) throw new SiteError(`the script ${f.path} is not one this server knows for the site (a script of its theme or of a block pack it uses, under the hash of its body)`, 400, 'files', 'script_unknown', { path: f.path });
@@ -2079,11 +2084,6 @@ export class SiteService {
             if (!BUILD_PATH.test(shown) || f.path.includes('//') || f.path.length > LIMITS.maxPathLength || f.path.split('/').some((s) => s === '..')) throw bad(`the file path "${f.path}" is not allowed`);
             if (paths.has(f.path)) throw bad(`the file path "${f.path}" appears twice`);
             paths.add(f.path);
-            const type = f.contentType.split(';')[0].trim().toLowerCase();
-            if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
-            const expected = expectedContentType(f.path);
-            if (expected === undefined) throw bad(`the file ${f.path} is not a kind of file a site has (a page, /404, .css, .xml or .txt)`);
-            if (type !== expected) throw bad(`the content type of ${f.path} must be ${expected}`);
             if (f.encoding === 'base64') {
                 if (!isBinaryType(expected) || !/^[A-Za-z0-9+/]*={0,2}$/.test(f.content) || f.content.length % 4 !== 0) throw bad(`the file ${f.path} cannot be sent as base64: only the pictures and fonts of a theme are binary`);
             } else if (isBinaryType(expected)) {
