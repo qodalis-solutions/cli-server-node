@@ -35,10 +35,17 @@ AI assistant's page if it is not in it. For the `/openai/v1` endpoint of Azure l
 
 ## Models
 
-The list comes from `GET {baseUrl}/models` (embedding, speech, image and moderation models and shut down models left out). A model the plugin knows (the GPT-6,
-GPT-5, o-series, GPT-4.1, GPT-4o families and older ones) gets its capabilities and prices from a built-in table; **a model it does not know still works**: it
-is listed with `tools: false` until an administrator adds it by hand on the AI assistant's page. GPT-6 Astra and GPT-6.1 Sol need the Responses API for tool
-calls, so the table gives them no tools here. Behind an endpoint without a listing the table is offered.
+The list comes from `GET {baseUrl}/models` (embedding, speech, image and moderation models and shut down models left out). A model the plugin knows (the
+current GPT-6, GPT-5.x, GPT-4.1 and GPT-4o families) gets its capabilities and prices from a built-in table; **a model it does not know still works**: it
+is listed with `tools: false` until an administrator adds it by hand on the AI assistant's page. Models documented as shut down are not in the table.
+Behind an endpoint without a listing the table is offered.
+
+- The table's `contextWindow` is the documented maximum **input** of the model (922,000 of the 1.05M window, 272,000 of 400K), not the full window, because the
+  assistant summarises the history at 70% of it.
+- Chat Completions takes no tool calls from GPT-6 Astra, GPT-6.1 Sol and GPT-6.1 Terra (Responses API only), so the table gives them no tools. GPT-6 Sol and
+  GPT-6 Luna take them only with `reasoning_effort` `none`: the plugin sends `none` whenever such a request has tools, whatever effort is set.
+- Prices are the short-context rates; they include the cache write rate of GPT-5.6 and later.
+- `files` is true for the models that take images (a PDF goes in a `file` part): a heuristic, the model pages do not list it.
 
 ## What is sent
 
@@ -46,7 +53,8 @@ calls, so the table gives them no tools here. Behind an endpoint without a listi
 - `max_completion_tokens` (the deprecated `max_tokens` is refused by reasoning models), `reasoning_effort` with an effort, tools as function tools (not strict),
   a response schema as `response_format` `json_schema` (strict when the schema is closed and fully required).
 - The system prompt as a `system` message. Images as `image_url` data URLs, PDFs as `file` parts, text files as text.
-- The API caches a stable prefix by itself; cached tokens are read from the usage and priced. No cache marks are sent.
+- The API caches a stable prefix by itself; cached tokens and, for GPT-5.6 and later, the tokens written to the cache are read from the usage
+  (`prompt_tokens_details.cached_tokens`, `cache_write_tokens`; input is the prompt without both) and priced. No cache marks are sent.
 - Tool call ids are kept to `[a-zA-Z0-9_-]` and 40 characters on the way out (the same on the call and its result). A request never has an empty message, a
   tool result without its call or a call without its result.
 - Chat Completions carries no reasoning between turns, so nothing is stored for the next request; the reasoning text some compatible endpoints stream

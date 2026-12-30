@@ -343,10 +343,11 @@ describe('chat over HTTP', () => {
         expect(rest.at(-1)).toEqual({ type: 'end', reason: 'stop' });
     });
 
-    it('a model without streaming in the table is called without stream and yields one text event, usage and end', async () => {
-        expect(modelCapabilities('gpt-3.5-turbo')!.streaming).toBe(false);
+    it('a model flagged without streaming is called without stream and yields one text event, usage and end', async () => {
+        // no model still offered by the API is documented without streaming: the flag mechanism is tested with a fictional row
+        const noStream = (id: string) => (id === 'fictional-no-stream' ? { ...modelCapabilities('gpt-4.1')!, streaming: false } : modelCapabilities(id));
         const fetchImpl = fakeFetch(new Response(JSON.stringify(vectors.responseCases[0].response), { status: 200, headers: { 'content-type': 'application/json' } }));
-        const { events, error } = await collect(openAiProvider({ fetch: fetchImpl }).chat(request({ model: 'gpt-3.5-turbo' }), connection(), new AbortController().signal));
+        const { events, error } = await collect(openAiProvider({ fetch: fetchImpl, capabilities: noStream }).chat(request({ model: 'fictional-no-stream' }), connection(), new AbortController().signal));
         expect(error).toBeUndefined();
         expect(events).toEqual(vectors.responseCases[0].events);
         expect(fetchImpl.calls[0].body.stream).toBeUndefined();
@@ -363,7 +364,7 @@ describe('chat over HTTP', () => {
     });
 
     it('a body that is not JSON for a whole answer is unavailable', async () => {
-        const { error } = await collect(openAiProvider({ fetch: fakeFetch(new Response('<html>', { status: 200 })) }).chat(request({ model: 'gpt-3.5-turbo' }), connection(), new AbortController().signal));
+        const { error } = await collect(openAiProvider({ fetch: fakeFetch(new Response('<html>', { status: 200 })), capabilities: (id) => (id === 'fictional-no-stream' ? { ...modelCapabilities('gpt-4.1')!, streaming: false } : undefined) }).chat(request({ model: 'fictional-no-stream' }), connection(), new AbortController().signal));
         expect((error as AiProviderError).code).toBe('unavailable');
     });
 });
@@ -378,9 +379,9 @@ describe('models', () => {
         expect(models.map((m) => m.id)).toEqual(['gpt-6.2-sol', 'gpt-5.4-2026-03-05', 'mystery-model-1']);
         const known = models[0];
         expect(known).toMatchObject({ title: 'GPT-6.2 Sol', listed: 'api' });
-        expect(known.capabilities).toMatchObject({ tools: true, parallelTools: true, streaming: true, images: true, reasoning: true, structuredOutput: true, contextWindow: 1_050_000, maxOutput: 128_000 });
-        expect(known.capabilities.prices).toEqual({ input: 2, output: 10, cacheRead: 0.1, currency: 'USD' });
-        expect(models[1].capabilities.contextWindow).toBe(1_050_000);
+        expect(known.capabilities).toMatchObject({ tools: true, parallelTools: true, streaming: true, images: true, reasoning: true, structuredOutput: true, contextWindow: 922_000, maxOutput: 128_000 });
+        expect(known.capabilities.prices).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, currency: 'USD' });
+        expect(models[1].capabilities.contextWindow).toBe(922_000);
         expect(models[2]).toMatchObject({ listed: 'api', capabilities: { tools: false, parallelTools: false, streaming: true, reasoning: false, images: false, promptCaching: false } });
         const [call] = fetchImpl.calls;
         expect(call.url).toBe('https://api.openai.com/v1/models');
@@ -395,8 +396,8 @@ describe('models', () => {
     });
 
     it('a dated id matches the table by its prefix', () => {
-        expect(modelCapabilities('gpt-5.5-2026-04-23')?.contextWindow).toBe(1_050_000);
-        expect(modelCapabilities('gpt-4o-2024-11-20')?.contextWindow).toBe(128_000);
+        expect(modelCapabilities('gpt-5.5-2026-04-23')?.contextWindow).toBe(922_000);
+        expect(modelCapabilities('gpt-4o-2024-11-20')?.contextWindow).toBe(111_616);
         expect(modelCapabilities('gpt-5.50')).toBeUndefined();
         expect(modelCapabilities('claude-opus-5-6')).toBeUndefined();
     });
@@ -416,8 +417,27 @@ describe('models', () => {
         expect(modelCapabilities('gpt-6.1-sol')!.tools).toBe(false);
         expect(modelCapabilities('gpt-6.2-sol')!.tools).toBe(true);
         expect(modelCapabilities('gpt-4.1')!.reasoning).toBe(false);
-        expect(modelCapabilities('o3-mini')!.images).toBe(false);
-        expect(modelCapabilities('gpt-3.5-turbo')!.streaming).toBe(false);
+        // Chat Completions takes tools only with reasoning_effort none on these (model pages gpt-6-sol and gpt-6-luna), not at all on the Terra
+        expect(modelCapabilities('gpt-6.1-terra')!.tools).toBe(false);
+        expect(modelCapabilities('gpt-6-sol')).toMatchObject({ tools: true, toolsNeedNoReasoning: true });
+        expect(modelCapabilities('gpt-6-luna-2026-06-01')).toMatchObject({ tools: true, toolsNeedNoReasoning: true });
+        expect(modelCapabilities('gpt-6.2-sol')!.toolsNeedNoReasoning).toBeUndefined();
+    });
+
+    it('the table has no model documented as shut down, and the context window is the documented maximum input', () => {
+        for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'o1', 'o3', 'o3-mini', 'o4-mini', 'gpt-4', 'gpt-4-turbo', 'gpt-3.5-turbo']) expect(modelCapabilities(id)).toBeUndefined();
+        expect(modelCapabilities('gpt-6.3-astra')!.contextWindow).toBe(922_000);
+        expect(modelCapabilities('gpt-5.4-mini')!.contextWindow).toBe(272_000);
+        expect(modelCapabilities('gpt-5.2')!.contextWindow).toBe(272_000);
+        expect(modelCapabilities('gpt-4.1')!.contextWindow).toBe(1_047_576 - 32_768);
+    });
+
+    it('cache write prices are those of pricing.md for the models that write the cache by default (5.6 and later), none before', () => {
+        expect(modelCapabilities('gpt-6.3-astra')!.prices).toMatchObject({ input: 8, cacheWrite: 10 });
+        expect(modelCapabilities('gpt-6-luna')!.prices).toMatchObject({ input: 0.1, cacheWrite: 0.125 });
+        expect(modelCapabilities('gpt-5.6-sol')!.prices).toMatchObject({ input: 5, cacheWrite: 6.25 });
+        expect(modelCapabilities('gpt-5.5')!.prices!.cacheWrite).toBeUndefined();
+        for (const m of openAiCapabilities()) if (m.capabilities.prices!.cacheWrite !== undefined) expect(m.capabilities.prices!.cacheWrite).toBeCloseTo(m.capabilities.prices!.input * 1.25, 6);
     });
 
     it('with no models endpoint (404, a deployment URL of Azure) falls back to the table, listed table', async () => {
