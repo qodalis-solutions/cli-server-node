@@ -29,10 +29,12 @@ export const settings: QdConfigSettingDefinition[] = [
     { key: 'maxUploadMb', label: 'Largest upload', description: 'The largest file a site accepts as an upload', type: 'number', default: 10, validation: { min: 1, max: 1024 }, requiresRestart: true },
     { key: 'cacheSeconds', label: 'Cache seconds', description: 'Cache-Control max-age of the served pages', type: 'number', default: 60, validation: { min: 0, max: 86400 } },
     { key: 'submissionsPerHour', label: 'Submissions per hour', description: 'The most form posts per hour from one address to one form', type: 'number', default: 10, validation: { min: 1, max: 10000 } },
+    { key: 'dataMaxRows', label: 'Rows fetched per collection', description: 'The most rows a site fetches of a collection of a data source', type: 'number', default: 1000, validation: { min: 1, max: 5000 } },
+    { key: 'dataCacheSeconds', label: 'Data cache seconds', description: 'How long the rows of a collection are kept per process (0: not at all)', type: 'number', default: 30, validation: { min: 0, max: 86400 } },
     { key: 'keepVersions', label: 'Versions kept', description: 'The versions kept per site, newest first (the live one is never deleted)', type: 'number', default: 20, validation: { min: 1, max: 1000 } },
 ];
 
-addConfigHints(settings, { maxUploadMb: { unit: 'MB' }, cacheSeconds: { unit: 'seconds' }, submissionsPerHour: { unit: 'per hour' } });
+addConfigHints(settings, { maxUploadMb: { unit: 'MB' }, cacheSeconds: { unit: 'seconds' }, dataCacheSeconds: { unit: 'seconds' }, submissionsPerHour: { unit: 'per hour' } });
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: QdConfigSettingDefinition[] = settings.map((s) =>
@@ -60,6 +62,9 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     if (Number.isFinite(number('cacheSeconds'))) builder.cacheSeconds(number('cacheSeconds'));
     if (Number.isFinite(number('submissionsPerHour'))) builder.submissionsPerHour(number('submissionsPerHour'));
     if (Number.isFinite(number('keepVersions'))) builder.keepVersions(number('keepVersions'));
+    if (Number.isFinite(number('dataMaxRows'))) builder.dataMaxRows(number('dataMaxRows'));
+    if (Number.isFinite(number('dataCacheSeconds'))) builder.dataCacheSeconds(number('dataCacheSeconds'));
+    builder.useServices(context.services);
     if (context.options.render === 'client') builder.render('client');
     if (context.options.background === false) builder.background(false);
     builder

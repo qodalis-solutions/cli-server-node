@@ -1,7 +1,7 @@
 import { join } from 'path';
 import type { Router, RequestHandler } from 'express';
-import type { AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
-import { eventFields } from '@qodalis/server-abstractions';
+import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
+import { SITE_DATA_CHANGED_EVENT, eventFields } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CliSiteCommandProcessor } from './commands';
 import { SITE_PERMISSION_ENTRIES, SITE_PREFIX, createSiteController } from './controller';
@@ -9,6 +9,7 @@ import { siteConsolePage } from './console-page';
 import { DiskMediaFiles, MemoryMediaFiles, type MediaFiles } from './media-files';
 import { SiteMcpToolProvider } from './mcp';
 import { MemorySiteStore } from './memory-store';
+import { explorerOf, sourcesOf } from './data';
 import { SITE_PUBLIC_PREFIX, SitePermissions } from './model';
 import { siteInstalledPlugin } from './package-info';
 import { createPublicSiteController } from './public-controller';
@@ -145,6 +146,25 @@ export class QdSiteBuilder {
         return this;
     }
 
+    /** The most rows fetched of a collection of a data source (default 1000, at most 5000). */
+    dataMaxRows(count: number): this {
+        this.serviceOptions.dataMaxRows = count;
+        return this;
+    }
+
+    /** How long the rows of a collection are kept per process (default 30 seconds; 0: not at all). */
+    dataCacheSeconds(seconds: number): this {
+        this.serviceOptions.dataCacheSeconds = seconds;
+        return this;
+    }
+
+    /** The server's plugin services: where the data sources other plugins share (`site.sources:<id>`) and the data explorer are found, on every use. */
+    useServices(services: IQdPluginServices | undefined): this {
+        this.serviceOptions.sources = sourcesOf(services);
+        this.serviceOptions.explorer = explorerOf(services);
+        return this;
+    }
+
     /** `server` (default): this server renders, `POST /publish` works. `client`: the Console builds and uploads (`/bundle` and `/versions`), `/publish` answers 409 `render_on_client`. */
     render(mode: 'server' | 'client'): this {
         this.serviceOptions.render = mode;
@@ -266,9 +286,16 @@ export class QdSiteBuilder {
                 bus = eventBus;
                 // Another copy of the server changed something: the routing table is read again
                 eventBus.subscribe(SITE_CHANGED_EVENT, () => service.invalidateRouting());
+                // A source (this plugin on another copy, the content plugin, ...) changed rows: the cached rows are dropped
+                eventBus.subscribe(SITE_DATA_CHANGED_EVENT, (event) => {
+                    const d = ((event as { data?: unknown })?.data ?? event) as { source?: unknown; collection?: unknown };
+                    if (typeof d?.source === 'string') service.data.invalidate(d.source, typeof d.collection === 'string' ? d.collection : undefined);
+                    else service.data.invalidate();
+                });
             },
             events: [
                 { type: SITE_CHANGED_EVENT, description: 'A site changed (a page, a menu, a publish, ...): every copy of the server reads its routing table again', group: 'Site', audience: 'internal', triggers: false, sample: { kind: 'page', action: 'update', siteId: '01H...' }, schema: eventFields({ kind: 'string', action: 'string', siteId: 'string' }) },
+                { type: SITE_DATA_CHANGED_EVENT, description: 'Rows of a data source changed (a data set, approved submissions, articles, ...): every copy of the server drops the rows it kept', group: 'Site', audience: 'internal', triggers: false, sample: { source: 'content', collection: 'articles' }, schema: eventFields({ source: 'string', collection: 'string' }) },
                 { type: SITE_PUBLISHED_EVENT, description: 'A site was published: a new version is live', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', versionId: '01H...', number: 3 }, schema: eventFields({ siteId: 'string', versionId: 'string', number: 'integer' }) },
                 { type: SITE_FORM_SUBMITTED_EVENT, description: 'A visitor submitted a form of a site (spam is not reported)', group: 'Site', audience: { permission: SitePermissions.Forms }, sample: { siteId: '01H...', formId: '01H...', submissionId: '01H...' }, schema: eventFields({ siteId: 'string', formId: 'string', submissionId: 'string' }) },
             ],

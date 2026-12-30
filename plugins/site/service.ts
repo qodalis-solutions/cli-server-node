@@ -1,5 +1,8 @@
 import { createHash } from 'crypto';
-import type { AuditEntry, IQdNotifications } from '@qodalis/server-abstractions';
+import type { AuditEntry, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
+import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
+import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
+import { DATASETS_SOURCE, FORMS_SOURCE, SiteData, SourceUnavailableError } from './data';
 import {
     ENGINE,
     ENGINE_VERSION,
@@ -41,6 +44,9 @@ import {
     type FormRecord,
     type MediaRecord,
     type MenuRecord,
+    type DatasetRecord,
+    DATASET_FIELD_TYPES,
+    type PageKind,
     type PageLayout,
     type PageRecord,
     type PageSnapshot,
@@ -84,6 +90,14 @@ export interface SiteServiceOptions {
     submissionsPerHour?: number;
     /** Setting `keepVersions` (default 20). */
     keepVersions?: number;
+    /** Setting `dataMaxRows` (default 1000, at most 5000): rows fetched of a collection. */
+    dataMaxRows?: number;
+    /** Setting `dataCacheSeconds` (default 30; 0: no cache). */
+    dataCacheSeconds?: number;
+    /** The sources other plugins share (`site.sources:<id>`), looked up when needed. */
+    sources?: () => SiteDataSource[];
+    /** The data explorer service, when the server has one. */
+    explorer?: () => IQdDataExplorerService | undefined;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     /** Called after every change (an audited action): the plugin drops its routing table's copies and publishes `site:changed` from it. */
     changed?: (event: string, properties?: Record<string, unknown>) => void | Promise<void>;
@@ -96,7 +110,9 @@ export interface SiteServiceOptions {
 
 type Json = Record<string, unknown>;
 const ROUTING_TTL_MS = 5000;
-const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable'] as const;
+const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections'] as const;
+const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const COLLECTION_ID = /^[a-z][a-z0-9-]{0,31}\/[a-z0-9][a-z0-9-]{0,63}$/;
 const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'theme'] as const;
 /** FROZEN (never rename): the prefix of the hash that identifies a visitor's address in stored submissions; a changed byte makes every stored hash unmatched. */
 const SITE_IP_HASH_PREFIX = 'qd-site:';
@@ -164,6 +180,35 @@ export class SiteService {
         this.store = options.store;
         this.files = options.files;
         this.now = options.now ?? (() => new Date());
+        this.data = new SiteData({
+            store: options.store,
+            sources: options.sources ?? (() => []),
+            explorer: options.explorer ?? (() => undefined),
+            maxRows: () => this.dataMaxRows,
+            cacheSeconds: () => this.dataCacheSeconds,
+            now: () => this.now().getTime(),
+            warn: (m) => options.logger?.warn(m),
+        });
+    }
+
+    /** Rows of the collections sites use: what is offered, allowed, fetched and cached. */
+    readonly data: SiteData;
+
+    get dataMaxRows(): number {
+        return Math.min(LIMITS.maxDataMaxRows, Math.max(1, Math.round(this.options.dataMaxRows ?? 1000)));
+    }
+    get dataCacheSeconds(): number {
+        return Math.max(0, this.options.dataCacheSeconds ?? 30);
+    }
+
+    /** Own writes that change rows: drops this process's cache and tells the other copies (`site:data-changed`). */
+    private async dataChanged(source: string, collection?: string): Promise<void> {
+        this.data.invalidate(source, collection);
+        try {
+            await this.options.publishEvent?.(SITE_DATA_CHANGED_EVENT, { source, ...(collection ? { collection } : {}) });
+        } catch (err) {
+            this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
+        }
     }
 
     private iso(): string {
@@ -272,7 +317,7 @@ export class SiteService {
         return {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, indexable: s.indexable,
-            theme: s.theme, homePageId: s.homePageId, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            theme: s.theme, homePageId: s.homePageId, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
     }
@@ -353,12 +398,12 @@ export class SiteService {
             await this.checkAddress({ pathPrefix, hosts });
             const home: PageRecord = {
                 id: newId(), siteId: newId(), parentId: '', slug: '', title: name, position: 0, layout: 'default', document: structuredClone(templates.find((t) => t.id === 'blank')!.document),
-                seoTitle: '', seoDescription: '', seoOgImageMediaId: null, seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, status: 'draft', publishedRevision: null, publishedAt: null,
+                seoTitle: '', seoDescription: '', seoOgImageMediaId: null, seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, kind: 'page', itemCollection: '', status: 'draft', publishedRevision: null, publishedAt: null,
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
             const record: SiteRecord = {
                 id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '',
-                indexable, theme, homePageId: home.id, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+                indexable, theme, homePageId: home.id, dataCollections: [], activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
@@ -388,6 +433,7 @@ export class SiteService {
         set('footerText', v.text(body, 'footerText', 2000, { keepWhitespace: true }) ?? undefined);
         set('indexable', v.boolean(body, 'indexable'));
         set('theme', this.readTheme(body));
+        set('dataCollections', this.readDataCollections(body));
         for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
             if (body[key] === undefined) continue;
             if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
@@ -424,6 +470,16 @@ export class SiteService {
         });
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
         return this.siteJson(next);
+    }
+
+    /** `dataCollections`: a list of `<source>/<collection>` (at most 100, no repeats); what the sources offer is not checked here, a source may load later. */
+    private readDataCollections(body: Json): string[] | undefined {
+        const value = body.dataCollections;
+        if (value === undefined) return undefined;
+        if (!Array.isArray(value) || value.length > LIMITS.maxDataCollections || value.some((x) => typeof x !== 'string' || !COLLECTION_ID.test(x))) {
+            throw new SiteError(`dataCollections must be a list of at most ${LIMITS.maxDataCollections} collections like content/articles`, 400, 'dataCollections');
+        }
+        return [...new Set(value as string[])];
     }
 
     private requireField(caller: SiteCaller, permission: string, field: string): void {
@@ -492,7 +548,7 @@ export class SiteService {
 
     private summary(p: PageRecord, path: string, childCount: number) {
         return {
-            id: p.id, siteId: p.siteId, parentId: p.parentId || null, slug: p.slug, path, title: p.title, position: p.position, layout: p.layout, state: stateOf(p), publishedAt: p.publishedAt,
+            id: p.id, siteId: p.siteId, parentId: p.parentId || null, slug: p.slug, path, title: p.title, position: p.position, layout: p.layout, kind: p.kind, itemCollection: p.itemCollection || null, state: stateOf(p), publishedAt: p.publishedAt,
             updatedAt: p.updatedAt, updatedBy: p.updatedBy, childCount,
         };
     }
@@ -537,6 +593,18 @@ export class SiteService {
         return this.pageView((await this.requirePage(id)).page);
     }
 
+    /** `kind` (`page` or `item`) and `itemCollection` (`<source>/<collection>`, only for an item page) of a request; absent: the current values. */
+    private readPageKind(body: Json, current?: { kind: PageKind; itemCollection: string }): { kind: PageKind; itemCollection: string } {
+        const kind = v.oneOf(body, 'kind', ['page', 'item'] as const) ?? current?.kind ?? 'page';
+        let itemCollection = current?.itemCollection ?? '';
+        if (body.itemCollection !== undefined) {
+            if (body.itemCollection !== null && typeof body.itemCollection !== 'string') throw new SiteError('itemCollection must be a collection like content/articles or null', 400, 'itemCollection');
+            itemCollection = (body.itemCollection as string | null) ?? '';
+            if (itemCollection.length > 100) throw new SiteError('itemCollection is at most 100 characters', 400, 'itemCollection');
+        }
+        return { kind, itemCollection: kind === 'item' ? itemCollection : '' };
+    }
+
     private readLayout(body: Json): PageLayout | undefined {
         return v.oneOf(body, 'layout', PAGE_LAYOUTS);
     }
@@ -549,16 +617,19 @@ export class SiteService {
     }
 
     private async refsOf(siteId: string) {
-        const [media, forms, pages] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId)]);
-        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), media };
+        const [media, forms, pages, site] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId), this.store.getSite(siteId)]);
+        const collections = site ? await this.data.bundleCollections(site) : {};
+        const itemPages: Record<string, string> = {};
+        for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
+        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), media, collections, itemPages };
     }
 
     /** Normalizes a document and checks it against the catalogue and the site's own references (400 `invalid_document` with `errors`). */
-    private async checkDocument(siteId: string, value: unknown): Promise<PageDocument> {
+    private async checkDocument(siteId: string, value: unknown, page?: { kind: PageKind; itemCollection: string }): Promise<PageDocument> {
         if (!v.isObject(value)) throw new SiteError('document must be an object', 400, 'document', 'invalid_document', { errors: [{ path: '', code: 'invalid_document', message: 'document must be an object' }] });
         const doc = normalizeDocument(value as unknown as PageDocument, catalog);
         const refs = await this.refsOf(siteId);
-        const errors = validateDocument(doc, catalog, refs);
+        const errors = validateDocument(doc, catalog, refs, page ? { kind: page.kind, itemCollection: page.itemCollection || null } : undefined);
         if (errors.length) throw new SiteError('the document is not valid', 400, 'document', 'invalid_document', { errors });
         return doc;
     }
@@ -616,20 +687,22 @@ export class SiteService {
             this.checkSlug(slug, parentId, parentPath);
         }
         const layout = this.readLayout(body) ?? 'default';
+        const { kind, itemCollection } = this.readPageKind(body);
+        if (parent?.kind === 'item') throw new SiteError('an item page has no child pages', 400, 'parentId', 'invalid_parent');
         let document: PageDocument;
-        if (body.document !== undefined) document = await this.checkDocument(siteId, body.document);
+        if (body.document !== undefined) document = await this.checkDocument(siteId, body.document, { kind, itemCollection });
         else {
             const templateId = v.text(body, 'template', 50) ?? 'blank';
             const template = templates.find((t) => t.id === (templateId || 'blank'));
             if (!template) throw new SiteError(`template must be one of: ${templates.map((t) => t.id).join(', ')}`, 400, 'template');
-            document = await this.checkDocument(siteId, structuredClone(template.document));
+            document = await this.checkDocument(siteId, structuredClone(template.document), { kind, itemCollection });
         }
         const seo = await this.readSeo(siteId, body, { title: '', description: '', ogImageMediaId: null, canonicalUrl: '', noindex: false });
         const inSitemap = v.boolean(body, 'inSitemap') ?? true;
         const now = this.iso();
         const page: PageRecord = {
             id: newId(), siteId, parentId, slug, title, position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), layout, document, seoTitle: seo.title, seoDescription: seo.description,
-            seoOgImageMediaId: seo.ogImageMediaId, seoCanonicalUrl: seo.canonicalUrl, seoNoindex: seo.noindex, inSitemap, status: 'draft', publishedRevision: null, publishedAt: null, revision: 1,
+            seoOgImageMediaId: seo.ogImageMediaId, seoCanonicalUrl: seo.canonicalUrl, seoNoindex: seo.noindex, inSitemap, kind, itemCollection, status: 'draft', publishedRevision: null, publishedAt: null, revision: 1,
             createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
         };
         await this.writePage(page, { create: true, revision: { pageId: page.id, revision: 1, snapshot: snapshotOf(page), createdAt: now, createdBy: actorName(caller) } });
@@ -673,7 +746,16 @@ export class SiteService {
         }
         const layout = this.readLayout(body);
         if (layout) next.layout = layout;
-        if (body.document !== undefined) next.document = await this.checkDocument(site.id, body.document);
+        const pageKind = this.readPageKind(body, { kind: page.kind, itemCollection: page.itemCollection });
+        const kindChanged = pageKind.kind !== page.kind || pageKind.itemCollection !== page.itemCollection;
+        if (kindChanged && pageKind.kind === 'item') {
+            if (page.id === site.homePageId) throw new SiteError('the home page cannot be an item page', 400, 'kind', 'home_page');
+            if ((await this.store.listPages(site.id)).some((p) => p.parentId === page.id)) throw new SiteError('a page with child pages cannot be an item page', 409, 'kind', 'has_children');
+        }
+        next.kind = pageKind.kind;
+        next.itemCollection = pageKind.itemCollection;
+        // A changed kind or collection checks the (possibly unchanged) document again: data-text and data-image belong to item pages, tokens to their collection
+        if (body.document !== undefined || kindChanged) next.document = await this.checkDocument(site.id, body.document !== undefined ? body.document : next.document, pageKind);
         const seo = await this.readSeo(site.id, body, { title: page.seoTitle, description: page.seoDescription, ogImageMediaId: page.seoOgImageMediaId, canonicalUrl: page.seoCanonicalUrl, noindex: page.seoNoindex });
         next.seoTitle = seo.title;
         next.seoDescription = seo.description;
@@ -715,6 +797,7 @@ export class SiteService {
         const parent = parentId ? byId.get(parentId) : undefined;
         if (parentId && !parent) throw new SiteError('the parent page does not exist in this site', 400, 'parentId', 'unknown_page');
         if (parent && parent.id === site.homePageId) throw new SiteError('the home page cannot have child pages', 400, 'parentId', 'home_page');
+        if (parent?.kind === 'item') throw new SiteError('an item page has no child pages', 400, 'parentId', 'invalid_parent');
         for (let p = parent; p; p = p.parentId ? byId.get(p.parentId) : undefined) {
             if (p.id === page.id) throw new SiteError('a page cannot be moved into itself or its own descendants', 400, 'parentId', 'invalid_parent');
         }
@@ -831,15 +914,20 @@ export class SiteService {
             seen.set(path, id);
         }
         const [menus, forms, media] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.store.allMedia(site.id)]);
+        const collections = await this.data.bundleCollections(site);
+        const itemPages: Record<string, string> = {};
+        for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
         const refs = {
             mediaIds: media.map((m) => m.id),
             formIds: forms.map((f) => f.id),
             pageIds: pages.map((p) => p.id),
+            collections,
+            itemPages,
         };
         const errors: Array<ValidationError & { pageId: string }> = [];
         const usedMedia = new Set<string>([site.logoMediaId, site.faviconMediaId].filter((x): x is string => !!x));
         for (const { page, snapshot } of chosen.values()) {
-            for (const e of validateDocument(snapshot.document, catalog, refs)) errors.push({ ...e, pageId: page.id });
+            for (const e of validateDocument(snapshot.document, catalog, refs, { kind: page.kind, itemCollection: page.itemCollection || null })) errors.push({ ...e, pageId: page.id });
             for (const m of collectRefs(snapshot.document).media) usedMedia.add(m);
             if (snapshot.seo.ogImageMediaId) usedMedia.add(snapshot.seo.ogImageMediaId);
         }
@@ -855,7 +943,7 @@ export class SiteService {
             .map(({ page, snapshot, updatedAt }) => ({
                 id: page.id, path: paths.get(page.id)!, title: snapshot.title, layout: snapshot.layout, document: snapshot.document,
                 seo: { title: snapshot.seo.title, description: snapshot.seo.description, ogImageMediaId: snapshot.seo.ogImageMediaId, canonicalUrl: snapshot.seo.canonicalUrl, noindex: snapshot.seo.noindex },
-                inSitemap: snapshot.inSitemap, updatedAt,
+                inSitemap: snapshot.inSitemap, updatedAt, kind: page.kind, itemCollection: page.kind === 'item' ? page.itemCollection : null,
             }))
             .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         const bundle: SiteBundle = {
@@ -868,6 +956,7 @@ export class SiteService {
             menus: menus.map((m) => ({ id: m.id, items: keep(m.items) })),
             forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
             media: bundleMedia,
+            collections,
         };
         // The revision each page was bundled at (the snapshot's own): what a publish records as published, never a re-read
         const revisions = new Map<string, number>();
@@ -938,7 +1027,9 @@ export class SiteService {
         let bytes = 0;
         const paths = new Set<string>();
         for (const f of files) {
-            if (!BUILD_PATH.test(f.path) || f.path.includes('//') || f.path.length > LIMITS.maxPathLength || f.path.split('/').some((s) => s === '..')) throw bad(`the file path "${f.path}" is not allowed`);
+            // An item page's file ends in the segment `[key]` (and only that segment may hold brackets)
+            const shown = f.path.endsWith('/[key]') ? f.path.slice(0, -'/[key]'.length) || '/' : f.path;
+            if (!BUILD_PATH.test(shown) || f.path.includes('//') || f.path.length > LIMITS.maxPathLength || f.path.split('/').some((s) => s === '..')) throw bad(`the file path "${f.path}" is not allowed`);
             if (paths.has(f.path)) throw bad(`the file path "${f.path}" appears twice`);
             paths.add(f.path);
             const type = f.contentType.split(';')[0].trim().toLowerCase();
@@ -963,7 +1054,8 @@ export class SiteService {
             routePaths.add(r.path);
             const page = pageById.get(r.pageId);
             if (!page) throw bad(`the route of ${r.pageId} names a page that is not in the bundle`, 'routes');
-            if (page.path !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
+            const expected = page.kind === 'item' ? `${page.path === '/' ? '' : page.path}/[key]` : page.path;
+            if (expected !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
         }
     }
 
@@ -986,7 +1078,7 @@ export class SiteService {
             const moved = new Map<string, string>();
             for (const r of routes) {
                 const was = oldPath.get(r.pageId);
-                if (was && was !== r.path) moved.set(was, r.path);
+                if (was && was !== r.path && !was.endsWith('/[key]') && !r.path.endsWith('/[key]')) moved.set(was, r.path);
             }
             for (const [from, to] of moved) {
                 if (livePaths.has(from)) continue;
@@ -1221,7 +1313,7 @@ export class SiteService {
         const c = (counts ?? (await this.store.submissionCounts([f.id])))[f.id] ?? { total: 0, new: 0 };
         return {
             id: f.id, siteId: f.siteId, name: f.name, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel,
-            notify: f.notify, retentionDays: f.retentionDays, updatedAt: f.updatedAt, submissionCount: c.total, newCount: c.new,
+            notify: f.notify, retentionDays: f.retentionDays, publicFields: f.publicFields, updatedAt: f.updatedAt, submissionCount: c.total, newCount: c.new,
         };
     }
 
@@ -1256,12 +1348,25 @@ export class SiteService {
         };
     }
 
+    /** `publicFields`: names of fields of the form (at most 30, no repeats); absent: kept, and names of fields that no longer exist are dropped. */
+    private readPublicFields(body: Json, fields: FormField[], current?: string[]): string[] {
+        const names = new Set(fields.map((f) => f.name));
+        if (body.publicFields === undefined) return (current ?? []).filter((n) => names.has(n));
+        const value = body.publicFields;
+        if (!Array.isArray(value) || value.length > LIMITS.maxPublicFields || value.some((n) => typeof n !== 'string' || !names.has(n))) {
+            throw new SiteError(`publicFields must be a list of at most ${LIMITS.maxPublicFields} field names of the form`, 400, 'publicFields');
+        }
+        return [...new Set(value as string[])];
+    }
+
     async createForm(siteId: string, body: unknown, caller: SiteCaller) {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         await this.requireSite(siteId);
-        const form: FormRecord = { id: newId(), siteId, ...this.readFormFlat(body), fields: this.readFormFields(body.fields), updatedAt: this.iso() };
+        const formFields = this.readFormFields(body.fields);
+        const form: FormRecord = { id: newId(), siteId, ...this.readFormFlat(body), fields: formFields, publicFields: this.readPublicFields(body, formFields), updatedAt: this.iso() };
         await this.store.saveForm(form, { create: true });
+        if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.form.create', caller, `form:${form.id}`, `Form "${form.name}" created`, { siteId });
         return this.formJson(form);
     }
@@ -1270,8 +1375,10 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         const current = await this.requireForm(id);
-        const form: FormRecord = { ...current, ...this.readFormFlat(body, current), fields: body.fields === undefined ? current.fields : this.readFormFields(body.fields), updatedAt: this.iso() };
+        const formFields = body.fields === undefined ? current.fields : this.readFormFields(body.fields);
+        const form: FormRecord = { ...current, ...this.readFormFlat(body, current), fields: formFields, publicFields: this.readPublicFields(body, formFields, current.publicFields), updatedAt: this.iso() };
         await this.store.saveForm(form, { create: false });
+        if (form.publicFields.length || current.publicFields.length) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.form.update', caller, `form:${id}`, `Form "${form.name}" changed`, { siteId: form.siteId });
         return this.formJson(form);
     }
@@ -1282,7 +1389,165 @@ export class SiteService {
         const usage = await this.usageOf(form.siteId, (refs) => refs.forms.has(id));
         if (usage.pages.length) throw new SiteError('the form is used by a page', 409, undefined, 'in_use', { usage });
         await this.store.deleteForm(id);
+        if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.form.delete', caller, `form:${id}`, `Form "${form.name}" deleted`, { siteId: form.siteId });
+    }
+
+    // ---------------------------------------------------------------- dynamic data
+
+    /** `GET /sites/{id}/data/collections`: what the server offers this site, with whether the site may use it (`allowed`). */
+    async listCollections(siteId: string, query: Json, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Read);
+        const site = await this.requireSite(siteId);
+        const { skip, size } = v.pageParams(query);
+        const offered = await this.data.offered(site.id);
+        const allowed = await this.data.allowed(site);
+        const items = offered
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            .map((c) => ({ id: c.id, source: c.source, collection: c.collection, label: c.label, keyField: c.keyField, fields: c.fields, allowed: allowed.has(c.id) }));
+        return { items: items.slice(skip, skip + size), total: items.length };
+    }
+
+    /** `POST /sites/{id}/data/rows` `{ collection, limit }`: sample rows of a collection the site may use (the Console's preview). */
+    async sampleRows(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Read);
+        const site = await this.requireSite(siteId);
+        const id = v.text(body, 'collection', 100, { required: true })!;
+        const limit = v.integer(body, 'limit', 1, LIMITS.maxPreviewRows) ?? 20;
+        let result;
+        try {
+            result = await this.data.rows(site, id, limit);
+        } catch (err) {
+            if (!(err instanceof SourceUnavailableError)) throw err;
+            const allowed = await this.data.allowed(site);
+            if (!allowed.has(id)) throw new SiteError(`the site may not use the collection ${id}`, 400, 'collection', 'collection_not_allowed');
+            throw new SiteError(`the collection ${id} is not available now`, 503, 'collection', 'source_unavailable');
+        }
+        return { collection: id, keyField: result.collection.keyField, fields: result.collection.fields, rows: result.rows };
+    }
+
+    private requireExplorer(): IQdDataExplorerService {
+        const explorer = this.options.explorer?.();
+        if (!explorer) throw new SiteError('the data explorer is not loaded: data sets need it', 409, undefined, 'no_data_explorer');
+        return explorer;
+    }
+
+    private datasetJson(d: DatasetRecord) {
+        return { id: d.id, name: d.name, source: d.source, query: d.query, keyField: d.keyField, fields: d.fields, collection: `${DATASETS_SOURCE}/${d.id}`, createdAt: d.createdAt, updatedAt: d.updatedAt };
+    }
+
+    private async requireDataset(id: string): Promise<DatasetRecord> {
+        const d = DATASET_ID.test(id) ? await this.store.getDataset(id) : undefined;
+        if (!d) throw new SiteError('data set not found', 404);
+        return d;
+    }
+
+    async listDatasets(query: Json, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Admin);
+        this.requireExplorer();
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listDatasets(skip, size);
+        return { items: items.map((d) => this.datasetJson(d)), total };
+    }
+
+    async getDataset(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Admin);
+        this.requireExplorer();
+        return this.datasetJson(await this.requireDataset(id));
+    }
+
+    private readDataset(body: Json, id: string, current?: DatasetRecord): DatasetRecord {
+        const explorer = this.requireExplorer();
+        const source = v.text(body, 'source', 100, { required: !current || body.source !== undefined }) || current!.source;
+        if (!explorer.sources().some((s) => s.name === source)) throw new SiteError(`the data explorer has no source ${source}`, 400, 'source', 'unknown_source');
+        const fieldsRaw = body.fields === undefined ? current?.fields : body.fields;
+        if (!Array.isArray(fieldsRaw) || fieldsRaw.length < 1 || fieldsRaw.length > LIMITS.maxDatasetFields) throw new SiteError(`fields must be a list of 1 to ${LIMITS.maxDatasetFields} fields`, 400, 'fields');
+        const names = new Set<string>();
+        const fields = fieldsRaw.map((f, i) => {
+            const at = `fields[${i}]`;
+            if (!v.isObject(f)) throw new SiteError(`${at} must be an object`, 400, at);
+            const name = typeof f.name === 'string' ? f.name : '';
+            if (!SITE_FIELD_NAME_PATTERN.test(name) || names.has(name)) throw new SiteError(`${at}.name must be a column name of letters, digits and _ starting with a letter (at most 64), not repeated`, 400, `${at}.name`);
+            names.add(name);
+            const type = (DATASET_FIELD_TYPES as readonly unknown[]).includes(f.type) ? (f.type as DatasetRecord['fields'][number]['type']) : undefined;
+            if (!type) throw new SiteError(`${at}.type must be one of: ${DATASET_FIELD_TYPES.join(', ')}`, 400, `${at}.type`);
+            const label = f.label === undefined || f.label === null || f.label === '' ? name : String(f.label).slice(0, 100);
+            return { name, label, type };
+        });
+        let keyField = current?.keyField ?? null;
+        if (body.keyField !== undefined) {
+            if (body.keyField !== null && typeof body.keyField !== 'string') throw new SiteError('keyField must be a field name or null', 400, 'keyField');
+            keyField = (body.keyField as string | null) || null;
+        }
+        if (keyField !== null && !names.has(keyField)) throw new SiteError('keyField must be one of the fields', 400, 'keyField');
+        const now = this.iso();
+        return {
+            id,
+            name: v.text(body, 'name', 100, { required: !current || body.name !== undefined }) || current!.name,
+            source,
+            query: v.text(body, 'query', 20000, { required: !current || body.query !== undefined, keepWhitespace: true })?.trim() || current!.query,
+            keyField,
+            fields,
+            createdAt: current?.createdAt ?? now,
+            updatedAt: now,
+        };
+    }
+
+    async createDataset(body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Admin);
+        this.requireExplorer();
+        const id = v.text(body, 'id', 64, { required: true })!;
+        if (!DATASET_ID.test(id)) throw new SiteError('id must be 1 to 64 characters from a-z, 0-9 and hyphens, starting with a letter or digit', 400, 'id');
+        const dataset = this.readDataset(body, id);
+        try {
+            await this.store.saveDataset(dataset, { create: true });
+        } catch (err) {
+            if (err instanceof StoreConflictError) throw new SiteError('a data set with this id exists already', 409, 'id', 'conflict');
+            throw err;
+        }
+        await this.dataChanged(DATASETS_SOURCE, id);
+        await this.audit('site.dataset.create', caller, `dataset:${id}`, `Data set "${dataset.name}" created`, {});
+        return this.datasetJson(dataset);
+    }
+
+    async updateDataset(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Admin);
+        this.requireExplorer();
+        const current = await this.requireDataset(id);
+        const dataset = this.readDataset(body, id, current);
+        await this.store.saveDataset(dataset, { create: false });
+        await this.dataChanged(DATASETS_SOURCE, id);
+        await this.audit('site.dataset.update', caller, `dataset:${id}`, `Data set "${dataset.name}" changed`, {});
+        return this.datasetJson(dataset);
+    }
+
+    async deleteDataset(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Admin);
+        this.requireExplorer();
+        const current = await this.requireDataset(id);
+        await this.store.deleteDataset(id);
+        await this.dataChanged(DATASETS_SOURCE, id);
+        await this.audit('site.dataset.delete', caller, `dataset:${id}`, `Data set "${current.name}" deleted`, {});
+    }
+
+    /** `POST /datasets/test` `{ source, query }`: the columns and the first 20 rows, to pick the fields of a data set. */
+    async testDataset(body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Admin);
+        const explorer = this.requireExplorer();
+        const source = v.text(body, 'source', 100, { required: true })!;
+        const query = v.text(body, 'query', 20000, { required: true, keepWhitespace: true })!.trim();
+        if (!query) throw new SiteError('query is required', 400, 'query');
+        if (!explorer.sources().some((s) => s.name === source)) throw new SiteError(`the data explorer has no source ${source}`, 400, 'source', 'unknown_source');
+        try {
+            return await this.data.testQuery(source, query, 20);
+        } catch (err) {
+            if (err instanceof SourceUnavailableError) throw new SiteError(err.message, 400, 'query', 'query_failed');
+            throw err;
+        }
     }
 
     // ---------------------------------------------------------------- usage
@@ -1340,6 +1605,10 @@ export class SiteService {
         const status = v.oneOf(body, 'status', SUBMISSION_STATUSES);
         if (!status) throw new SiteError('status is required', 400, 'status');
         await this.store.setSubmissionStatus(id, status);
+        if ((status === 'approved') !== (s.status === 'approved')) {
+            await this.audit(`site.submission.${status === 'approved' ? 'approve' : 'unapprove'}`, caller, `submission:${id}`, status === 'approved' ? 'Submission approved' : 'Submission no longer approved', { siteId: s.siteId, formId: s.formId });
+            await this.dataChanged(FORMS_SOURCE);
+        }
         return this.submissionJson({ ...s, status });
     }
 
@@ -1347,6 +1616,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Forms);
         const s = await this.requireSubmission(id);
         await this.store.deleteSubmission(id);
+        if (s.status === 'approved') await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.submission.delete', caller, `submission:${id}`, 'Submission deleted', { siteId: s.siteId, formId: s.formId });
     }
 

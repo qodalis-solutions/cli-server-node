@@ -17,6 +17,7 @@ import {
     toIso,
     type FormRecord,
     type MediaRecord,
+    type DatasetRecord,
     type MenuRecord,
     type PageRecord,
     type RedirectRecord,
@@ -34,7 +35,7 @@ import type { PublishCommit, SiteStore } from './store';
 export const SITE_MIGRATION_SOURCE = 'qd-site';
 
 /** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
-export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects'] as const;
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets'] as const;
 type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -53,7 +54,8 @@ const caseSensitive = (dialect: QdSqlDialect, type: string): string =>
 
 /** `[name, kind, nullable?, caseSensitive?]` */
 type Col = [string, Kind, boolean?, boolean?];
-const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; indexes?: Array<{ name: string; cols: string[]; unique?: boolean }> }> = {
+/** `since: 2` tables are made by the second migration step (the first step made the tables of the first release). */
+const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; indexes?: Array<{ name: string; cols: string[]; unique?: boolean }> }> = {
     SiteSites: {
         cols: [
             ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'key'], ['Title', 'title'], ['Description', 'title'],
@@ -109,7 +111,20 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; indexes?: Array<{ na
         pk: ['Id'],
         indexes: [{ name: 'SiteId_FromPath', cols: ['SiteId', 'FromPath'], unique: true }],
     },
+    SiteDatasets: {
+        cols: [['Id', 'key'], ['Name', 'short'], ['Source', 'short'], ['Query', 'long'], ['KeyField', 'short', true], ['Fields', 'long'], ['CreatedAt', 'time'], ['UpdatedAt', 'time']],
+        pk: ['Id'],
+        since: 2,
+    },
 };
+
+/** Columns the second migration step adds to tables of the first release (all nullable: a row of the first release reads as an ordinary page, no collections, no public fields). */
+const STEP2_COLUMNS: Array<[TableBase, Col]> = [
+    ['SiteSites', ['DataCollections', 'long', true]],
+    ['SitePages', ['Kind', 'key', true]],
+    ['SitePages', ['ItemCollection', 'short', true]],
+    ['SiteForms', ['PublicFields', 'long', true]],
+];
 
 function tableNames(options: SiteTableOptions): Record<TableBase, string> {
     return Object.fromEntries(SITE_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
@@ -130,6 +145,7 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     const q = (name: string) => quoteIdent(d, name);
                     for (const base of SITE_TABLES) {
                         const table = names[base];
+                        if (SPECS[base].since) continue;
                         if (await tableExists(db, table, schema)) continue;
                         const spec = SPECS[base];
                         const qt = quoteTable(d, table, schema);
@@ -144,6 +160,28 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     for (const base of [...SITE_TABLES].reverse()) {
                         if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
                     }
+                },
+            },
+            {
+                id: '2',
+                name: 'site dynamic data: page kinds, collections, public fields, data sets',
+                up: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    for (const [base, [name, kind, nullable, cs]] of STEP2_COLUMNS) {
+                        const type = cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind];
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'postgres' || d === 'mysql' ? 'COLUMN ' : ''}${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                    }
+                    for (const base of SITE_TABLES) {
+                        const spec = SPECS[base];
+                        if (!spec.since || (await tableExists(db, names[base], schema))) continue;
+                        const qt = quoteTable(d, names[base], schema);
+                        const columns = spec.cols.map(([name, kind, nullable, cs]) => `${q(name)} ${cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind]} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                        await db.exec(`CREATE TABLE ${qt} (${[...columns, `CONSTRAINT ${q(`PK_${names[base]}`)} PRIMARY KEY (${spec.pk.map(q).join(', ')})`].join(', ')})`);
+                    }
+                },
+                down: async (db) => {
+                    if (await tableExists(db, names.SiteDatasets, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.SiteDatasets, schema)}`);
                 },
             },
         ],
@@ -288,14 +326,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText],
-            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -303,14 +341,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['SiteId', p.siteId], ['ParentId', p.parentId], ['Slug', p.slug], ['Title', p.title], ['Position', p.position], ['Layout', p.layout], ['Document', JSON.stringify(p.document)],
             ['SeoTitle', p.seoTitle], ['SeoDescription', p.seoDescription], ['SeoOgImageMediaId', p.seoOgImageMediaId], ['SeoCanonicalUrl', p.seoCanonicalUrl], ['SeoNoindex', p.seoNoindex ? 1 : 0],
-            ['InSitemap', p.inSitemap ? 1 : 0], ['Status', p.status], ['PublishedRevision', p.publishedRevision], ['PublishedAt', p.publishedAt], ['Revision', p.revision],
+            ['InSitemap', p.inSitemap ? 1 : 0], ['Kind', p.kind], ['ItemCollection', p.itemCollection], ['Status', p.status], ['PublishedRevision', p.publishedRevision], ['PublishedAt', p.publishedAt], ['Revision', p.revision],
             ['CreatedAt', p.createdAt], ['UpdatedAt', p.updatedAt], ['CreatedBy', p.createdBy], ['UpdatedBy', p.updatedBy],
         ];
     }
     private pageFrom = (r: Row): PageRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), parentId: String(r.ParentId), slug: String(r.Slug), title: String(r.Title), position: num(r.Position), layout: String(r.Layout) as PageRecord['layout'],
         document: json(r.Document, { version: 1, blocks: [] } as PageRecord['document']), seoTitle: String(r.SeoTitle ?? ''), seoDescription: String(r.SeoDescription ?? ''), seoOgImageMediaId: str(r.SeoOgImageMediaId),
-        seoCanonicalUrl: String(r.SeoCanonicalUrl ?? ''), seoNoindex: flag(r.SeoNoindex), inSitemap: flag(r.InSitemap), status: String(r.Status) as PageRecord['status'],
+        seoCanonicalUrl: String(r.SeoCanonicalUrl ?? ''), seoNoindex: flag(r.SeoNoindex), inSitemap: flag(r.InSitemap), kind: r.Kind === 'item' ? 'item' : 'page', itemCollection: String(r.ItemCollection ?? ''), status: String(r.Status) as PageRecord['status'],
         publishedRevision: numOrNull(r.PublishedRevision), publishedAt: toIso(r.PublishedAt), revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
         createdBy: str(r.CreatedBy), updatedBy: str(r.UpdatedBy),
     });
@@ -319,12 +357,12 @@ export class SqlSiteStore implements SiteStore {
     private formValues(f: FormRecord): Array<[string, unknown]> {
         return [
             ['SiteId', f.siteId], ['Name', f.name], ['Fields', JSON.stringify(f.fields)], ['SubmitLabel', f.submitLabel], ['SuccessMessage', f.successMessage], ['ErrorMessage', f.errorMessage],
-            ['ConsentLabel', f.consentLabel], ['Notify', f.notify ? 1 : 0], ['RetentionDays', f.retentionDays], ['UpdatedAt', f.updatedAt],
+            ['ConsentLabel', f.consentLabel], ['Notify', f.notify ? 1 : 0], ['RetentionDays', f.retentionDays], ['PublicFields', JSON.stringify(f.publicFields)], ['UpdatedAt', f.updatedAt],
         ];
     }
     private formFrom = (r: Row): FormRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), name: String(r.Name), fields: json(r.Fields, []), submitLabel: String(r.SubmitLabel), successMessage: String(r.SuccessMessage),
-        errorMessage: String(r.ErrorMessage), consentLabel: str(r.ConsentLabel), notify: flag(r.Notify), retentionDays: num(r.RetentionDays), updatedAt: toIso(r.UpdatedAt) ?? '',
+        errorMessage: String(r.ErrorMessage), consentLabel: str(r.ConsentLabel), notify: flag(r.Notify), retentionDays: num(r.RetentionDays), publicFields: json<string[]>(r.PublicFields, []), updatedAt: toIso(r.UpdatedAt) ?? '',
     });
     private submissionFrom = (r: Row): SubmissionRecord => ({
         id: String(r.Id), formId: String(r.FormId), siteId: String(r.SiteId), createdAt: toIso(r.CreatedAt) ?? '', data: json(r.Data, {}), pagePath: String(r.PagePath ?? ''), ipHash: String(r.IpHash ?? ''),
@@ -535,10 +573,35 @@ export class SqlSiteStore implements SiteStore {
     }
     async purgeSubmissions(formId: string, before: string) {
         return this.tx(async ({ db, t, q }) => {
-            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ?`, [formId, before]))[0]?.N);
-            if (n > 0) await db.query(`DELETE FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ?`, [formId, before]);
+            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ? AND ${q('Status')} <> 'approved'`, [formId, before]))[0]?.N);
+            if (n > 0) await db.query(`DELETE FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ? AND ${q('Status')} <> 'approved'`, [formId, before]);
             return n;
         });
+    }
+
+    // ------------------------------------------------------------ data sets
+
+    private datasetFrom = (r: Row): DatasetRecord => ({
+        id: String(r.Id), name: String(r.Name), source: String(r.Source), query: String(r.Query), keyField: str(r.KeyField), fields: json(r.Fields, []), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
+    });
+    private datasetValues(d: DatasetRecord): Array<[string, unknown]> {
+        return [['Name', d.name], ['Source', d.source], ['Query', d.query], ['KeyField', d.keyField], ['Fields', JSON.stringify(d.fields)], ['CreatedAt', d.createdAt], ['UpdatedAt', d.updatedAt]];
+    }
+    getDataset(id: string) {
+        return this.one('SiteDatasets', [['Id', id]], this.datasetFrom);
+    }
+    async listDatasets(skip: number, take: number) {
+        const q = (n: string) => quoteIdent(this.connection.dialect, n);
+        return this.paged('SiteDatasets', '1 = 1', [], `${q('Name')}, ${q('Id')}`, skip, take, this.datasetFrom);
+    }
+    allDatasets() {
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT * FROM ${t('SiteDatasets')} ORDER BY ${q('Name')}, ${q('Id')}`)).map(this.datasetFrom));
+    }
+    async saveDataset(d: DatasetRecord, options: { create: boolean }) {
+        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteDatasets', [['Id', d.id], ...this.datasetValues(d)], 'dataset') : this.update(c, 'SiteDatasets', this.datasetValues(d), [['Id', d.id]])));
+    }
+    async deleteDataset(id: string) {
+        await this.tx((c) => this.remove(c, 'SiteDatasets', [['Id', id]]));
     }
 
     // ------------------------------------------------------------ media

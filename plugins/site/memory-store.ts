@@ -3,6 +3,7 @@ import {
     StoreConflictError,
     type FormRecord,
     type MediaRecord,
+    type DatasetRecord,
     type MenuRecord,
     type PageRecord,
     type RedirectRecord,
@@ -33,6 +34,7 @@ export class MemorySiteStore implements SiteStore {
     private readonly versions = new Map<string, VersionRecord>();
     private readonly versionFiles = new Map<string, Map<string, VersionFileRecord>>();
     private readonly redirects = new Map<string, RedirectRecord>();
+    private readonly datasets = new Map<string, DatasetRecord>();
 
     // Sites
     async getSite(id: string) {
@@ -196,7 +198,7 @@ export class MemorySiteStore implements SiteStore {
     async purgeSubmissions(formId: string, before: string) {
         let n = 0;
         for (const s of [...this.submissions.values()]) {
-            if (s.formId === formId && s.createdAt < before) {
+            if (s.formId === formId && s.createdAt < before && s.status !== 'approved') {
                 this.submissions.delete(s.id);
                 n++;
             }
@@ -222,6 +224,24 @@ export class MemorySiteStore implements SiteStore {
     async saveMedia(media: MediaRecord, options: { create: boolean }) {
         if (options.create && this.media.has(media.id)) throw new StoreConflictError('media');
         this.media.set(media.id, copy(media));
+    }
+    async getDataset(id: string) {
+        const d = this.datasets.get(id);
+        return d ? copy(d) : undefined;
+    }
+    async allDatasets() {
+        return [...this.datasets.values()].sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map(copy);
+    }
+    async listDatasets(skip: number, take: number) {
+        const all = await this.allDatasets();
+        return { items: all.slice(skip, skip + take), total: all.length };
+    }
+    async saveDataset(d: DatasetRecord, options: { create: boolean }) {
+        if (options.create && this.datasets.has(d.id)) throw new StoreConflictError('dataset');
+        this.datasets.set(d.id, copy(d));
+    }
+    async deleteDataset(id: string) {
+        this.datasets.delete(id);
     }
     async deleteMedia(id: string) {
         this.media.delete(id);

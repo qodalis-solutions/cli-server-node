@@ -25,11 +25,17 @@ export const LIMITS = {
     /** A page path (and a build file path) longer than this is refused: it is the width of the key columns. */
     maxPathLength: 400,
     maxFormBodyBytes: 64 * 1024,
+    /** Dynamic data: collections a site may use, rows of a preview, data sets, fields of a data set, public fields of a form. */
+    maxDataCollections: 100,
+    maxPreviewRows: 50,
+    maxDatasetFields: 64,
+    maxPublicFields: 30,
+    maxDataMaxRows: 5000,
 } as const;
 
 export const PAGE_LAYOUTS = ['default', 'narrow', 'landing'] as const;
 export type PageLayout = (typeof PAGE_LAYOUTS)[number];
-export const SUBMISSION_STATUSES = ['new', 'read', 'spam'] as const;
+export const SUBMISSION_STATUSES = ['new', 'read', 'spam', 'approved'] as const;
 export type SubmissionStatus = (typeof SUBMISSION_STATUSES)[number];
 export type PageState = 'draft' | 'published' | 'changed';
 export const RESERVED_ROOT_SLUGS = ['api', 'ws', 'qd', 'assets', '404'] as const;
@@ -100,6 +106,8 @@ export interface SiteRecord {
     indexable: boolean;
     theme: ThemeTokens;
     homePageId: string;
+    /** The collections (`<source>/<collection>`) the site may show; its own form collections are always allowed. */
+    dataCollections: string[];
     activeVersionId: string | null;
     revision: number;
     createdAt: string;
@@ -115,6 +123,8 @@ export interface PageSnapshot {
     seo: { title: string; description: string; ogImageMediaId: string | null; canonicalUrl: string; noindex: boolean };
     inSitemap: boolean;
 }
+
+export type PageKind = 'page' | 'item';
 
 export interface PageRecord {
     id: string;
@@ -133,6 +143,10 @@ export interface PageRecord {
     seoCanonicalUrl: string;
     seoNoindex: boolean;
     inSitemap: boolean;
+    /** `item`: served once per row of `itemCollection`, at `<path>/<key>`. */
+    kind: PageKind;
+    /** `<source>/<collection>` of an item page; '' otherwise. */
+    itemCollection: string;
     status: 'draft' | 'published';
     publishedRevision: number | null;
     publishedAt: string | null;
@@ -170,6 +184,22 @@ export interface FormRecord {
     consentLabel: string | null;
     notify: boolean;
     retentionDays: number;
+    /** Names of the fields of an approved submission that a site may show; empty: the form is not a collection. */
+    publicFields: string[];
+    updatedAt: string;
+}
+
+export const DATASET_FIELD_TYPES = ['text', 'longtext', 'markdown', 'number', 'boolean', 'date', 'url', 'image', 'list'] as const;
+
+/** A data set: rows of a read-only query on a data explorer source, offered to sites as the collection `datasets/<id>`. */
+export interface DatasetRecord {
+    id: string;
+    name: string;
+    source: string;
+    query: string;
+    keyField: string | null;
+    fields: Array<{ name: string; label: string; type: (typeof DATASET_FIELD_TYPES)[number] }>;
+    createdAt: string;
     updatedAt: string;
 }
 

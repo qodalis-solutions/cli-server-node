@@ -5,6 +5,7 @@ import type {
     PageRecord,
     RedirectRecord,
     RevisionRecord,
+    DatasetRecord,
     RoutingEntry,
     SiteRecord,
     SubmissionRecord,
@@ -87,7 +88,7 @@ export interface SiteStore {
     allSubmissions(formId: string): Promise<SubmissionRecord[]>;
     /** Submissions of the form from this hashed address since `since` (any status). */
     countSubmissionsByIp(formId: string, ipHash: string, since: string): Promise<number>;
-    /** Removes the form's submissions created before `before`; returns how many. */
+    /** Removes the form's submissions created before `before`, except the approved ones (they are published content); returns how many. */
     purgeSubmissions(formId: string, before: string): Promise<number>;
 
     // Media (the bytes are kept by the service's MediaFiles)
@@ -97,6 +98,14 @@ export interface SiteStore {
     allMedia(siteId: string): Promise<MediaRecord[]>;
     saveMedia(media: MediaRecord, options: { create: boolean }): Promise<void>;
     deleteMedia(id: string): Promise<void>;
+
+    // Data sets (global, not per site)
+    getDataset(id: string): Promise<DatasetRecord | undefined>;
+    listDatasets(skip: number, take: number): Promise<{ items: DatasetRecord[]; total: number }>;
+    allDatasets(): Promise<DatasetRecord[]>;
+    /** A new data set with an id that exists throws StoreConflictError. */
+    saveDataset(dataset: DatasetRecord, options: { create: boolean }): Promise<void>;
+    deleteDataset(id: string): Promise<void>;
 
     // Versions
     getVersion(id: string): Promise<VersionRecord | undefined>;

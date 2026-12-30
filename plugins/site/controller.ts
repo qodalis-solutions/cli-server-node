@@ -185,6 +185,33 @@ export function createSiteController(service: SiteService): Router {
         res.status(204).end();
     }));
 
+    // Dynamic data: what a site may show, a preview of its rows, and the data sets (query-backed collections)
+    router.get('/sites/:id/data/collections', wrap(async (req, res) => {
+        res.json(await service.listCollections(req.params.id, q(req), caller(req)));
+    }));
+    router.post('/sites/:id/data/rows', wrap(async (req, res) => {
+        res.json(await service.sampleRows(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/datasets', wrap(async (req, res) => {
+        res.json(await service.listDatasets(q(req), caller(req)));
+    }));
+    router.post('/datasets', wrap(async (req, res) => {
+        res.status(201).json(await service.createDataset(req.body, caller(req)));
+    }));
+    router.post('/datasets/test', wrap(async (req, res) => {
+        res.json(await service.testDataset(req.body, caller(req)));
+    }));
+    router.get('/datasets/:id', wrap(async (req, res) => {
+        res.json(await service.getDataset(req.params.id, caller(req)));
+    }));
+    router.put('/datasets/:id', wrap(async (req, res) => {
+        res.json(await service.updateDataset(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/datasets/:id', wrap(async (req, res) => {
+        await service.deleteDataset(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
     // Forms and submissions
     router.get('/sites/:id/forms', wrap(async (req, res) => {
         res.json(await service.listForms(req.params.id, q(req)));

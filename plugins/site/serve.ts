@@ -1,5 +1,9 @@
+import { createHash } from 'crypto';
 import type { RequestHandler, Response } from 'express';
-import type { RoutingEntry } from './model';
+import { SITE_KEY_PATTERN } from '@qodalis/server-abstractions';
+import { fillTemplate, type DataRow } from '@qodalis/site-engine';
+import { SourceUnavailableError } from './data';
+import type { RoutingEntry, VersionFileRecord } from './model';
 import type { SiteService } from './service';
 
 /** Sent on every response of a site: no script, styles and images from the site, frames of two video hosts, forms to itself. */
@@ -30,6 +34,33 @@ export function isUnsafeRequestPath(path: string): boolean {
         return true;
     }
     return [path, decoded].some((p) => p.startsWith('//') || p.startsWith('/\\') || /[\\\u0000-\u001f\u007f]/.test(p));
+}
+
+/** Regions of a built file: `<!--qs:list {json}-->` and `<!--qs:item {json}-->`; the JSON escapes `-`, `<` and `>`, so a region never holds `-->` itself. */
+const REGION = /<!--qs:(list|item) (\{[\s\S]*?\})-->/g;
+const regionCache = new Map<string, string[] | null>();
+
+/** The collections the regions of a file name (null: the file has no regions), found once per file and kept by its etag. */
+function regionCollections(file: VersionFileRecord): string[] | null {
+    const cached = regionCache.get(file.etag);
+    if (cached !== undefined) return cached;
+    const text = Buffer.isBuffer(file.content) ? file.content.toString('utf8') : String(file.content);
+    let result: string[] | null = null;
+    if (text.includes('<!--qs:')) {
+        const names = new Set<string>();
+        for (const m of text.matchAll(REGION)) {
+            try {
+                const c = (JSON.parse(m[2]) as { collection?: unknown }).collection;
+                if (typeof c === 'string') names.add(c);
+            } catch {
+                // an invalid region fills to nothing
+            }
+        }
+        result = [...names];
+    }
+    if (regionCache.size > 2000) regionCache.clear();
+    regionCache.set(file.etag, result);
+    return result;
 }
 
 const RESERVED = /^\/(api|ws|qd)(\/|$)/;
@@ -71,18 +102,34 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                 }
             }
             const rel = path.slice(site.pathPrefix.length) || '/';
-            const file = unsafe ? undefined : await service.store.getVersionFile(site.activeVersionId, rel);
+            // An item page's own file (`<path>/[key]`) is a template: it is never sent as it is
+            const file = unsafe || rel.endsWith('/[key]') ? undefined : await service.store.getVersionFile(site.activeVersionId, rel);
             if (file) {
-                baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
-                res.set('ETag', file.etag);
-                if (req.headers['if-none-match'] === file.etag && file.status === 200) {
-                    res.status(304).end();
+                const collections = regionCollections(file);
+                if (!collections) {
+                    baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
+                    res.set('ETag', file.etag);
+                    if (req.headers['if-none-match'] === file.etag && file.status === 200) {
+                        res.status(304).end();
+                        return;
+                    }
+                    sendFile(req.method, res, file, file.content);
                     return;
                 }
-                const type = /^(text\/|application\/xml)/.test(file.contentType) && !/charset/i.test(file.contentType) ? `${file.contentType}; charset=utf-8` : file.contentType;
-                res.status(file.status || 200).type(type);
-                res.send(req.method === 'HEAD' ? undefined : file.content);
+                await sendFilled(service, site, file, collections, undefined, req, res);
                 return;
+            }
+            if (!unsafe) {
+                const slash = rel.lastIndexOf('/');
+                const key = rel.slice(slash + 1);
+                const template = slash >= 0 && SITE_KEY_PATTERN.test(key) ? await service.store.getVersionFile(site.activeVersionId, `${rel.slice(0, slash)}/[key]`) : undefined;
+                if (template) {
+                    const collections = regionCollections(template);
+                    if (collections) {
+                        await sendFilled(service, site, template, collections, key, req, res);
+                        return;
+                    }
+                }
             }
             const redirect = unsafe ? undefined : await service.store.findRedirect(site.siteId, rel);
             if (redirect) {
@@ -100,4 +147,77 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? 'Not found'));
         })().catch(next);
     };
+}
+
+function sendFile(method: string, res: Response, file: VersionFileRecord, content: string | Buffer): void {
+    const type = /^(text\/|application\/xml)/.test(file.contentType) && !/charset/i.test(file.contentType) ? `${file.contentType}; charset=utf-8` : file.contentType;
+    res.status(file.status || 200).type(type);
+    res.send(method === 'HEAD' ? undefined : content);
+}
+
+/**
+ * A file with regions, filled for this request: rows only of the collections the site may use (any other is "unavailable", whatever the file says). An item file needs
+ * its row: none is a 404 of the site, a source that is down (or a collection the site no longer may use) a 503 with `Retry-After: 30` and the 404 design.
+ */
+async function sendFilled(service: SiteService, entry: RoutingEntry, file: VersionFileRecord, collections: string[], key: string | undefined, req: import('express').Request, res: Response): Promise<void> {
+    const site = await service.store.getSite(entry.siteId);
+    const text = Buffer.isBuffer(file.content) ? file.content.toString('utf8') : String(file.content);
+    const fetched = new Map<string, { rows: DataRow[]; fields: string[] } | null>();
+    if (site) {
+        const allowed = await service.data.allowed(site);
+        for (const id of collections) {
+            const c = allowed.get(id);
+            if (!c) {
+                fetched.set(id, null);
+                continue;
+            }
+            try {
+                const { rows } = await service.data.rows(site, id);
+                fetched.set(id, { rows: rows as DataRow[], fields: c.fields.map((f) => f.name) });
+            } catch (err) {
+                if (!(err instanceof SourceUnavailableError)) throw err;
+                fetched.set(id, null);
+            }
+        }
+    }
+    let row: DataRow | null | undefined;
+    if (key !== undefined) {
+        const collection = /^<!--qs:item (\{[\s\S]*?\})-->/.exec(text);
+        let id = '';
+        try {
+            id = String((JSON.parse(collection?.[1] ?? '{}') as { collection?: unknown }).collection ?? '');
+        } catch {
+            id = '';
+        }
+        let found: DataRow | null = null;
+        let down = !site || !id || fetched.get(id) === null;
+        if (!down) {
+            try {
+                found = (await service.data.row(site!, id, key)) as DataRow | null;
+            } catch (err) {
+                if (!(err instanceof SourceUnavailableError)) throw err;
+                down = true;
+            }
+        }
+        if (down || !found) {
+            const notFound = await service.store.getVersionFile(entry.activeVersionId, '/404');
+            baseHeaders(res, down ? 'no-store' : `public, max-age=${service.cacheSeconds}`);
+            if (down) res.set('Retry-After', '30');
+            res.status(down ? 503 : 404).type('text/html; charset=utf-8');
+            res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? (down ? 'Unavailable' : 'Not found')));
+            return;
+        }
+        row = found;
+    }
+    const raw = String(req.query.p ?? '');
+    const page = /^[1-9]\d{0,8}$/.test(raw) ? Number(raw) : 1;
+    const body = fillTemplate(text, { rows: (c) => fetched.get(c) ?? null, row, page, url: req.url });
+    const etag = `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`;
+    baseHeaders(res, `public, max-age=${Math.min(service.cacheSeconds, service.dataCacheSeconds)}`);
+    res.set('ETag', etag);
+    if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+    }
+    sendFile(req.method, res, { ...file, status: file.status || 200 }, body);
 }
