@@ -640,7 +640,9 @@ export class QdBuilder {
     addFileSystem(options: FileSystemOptions): QdBuilder {
         this._fileSystemOptions = options;
         this.addInstalledPlugin(filesystemPlugin());
-        this._fileSystemApiOptions = { maxUploadBytes: options.maxUploadBytes };
+        // the API options (limits) are the ones of `FileSystemApiOptions`; `allowedPaths` belongs to the storage
+        const { allowedPaths: _allowedPaths, ...api } = options;
+        this._fileSystemApiOptions = api;
         return this;
     }
 

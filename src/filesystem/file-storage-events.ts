@@ -7,6 +7,7 @@ const ACTIONS: Partial<Record<keyof IFileStorageProvider, string>> = {
     mkdir: 'mkdir',
     remove: 'delete',
     writeFile: 'write',
+    writeFileIf: 'write',
     move: 'move',
     copy: 'copy',
 };

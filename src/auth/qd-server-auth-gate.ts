@@ -45,7 +45,9 @@ const PUBLIC_GET = new Set([
     '/api/health',
 ]);
 
-const FS_READ = new Set(['ls', 'cat', 'stat', 'download']);
+// Reading: these GET operations, and the POSTs that only read (`zip` downloads, `usage` asks where files are used)
+const FS_READ = new Set(['roots', 'ls', 'cat', 'stat', 'download', 'search']);
+const FS_READ_POST = new Set(['zip', 'usage']);
 
 export interface ServerAuthGateOptions {
     registry: ICliCommandRegistry;
@@ -151,7 +153,8 @@ export function requiredServerPermissions(method: string, path: string, body: an
     }
     if (path === '/api/qd/fs' || path.startsWith('/api/qd/fs/')) {
         const op = path.slice('/api/qd/fs/'.length);
-        return [method === 'GET' && FS_READ.has(op) ? P.FilesRead : P.FilesWrite];
+        const reads = (method === 'GET' && FS_READ.has(op)) || (method === 'POST' && FS_READ_POST.has(op));
+        return [reads ? P.FilesRead : P.FilesWrite];
     }
     if (path === '/api/qd/data-explorer' || path.startsWith('/api/qd/data-explorer/')) {
         return [P.DataQuery];

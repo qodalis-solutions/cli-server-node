@@ -40,19 +40,20 @@ describe('filesystem upload limit', () => {
             .attach('file', Buffer.alloc(1025, 1), 'big.bin');
         expect(res.status).toBe(413);
         expect(res.headers['content-type']).toMatch(/json/);
-        expect(res.body).toEqual({ error: 'File too large: the upload limit is 1024 bytes' });
+        // errors carry a stable `code` since the filesystem API of files and media
+        expect(res.body).toEqual({ error: 'File too large: the upload limit is 1024 bytes', code: 'too_large', limit: 1024 });
         expect(await provider.exists('/big.bin')).toBe(false);
     });
 
-    it('accepts one file per request (400 JSON otherwise, not 500)', async () => {
+    it('takes several files in one request (per-file results); an unexpected field is a 400 JSON, not 500', async () => {
         const provider = new InMemoryFileStorageProvider();
         const two = await request(appWith(provider))
             .post('/fs/upload')
-            .field('path', '/x.txt')
+            .field('path', '/')
             .attach('file', Buffer.from('a'), 'a.txt')
             .attach('file', Buffer.from('b'), 'b.txt');
-        expect(two.status).toBe(400);
-        expect(two.body.error).toMatch(/one file/i);
+        expect(two.status).toBe(200);
+        expect(two.body.results.map((r: { path: string }) => r.path)).toEqual(['/a.txt', '/b.txt']);
 
         const unexpected = await request(appWith(provider))
             .post('/fs/upload')

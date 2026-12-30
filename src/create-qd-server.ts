@@ -24,7 +24,8 @@ import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
 import { CliPluginCommandExecutorService } from './services/cli-plugin-command-executor';
 import { createQdVersionController } from './controllers/qd-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
-import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/server-plugin-filesystem';
+import { FileService } from './filesystem/file-service';
+import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage, getFileUsageRegistry } from '@qodalis/server-plugin-filesystem';
 import { findDuplicateKey } from './utils/duplicate-keys';
 import { DATA_EXPLORER_FACADE_SERVICE, ConfigStoreDataExplorerSourceStore, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, DataExplorerSourceManager, JsonFileDataExplorerSourceStore, createDataExplorerController, createSourcesAdminRouter, dataExplorerConsolePage } from '@qodalis/server-plugin-data-explorer';
 import type { DataExplorerManagerPolicy } from '@qodalis/server-plugin-data-explorer';
@@ -1160,8 +1161,12 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         if (!fsRouter && fsProvider) {
             // The API and the MCP tools share it, so both publish fs:changed
             fsProvider = withFileStorageEvents(fsProvider, eventBus);
-            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions);
-            mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider));
+            // One service for the HTTP routes and the MCP tools; plugins (the site's media, ...) find it, and the usage registry, as services
+            const fsService = new FileService(fsProvider, builder.fileSystemApiOptions);
+            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions, fsService);
+            mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider, fsService));
+            if (!builder.pluginServices.has('filesystem.files')) builder.pluginServices.set('filesystem.files', fsService);
+            if (!builder.pluginServices.has('filesystem.usage')) builder.pluginServices.set('filesystem.usage', getFileUsageRegistry());
             // The flows plugin lists `filesystem.read` and `filesystem.write` when it is mounted (they go through the same storage)
             if (!builder.pluginServices.has('flows.steps:filesystem')) builder.pluginServices.set('flows.steps:filesystem', createFilesystemFlowSteps(fsProvider));
             mcpFeatures.add('filesystem');

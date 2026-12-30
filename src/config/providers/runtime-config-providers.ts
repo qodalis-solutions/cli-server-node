@@ -1,6 +1,14 @@
 import { QdStoredConfigProvider, type QdConfigValue } from '@qodalis/server-abstractions';
 import type { QdMcpOptions } from '../../mcp/mcp-controller';
-import type { FileSystemApiOptions } from '../../filesystem/filesystem-options';
+import {
+    DEFAULT_MAX_TEXT_BYTES,
+    DEFAULT_MAX_UPLOAD_FILES,
+    DEFAULT_MAX_VISITED,
+    DEFAULT_MAX_ZIP_BYTES,
+    DEFAULT_MAX_ZIP_ENTRIES,
+    DEFAULT_SEARCH_TIMEOUT_MS,
+    type FileSystemApiOptions,
+} from '../../filesystem/filesystem-options';
 
 /** An origin: `http(s)://host[:port]` or `http(s)://host:*` (any port), no path. */
 const ORIGIN = /^https?:\/\/[^\s/:?#]+(:(\d{1,5}|\*))?$/i;
@@ -185,6 +193,78 @@ export function createFilesystemConfigProvider(storage: string, api: FileSystemA
                         validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number of bytes'),
                         apply: (value) => {
                             api.maxUploadBytes = typeof value === 'number' ? value : initialLimit;
+                        },
+                    },
+                    {
+                        key: 'maxTextBytes',
+                        label: 'Text file limit',
+                        description: 'Largest text file GET /cat answers (and the Console editor opens), in bytes',
+                        type: 'number',
+                        default: api.maxTextBytes ?? DEFAULT_MAX_TEXT_BYTES,
+                        validation: { min: 1, max: 1024 * 1024 * 1024 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxTextBytes = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'maxUploadFiles',
+                        label: 'Files per upload',
+                        description: 'Most files in one POST /upload',
+                        type: 'number',
+                        default: api.maxUploadFiles ?? DEFAULT_MAX_UPLOAD_FILES,
+                        validation: { min: 1, max: 1000 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxUploadFiles = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'maxZipEntries',
+                        label: 'Zip entries limit',
+                        description: 'Most files and folders in one zip',
+                        type: 'number',
+                        default: api.maxZipEntries ?? DEFAULT_MAX_ZIP_ENTRIES,
+                        validation: { min: 1, max: 1000000 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxZipEntries = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'maxZipBytes',
+                        label: 'Zip size limit',
+                        description: 'Most bytes of the files in one zip',
+                        type: 'number',
+                        default: api.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES,
+                        validation: { min: 1, max: 100 * 1024 * 1024 * 1024 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxZipBytes = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'maxVisited',
+                        label: 'Search entries limit',
+                        description: 'Most entries one search looks at before it stops (truncated)',
+                        type: 'number',
+                        default: api.maxVisited ?? DEFAULT_MAX_VISITED,
+                        validation: { min: 1, max: 10000000 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxVisited = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'searchTimeoutMs',
+                        label: 'Search time limit',
+                        description: 'Longest one search runs, in milliseconds',
+                        type: 'number',
+                        default: api.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
+                        validation: { min: 100, max: 600000 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.searchTimeoutMs = typeof value === 'number' ? value : undefined;
                         },
                     },
                 ],

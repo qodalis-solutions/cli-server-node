@@ -1,2 +1,4 @@
-export { FileSystemOptions, FileSystemApiOptions, DEFAULT_MAX_UPLOAD_BYTES } from './filesystem-options';
+export * from './filesystem-options';
+export { FileService } from './file-service';
+export { FsApiError } from './fs-errors';
 export { FileSystemPathValidator } from './filesystem-path-validator';

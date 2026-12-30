@@ -1,4 +1,5 @@
 import { IFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { BatchOutcome, FileService } from '../../filesystem/file-service';
 import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
@@ -49,15 +50,31 @@ function decodeText(buf: Buffer): string | undefined {
     }
 }
 
+/** A batch answer: the per-item results, an error when none worked. */
+function batchResult(outcome: BatchOutcome, verb: string) {
+    const failed = outcome.results.filter((r) => r.error);
+    const text = outcome.results.map((r) => (r.error ? `${r.from}: ${r.error} (${r.code})` : `${r.from} -> ${r.path}`)).join('\n');
+    if (failed.length === outcome.results.length) return mcpError(text);
+    return mcpJson({ results: outcome.results }, `${verb} ${outcome.results.length - failed.length} of ${outcome.results.length}\n${text}`);
+}
+
 /**
  * Filesystem tools over the same storage provider (and path checks) as
- * `/api/qd/fs`: `fs_list`, `fs_stat`, `fs_read` (`files:read`), `fs_write`,
- * `fs_mkdir`, `fs_delete` (`files:write`).
+ * `/api/qd/fs`: `fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_usage` (`files:read`), `fs_write` (with a precondition),
+ * `fs_mkdir`, `fs_delete`, `fs_rename`, `fs_move`, `fs_copy` (`files:write`), all through the {@link FileService} of the HTTP routes.
  */
 export class FilesystemMcpToolProvider implements McpToolProvider {
     readonly name = 'filesystem';
 
-    constructor(private readonly provider: IFileStorageProvider) {}
+    private readonly files: FileService;
+
+    /** `files`: the service of the filesystem API (the same limits, usage registry and rules); made from the provider when not given. */
+    constructor(
+        private readonly provider: IFileStorageProvider,
+        files?: FileService,
+    ) {
+        this.files = files ?? new FileService(provider);
+    }
 
     getTools(): McpTool[] {
         const fs = this.provider;
@@ -78,7 +95,7 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 annotations: { readOnlyHint: true },
                 call: (args) =>
                     run(async () => {
-                        const entries = await fs.list(args.path as string);
+                        const entries = await this.files.list(args.path as string);
                         const text = entries.map((e) => `${e.type === 'directory' ? 'd' : '-'} ${e.size}\t${e.modified}\t${e.name}`).join('\n');
                         return mcpJson({ entries }, text);
                     }),
@@ -91,7 +108,7 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 annotations: { readOnlyHint: true },
                 call: (args) =>
                     run(async () => {
-                        const stat = await fs.stat(args.path as string);
+                        const stat = await this.files.stat(args.path as string);
                         const text = Object.entries(stat).map(([k, v]) => `${k}: ${v}`).join('\n');
                         return mcpJson({ ...stat }, text);
                     }),
@@ -128,18 +145,27 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
             },
             {
                 name: 'fs_write',
-                description: 'Create or overwrite a text file',
+                description:
+                    'Create or overwrite a text file. Without ifMatch and createOnly the file is overwritten; with ifMatch (the etag you read) it is written only if unchanged, with createOnly only if it does not exist',
                 inputSchema: mcpObjectSchema(
-                    { ...pathProp, content: { type: 'string', description: 'UTF-8 file content' } },
+                    {
+                        ...pathProp,
+                        content: { type: 'string', description: 'UTF-8 file content' },
+                        ifMatch: { type: 'string', description: 'The etag of the file as you read it: refuse (conflict) when it changed' },
+                        createOnly: { type: 'boolean', description: 'Refuse (exists) when the file already exists', default: false },
+                    },
                     ['path', 'content'],
                 ),
                 requiredPermissions: [P.FilesWrite],
                 call: (args) =>
                     run(async () => {
                         const content = args.content as string;
-                        await fs.writeFile(args.path as string, content);
-                        const bytes = Buffer.byteLength(content, 'utf8');
-                        return mcpJson({ path: args.path, bytes }, `Wrote ${bytes} bytes to ${args.path}`);
+                        const result = await this.files.write(args.path as string, Buffer.from(content, 'utf-8'), {
+                            ifMatch: args.ifMatch as string | undefined,
+                            ifNoneMatch: args.createOnly ? '*' : undefined,
+                            unconditional: true,
+                        });
+                        return mcpJson({ path: args.path, bytes: result.size, etag: result.etag }, `Wrote ${result.size} bytes to ${args.path}`);
                     }),
             },
             {
@@ -149,7 +175,7 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 requiredPermissions: [P.FilesWrite],
                 call: (args) =>
                     run(async () => {
-                        await fs.mkdir(args.path as string, true);
+                        await this.files.mkdir(args.path as string);
                         return mcpJson({ path: args.path }, `Created ${args.path}`);
                     }),
             },
@@ -157,15 +183,101 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 name: 'fs_delete',
                 description: 'Delete a file or directory (recursive for non-empty directories)',
                 inputSchema: mcpObjectSchema(
-                    { ...pathProp, recursive: { type: 'boolean', description: 'Delete non-empty directories', default: false } },
+                    {
+                        ...pathProp,
+                        recursive: { type: 'boolean', description: 'Delete non-empty directories', default: false },
+                        force: { type: 'boolean', description: 'Delete even a file that is used elsewhere (a site, ...)', default: false },
+                    },
                     ['path'],
                 ),
                 requiredPermissions: [P.FilesWrite],
                 annotations: { destructiveHint: true },
                 call: (args) =>
                     run(async () => {
-                        await fs.remove(args.path as string, (args.recursive as boolean | undefined) ?? false);
+                        await this.files.remove(args.path as string, { recursive: (args.recursive as boolean | undefined) ?? false, force: (args.force as boolean | undefined) ?? false });
                         return mcpJson({ deleted: args.path }, `Deleted ${args.path}`);
+                    }),
+            },
+            {
+                name: 'fs_rename',
+                description: 'Rename a file or directory inside its folder (the name has no slash); fails when the name is taken',
+                inputSchema: mcpObjectSchema({ ...pathProp, name: { type: 'string', description: 'The new name' } }, ['path', 'name']),
+                requiredPermissions: [P.FilesWrite],
+                call: (args) =>
+                    run(async () => {
+                        const result = await this.files.rename(args.path as string, args.name);
+                        return mcpJson({ ...result }, `Renamed to ${result.path}`);
+                    }),
+            },
+            {
+                name: 'fs_move',
+                description: 'Move files or directories into a directory (per item results; a name clash fails unless overwrite)',
+                inputSchema: mcpObjectSchema(
+                    {
+                        from: { type: 'array', items: { type: 'string' }, description: 'Paths to move' },
+                        to: { type: 'string', description: 'Destination directory' },
+                        overwrite: { type: 'boolean', description: 'Replace what is at the destination', default: false },
+                    },
+                    ['from', 'to'],
+                ),
+                requiredPermissions: [P.FilesWrite],
+                call: (args) =>
+                    run(async () => {
+                        const outcome = await this.files.move(args.from, args.to, (args.overwrite as boolean | undefined) ?? false);
+                        return batchResult(outcome, 'Moved');
+                    }),
+            },
+            {
+                name: 'fs_copy',
+                description: 'Copy files or directories into a directory (per item results; a name clash gets " (2)" before the extension unless overwrite)',
+                inputSchema: mcpObjectSchema(
+                    {
+                        from: { type: 'array', items: { type: 'string' }, description: 'Paths to copy' },
+                        to: { type: 'string', description: 'Destination directory' },
+                        overwrite: { type: 'boolean', description: 'Replace what is at the destination', default: false },
+                    },
+                    ['from', 'to'],
+                ),
+                requiredPermissions: [P.FilesWrite],
+                call: (args) =>
+                    run(async () => {
+                        const outcome = await this.files.copy(args.from, args.to, (args.overwrite as boolean | undefined) ?? false);
+                        return batchResult(outcome, 'Copied');
+                    }),
+            },
+            {
+                name: 'fs_search',
+                description: 'Find files and directories by name (case-insensitive part of the name) below a directory; stops at the server limits (truncated)',
+                inputSchema: mcpObjectSchema(
+                    {
+                        path: { type: 'string', description: 'Directory to search below' },
+                        q: { type: 'string', description: 'Part of the name' },
+                        limit: { type: 'integer', description: 'Most results returned', default: 100 },
+                    },
+                    ['path', 'q'],
+                ),
+                requiredPermissions: [P.FilesRead],
+                annotations: { readOnlyHint: true },
+                call: (args) =>
+                    run(async () => {
+                        const found = await this.files.search(args.path as string, args.q);
+                        const limit = Math.max(1, Math.min((args.limit as number | undefined) ?? 100, 1000));
+                        const items = found.items.slice(0, limit);
+                        const text = items.map((e) => `${e.type === 'directory' ? 'd' : '-'} ${e.size}\t${e.path}`).join('\n');
+                        return mcpJson({ items, total: found.items.length, truncated: found.truncated || found.items.length > limit }, text || 'No match');
+                    }),
+            },
+            {
+                name: 'fs_usage',
+                description: 'Where files are used by other plugins (a site, ...); a directory answers for the files below it',
+                inputSchema: mcpObjectSchema({ paths: { type: 'array', items: { type: 'string' }, description: 'File or directory paths' } }, ['paths']),
+                requiredPermissions: [P.FilesRead],
+                annotations: { readOnlyHint: true },
+                call: (args) =>
+                    run(async () => {
+                        const result = await this.files.usages(args.paths);
+                        const text = result.items.map((i) => `${i.path}: ${i.usages.length === 0 ? 'not used' : i.usages.map((u) => u.label).join('; ')}`).join('\n');
+                        return mcpJson({ ...result }, text);
                     }),
             },
         ];
