@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import type { QdServerAuthContext } from '../auth/qd-server-auth';
+import type { CliOutputBlock } from '@qodalis/server-abstractions';
 
 /** JSON Schema of a property in a tool's input schema (the subset validated by the server). */
 export type McpSchemaType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null';
@@ -34,16 +35,21 @@ export interface McpToolCallContext {
     auth?: QdServerAuthContext;
     /** Aborted when the client disconnects. */
     signal: AbortSignal;
-    /** The HTTP request carrying the call. */
-    request: Request;
+    /** The HTTP request carrying the call; absent for an in-process call (the tool service). */
+    request?: Request;
 }
 
 /** Result of a tool call: `text` becomes the text content, `structured` the `structuredContent`. */
 export interface McpToolResult {
     text: string;
     structured?: Record<string, unknown>;
+    /** The output v2 blocks behind `text`, for in-process callers; the MCP endpoint ignores them. */
+    blocks?: CliOutputBlock[];
     isError: boolean;
 }
+
+/** How much a call changes: `read` changes nothing, `destructive` cannot be undone. */
+export type QdToolClass = 'read' | 'change' | 'destructive';
 
 /** A tool exposed by the MCP endpoint. */
 export interface McpTool {
@@ -56,6 +62,10 @@ export interface McpTool {
     annotations?: McpToolAnnotations;
     /** Called with arguments already validated against `inputSchema`. */
     call(args: Record<string, unknown>, context: McpToolCallContext): Promise<McpToolResult>;
+    /** The class of this call; without it the class comes from the annotations (`destructiveHint`, `readOnlyHint`, else `change`). */
+    classify?(args: Record<string, unknown>, context: McpToolCallContext): QdToolClass;
+    /** A dry run that changes nothing, as output v2 blocks (text, table, key-value, code, diff, callout). */
+    preview?(args: Record<string, unknown>, context: McpToolCallContext): Promise<{ blocks: CliOutputBlock[] }>;
 }
 
 /**

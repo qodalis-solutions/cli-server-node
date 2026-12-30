@@ -3,8 +3,10 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { authHasPermission, QdServerAuthContext, IQdServerAuth, isOriginAllowed, isSameOrigin } from '../auth/qd-server-auth';
 import { createLogger } from '../utils/logger';
 import { version as PACKAGE_VERSION } from '../../package.json';
-import { McpTool, McpToolProvider, McpToolResult, MCP_TOOL_NAME_RE } from './mcp-types';
+import { McpTool, McpToolProvider, MCP_TOOL_NAME_RE } from './mcp-types';
 import { validateMcpArguments } from './mcp-schema';
+import type { QdToolInfo, QdToolsEndpoint } from '../tools/qd-tools';
+import type { QdCaller } from '@qodalis/server-abstractions';
 
 const logger = createLogger('Mcp');
 
@@ -68,7 +70,12 @@ function warnOnce(key: string, message: string, ...args: unknown[]): void {
  * name collision, with a warning). Invalid tool names are skipped.
  */
 export async function collectMcpTools(providers: readonly McpToolProvider[]): Promise<McpTool[]> {
-    const tools: McpTool[] = [];
+    return (await collectMcpToolEntries(providers)).map((e) => e.tool);
+}
+
+/** Like {@link collectMcpTools}, with the name of the provider that supplies each tool. */
+export async function collectMcpToolEntries(providers: readonly McpToolProvider[]): Promise<Array<{ tool: McpTool; provider: string }>> {
+    const tools: Array<{ tool: McpTool; provider: string }> = [];
     const owners = new Map<string, string>();
     for (const provider of providers) {
         let provided: McpTool[];
@@ -89,15 +96,17 @@ export async function collectMcpTools(providers: readonly McpToolProvider[]): Pr
                 continue;
             }
             owners.set(tool.name, provider.name);
-            tools.push(tool);
+            tools.push({ tool, provider: provider.name });
         }
     }
     return tools;
 }
 
 export interface McpControllerOptions {
-    /** Tool providers in priority order (read on every request). */
+    /** Tool providers in priority order (read on every request); only used to tell a read-only refusal from an unknown tool. */
     providers: () => readonly McpToolProvider[];
+    /** The tool service: lists and calls tools for the caller. */
+    tools: QdToolsEndpoint;
     mcp: QdMcpOptions;
     /** The current auth provider (may be installed after creation). */
     getAuth: () => IQdServerAuth | undefined;
@@ -263,17 +272,10 @@ export function createMcpController(options: McpControllerOptions): Router {
         next(err);
     });
 
-    /** Tools visible to the caller: allow/deny lists, then the tool's permissions (when protected). */
-    const visibleTools = async (ctx: QdServerAuthContext | undefined): Promise<McpTool[]> => {
-        const auth = getAuth();
-        const tools = await collectMcpTools(options.providers());
-        return tools.filter((tool) => {
-            if (!isMcpToolAllowed(tool.name, mcp.tools, mcp.exclude)) return false;
-            if (mcp.readOnly && tool.annotations?.readOnlyHint !== true) return false;
-            if (!auth?.protectServer) return true;
-            if (!ctx) return false;
-            return (tool.requiredPermissions ?? []).every((p) => authHasPermission(auth, ctx, p));
-        });
+    /** Tools visible to the caller: the tool service's (the caller's permissions, when protected), then the endpoint's allow/deny lists. */
+    const visibleTools = async (ctx: QdServerAuthContext | undefined): Promise<QdToolInfo[]> => {
+        const tools = await options.tools.list(ctx as QdCaller | undefined);
+        return tools.filter((tool) => isMcpToolAllowed(tool.name, mcp.tools, mcp.exclude) && (!mcp.readOnly || tool.annotations?.readOnlyHint === true));
     };
 
     const dispatch = async (
@@ -343,12 +345,7 @@ export function createMcpController(options: McpControllerOptions): Router {
             throw new JsonRpcError(INVALID_PARAMS, `Invalid arguments for tool ${name}: ${invalid}`);
         }
         logger.debug('MCP tool call: %s (user=%s)', tool.name, ctx?.userName ?? '-');
-        let result: McpToolResult;
-        try {
-            result = await tool.call(args, { auth: ctx, signal, request: req });
-        } catch (err) {
-            result = { text: `Error executing tool: ${(err as Error)?.message ?? err}`, isError: true };
-        }
+        const result = await options.tools.call(ctx as QdCaller | undefined, name, args, { signal, request: req });
         return {
             content: [{ type: 'text', text: result?.text ?? '' }],
             isError: !!result?.isError,
