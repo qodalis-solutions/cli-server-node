@@ -1,0 +1,51 @@
+{
+    "name": "@qodalis/server-plugin-ai-openai",
+    "version": "3.1.1",
+    "description": "The OpenAI-compatible model provider for the Qodalis server AI assistant: the Chat Completions API over plain fetch",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "ai",
+        "openai",
+        "azure",
+        "server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/server-node",
+        "directory": "plugins/ai-openai"
+    },
+    "dependencies": {
+        "@qodalis/server-abstractions": "file:../../packages/abstractions"
+    },
+    "peerDependencies": {
+        "@qodalis/server-plugin-ai": "^3.1.0"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "ai-openai",
+        "entry": "./dist/plugin.js",
+        "order": 67,
+        "requires": {
+            "ai": "*"
+        },
+        "title": "AI: OpenAI",
+        "icon": "🤖"
+    }
+}
