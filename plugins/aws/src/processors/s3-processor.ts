@@ -184,7 +184,8 @@ class S3CpProcessor extends CliCommandProcessor {
                     new CopyObjectCommand({
                         Bucket: dstParsed.bucket,
                         Key: dstParsed.key,
-                        CopySource: `${srcParsed.bucket}/${srcParsed.key}`,
+                        // CopySource is a URL path: encode each key segment (a `?` would be read as `?versionId=`)
+                        CopySource: `${srcParsed.bucket}/${srcParsed.key.split('/').map(encodeURIComponent).join('/')}`,
                     }),
                 ),
             );

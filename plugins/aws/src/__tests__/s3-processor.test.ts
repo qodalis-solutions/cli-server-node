@@ -234,6 +234,15 @@ describe('AwsS3Processor', () => {
     // cp
     // -------------------------------------------------------------------
     describe('cp', () => {
+        it('encodes every key segment of CopySource (space, %, +, #, ?) and keeps the slashes', async () => {
+            s3Mock.on(CopyObjectCommand).resolves({});
+            const sub = findSub('cp');
+            const result = await runOutput(sub, makeCommand({ value: 's3://src-bucket/a dir/f 100%+x#y?z.txt', args: { dest: 's3://dst-bucket/out.txt' } }));
+            expect(result.exitCode).toBe(0);
+            const call = s3Mock.commandCalls(CopyObjectCommand)[0].args[0].input;
+            expect(call.CopySource).toBe('src-bucket/a%20dir/f%20100%25%2Bx%23y%3Fz.txt');
+        });
+
         it('should copy an object between S3 locations', async () => {
             s3Mock.on(CopyObjectCommand).resolves({});
 
