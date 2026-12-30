@@ -109,7 +109,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
         expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
-        expect(keys(media)).toEqual(sorted(['alt', 'createdAt', 'createdBy', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']));
+        expect(keys(media)).toEqual(sorted(['alt', 'createdAt', 'createdBy', 'decorative', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']));
         expect(keys(redirect)).toEqual(sorted(['auto', 'createdAt', 'fromPath', 'id', 'siteId', 'toPath']));
         for (const id of [site.id, site.homePageId, page.id, menu.id, form.id, media.id, redirect.id, version.id, submission.id]) expect(id).toMatch(ULID);
         for (const t of [site.createdAt, page.updatedAt, version.createdAt, media.createdAt, redirect.createdAt, submission.createdAt]) expect(t).toMatch(ISO);
