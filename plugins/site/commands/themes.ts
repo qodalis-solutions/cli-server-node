@@ -33,6 +33,20 @@ const noteWarnings = (c: Ctx, warnings: unknown): void => {
     for (const w of Array.isArray(warnings) ? warnings : []) c.out.warning(typeof w === 'string' ? w : String((w as Json).message ?? w));
 };
 
+/** `--header-menu` and `--footer-menu` as menu ids: a name of one of the site's menus or an id. */
+async function menuIds(c: Ctx, siteId: string): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [flagName, field] of [['header-menu', 'headerMenuId'], ['footer-menu', 'footerMenuId']] as const) {
+        const given = arg(c, flagName);
+        if (!given) continue;
+        const menus = ((await c.service.listMenus(siteId, { size: 100 })) as { items: Array<{ id: string; name: string }> }).items;
+        const found = menus.find((m) => m.id === given || m.name.toLowerCase() === given.toLowerCase());
+        if (!found) throw new Error(`the site has no menu "${given}"`);
+        out[field] = found.id;
+    }
+    return out;
+}
+
 const listOf = (c: Ctx, key: string): string[] => (arg(c, key) ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 
 async function addContent(c: Ctx, siteId: string, themeId: string): Promise<void> {
@@ -115,13 +129,15 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     const apply = command(service, {
         command: 'apply',
         description: 'Puts an installed theme on a site (needs site:design): its colours and fonts and its header and footer; nothing is published. `base` is the built-in look',
-        usage: 'site themes apply <site> <theme> [--scheme id] [--keep-tokens] [--keep-chrome] [--pages a,b] [--sections a,b]',
+        usage: 'site themes apply <site> <theme> [--scheme id] [--keep-tokens] [--keep-chrome] [--header-menu name] [--footer-menu name] [--pages a,b] [--sections a,b]',
         example: 'site themes apply shop harbor --scheme pine',
         permission: SitePermissions.Read,
         parameters: [
             new CliCommandParameterDescriptor('scheme', 'A colour scheme of the theme', false, 'string'),
             new CliCommandParameterDescriptor('keep-tokens', "Keep the site's own colours and fonts", false, 'boolean'),
             new CliCommandParameterDescriptor('keep-chrome', "Keep the site's own header and footer", false, 'boolean'),
+            new CliCommandParameterDescriptor('header-menu', "The menu (name or id) the theme's header menu block shows (default: the one the site's header uses, else its first menu)", false, 'string'),
+            new CliCommandParameterDescriptor('footer-menu', "The menu the theme's footer menu block shows (default: the one the site's footer uses, else the header's)", false, 'string'),
             new CliCommandParameterDescriptor('pages', 'Also add these ready pages of the theme (ids, separated by commas; needs site:edit)', false, 'string'),
             new CliCommandParameterDescriptor('sections', 'Also add these ready sections of the theme as shared parts (ids, separated by commas)', false, 'string'),
         ],
@@ -130,7 +146,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
             const site = await resolveSite(c, need(c, 0, usage));
             const themeId = need(c, 1, usage);
             const scheme = arg(c, 'scheme');
-            const done = (await service.applyTheme(site.id, { themeId, ...(scheme ? { scheme } : {}), tokens: flag(c, 'keep-tokens') ? 'keep' : 'theme', chrome: flag(c, 'keep-chrome') ? 'keep' : 'theme' }, c.caller)) as Json;
+            const done = (await service.applyTheme(site.id, { themeId, ...(scheme ? { scheme } : {}), tokens: flag(c, 'keep-tokens') ? 'keep' : 'theme', chrome: flag(c, 'keep-chrome') ? 'keep' : 'theme', ...(await menuIds(c, site.id)) }, c.caller)) as Json;
             c.out.success(`Theme ${done.site.themeId} is on "${done.site.name}" (revision ${done.site.revision}); publish to put it live.`);
             noteWarnings(c, done.warnings);
             if (arg(c, 'pages') || arg(c, 'sections')) await addContent(c, site.id, themeId);

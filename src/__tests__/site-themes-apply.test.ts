@@ -79,7 +79,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(page.id).toBeTruthy();
         const res = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
         expect(res.status).toBe(200);
-        expect(res.body.warnings.join(' ')).toMatch(/palette_kept.*mine/);
+        expect(res.body.warnings.find((w: any) => w.code === 'palette_kept')).toMatchObject({ params: { colours: ['mine'] }, message: expect.stringContaining('mine') });
         expect(res.body.site.theme.palette.map((c: any) => c.id)).toContain('mine');
     });
 
@@ -267,6 +267,43 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(h!.audit.slice(auditsBefore).map((e: any) => e.event)).toEqual([]);
     });
 
+    it('the menu blocks of a theme\'s header and footer are bound to the site\'s menus: the one asked for, the one the current header/footer uses, else the first; only a site with no menu loses them (warning menu_missing)', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const menuIds = async (partIds: string[]) => {
+            const out: string[] = [];
+            for (const id of partIds) {
+                const part = (await a.get(`/parts/${id}`)).body;
+                JSON.stringify(part.document, (_k, v) => { if (v && v.type === 'menu') out.push(v.settings.menu); return v; });
+            }
+            return out;
+        };
+        // no menu at all: the blocks are left out with a warning that names its code and values
+        const none = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        expect(none.body.warnings.filter((w: any) => w.code === 'menu_missing').map((w: any) => w.params.kind).sort()).toEqual(['footer', 'header']);
+        expect(await menuIds(none.body.addedParts.map((p: any) => p.id))).toEqual([]);
+        expect((await a.get(`/sites/${site.id}/theme/suggest`)).body).toEqual({ suggested: { headerMenuId: null, footerMenuId: null } });
+        // a menu "Main" (the only menu): both blocks show it
+        const main = (await a.post(`/sites/${site.id}/menus`, { name: 'Main', items: [] })).body;
+        expect((await a.get(`/sites/${site.id}/theme/suggest`)).body.suggested).toEqual({ headerMenuId: main.id, footerMenuId: main.id });
+        await a.post(`/sites/${site.id}/theme`, { restore: none.body.undo });
+        const first = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        const second = (await a.post(`/sites/${site.id}/menus`, { name: 'Legal', items: [] })).body;
+        expect(first.body.warnings.filter((w: any) => w.code === 'menu_missing')).toEqual([]);
+        expect(new Set(await menuIds(first.body.addedParts.map((p: any) => p.id)))).toEqual(new Set([main.id]));
+        // asked for: the footer shows another menu
+        const asked = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', footerMenuId: second.id });
+        const kinds = await Promise.all(asked.body.addedParts.map(async (p: any) => [p.kind, await menuIds([p.id])]));
+        expect(Object.fromEntries(kinds as any)).toMatchObject({ footer: [second.id], header: [main.id] });
+        // the menu a foreign site has is refused
+        const other = await a.site({ name: 'Other', pathPrefix: '/other' });
+        const foreign = (await a.post(`/sites/${other.id}/menus`, { name: 'F', items: [] })).body;
+        const bad = await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', headerMenuId: foreign.id });
+        expect([bad.status, bad.body.code]).toEqual([400, 'unknown_menu']);
+        // every warning is { code, message, params }
+        for (const w of [...none.body.warnings, ...first.body.warnings]) expect(Object.keys(w).sort()).toEqual(['code', 'message', 'params']);
+    });
+
     it('the Console lists: schemes with colours on the list items, pagesList and sectionsList on the details, a theme page previewed with no site, and mode forced in previews', async () => {
         const a = await start();
         const list = (await a.get('/themes')).body.items.find((t: any) => t.id === 'harbor');
@@ -338,7 +375,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         const site = await a.site({ pathPrefix: '/demo' });
         const plain = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId });
         expect(plain.status).toBe(200);
-        expect(Object.keys(plain.body).sort()).toEqual(['csp', 'html', 'notes', 'sandbox', 'scripts']);
+        expect(Object.keys(plain.body).sort()).toEqual(['csp', 'html', 'notes', 'sandbox', 'scripts', 'suggested']);
         expect(plain.body.sandbox).toBe('');
         const shown = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'harbor', scheme: 'pine' });
         expect(shown.status).toBe(200);
@@ -410,7 +447,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         const a = await start();
         const res = await a.agent.post(`${ADMIN}/sites`).send({ name: 'Pics', pathPrefix: '/pics', themeId: 'harbor', pages: ['home', 'about'] });
         expect([res.status, res.body.error, res.body.errors]).toEqual([201, undefined, undefined]);
-        expect((res.body.warnings ?? []).filter((w: string) => w.startsWith('media_skipped'))).toEqual([]);
+        expect((res.body.warnings ?? []).filter((w: any) => w.code === 'media_skipped')).toEqual([]);
         const media = (await a.get(`/sites/${res.body.id}/media?size=100`)).body.items;
         expect(media.length).toBeGreaterThan(3);
         expect(media.every((m: any) => m.mime === 'image/svg+xml' && m.path.includes('/theme/harbor/'))).toBe(true);
@@ -431,7 +468,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(res.status).toBe(201);
         expect(res.body.parts.length).toBe(1);
         expect(res.body.pages.map((p: any) => p.slug)).toEqual(['pricing-2', 'contact', 'about']);
-        expect(res.body.warnings.some((w: string) => w.startsWith('form_created'))).toBe(true);
+        expect(res.body.warnings.some((w: any) => w.code === 'form_created')).toBe(true);
         const pages = (await a.get(`/sites/${site.id}/pages?size=100`)).body.items;
         expect(pages.filter((p: any) => p.state === 'draft').length).toBe(5); // the home page and the pages: 'Pricing already' and the three added
         const media = (await a.get(`/sites/${site.id}/media?size=100`)).body.items;

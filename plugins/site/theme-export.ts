@@ -4,6 +4,7 @@
  * submissions, rows of collections, redirects and addresses are not part of it: a theme is a look, not a backup. Pure: the service reads the site and installs the result.
  */
 import { deflateSync } from 'zlib';
+import { warning, type SiteWarning } from './theme-apply';
 import type { BlockNode, Catalog, Field, PackageFile, PageDocument, ThemeManifest, ThemeTokens } from '@qodalis/site-engine';
 
 export interface ExportMedia {
@@ -108,8 +109,8 @@ export function uniqueIds(names: string[], fallback: string, max = 40): string[]
     });
 }
 
-export function buildExport(input: ExportInput): { files: PackageFile[]; warnings: string[] } {
-    const warnings: string[] = [];
+export function buildExport(input: ExportInput): { files: PackageFile[]; warnings: SiteWarning[] } {
+    const warnings: SiteWarning[] = [];
     const files = new Map<string, Buffer | string>();
     for (const f of input.current?.files ?? []) if (!DROPPED.some((re) => re.test(f.path))) files.set(f.path, typeof f.content === 'string' ? f.content : Buffer.from(f.content));
 
@@ -216,10 +217,10 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
         if (p.slug === '/') defaults.home = p.id;
     }
     for (const s of input.sections) files.set(`sections/${s.id}.json`, JSON.stringify({ name: s.name, category: 'Shared', blocks: documentOf(s.document).blocks }, null, 2));
-    if (dropped.menus) warnings.push(`menu_left_out: ${dropped.menus} menu block(s) of other menus than the site's header and footer menu were left out`);
-    if (inlined) warnings.push(`shared_inlined: ${inlined} shared block(s) were replaced by a copy of their part (a theme has no shared parts)`);
-    if (dropped.shared) warnings.push(`shared_left_out: ${dropped.shared} shared block(s) were left out (the part is gone or nested too deeply)`);
-    if (dropped.pictures) warnings.push(`picture_left_out: ${dropped.pictures} picture(s) were left out (a type a package does not take, or a file that is gone)`);
+    if (dropped.menus) warnings.push(warning('menu_left_out', `${dropped.menus} menu block(s) of other menus than the site's header and footer menu were left out`, { count: dropped.menus }));
+    if (inlined) warnings.push(warning('shared_inlined', `${inlined} shared block(s) were replaced by a copy of their part (a theme has no shared parts)`, { count: inlined }));
+    if (dropped.shared) warnings.push(warning('shared_left_out', `${dropped.shared} shared block(s) were left out (the part is gone or nested too deeply)`, { count: dropped.shared }));
+    if (dropped.pictures) warnings.push(warning('picture_left_out', `${dropped.pictures} picture(s) were left out (a type a package does not take, or a file that is gone)`, { count: dropped.pictures }));
 
     // tokens: as edited. A package keeps its fonts in `fonts`, not in `tokens.fonts.custom`: the site's own fonts the tokens use become `fonts/site-<id>.woff2`, an `@font-face` in the
     // manifest, and a stylesheet `css/site-fonts.css` that sets the body and heading family (a font the site has but does not use is left out)
@@ -233,7 +234,7 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
         const bytes = id ? input.customFonts?.get(id) : undefined;
         if (!font || !bytes) {
             if (id) {
-                warnings.push(`font_not_exported: the font "${id}" of the site is gone, its text uses a standard font`);
+                warnings.push(warning('font_not_exported', `the font "${id}" of the site is gone, its text uses a standard font`, { font: id }));
                 tokens[key] = key === 'fontBody' ? 'humanist' : 'classic';
             }
             continue;
@@ -242,7 +243,7 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
         if (!files.has(path)) {
             files.set(path, Buffer.from(bytes));
             packageFonts.push({ family: font.family, file: path, weight: String(font.weight ?? 400), style: 'normal' });
-            warnings.push(`font_included: This theme includes the font ${font.family}. Make sure its licence allows redistribution before you share the package.`);
+            warnings.push(warning('font_included', `This theme includes the font ${font.family}. Make sure its licence allows redistribution before you share the package.`, { font: font.family }));
             if (input.licence) files.set(`licenses/site-${font.id}.txt`, input.licence.slice(0, 60000));
         }
         families[key] = font.family;

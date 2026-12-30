@@ -651,7 +651,7 @@ const sitePlugin = new QdSiteBuilder()
     .build();
 mountPlugin(sitePlugin);
 // A custom header (logo, the main menu and a button) and a footer made as parts; made once (a site that has parts is left as it is)
-async function seedDemoParts(siteId: string): Promise<boolean> {
+async function seedDemoParts(siteId: string, options: { chrome?: boolean } = {}): Promise<boolean> {
     const service = sitePlugin.service;
     const store = sitePlugin.store;
     if ((await store.listParts(siteId)).length > 0) return false;
@@ -663,6 +663,8 @@ async function seedDemoParts(siteId: string): Promise<boolean> {
         { name: 'Main', items: ['landing', 'about', 'blog'].filter((s) => byslug.has(s)).map((s) => ({ label: s[0].toUpperCase() + s.slice(1), link: link(s) })) },
         SITE_SYSTEM_CALLER,
     );
+    // A site that gets a theme takes the header and footer of the theme: it needs only the menu
+    if (options.chrome === false) return true;
     const header = await service.createPart(
         siteId,
         {
@@ -777,9 +779,16 @@ const siteSeeded = sitePlugin.ready
             console.warn(`demo: seeding the site's data set and form failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
         }
         try {
-            await seedDemoParts(site.id);
+            // The menu first, then the theme `harbor` (header, footer and look; its menu blocks show the menu "Main"), so that the demo shows a real theme from the first second
+            await seedDemoParts(site.id, { chrome: false });
+            await service.applyTheme(site.id, { themeId: 'harbor' }, SITE_SYSTEM_CALLER);
         } catch (err) {
-            console.warn(`demo: seeding the site's header and footer parts failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
+            console.warn(`demo: putting the theme on the site failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
+            try {
+                await seedDemoParts(site.id);
+            } catch (err2) {
+                console.warn(`demo: seeding the site's header and footer parts failed: ${String(err2)} ${JSON.stringify((err2 as { extra?: unknown })?.extra ?? '')}`);
+            }
         }
         await service.publish(site.id, { publish: pages, note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })

@@ -35,7 +35,7 @@ export function keepSiteOwn(next: ThemeTokens, site: ThemeTokens, usedPalette: R
     return { tokens: out as ThemeTokens, keptColours: kept.sort() };
 }
 
-const walk = (blocks: BlockNode[] | undefined, visit: (b: BlockNode) => BlockNode | null): BlockNode[] =>
+export const walk = (blocks: BlockNode[] | undefined, visit: (b: BlockNode) => BlockNode | null): BlockNode[] =>
     (blocks ?? []).flatMap((b) => {
         const mapped = visit(b);
         if (!mapped) return [];
@@ -83,6 +83,15 @@ export function packagePathsOf(doc: PageDocument): Map<string, string | null> {
     });
     return out;
 }
+
+/** A warning of an apply, an add, a create or an export: a stable `code`, the English `message` and the values it names (`params`), so a client can translate it. */
+export interface SiteWarning {
+    code: string;
+    message: string;
+    params: Record<string, string | number | string[]>;
+}
+
+export const warning = (code: string, message: string, params: SiteWarning['params'] = {}): SiteWarning => ({ code, message, params });
 
 /** The first path segments the server always answers under (the API, the sockets, the Console, the plugin's assets); the server's own list of mounts is added to them (`server.mounts`). A site page or link cannot live there. */
 export const RESERVED_ADDRESS_SEGMENTS = ['api', 'ws', 'qd', 'assets'] as const;

@@ -38,7 +38,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
-import { hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
+import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
 import { Readable } from 'stream';
@@ -778,7 +778,7 @@ export class SiteService {
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
             return record;
         }));
-        let warnings: string[] = [];
+        let warnings: SiteWarning[] = [];
         let withTheme = site;
         if (fromTheme) {
             try {
@@ -928,8 +928,8 @@ export class SiteService {
      * between them follow, and the pictures of the package are brought into the site's media folder `theme/<id>/` (a picture whose type media does not take is left empty, with
      * the warning `media_skipped`). Header and footer are the theme's defaults, added as parts.
      */
-    private async startFromTheme(site: SiteRecord, from: NonNullable<Awaited<ReturnType<SiteService['readNewSiteTheme']>>>, caller: SiteCaller): Promise<{ site: SiteRecord; warnings: string[] }> {
-        const warnings: string[] = [];
+    private async startFromTheme(site: SiteRecord, from: NonNullable<Awaited<ReturnType<SiteService['readNewSiteTheme']>>>, caller: SiteCaller): Promise<{ site: SiteRecord; warnings: SiteWarning[] }> {
+        const warnings: SiteWarning[] = [];
         const now = this.iso();
         const next: SiteRecord = { ...site };
         const home = (await this.store.listPages(site.id))[0];
@@ -974,7 +974,7 @@ export class SiteService {
     }
 
     /** The pictures of the package that the documents name, copied into the site's media folder `theme/<id>/` with the alt text of the package; a picture the media refuse is skipped (`media_skipped`). */
-    private async importThemePictures(siteId: string, themeId: string, docs: PageDocument[], everyone: SiteCaller): Promise<{ media: Map<string, string>; warnings: string[] }> {
+    private async importThemePictures(siteId: string, themeId: string, docs: PageDocument[], everyone: SiteCaller): Promise<{ media: Map<string, string>; warnings: SiteWarning[] }> {
         const wanted = new Map<string, string | null>();
         for (const doc of docs) for (const [path, alt] of packagePathsOf(doc)) if (!wanted.has(path)) wanted.set(path, alt);
         // `<field>Alt: ""` in the package marks the picture decorative: it stays so (a file name as alt text is worse than none for a screen reader); no alt at all falls back to the file name
@@ -996,16 +996,16 @@ export class SiteService {
                 skipped.push(path);
             }
         }
-        const warnings = skipped.length ? [`media_skipped: ${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`] : [];
+        const warnings = skipped.length ? [warning('media_skipped', `${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`, { count: skipped.length, files: skipped.slice(0, 5) })] : [];
         return { media, warnings };
     }
 
     /** A form block of a theme page names no form: the blocks use one form, the site's first when `reuse` (adding to a site that has forms), else a new "Contact" (name, email, message). */
-    private async themeForm(siteId: string, docs: PageDocument[], everyone: SiteCaller, reuse: boolean): Promise<{ formId?: string; warnings: string[] }> {
+    private async themeForm(siteId: string, docs: PageDocument[], everyone: SiteCaller, reuse: boolean): Promise<{ formId?: string; warnings: SiteWarning[] }> {
         if (!docs.some((d) => hasOpenForm(d))) return { warnings: [] };
         if (reuse) {
             const existing = (await this.store.listForms(siteId))[0];
-            if (existing) return { formId: existing.id, warnings: [`form_reused: the form blocks of the theme use the form "${existing.name}" of the site`] };
+            if (existing) return { formId: existing.id, warnings: [warning('form_reused', `the form blocks of the theme use the form "${existing.name}" of the site`, { form: existing.name })] };
         }
         const fields = [
             { name: 'name', label: 'Name', type: 'text', required: true },
@@ -1013,7 +1013,7 @@ export class SiteService {
             { name: 'message', label: 'Message', type: 'textarea', required: true },
         ];
         const form = await this.createForm(siteId, { name: 'Contact', fields }, everyone);
-        return { formId: form.id, warnings: ['form_created: the form blocks of the theme use a new form "Contact" (name, email, message)'] };
+        return { formId: form.id, warnings: [warning('form_created', 'the form blocks of the theme use a new form "Contact" (name, email, message)', { form: 'Contact' })] };
     }
 
     /**
@@ -1140,8 +1140,42 @@ export class SiteService {
      * The default header and footer of a theme as new parts of a site (the old parts stay in the library). They take the site's own header and footer menus, never the demo
      * ones: a menu block whose menu the site has not got is left out, with a warning. A theme without a default header or footer (and `base`) leaves the built-in one.
      */
-    private async addThemeChrome(site: SiteRecord, themeId: string, manifest: ThemeManifest, caller: SiteCaller): Promise<{ header: string | null; footer: string | null; added: Array<{ id: string; kind: PartKind; name: string }>; warnings: string[] }> {
-        const warnings: string[] = [];
+    /** The menu ids of a body that names `headerMenuId` / `footerMenuId`: each must be a menu of this site (400 `unknown_menu`). */
+    private async readMenuChoice(site: SiteRecord, body: Json): Promise<{ header?: string; footer?: string }> {
+        const out: { header?: string; footer?: string } = {};
+        for (const [key, field] of [['header', 'headerMenuId'], ['footer', 'footerMenuId']] as const) {
+            const value = body[field];
+            if (value === undefined || value === null || value === '') continue;
+            if (typeof value !== 'string' || (await this.store.getMenu(value))?.siteId !== site.id) throw new SiteError(`${field} must be a menu of this site`, 400, field, 'unknown_menu');
+            out[key] = value;
+        }
+        return out;
+    }
+
+    /**
+     * The menus a theme's header and footer menu blocks are bound to: for the header the menu asked for, else the menu the site's current header uses, else the site's setting, else
+     * its first menu; for the footer the one asked for, else the menu of the current footer, else the setting, else the header's. `null` only for a site with no menu at all.
+     */
+    async suggestMenus(site: SiteRecord, asked: { header?: string; footer?: string } = {}): Promise<{ headerMenuId: string | null; footerMenuId: string | null }> {
+        const menus = await this.store.listMenus(site.id);
+        const ids = new Set(menus.map((m) => m.id));
+        const usedBy = async (partId: string | null): Promise<string | null> => {
+            const part = partId ? await this.store.getPart(partId) : undefined;
+            let found: string | null = null;
+            if (part) walkBlocks(structuredClone(part.document.blocks), (b: BlockNode) => {
+                const m = b.type === 'menu' ? (b.settings as Record<string, unknown> | undefined)?.menu : undefined;
+                if (!found && typeof m === 'string' && ids.has(m)) found = m;
+                return b;
+            });
+            return found;
+        };
+        const headerMenuId = asked.header ?? (await usedBy(site.header)) ?? (site.headerMenuId && ids.has(site.headerMenuId) ? site.headerMenuId : null) ?? menus[0]?.id ?? null;
+        const footerMenuId = asked.footer ?? (await usedBy(site.footer)) ?? (site.footerMenuId && ids.has(site.footerMenuId) ? site.footerMenuId : null) ?? headerMenuId;
+        return { headerMenuId, footerMenuId };
+    }
+
+    private async addThemeChrome(site: SiteRecord, themeId: string, manifest: ThemeManifest, caller: SiteCaller, asked: { header?: string; footer?: string } = {}): Promise<{ header: string | null; footer: string | null; added: Array<{ id: string; kind: PartKind; name: string }>; warnings: SiteWarning[] }> {
+        const warnings: SiteWarning[] = [];
         const added: Array<{ id: string; kind: PartKind; name: string }> = [];
         // A link to a page of the theme goes to the page of the site that has the same address (the home page for `/`); any other link becomes `#`
         const pageLinks = new Map<string, string>();
@@ -1158,11 +1192,12 @@ export class SiteService {
             if (!name || themeId === BASE_THEME_ID) return null;
             const json = await this.themes.readJson<{ name?: string; kind?: string; document?: PageDocument }>(themeId, 'parts', name);
             if (!json?.document || json.kind !== kind) {
-                warnings.push(`part_missing: the theme has no ${kind} "${name}"`);
+                warnings.push(warning('part_missing', `the theme has no ${kind} "${name}"`, { kind, name }));
                 return null;
             }
-            const mapped = mapMenus(remapDocument(json.document, new Map(), pageLinks), { header: site.headerMenuId, footer: site.footerMenuId });
-            if (mapped.dropped) warnings.push(`menu_missing: the ${kind} of the theme has ${mapped.dropped} menu block(s) that were left out because the site has no ${kind === 'header' ? 'header' : 'footer'} menu`);
+            const bound = await this.suggestMenus(site, asked);
+            const mapped = mapMenus(remapDocument(json.document, new Map(), pageLinks), { header: bound.headerMenuId, footer: bound.footerMenuId });
+            if (mapped.dropped) warnings.push(warning('menu_missing', `the ${kind} of the theme has ${mapped.dropped} menu block(s) that were left out because the site has no menu`, { kind, count: mapped.dropped }));
             const all = [...(await this.store.listParts(site.id)), ...prepared.map((p) => ({ ...p }))];
             if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
             const now = this.iso();
@@ -1204,7 +1239,7 @@ export class SiteService {
                 themeId: site.themeId ?? BASE_THEME_ID, themeVersion: site.themeVersion, scheme: site.themeScheme, tokens: structuredClone(site.theme), header: site.header, footer: site.footer,
             };
             const next: SiteRecord = { ...site, hosts: [...site.hosts] };
-            const warnings: string[] = [];
+            const warnings: SiteWarning[] = [];
             let added: Array<{ id: string; kind: PartKind; name: string }> = [];
             let tokensChanged = false;
             let chromeChanged = false;
@@ -1229,7 +1264,7 @@ export class SiteService {
                     if (given !== undefined && given !== null && given !== '' && (typeof given !== 'string' || given.length > 40)) throw new SiteError(`restore.${key} must be a part id or null`, 400, 'restore', 'invalid_restore');
                     const id = typeof given === 'string' && given ? given : null;
                     const part = id ? await this.store.getPart(id) : undefined;
-                    if (id && !part) warnings.push(`part_missing: the earlier ${key} no longer exists; the built-in one is used`);
+                    if (id && !part) warnings.push(warning('part_missing', `the earlier ${key} no longer exists; the built-in one is used`, { kind: key }));
                     // a part of another site, or of the wrong kind, would stop the site from publishing
                     if (part) {
                         const errors = part.siteId === site.id ? validateChrome({ [key]: part.id }, await this.partsMap(site.id), { site: true }) : [{ message: 'the part belongs to another site' }];
@@ -1256,12 +1291,12 @@ export class SiteService {
                     const kept = keepSiteOwn(tokensOf(manifest, scheme), site.theme, used);
                     const errors = validateTheme(kept.tokens, { mediaIds: [...(await this.usableMedia(site.id)).values()].filter((m) => m.contentType === 'font/woff2').map((m) => m.id) });
                     if (errors.length) throw new SiteError(`the tokens of the theme are not valid for this site: ${errors[0].message}`, 409, 'themeId', 'invalid_theme', { errors });
-                    if (kept.keptColours.length) warnings.push(`palette_kept: the palette colour(s) ${kept.keptColours.join(', ')} are still used by pages and were kept next to the theme's`);
+                    if (kept.keptColours.length) warnings.push(warning('palette_kept', `the palette colour(s) ${kept.keptColours.join(', ')} are still used by pages and were kept next to the theme's`, { colours: kept.keptColours }));
                     next.theme = kept.tokens;
                     tokensChanged = canonicalJson(next.theme) !== canonicalJson(site.theme);
                 }
                 if (chromeMode === 'theme') {
-                    const chrome = await this.addThemeChrome(site, themeId, manifest, caller);
+                    const chrome = await this.addThemeChrome(site, themeId, manifest, caller, await this.readMenuChoice(site, body));
                     next.header = chrome.header;
                     next.footer = chrome.footer;
                     added = chrome.added;
@@ -1275,7 +1310,7 @@ export class SiteService {
                         const cat = await this.catalogOf(site.id);
                         let count = 0;
                         for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) count += JSON.stringify(doc).split('"type":"').filter((t) => own.some((o) => t.startsWith(`${o}"`))).length;
-                        if (count) warnings.push(`blocks_unavailable: ${count} block(s) of the earlier theme "${site.themeId}" are not in "${themeId}"; they show a placeholder and are left out of the built pages`);
+                        if (count) warnings.push(warning('blocks_unavailable', `${count} block(s) of the earlier theme "${site.themeId}" are not in "${themeId}"; they show a placeholder and are left out of the built pages`, { count, from: site.themeId!, to: themeId }));
                         void cat;
                     }
                 }
@@ -1303,6 +1338,12 @@ export class SiteService {
         };
     }
 
+    /** `GET /sites/{id}/theme/suggest`: the menus a theme's header and footer menu blocks would be bound to on this site (see `suggestMenus`). Needs `site:read`. */
+    async themeSuggest(siteId: string, caller: SiteCaller): Promise<{ suggested: { headerMenuId: string | null; footerMenuId: string | null } }> {
+        this.require(caller, SitePermissions.Read);
+        return { suggested: await this.suggestMenus(await this.requireSite(siteId)) };
+    }
+
     /**
      * `POST /sites/{id}/preview` `{ pageId, themeId?, scheme? }`: the page as the draft looks, for the Console's frame: the engine's `html`, `csp` and `sandbox`, untouched. With
      * `themeId` the page is shown in that theme (its tokens, with `scheme`) without applying it. Needs `site:read`. The answer is self-sufficient for a frame of an opaque origin:
@@ -1311,7 +1352,7 @@ export class SiteService {
      * `nosniff` and a sandbox policy; no cookie or CORS is needed for a script). `scripts` says what happened: `run` (the page has theme scripts, the frame must allow them), `off` (the
      * theme has scripts the server does not run: `notes` says so) or `none`. A page over 8 MB (large pictures inline) is 413 `preview_too_large`.
      */
-    async previewPage(siteId: string, body: unknown, caller: SiteCaller, origin?: string): Promise<{ html: string; csp: string; sandbox: string; scripts: 'run' | 'off' | 'none'; notes: string[] }> {
+    async previewPage(siteId: string, body: unknown, caller: SiteCaller, origin?: string): Promise<{ html: string; csp: string; sandbox: string; scripts: 'run' | 'off' | 'none'; notes: string[]; suggested: { headerMenuId: string | null; footerMenuId: string | null } }> {
         this.require(caller, SitePermissions.Read);
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         const site = await this.requireSite(siteId);
@@ -1355,7 +1396,7 @@ export class SiteService {
             throw new SiteError(`the page cannot be previewed: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
         }
         if (Buffer.byteLength(rendered.html) > MAX_PREVIEW_BYTES) throw new SiteError(`the preview is larger than ${MAX_PREVIEW_BYTES / 1024 / 1024} MB (the pictures of the theme are inside the page)`, 413, undefined, 'preview_too_large');
-        return { ...rendered, scripts: hashes.size && rendered.sandbox.includes('allow-scripts') ? 'run' : record?.hasScripts && !this.themes.scriptsActive(record) ? 'off' : 'none', notes };
+        return { ...rendered, scripts: hashes.size && rendered.sandbox.includes('allow-scripts') ? 'run' : record?.hasScripts && !this.themes.scriptsActive(record) ? 'off' : 'none', notes, suggested: await this.suggestMenus(site) };
     }
 
     /**
@@ -1496,7 +1537,7 @@ export class SiteService {
         // The page ids of links are the ids of the exported pages
         const { theme, created } = await this.themes.installPackage(built.files, caller, { source: 'export', replace });
         await this.audit('site.theme.export', caller, `site:${siteId}`, `Site "${site.name}" exported as theme "${id}" ${version}`, { siteId, themeId: id, version, pages: chosenPages.length, sections: sections.length });
-        return { theme: { ...theme, warnings: [...built.warnings.map((message) => ({ code: message.split(':')[0], message })), ...(theme.warnings as unknown[])] }, created };
+        return { theme: { ...theme, warnings: [...built.warnings, ...(theme.warnings as unknown[])] }, created };
     }
 
     /** The engine's build of a bundle; it throws for a bundle it cannot build (400 `invalid_build`). */
