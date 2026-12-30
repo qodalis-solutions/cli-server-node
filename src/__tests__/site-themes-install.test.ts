@@ -1,0 +1,215 @@
+/**
+ * Themes, step 2: install and manage. Upload a package (zip), check it with the engine, store it; list, show, files, download (the same bytes), remove, replace.
+ * The rules are in "Themes rules" of plugins/site/CHOICES.md; the ports copy them. The packages are the engine repo's own themes (`../site-engine/themes`), changed where a test needs it.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { ADMIN, STORES, api, startSite, type Harness, type StoreKind } from './site/site-test-helpers';
+import { hasEngineThemes, packTheme, withVersion } from './site/theme-fixtures';
+import { readArchive } from '../../plugins/site/theme-archive';
+import { compareVersions } from '../../plugins/site/themes';
+
+const d = hasEngineThemes ? describe : describe.skip;
+
+let h: Harness | undefined;
+afterEach(async () => {
+    await h?.dispose();
+    h = undefined;
+});
+
+const uploadTo = (a: ReturnType<typeof api>, path: string, bytes: Buffer, name = 'theme.zip') => a.agent.post(`${ADMIN}${path}`).attach('file', bytes, { filename: name, contentType: 'application/zip' });
+
+describe('compareVersions', () => {
+    it('orders semantic versions, pre-releases below their release', () => {
+        expect(compareVersions('1.2.3', '1.2.3')).toBe(0);
+        expect(compareVersions('1.2.3', '1.10.0')).toBeLessThan(0);
+        expect(compareVersions('2.0.0', '1.99.99')).toBeGreaterThan(0);
+        expect(compareVersions('1.0.0-rc.1', '1.0.0')).toBeLessThan(0);
+        expect(compareVersions('1.0.0-rc.2', '1.0.0-rc.10')).toBeLessThan(0);
+        expect(compareVersions('1.0.0-alpha', '1.0.0-1')).toBeGreaterThan(0);
+        expect(compareVersions('1.0.0+build5', '1.0.0')).toBe(0);
+    });
+});
+
+d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
+    const start = async () => {
+        h = await startSite(kind);
+        return api(h);
+    };
+
+    it('uploads a package: 201 with the item; list, show, files, download answer from what was stored', async () => {
+        const a = await start();
+        const bytes = packTheme('harbor');
+        const res = await uploadTo(a, '/themes/upload', bytes);
+        expect(res.status).toBe(201);
+        expect(res.body).toMatchObject({ id: 'harbor', name: 'Harbor', source: 'upload', hasScripts: true, usedBy: 0, update: null, builtin: false, warnings: expect.any(Array) });
+        expect(res.body.cover).toBe(`${ADMIN}/themes/harbor/files/screenshots/cover.png`);
+        expect(res.body.size).toBe(bytes.length);
+
+        const list = await a.get('/themes');
+        expect(list.status).toBe(200);
+        expect(list.body.total).toBe(1);
+        expect(list.body.items[0]).toMatchObject({ id: 'harbor', version: res.body.version, hasScripts: true });
+
+        const show = await a.get('/themes/harbor');
+        expect(show.status).toBe(200);
+        expect(show.body.manifest.id).toBe('harbor');
+        expect(show.body.integrity).toMatch(/^sha512-/);
+        expect(show.body.sites).toEqual([]);
+        expect(show.body.files.map((f: any) => f.path)).toContain('theme.json');
+        expect(show.body.files.every((f: any) => /^[0-9a-f]{64}$/.test(f.hash))).toBe(true);
+        expect(show.body.contents.pages).toBeGreaterThan(0);
+        expect(show.body.screenshots[0]).toBe(res.body.cover);
+
+        const download = await a.agent.get(`${ADMIN}/themes/harbor/download`).buffer(true).parse((r, cb) => {
+            const chunks: Buffer[] = [];
+            r.on('data', (c: Buffer) => chunks.push(c));
+            r.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+        expect(download.status).toBe(200);
+        expect(download.headers['content-type']).toBe('application/zip');
+        expect(download.headers['content-disposition']).toBe(`attachment; filename="harbor-${res.body.version}.zip"`);
+        expect(Buffer.compare(download.body, bytes)).toBe(0);
+        // the same files come back out of the archive
+        expect(readArchive(download.body).files.map((f) => f.path).sort()).toEqual(show.body.files.map((f: any) => f.path).sort());
+    });
+
+    it('serves only the files a browser may be sent, sandboxed and never sniffed; the rest of the package is 404', async () => {
+        const a = await start();
+        await uploadTo(a, '/themes/upload', packTheme('harbor'));
+        const cover = await a.get('/themes/harbor/files/screenshots/cover.png');
+        expect(cover.status).toBe(200);
+        expect(cover.headers['content-type']).toBe('image/png');
+        expect(cover.headers['x-content-type-options']).toBe('nosniff');
+        expect(cover.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        expect(cover.headers['etag']).toMatch(/^"[0-9a-f]{32}"$/);
+        expect((await a.agent.get(`${ADMIN}/themes/harbor/files/screenshots/cover.png`).set('If-None-Match', cover.headers['etag'])).status).toBe(304);
+        const css = await a.get('/themes/harbor/files/css/harbor.css');
+        expect([css.status, css.headers['content-type']]).toEqual([200, 'text/css; charset=utf-8']);
+        expect((await a.get('/themes/harbor/files/js/harbor.js')).headers['content-type']).toBe('text/javascript; charset=utf-8');
+        for (const path of ['theme.json', 'package.json', 'blocks/opening-hours.html', 'parts/header.json', 'licenses/OFL.txt', 'css/missing.css', '../theme.json', 'README.md']) {
+            expect((await a.get(`/themes/harbor/files/${path}`)).status).toBe(404);
+        }
+        expect((await a.get('/themes/nope/files/screenshots/cover.png')).status).toBe(404);
+    });
+
+    it('check: a good package is ok with its manifest; the files are not installed', async () => {
+        const a = await start();
+        const res = await uploadTo(a, '/themes/check', packTheme('harbor'));
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ ok: true, manifest: { id: 'harbor' }, errors: [], warnings: expect.any(Array) });
+        expect(res.body.replaces).toBeUndefined();
+        expect((await a.get('/themes')).body.total).toBe(0);
+        await uploadTo(a, '/themes/upload', packTheme('harbor'));
+        const again = await uploadTo(a, '/themes/check', packTheme('harbor', withVersion('9.0.0')));
+        expect(again.body.replaces).toMatchObject({ id: 'harbor', source: 'upload', usedBy: 0 });
+    });
+
+    it('check: a bad package is an answer with the engine\'s codes, files and lines, never an exception; a file that is not a zip too', async () => {
+        const a = await start();
+        const bad = await uploadTo(a, '/themes/check', packTheme('harbor', (files) => void files.push({ path: 'extra/evil.js', content: 'alert(1)' })));
+        expect(bad.status).toBe(200);
+        expect(bad.body.ok).toBe(false);
+        expect(bad.body.errors.length).toBeGreaterThan(0);
+        expect(bad.body.errors[0]).toEqual(expect.objectContaining({ path: expect.any(String), code: expect.any(String), message: expect.any(String) }));
+        const notZip = await uploadTo(a, '/themes/check', Buffer.from('this is not a zip file at all'));
+        expect(notZip.status).toBe(200);
+        expect(notZip.body).toMatchObject({ ok: false, manifest: null, errors: [{ path: '', code: 'invalid_archive' }] });
+        const none = await a.agent.post(`${ADMIN}/themes/check`);
+        expect([none.status, none.body.code, none.body.field]).toEqual([400, 'required', 'file']);
+    });
+
+    it('upload of a bad package is 400 invalid_package with every engine error (code, message, file) and installs nothing', async () => {
+        const a = await start();
+        const res = await uploadTo(a, '/themes/upload', packTheme('harbor', (files) => void files.push({ path: 'extra/evil.js', content: 'alert(1)' })));
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('invalid_package');
+        expect(res.body.field).toBe('file');
+        expect(res.body.errors.map((e: any) => e.code)).toEqual(expect.arrayContaining([expect.any(String)]));
+        expect(res.body.errors.every((e: any) => e.message && typeof e.path === 'string')).toBe(true);
+        expect((await a.get('/themes')).body.total).toBe(0);
+        const notZip = await uploadTo(a, '/themes/upload', Buffer.from('nope'));
+        expect([notZip.status, notZip.body.code, notZip.body.errors[0].code]).toEqual([400, 'invalid_package', 'invalid_archive']);
+    });
+
+    it('an installed id is 409 theme_exists without replace; replace with a newer version is 200 and swaps the files; older is 409 theme_newer unless downgrade=1', async () => {
+        const a = await start();
+        const v1 = (await uploadTo(a, '/themes/upload', packTheme('harbor', withVersion('1.0.0')))).body;
+        expect(v1.version).toBe('1.0.0');
+        const dup = await uploadTo(a, '/themes/upload', packTheme('harbor', withVersion('1.1.0')));
+        expect(dup.status).toBe(409);
+        expect(dup.body).toMatchObject({ code: 'theme_exists', installed: { id: 'harbor', version: '1.0.0', source: 'upload' } });
+        const up = await uploadTo(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('1.1.0')));
+        expect(up.status).toBe(200);
+        expect(up.body).toMatchObject({ version: '1.1.0', previousVersion: '1.0.0' });
+        expect((await a.get('/themes/harbor')).body.version).toBe('1.1.0');
+        const older = await uploadTo(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('1.0.5')));
+        expect([older.status, older.body.code]).toEqual([409, 'theme_newer']);
+        expect((await a.get('/themes/harbor')).body.version).toBe('1.1.0');
+        const down = await uploadTo(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('1.0.5')));
+        expect([down.status, down.body.version]).toEqual([200, '1.0.5']);
+        const same = await uploadTo(a, '/themes/upload?replace=true', packTheme('harbor', withVersion('1.0.5')));
+        expect(same.status).toBe(200);
+        expect((await a.get('/themes')).body.total).toBe(1);
+        expect(h!.audit.filter((e) => String(e.event).startsWith('site.theme.')).map((e) => e.event)).toEqual(['site.theme.install', 'site.theme.update', 'site.theme.update', 'site.theme.update']);
+    });
+
+    it('lists paginated as { items, total } with q; a bad page or size is 400', async () => {
+        const a = await start();
+        for (const id of ['harbor', 'lumen', 'quill']) expect((await uploadTo(a, '/themes/upload', packTheme(id))).status).toBe(201);
+        const first = await a.get('/themes?page=1&size=2');
+        expect(first.body.total).toBe(3);
+        expect(first.body.items.map((t: any) => t.id)).toEqual(['harbor', 'lumen']);
+        expect((await a.get('/themes?page=2&size=2')).body.items.map((t: any) => t.id)).toEqual(['quill']);
+        expect((await a.get('/themes?q=QUILL')).body).toMatchObject({ total: 1, items: [{ id: 'quill' }] });
+        expect((await a.get('/themes?size=0')).status).toBe(400);
+        expect((await a.get('/themes?page=x')).status).toBe(400);
+    });
+
+    it('removes a theme (204, audited); a missing one is 404; a theme a site uses is 409 theme_in_use with the sites', async () => {
+        const a = await start();
+        await uploadTo(a, '/themes/upload', packTheme('harbor'));
+        await uploadTo(a, '/themes/upload', packTheme('lumen'));
+        const site = await a.site({ name: 'Shop', pathPrefix: '/shop' });
+        const record = (await h!.plugin.store.getSite(site.id))!;
+        await h!.plugin.store.saveSite({ ...record, themeId: 'harbor', themeVersion: '3.1.1', revision: record.revision + 1 }, { create: false });
+        const used = await a.del('/themes/harbor');
+        expect(used.status).toBe(409);
+        expect(used.body).toMatchObject({ code: 'theme_in_use', sites: [{ id: site.id, name: 'Shop' }] });
+        expect((await a.get('/themes/harbor')).body).toMatchObject({ sites: [{ id: site.id, name: 'Shop' }], usedBy: 1 });
+        expect((await a.get('/themes')).body.items.find((t: any) => t.id === 'harbor').usedBy).toBe(1);
+        expect((await a.del('/themes/lumen')).status).toBe(204);
+        expect((await a.get('/themes/lumen')).status).toBe(404);
+        expect((await a.del('/themes/lumen')).status).toBe(404);
+        expect((await a.del('/themes/base')).body.code).toBe('theme_builtin');
+        expect(h!.audit.some((e) => e.event === 'site.theme.remove' && e.target === 'theme:lumen')).toBe(true);
+    });
+
+    it('a theme that does not exist is 404 on show, files and download; a malformed id too', async () => {
+        const a = await start();
+        for (const path of ['/themes/nope', '/themes/nope/download', '/themes/NOPE', '/themes/a%20b']) expect((await a.get(path)).status).toBe(404);
+    });
+});
+
+d('themes: the themeScripts policy', () => {
+    it('deny: the install says the scripts do not run; the item has scriptsActive false; the package is unchanged', async () => {
+        h = await startSite('memory', { configure: (b) => void b.themeScripts('deny') });
+        const a = api(h);
+        const bytes = packTheme('harbor');
+        const res = await uploadTo(a, '/themes/upload', bytes);
+        expect(res.status).toBe(201);
+        expect(res.body).toMatchObject({ hasScripts: true, scriptsActive: false });
+        expect(res.body.notes[0]).toMatch(/themeScripts: deny/);
+        expect(Buffer.compare(Buffer.from((await a.agent.get(`${ADMIN}/themes/harbor/download`).buffer(true).parse((r, cb) => { const c: Buffer[] = []; r.on('data', (x: Buffer) => c.push(x)); r.on('end', () => cb(null, Buffer.concat(c))); })).body), bytes)).toBe(0);
+    });
+    it('official: an uploaded theme with scripts does not run them', async () => {
+        h = await startSite('memory', { configure: (b) => void b.themeScripts('official') });
+        const res = await uploadTo(api(h), '/themes/upload', packTheme('harbor'));
+        expect(res.body.scriptsActive).toBe(false);
+    });
+    it('allow (the default): the scripts run', async () => {
+        h = await startSite('memory');
+        const res = await uploadTo(api(h), '/themes/upload', packTheme('harbor'));
+        expect(res.body.scriptsActive).toBe(true);
+        expect(res.body.notes).toBeUndefined();
+    });
+});

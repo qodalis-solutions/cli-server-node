@@ -4,6 +4,7 @@ import { Router, json, type NextFunction, type Request, type Response } from 'ex
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { SiteError, SitePermissions, StoreConflictError } from './model';
 import { explorerCaller, SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+import { MAX_THEME_UPLOAD_BYTES } from './themes';
 
 export const SITE_PREFIX = '/api/v1/qd/site';
 
@@ -316,6 +317,50 @@ export function createSiteController(service: SiteService): Router {
         res.status(204).end();
     }));
 
+    // Themes: installed packages. Reads need site:read; install, check, download and remove need site:themes, checked before a body is read
+    const themeUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_THEME_UPLOAD_BYTES, files: 1, fields: 10, parts: 12 } });
+    const themesPermission = (req: Request, _res: Response, next: NextFunction) => {
+        try {
+            service.requirePermission(caller(req), SitePermissions.Themes);
+            next();
+        } catch (err) {
+            next(err);
+        }
+    };
+    const flag = (req: Request, name: string) => ['1', 'true'].includes(String(q(req)[name] ?? '').toLowerCase());
+    router.get('/themes', wrap(async (req, res) => {
+        res.json(await service.themes.list(q(req)));
+    }));
+    router.post('/themes/check', themesPermission, themeUpload.single('file'), wrap(async (req, res) => {
+        res.json(await service.themes.check(req.file, caller(req)));
+    }));
+    router.post('/themes/upload', themesPermission, themeUpload.single('file'), wrap(async (req, res) => {
+        const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
+        res.status(created ? 201 : 200).json(theme);
+    }));
+    router.get('/themes/:id', wrap(async (req, res) => {
+        res.json(await service.themes.get(req.params.id));
+    }));
+    router.get('/themes/:id/files/*', wrap(async (req, res) => {
+        const file = await service.themes.file(req.params.id, String(req.params[0] ?? ''));
+        const etag = `"${file.hash.slice(0, 32)}"`;
+        // Every file of a package is sent sandboxed and never sniffed: an SVG opened in a tab runs nothing, also on the Console's origin
+        res.set({ 'Content-Type': file.contentType, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'", 'Cache-Control': 'private, no-cache', ETag: etag });
+        if ((req.get('if-none-match') ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag)) {
+            res.status(304).end();
+            return;
+        }
+        res.status(200).end(file.bytes);
+    }));
+    router.get('/themes/:id/download', themesPermission, wrap(async (req, res) => {
+        const { fileName, bytes } = await service.themes.download(req.params.id, caller(req));
+        res.status(200).set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${fileName}"`, 'Content-Length': String(bytes.length) }).end(bytes);
+    }));
+    router.delete('/themes/:id', themesPermission, wrap(async (req, res) => {
+        await service.themes.remove(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
     // Redirects
     router.get('/sites/:id/redirects', wrap(async (req, res) => {
         res.json(await service.listRedirects(req.params.id, q(req)));
@@ -343,4 +388,5 @@ export const SITE_PERMISSION_ENTRIES = [
     { name: SitePermissions.Design, description: 'Change a site\'s name, texts, logo, favicon, header and footer menus and theme', group: 'Site' },
     { name: SitePermissions.Forms, description: 'Read, mark, delete and export form submissions', group: 'Site' },
     { name: SitePermissions.Admin, description: 'Create and delete sites, set their address, delete versions, export a version', group: 'Site' },
+    { name: SitePermissions.Themes, description: 'Install, upload, update, download and remove themes (a theme can run its own scripts on the pages of a site)', group: 'Site' },
 ];

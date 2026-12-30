@@ -1,0 +1,286 @@
+/**
+ * Installed themes: install (upload), check, list, show, files, download and remove. Spec: `2026-12-30-site-themes-design.md`; the rules the ports copy are in
+ * "Themes rules" of CHOICES.md. A theme is a data package (a `.zip` of `theme.json`, styles, fonts, templates, pages ...) that the engine reads and checks; the
+ * plugin stores the files and the packed file, never runs anything of it.
+ */
+import { createHash } from 'crypto';
+import { readThemePackage, sha256Hex, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
+import { readArchive, writeArchive } from './theme-archive';
+import { SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
+import * as v from './validation';
+import type { SiteStore } from './store';
+import type { SiteCaller } from './service';
+
+/** The built-in look: no files, never removed, never stored. */
+export const BASE_THEME_ID = 'base';
+export const THEME_ID_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
+/** The most a packed theme may be (the engine's limit, 20 MB); the upload route reads at most this. */
+export const MAX_THEME_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+/** What the server does with the scripts of a theme (setting `themeScripts`). */
+export type ThemeScriptsMode = 'allow' | 'official' | 'deny';
+
+/** Folders of a package whose files may be sent to a browser (the Console's preview, a published site); nothing else of a package is ever served. */
+const SERVED_FOLDERS = ['screenshots/', 'assets/', 'fonts/', 'css/', 'js/'];
+export const isServedThemePath = (path: string): boolean => SERVED_FOLDERS.some((f) => path.startsWith(f)) && !path.includes('..');
+
+const CONTENT_TYPES: Record<string, string> = {
+    json: 'application/json', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', html: 'text/html; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg',
+    jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', woff2: 'font/woff2', md: 'text/markdown; charset=utf-8', txt: 'text/plain; charset=utf-8',
+};
+/** The content type a package file is sent with, by its extension (never by what the file claims). */
+export function themeContentType(path: string): string {
+    const dot = path.lastIndexOf('.');
+    return (dot > path.lastIndexOf('/') && CONTENT_TYPES[path.slice(dot + 1).toLowerCase()]) || 'application/octet-stream';
+}
+
+/** Semantic version precedence (`1.2.3`, `1.2.3-rc.1`; build metadata ignored): negative when `a` is lower than `b`. */
+export function compareVersions(a: string, b: string): number {
+    const parse = (s: string) => {
+        const [core, pre = ''] = s.split('+')[0].split(/-(.*)/s);
+        return { nums: core.split('.').map((n) => Number(n) || 0), pre: pre ? pre.split('.') : [] };
+    };
+    const x = parse(a);
+    const y = parse(b);
+    for (let i = 0; i < 3; i++) if ((x.nums[i] ?? 0) !== (y.nums[i] ?? 0)) return (x.nums[i] ?? 0) < (y.nums[i] ?? 0) ? -1 : 1;
+    if (!x.pre.length || !y.pre.length) return x.pre.length === y.pre.length ? 0 : x.pre.length ? -1 : 1;
+    for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+        const p = x.pre[i];
+        const q = y.pre[i];
+        if (p === undefined) return -1;
+        if (q === undefined) return 1;
+        const pn = /^\d+$/.test(p);
+        const qn = /^\d+$/.test(q);
+        if (pn && qn) {
+            if (Number(p) !== Number(q)) return Number(p) < Number(q) ? -1 : 1;
+        } else if (pn !== qn) return pn ? -1 : 1;
+        else if (p !== q) return p < q ? -1 : 1;
+    }
+    return 0;
+}
+
+export interface SiteThemesOptions {
+    store: SiteStore;
+    require(caller: SiteCaller, permission: string): void;
+    audit(event: string, caller: SiteCaller, target: string, details: string, properties?: Record<string, unknown>): Promise<void>;
+    locked<T>(key: string, fn: () => Promise<T>): Promise<T>;
+    now(): Date;
+    scripts(): ThemeScriptsMode;
+    /** The route prefix the cover and file addresses of an item start with. */
+    prefix: string;
+}
+
+export interface InstallFlags {
+    replace?: boolean;
+    downgrade?: boolean;
+    source?: ThemeSource;
+    /** The npm name of a package from the Plugin store. */
+    package?: string | null;
+}
+
+export interface ThemeCheckResult {
+    ok: boolean;
+    manifest: ThemeManifest | null;
+    errors: PackageIssue[];
+    warnings: PackageIssue[];
+    /** The installed theme this file would replace (same id). */
+    replaces?: { id: string; version: string; source: ThemeSource; usedBy: number };
+}
+
+const issue = (i: PackageIssue) => ({ path: i.path, code: i.code, message: i.message, ...(i.field ? { field: i.field } : {}), ...(i.line ? { line: i.line } : {}) });
+const bytesOf = (c: Uint8Array | string): Buffer => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c));
+
+export class SiteThemes {
+    constructor(private readonly o: SiteThemesOptions) {}
+
+    private get store() {
+        return this.o.store;
+    }
+
+    // ------------------------------------------------------------------ reading a package
+
+    /** Reads and checks a packed theme. A file that is not a zip is an error of the package (code from the engine), never an exception, so `check` can show it. */
+    private evaluate(bytes: Uint8Array): { files: PackageFile[]; manifest: ThemeManifest | null; errors: PackageIssue[]; warnings: PackageIssue[] } {
+        let archive: { files: PackageFile[]; packedSize: number };
+        try {
+            archive = readArchive(bytes);
+        } catch (err) {
+            if (err instanceof SiteError) return { files: [], manifest: null, errors: [{ path: '', code: err.code, message: err.message }], warnings: [] };
+            throw err;
+        }
+        const result = readThemePackage(archive.files, { packedSize: archive.packedSize });
+        return { files: archive.files, manifest: result.manifest, errors: result.errors, warnings: result.warnings };
+    }
+
+    /** The bytes of an upload: present, and not over the limit the multipart reader enforced (its error is mapped by the controller). */
+    private bytesOfUpload(file: { buffer: Buffer } | undefined): Buffer {
+        if (!file) throw new SiteError('file is required: send the theme package as the multipart field "file"', 400, 'file', 'required');
+        return file.buffer;
+    }
+
+    /** What an upload of this package would replace, with the rule that decides whether it may (the 409s of the upload). */
+    private async conflictOf(manifest: ThemeManifest, flags: InstallFlags): Promise<{ installed?: ThemeRecord; refusal?: SiteError }> {
+        const installed = await this.store.getTheme(manifest.id);
+        if (!installed) return {};
+        const info = { installed: { id: installed.id, version: installed.version, source: installed.source } };
+        if (!flags.replace) return { installed, refusal: new SiteError(`the theme "${installed.id}" is installed (version ${installed.version}); send replace=1 to replace it`, 409, 'id', 'theme_exists', info) };
+        const lower = compareVersions(manifest.version, installed.version) < 0;
+        if (lower && installed.source === 'bundled') return { installed, refusal: new SiteError(`the theme "${installed.id}" is bundled with the server (version ${installed.version}); an older version cannot replace it`, 409, 'version', 'theme_builtin', info) };
+        if (lower && !flags.downgrade) return { installed, refusal: new SiteError(`the installed version ${installed.version} is newer than ${manifest.version}; send downgrade=1 to install the older one`, 409, 'version', 'theme_newer', info) };
+        return { installed };
+    }
+
+    // ------------------------------------------------------------------ routes
+
+    /** `POST /themes/check`: reads and checks a file, installs nothing. A bad package is an answer (`ok: false`), not an error. */
+    async check(file: { buffer: Buffer } | undefined, caller: SiteCaller, flags: InstallFlags = {}): Promise<ThemeCheckResult> {
+        this.o.require(caller, SitePermissions.Themes);
+        const bytes = this.bytesOfUpload(file);
+        const { manifest, errors, warnings } = this.evaluate(bytes);
+        const result: ThemeCheckResult = { ok: errors.length === 0, manifest, errors: errors.map(issue), warnings: warnings.map(issue) };
+        if (manifest && typeof manifest.id === 'string' && THEME_ID_PATTERN.test(manifest.id)) {
+            const installed = await this.store.getTheme(manifest.id);
+            if (installed) result.replaces = { id: installed.id, version: installed.version, source: installed.source, usedBy: (await this.store.sitesUsingTheme(installed.id)).length };
+        }
+        void flags;
+        return result;
+    }
+
+    /** `POST /themes/upload`: installs, or with `replace` updates, a theme. 201 for a new theme, 200 for a replaced one. */
+    async upload(file: { buffer: Buffer } | undefined, caller: SiteCaller, flags: InstallFlags = {}): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        this.o.require(caller, SitePermissions.Themes);
+        const bytes = this.bytesOfUpload(file);
+        const { files, manifest, errors, warnings } = this.evaluate(bytes);
+        if (errors.length || !manifest) {
+            throw new SiteError(`the theme package is not valid (${errors.length} problem${errors.length === 1 ? '' : 's'}): ${errors[0]?.message ?? 'no theme.json'}`, 400, 'file', 'invalid_package', { errors: errors.map(issue), warnings: warnings.map(issue) });
+        }
+        return this.install(manifest, files, bytes, caller, { source: 'upload', ...flags }, warnings);
+    }
+
+    /** Stores a checked package. Also used by the export of a site and by the bundled themes. */
+    async install(manifest: ThemeManifest, files: PackageFile[], packed: Uint8Array, caller: SiteCaller, flags: InstallFlags, warnings: PackageIssue[] = []): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        const source = flags.source ?? 'upload';
+        const stored: ThemeFileRecord[] = files.map((f) => {
+            const data = bytesOf(f.content);
+            return { path: f.path, contentType: themeContentType(f.path), size: data.length, hash: sha256Hex(data), content: data.toString('base64') };
+        });
+        const packedBuffer = Buffer.from(packed);
+        const record: ThemeRecord = {
+            id: manifest.id, version: manifest.version, name: manifest.name, author: manifest.author, description: manifest.description, source, package: flags.package ?? null,
+            integrity: `sha512-${createHash('sha512').update(packedBuffer).digest('base64')}`, manifest, hasScripts: (manifest.js ?? []).length > 0, size: packedBuffer.length,
+            installedAt: this.o.now().toISOString(), installedBy: caller.name ?? null,
+        };
+        const { created, previous } = await this.o.locked(`theme:${manifest.id}`, async () => {
+            const { installed, refusal } = await this.conflictOf(manifest, flags);
+            if (refusal) throw refusal;
+            try {
+                await this.store.saveTheme(record, stored, packedBuffer.toString('base64'), { replace: !!installed });
+            } catch (err) {
+                if (err instanceof StoreConflictError) throw new SiteError('the theme was installed at the same moment; try again', 409, undefined, 'conflict');
+                throw err;
+            }
+            return { created: !installed, previous: installed };
+        });
+        await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
+            themeId: record.id, version: record.version, source, ...(previous ? { previousVersion: previous.version } : {}),
+        });
+        const notes = this.scriptsNote(record);
+        const extra = { ...(created ? {} : { previousVersion: previous!.version }), warnings: warnings.map(issue), ...(notes ? { notes: [notes] } : {}) };
+        return { theme: { ...(await this.item(record)), ...extra }, created };
+    }
+
+    /** The sentence the install answer carries when the server's policy keeps a theme's scripts from running. */
+    private scriptsNote(theme: ThemeRecord): string | undefined {
+        return theme.hasScripts && !this.scriptsActive(theme) ? `this server does not run the scripts of this theme (themeScripts: ${this.o.scripts()}); its pages are built without them` : undefined;
+    }
+
+    /** Whether the scripts of an installed theme run on the sites that use it: `allow` always, `deny` never, `official` only for bundled and Plugin store themes. */
+    scriptsActive(theme: Pick<ThemeRecord, 'hasScripts' | 'source'>): boolean {
+        if (!theme.hasScripts) return false;
+        const mode = this.o.scripts();
+        return mode === 'allow' || (mode === 'official' && (theme.source === 'bundled' || theme.source === 'store'));
+    }
+
+    async list(query: Record<string, unknown>): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listThemes(v.queryString(query, 'q'), skip, size);
+        const usage = await this.store.themeUsage();
+        const files = await Promise.all(items.map((t) => this.store.listThemeFiles(t.id)));
+        return { items: items.map((t, i) => this.itemOf(t, usage[t.id] ?? 0, files[i])), total };
+    }
+
+    async get(id: string): Promise<Record<string, unknown>> {
+        const theme = await this.require(id);
+        const files = await this.store.listThemeFiles(id);
+        const sites = await this.store.sitesUsingTheme(id);
+        const m = theme.manifest;
+        return {
+            ...this.itemOf(theme, sites.length, files),
+            license: m.license ?? null, homepage: m.homepage ?? null, demo: m.demo ?? null, engine: m.engine, integrity: theme.integrity, package: theme.package, installedBy: theme.installedBy,
+            contents: { pages: (m.pages ?? []).length, sections: (m.sections ?? []).length, parts: (m.parts ?? []).length, blocks: (m.blocks ?? []).length, schemes: (m.schemes ?? []).map((s) => ({ id: s.id, name: s.name })) },
+            screenshots: files.filter((f) => f.path.startsWith('screenshots/')).map((f) => this.fileUrl(id, f.path)),
+            manifest: m, files, sites,
+        };
+    }
+
+    /** The item of a list: what a card shows. */
+    async item(theme: ThemeRecord): Promise<Record<string, unknown>> {
+        return this.itemOf(theme, (await this.store.sitesUsingTheme(theme.id)).length, await this.store.listThemeFiles(theme.id));
+    }
+
+    private itemOf(theme: ThemeRecord, usedBy: number, files: Array<{ path: string }>): Record<string, unknown> {
+        const cover = files.find((f) => /^screenshots\/cover\.(png|jpg|webp)$/.test(f.path));
+        return {
+            id: theme.id, name: theme.name, version: theme.version, author: theme.author, description: theme.description, source: theme.source, builtin: theme.source === 'bundled',
+            hasScripts: theme.hasScripts, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: null, size: theme.size, installedAt: theme.installedAt,
+        };
+    }
+
+    private fileUrl(id: string, path: string): string {
+        return `${this.o.prefix}/themes/${id}/files/${path}`;
+    }
+
+    private async require(id: string): Promise<ThemeRecord> {
+        const theme = THEME_ID_PATTERN.test(id) ? await this.store.getTheme(id) : undefined;
+        if (!theme) throw new SiteError('theme not found', 404, undefined, 'not_found');
+        return theme;
+    }
+
+    /** `GET /themes/{id}/files/{path}`: a file the browser may be sent (screenshots, assets, fonts, styles, scripts); any other path of the package is 404. */
+    async file(id: string, path: string): Promise<{ contentType: string; bytes: Buffer; hash: string }> {
+        await this.require(id);
+        if (!isServedThemePath(path)) throw new SiteError('file not found', 404, undefined, 'not_found');
+        const file = await this.store.getThemeFile(id, path);
+        if (!file) throw new SiteError('file not found', 404, undefined, 'not_found');
+        return { contentType: file.contentType, bytes: Buffer.from(file.content, 'base64'), hash: file.hash };
+    }
+
+    /** `GET /themes/{id}/download`: the packed file as it was installed (the same bytes; an exported theme is the zip the export made). */
+    async download(id: string, caller: SiteCaller): Promise<{ fileName: string; bytes: Buffer }> {
+        this.o.require(caller, SitePermissions.Themes);
+        const theme = await this.require(id);
+        const archive = await this.store.getThemeArchive(id);
+        if (archive === undefined) throw new SiteError('theme not found', 404, undefined, 'not_found');
+        return { fileName: `${theme.id}-${theme.version}.zip`, bytes: Buffer.from(archive, 'base64') };
+    }
+
+    /** `DELETE /themes/{id}`: refused (409) for a bundled theme and while a site uses it. */
+    async remove(id: string, caller: SiteCaller): Promise<void> {
+        this.o.require(caller, SitePermissions.Themes);
+        if (id === BASE_THEME_ID) throw new SiteError('the built-in look cannot be removed', 409, undefined, 'theme_builtin');
+        await this.o.locked(`theme:${id}`, async () => {
+            const theme = await this.require(id);
+            if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server and cannot be removed; install a newer version over it to replace it`, 409, undefined, 'theme_builtin');
+            const sites = await this.store.sitesUsingTheme(id);
+            if (sites.length) throw new SiteError(`the theme "${id}" is used by ${sites.length} site${sites.length === 1 ? '' : 's'}: ${sites.map((s) => s.name).join(', ')}`, 409, undefined, 'theme_in_use', { sites });
+            await this.store.deleteTheme(id);
+            await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
+        });
+    }
+
+    /** Packs the stored files of a theme again (when the packed file is not kept). */
+    async repack(id: string): Promise<Buffer> {
+        const files = await this.store.readThemeFiles(id);
+        return writeArchive(files.map((f) => ({ path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) })));
+    }
+}

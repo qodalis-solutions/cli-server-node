@@ -77,6 +77,7 @@ import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
 import { hostnameOf, pickSite } from './serve';
+import { SiteThemes, type ThemeScriptsMode } from './themes';
 
 /** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
 export interface SiteCaller {
@@ -117,6 +118,8 @@ export interface SiteServiceOptions {
     dataMaxRows?: number;
     /** Setting `dataCacheSeconds` (default 30; 0: no cache). */
     dataCacheSeconds?: number;
+    /** Setting `themeScripts`: whether the scripts of installed themes run on the sites (`allow`, the default), only for bundled and Plugin store themes (`official`), or never (`deny`). */
+    themeScripts?: ThemeScriptsMode;
     /** The sources other plugins share (`site.sources:<id>`), looked up when needed. */
     sources?: () => SiteDataSource[];
     /** The data explorer service, when the server has one. */
@@ -345,9 +348,21 @@ export class SiteService {
     private routing?: { at: number; table: RoutingEntry[] };
     private readonly locks = new Map<string, Promise<unknown>>();
 
+    /** Installed themes: upload, check, list, files, download, remove. */
+    readonly themes: SiteThemes;
+
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
+        this.themes = new SiteThemes({
+            store: options.store,
+            require: (caller, permission) => this.require(caller, permission),
+            audit: (event, caller, target, details, properties) => this.audit(event, caller, target, details, properties),
+            locked: (key, fn) => this.locked(key, fn),
+            now: () => this.now(),
+            scripts: () => this.options.themeScripts ?? 'allow',
+            prefix: '/api/v1/qd/site',
+        });
         this.data = new SiteData({
             store: options.store,
             sources: options.sources ?? (() => []),

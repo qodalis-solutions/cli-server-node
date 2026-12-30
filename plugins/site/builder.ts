@@ -153,6 +153,12 @@ export class QdSiteBuilder {
         return this;
     }
 
+    /** Whether the scripts of installed themes run on the sites: `allow` (default), `official` (only bundled and Plugin store themes) or `deny`. Without them the pages are built without the scripts and the install says so. */
+    themeScripts(mode: 'allow' | 'official' | 'deny'): this {
+        this.serviceOptions.themeScripts = mode;
+        return this;
+    }
+
     /** `Cache-Control: public, max-age=` of the served pages (default 60 seconds). */
     cacheSeconds(seconds: number): this {
         this.serviceOptions.cacheSeconds = seconds;

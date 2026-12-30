@@ -29,6 +29,7 @@ export const settings: QdConfigSettingDefinition[] = [
     { key: 'submissionsPerHour', label: 'Submissions per hour', description: 'The most form posts per hour from one address to one form', type: 'number', default: 10, validation: { min: 1, max: 10000 } },
     { key: 'dataMaxRows', label: 'Rows fetched per collection', description: 'The most rows a site fetches of a collection of a data source', type: 'number', default: 1000, validation: { min: 1, max: 5000 } },
     { key: 'dataCacheSeconds', label: 'Data cache seconds', description: 'How long the rows of a collection are kept per process (0: not at all)', type: 'number', default: 30, validation: { min: 0, max: 86400 } },
+    { key: 'themeScripts', label: 'Theme scripts', description: 'Whether the scripts of installed themes run on the sites: allow, official (bundled and Plugin store themes only) or deny', type: 'enum', default: 'allow', validation: { options: ['allow', 'official', 'deny'] } },
     { key: 'keepVersions', label: 'Versions kept', description: 'The versions kept per site, newest first (the live one is never deleted)', type: 'number', default: 20, validation: { min: 1, max: 1000 } },
 ];
 
@@ -56,6 +57,7 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     if (Number.isFinite(number('maxUploadMb'))) builder.maxUploadMb(number('maxUploadMb'));
     if (Number.isFinite(number('cacheSeconds'))) builder.cacheSeconds(number('cacheSeconds'));
     if (Number.isFinite(number('submissionsPerHour'))) builder.submissionsPerHour(number('submissionsPerHour'));
+    if (['allow', 'official', 'deny'].includes(text('themeScripts'))) builder.themeScripts(text('themeScripts') as 'allow' | 'official' | 'deny');
     if (Number.isFinite(number('keepVersions'))) builder.keepVersions(number('keepVersions'));
     if (Number.isFinite(number('dataMaxRows'))) builder.dataMaxRows(number('dataMaxRows'));
     if (Number.isFinite(number('dataCacheSeconds'))) builder.dataCacheSeconds(number('dataCacheSeconds'));
