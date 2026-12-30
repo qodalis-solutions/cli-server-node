@@ -2036,6 +2036,29 @@ export class SiteService {
         });
     }
 
+    private readonly versionThemes = new Map<string, string | null>();
+
+    /**
+     * Of the script addresses a page of a version links (`<prefix>/assets/theme.<hash>.js`, `.../pack.<id>.<hash>.js`), the ones the current setting `themeScripts` lets run:
+     * none under `deny`; a theme script only while the theme it was built with still has active scripts (so an uploaded theme's scripts stop under `official`); a pack script
+     * otherwise. Read at serve time, so a change of the setting is effective at once.
+     */
+    async runnableScripts(versionId: string, linked: string[]): Promise<string[]> {
+        if (!linked.length || (this.options.themeScripts ?? 'allow') === 'deny') return [];
+        let themeId = this.versionThemes.get(versionId);
+        if (themeId === undefined) {
+            themeId = (await this.store.getVersion(versionId))?.themeId ?? null;
+            if (this.versionThemes.size > 500) this.versionThemes.clear();
+            this.versionThemes.set(versionId, themeId);
+        }
+        const record = themeId ? await this.store.getTheme(themeId) : undefined;
+        const themeRuns = !!record && this.themes.scriptsActive(record);
+        return linked.filter((address) => {
+            const name = address.slice(address.lastIndexOf('/') + 1);
+            return name.startsWith('theme.') ? themeRuns : name.startsWith('pack.');
+        });
+    }
+
     /**
      * The scripts this server knows for a site, by built address (`/assets/theme.<hash20>.js`, `/assets/pack.<id>.<hash20>.js`) with their exact body: those of the site's
      * theme and of the block packs it may use, as the bundle carries them (empty under `themeScripts: deny`, and for an uploaded theme under `official`: the bundle has

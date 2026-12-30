@@ -170,6 +170,36 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect([asText.status, asText.body.code]).toEqual([400, 'invalid_build']);
     });
 
+    it('the policy of a page is computed when it is served: with scripts it lists their exact addresses and sandboxes the page; switching themeScripts takes effect at once; theme files carry CORS', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await publish(a, site.id, [site.homePageId]);
+        const csp = async () => (await a.agent.get('/demo')).headers['content-security-policy'] as string;
+        const script = /<script src="([^"]+)"/.exec((await a.agent.get('/demo')).text)![1];
+        const withScripts = await csp();
+        expect(withScripts).toMatch(/script-src http:\/\/[^ ]+\/demo\/assets\/theme\.[0-9a-f]{20}\.js;/);
+        expect(withScripts).toMatch(new RegExp(`script-src [^;]*${script.replace(/[.]/g, '\\.')}`));
+        expect(withScripts).toContain('sandbox allow-scripts allow-forms');
+        expect(withScripts).not.toContain('allow-same-origin');
+        expect(withScripts).toMatch(/connect-src http:\/\/[^ ]+\/api\/qd\/site\/public\//);
+        const js = await a.agent.get(script);
+        expect(js.headers['access-control-allow-origin']).toBe('*');
+        expect((await a.agent.get('/api/qd/site/public/media/none/x.png')).headers['access-control-allow-origin']).toBe('*');
+        // switched to deny: the same published version is served with the plain policy, no republish
+        (h!.plugin as any).service.options.themeScripts = 'deny';
+        const plain = await csp();
+        expect(plain).not.toContain('script-src');
+        expect(plain).not.toContain('sandbox');
+        expect(plain).toContain("default-src 'none'");
+        (h!.plugin as any).service.options.themeScripts = 'allow';
+        expect(await csp()).toContain('sandbox allow-scripts');
+        // a site without theme scripts keeps today's headers
+        const bare = await a.site({ name: 'Bare', pathPrefix: '/bare' });
+        await publish(a, bare.id, [bare.homePageId]);
+        expect((await a.agent.get('/bare')).headers['content-security-policy']).not.toContain('script-src');
+    });
+
     it('a client build may hold only the scripts the server knows: the theme\'s own, byte for byte, under the hash of their body; none under deny, none on the built-in look', async () => {
         const upload = async (a: ReturnType<typeof api>, site: any, edit: (files: any[]) => any[]) => {
             const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] })).body;

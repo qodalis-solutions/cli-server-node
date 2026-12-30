@@ -69,6 +69,38 @@ export function pickSite(table: RoutingEntry[], host: string, path: string): Rou
     return matching[0];
 }
 
+/**
+ * The policy of a page that runs theme or pack scripts (spec "Safety of theme scripts"): the scripts only from their exact addresses, the page in a sandbox without
+ * `allow-same-origin` (so it has an origin of its own, and cannot read the Console's storage or cookies). Origins are written out because `'self'` is unreliable in a sandboxed page.
+ */
+export function scriptPageCsp(origin: string, prefix: string, scripts: string[]): string {
+    const assets = `${origin}${prefix}/assets/`;
+    return [
+        "default-src 'none'",
+        `script-src ${scripts.map((a) => `${origin}${a}`).join(' ')}`,
+        `style-src ${assets}`,
+        "img-src 'self' data: https:",
+        `font-src ${origin}`,
+        `connect-src ${origin}/api/qd/site/public/`,
+        "media-src 'self' https:",
+        "form-action 'self'",
+        "frame-ancestors 'self'",
+        "base-uri 'none'",
+        'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation',
+    ].join('; ');
+}
+
+/**
+ * The Content-Security-Policy of an HTML response, computed now (not when the version was made): the scripts the page links, and among them the ones the current setting
+ * `themeScripts` lets run for the theme the version was built with. None: the plain site policy (`script-src 'none'`), so switching the setting to `deny` takes effect at once.
+ */
+async function applyPagePolicy(service: SiteService, site: RoutingEntry, versionId: string, html: string, req: import('express').Request, res: Response): Promise<void> {
+    if (!html.includes('<script')) return;
+    const linked = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map((m) => m[1]);
+    const allowed = await service.runnableScripts(versionId, linked);
+    if (allowed.length) res.set('Content-Security-Policy', scriptPageCsp(`${req.protocol}://${req.get('host') ?? ''}`, site.pathPrefix, allowed));
+}
+
 /** What every file of a theme or a block pack is sent with (spec "How the servers send theme and pack files"). */
 export const THEME_FILE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
 
@@ -114,11 +146,14 @@ export function createSiteHandler(service: SiteService): RequestHandler {
                     baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
                     // A file a theme or a plugin brought (an SVG above all) never runs anything, whatever the checks missed: sandboxed, nothing loadable, never sniffed
                     if (THEME_ASSET.test(rel)) res.set('Content-Security-Policy', THEME_FILE_CSP);
+                    if (/^text\/html/.test(file.contentType)) await applyPagePolicy(service, site, site.activeVersionId, file.content, req, res);
                     res.set('ETag', file.etag);
                     if (req.headers['if-none-match'] === file.etag && file.status === 200) {
                         res.status(304).end();
                         return;
                     }
+                    // fonts, pictures and scripts of a theme are read by a sandboxed page, which has no origin: they carry no credentials
+                    if (THEME_ASSET.test(rel)) res.set('Access-Control-Allow-Origin', '*');
                     sendFile(req.method, res, file, file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content);
                     return;
                 }
@@ -166,6 +201,7 @@ export function createSiteHandler(service: SiteService): RequestHandler {
 async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
     const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
     baseHeaders(res, `public, max-age=${service.cacheSeconds}`);
+    if (notFound) await applyPagePolicy(service, site, site.activeVersionId, notFound.content, req, res);
     res.status(404).type('text/html; charset=utf-8');
     res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? 'Not found'));
 }
@@ -250,6 +286,7 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
     const body = fillTemplate(text, { rows: (c) => fetched.get(c) ?? null, row, page, url: req.url });
     const etag = `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`;
     baseHeaders(res, `public, max-age=${Math.min(service.cacheSeconds, service.dataCacheSeconds)}`);
+    await applyPagePolicy(service, entry, entry.activeVersionId, body, req, res);
     res.set('ETag', etag);
     if (req.headers['if-none-match'] === etag) {
         res.status(304).end();

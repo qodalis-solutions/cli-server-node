@@ -23,6 +23,8 @@ export function createPublicSiteController(service: SiteService): Router {
     // The public routes do not announce the framework
     router.use((_req, res, next) => {
         res.removeHeader('X-Powered-By');
+        // anonymous routes carry no credentials: a sandboxed page of a site (no origin of its own) may read them
+        res.set('Access-Control-Allow-Origin', '*');
         next();
     });
 
