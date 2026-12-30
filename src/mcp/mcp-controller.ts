@@ -32,7 +32,16 @@ export interface QdMcpOptions {
      * `config_set`), the server-side counterpart of the MCP client's `QD_READ_ONLY`. Default false.
      */
     readOnly?: boolean;
+    /**
+     * List and serve the `shell_*` tools (one command without a terminal, permission `shell:execute`) on this endpoint. Default false:
+     * they are in the tool service (the assistant) whenever the shell allows them, but a request to the endpoint without this option
+     * answers as it does for a tool that does not exist.
+     */
+    shell?: boolean;
 }
+
+/** The provider whose tools the endpoint hides unless `mcp.shell` is set. */
+const SHELL_PROVIDER = 'shell';
 
 /** Resolves the `mcp` server option: undefined when MCP is disabled. */
 export function resolveMcpOptions(option: boolean | QdMcpOptions | undefined): QdMcpOptions | undefined {
@@ -275,7 +284,12 @@ export function createMcpController(options: McpControllerOptions): Router {
     /** Tools visible to the caller: the tool service's (the caller's permissions, when protected), then the endpoint's allow/deny lists. */
     const visibleTools = async (ctx: QdServerAuthContext | undefined): Promise<QdToolInfo[]> => {
         const tools = await options.tools.list(ctx as QdCaller | undefined);
-        return tools.filter((tool) => isMcpToolAllowed(tool.name, mcp.tools, mcp.exclude) && (!mcp.readOnly || tool.annotations?.readOnlyHint === true));
+        return tools.filter(
+            (tool) =>
+                (mcp.shell === true || tool.provider !== SHELL_PROVIDER) &&
+                isMcpToolAllowed(tool.name, mcp.tools, mcp.exclude) &&
+                (!mcp.readOnly || tool.annotations?.readOnlyHint === true),
+        );
     };
 
     const dispatch = async (
@@ -335,7 +349,9 @@ export function createMcpController(options: McpControllerOptions): Router {
         }
         const tool = (await visibleTools(ctx)).find((t) => t.name === name);
         if (!tool) {
-            if (mcp.readOnly && (await collectMcpTools(options.providers())).some((t) => t.name === name && t.annotations?.readOnlyHint !== true)) {
+            const known = await collectMcpToolEntries(options.providers());
+            // A hidden shell tool answers as an unknown one, also on a read-only endpoint
+            if (mcp.readOnly && known.some((e) => e.tool.name === name && e.tool.annotations?.readOnlyHint !== true && (mcp.shell === true || e.provider !== SHELL_PROVIDER))) {
                 throw new JsonRpcError(INVALID_PARAMS, `Tool ${name} is not available: the MCP endpoint is read-only`);
             }
             throw new JsonRpcError(INVALID_PARAMS, `Unknown tool: ${name}`);

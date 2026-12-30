@@ -125,6 +125,7 @@ export class QdShellSessionManager {
     private readonly _sessions = new Set<ShellSession>();
     private _nextId = 1;
     private _checkTimer?: NodeJS.Timeout;
+    private readonly _disposeHooks = new Set<() => void>();
 
     private _trustProxy: boolean | number;
 
@@ -164,6 +165,17 @@ export class QdShellSessionManager {
     /** Current access mode (`undefined` while the shell is disabled). */
     get authMode(): QdShellAuthMode | undefined {
         return this._enabled ? resolveShellAuthMode(this._options, !!this._auth) : undefined;
+    }
+
+    /** The installed auth provider (users plugin), if any. */
+    get auth(): IQdServerAuth | undefined {
+        return this._auth;
+    }
+
+    /** Runs `hook` whenever the manager is disposed (server shutdown or restart); returns a function that removes it. */
+    onDispose(hook: () => void): () => void {
+        this._disposeHooks.add(hook);
+        return () => void this._disposeHooks.delete(hook);
     }
 
     /** Installs the auth provider (users plugin); subscribes to its session events. */
@@ -597,6 +609,13 @@ export class QdShellSessionManager {
         for (const s of [...this._sessions]) {
             this.end(s, code, reason, reason);
         }
+        for (const hook of [...this._disposeHooks]) {
+            try {
+                hook();
+            } catch (err: any) {
+                logger.error('Shell dispose hook failed: %s', err?.message ?? err);
+            }
+        }
         if (this._checkTimer) clearInterval(this._checkTimer);
         this._checkTimer = undefined;
         this._unsubscribe?.();
@@ -610,7 +629,7 @@ export class QdShellSessionManager {
     }
 
     /** Determines the shell binary and arguments based on options, platform and optional command. */
-    private getShellInfo(command?: string): { shell: string; args: string[] } {
+    getShellInfo(command?: string): { shell: string; args: string[] } {
         if (os.platform() === 'win32') {
             const shell = this._options.shell ?? 'powershell.exe';
             return command ? { shell, args: ['-Command', command] } : { shell, args: [] };
