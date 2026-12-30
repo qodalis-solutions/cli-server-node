@@ -190,6 +190,8 @@ export interface IQdPluginServices {
     get<T = unknown>(name: string): T | undefined;
     set(name: string, value: unknown): void;
     has(name: string): boolean;
+    /** The names shared so far that start with `prefix` (how a plugin finds what others share as `<prefix><id>`). */
+    names?(prefix?: string): string[];
 }
 
 /** What a plugin logs through (prefixed with its id by the server). */
