@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-ai",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "description": "The AI assistant core for the Qodalis server: the model provider contract, a registry the provider plugins join, the conversation stores and the settings",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
