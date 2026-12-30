@@ -97,16 +97,16 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
         );
-        expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
+        expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
-            sorted(['childCount', 'createdAt', 'createdBy', 'document', 'id', 'inSitemap', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
+            sorted(['childCount', 'createdAt', 'createdBy', 'document', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
         );
         expect(keys((await a.get(`/pages/${page.id}`)).body.seo)).toEqual(sorted(['canonicalUrl', 'description', 'noindex', 'ogImageMediaId', 'title']));
         expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId']));
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
-        expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
+        expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
         expect(keys(media)).toEqual(sorted(['alt', 'contentType', 'createdAt', 'createdBy', 'fileName', 'height', 'id', 'siteId', 'size', 'url', 'width']));
         expect(keys(redirect)).toEqual(sorted(['auto', 'createdAt', 'fromPath', 'id', 'siteId', 'toPath']));
@@ -154,9 +154,9 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const page = await a.page(site.id, { title: 'About', document: doc(['t', 'Hello']) });
         const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id] })).body;
         expect(stamp).toMatch(/^[0-9a-f]{64}$/);
-        expect(Object.keys(bundle).sort()).toEqual(['engine', 'forms', 'media', 'menus', 'pages', 'site']);
+        expect(Object.keys(bundle).sort()).toEqual(['collections', 'engine', 'forms', 'media', 'menus', 'pages', 'site']);
         expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
-        expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'id', 'inSitemap', 'layout', 'path', 'seo', 'title', 'updatedAt']);
+        expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'path', 'seo', 'title', 'updatedAt']);
         const built = engine.buildSite(bundle);
         const stale = await a.post(`/sites/${site.id}/versions`, { stamp: 'f'.repeat(64), publish: [site.homePageId, page.id], files: built.files, routes: built.routes });
         expect([stale.status, stale.body.code, stale.body.field]).toEqual([409, 'stale', 'stamp']);
@@ -604,7 +604,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect(LIMITS).toMatchObject({ maxPagesPerSite: 2000, maxDepth: 4, maxHosts: 20, maxMenuItems: 50, maxFormFields: 30, maxSelectOptions: 50, maxBuildFiles: 2500, maxBuildBytes: 20 * 1024 * 1024, maxRevisions: 50, maxFormBodyBytes: 64 * 1024 });
         expect([...RESERVED_ROOT_SLUGS].sort()).toEqual(['404', 'api', 'assets', 'qd', 'ws']);
         expect([...PAGE_LAYOUTS]).toEqual(['default', 'narrow', 'landing']);
-        expect([...SUBMISSION_STATUSES]).toEqual(['new', 'read', 'spam']);
+        expect([...SUBMISSION_STATUSES]).toEqual(['new', 'read', 'spam', 'approved']);
     });
 
     // ------------------------------------------------------------------ 8. permissions (the catalog; the walk of every route is site-permissions.test.ts)

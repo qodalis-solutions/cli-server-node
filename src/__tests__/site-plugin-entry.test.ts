@@ -144,7 +144,7 @@ describe('site plugin entry', () => {
         expect(pkg.name).toBe('@qodalis/server-plugin-site');
         expect(siteEntry.order).toBe(60);
         const keys = pkg.qodalis.config.entries.map((e: any) => e.key);
-        expect(keys).toEqual(['database', 'mediaDir', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'keepVersions']);
+        expect(keys).toEqual(['database', 'mediaDir', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'dataMaxRows', 'dataCacheSeconds', 'keepVersions']);
     });
 });
 
@@ -156,7 +156,7 @@ describe('site builder', () => {
         await plugin.ready;
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r: any) => r.name);
         expect(tables).toEqual([...SITE_TABLES.map((t) => `Web${t}`), 'QdMigrationRuns', 'QdMigrations'].sort());
-        expect(SITE_TABLES).toHaveLength(10);
+        expect(SITE_TABLES).toHaveLength(11);
         expect(SITE_TABLES.every((t) => /^Site[A-Z]/.test(t))).toBe(true);
         const status = await databases.databases.database('main')!.status();
         expect(status.find((m) => m.source === 'qd-site')).toMatchObject({ id: '1', status: 'applied' });
@@ -199,6 +199,7 @@ describe('site builder', () => {
         const plugin = new QdSiteBuilder().setConsoleDir(false).background(false).build();
         expect(plugin.events.map((e) => [e.type, e.audience])).toEqual([
             ['site:changed', 'internal'],
+            ['site:data-changed', 'internal'],
             ['site:published', { permission: 'site:read' }],
             ['site:form-submitted', { permission: 'site:forms' }],
         ]);

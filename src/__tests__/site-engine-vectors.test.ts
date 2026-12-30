@@ -11,13 +11,13 @@ import { slugify, uniqueSlug } from '../../plugins/site/slug';
 import { expectedContentType, unsafeHtml } from '../../plugins/site/service';
 import { api, engine, engineVector, startSite, type Harness } from './site/site-test-helpers';
 
-const vectors: Array<{ name: string; document: unknown; errors: Array<{ path: string; code: string }>; catalog?: any; refs?: any }> = engineVector('validation.json');
+const vectors: Array<{ name: string; document: unknown; errors: Array<{ path: string; code: string }>; catalog?: any; refs?: any; page?: any }> = engineVector('validation.json');
 
 describe('engine validation vectors', () => {
     it('are the ones this engine was made for: every vector gives its errors through the engine the plugin uses', () => {
         expect(vectors.length).toBeGreaterThanOrEqual(60);
         for (const v of vectors) {
-            const errors = engine.validateDocument(v.document as any, v.catalog ?? engine.catalog, v.refs).map((e: any) => ({ path: e.path, code: e.code }));
+            const errors = engine.validateDocument(v.document as any, v.catalog ?? engine.catalog, v.refs, v.page).map((e: any) => ({ path: e.path, code: e.code }));
             expect([v.name, errors]).toEqual([v.name, v.errors]);
         }
     });
@@ -31,7 +31,7 @@ describe('engine validation vectors', () => {
             const site = await a.site();
             let checked = 0;
             for (const v of vectors) {
-                if (v.catalog || v.refs) continue; // another catalogue, or references only the engine's test context knows
+                if (v.catalog || v.refs || v.page) continue; // another catalogue, or references only the engine's test context knows
                 const res = await a.post(`/sites/${site.id}/pages`, { title: 'Vector', document: v.document });
                 const expected = v.errors;
                 if (res.status === 201) {
@@ -53,7 +53,7 @@ describe('engine validation vectors', () => {
             const site = await a.site();
             const ids: string[] = [];
             for (const v of vectors) {
-                if (v.catalog || v.refs) continue;
+                if (v.catalog || v.refs || v.page) continue;
                 const res = await a.post(`/sites/${site.id}/pages`, { title: `Vector ${ids.length}`, document: v.document });
                 if (res.status === 201) ids.push(res.body.id);
             }
