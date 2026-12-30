@@ -106,7 +106,8 @@ export function appFor(harness: Harness, options: FileSystemApiOptions = {}, reg
 }
 
 /** Collects a response body as a Buffer. */
-export const binary = (res: NodeJS.ReadableStream, cb: (err: Error | null, body: Buffer) => void): void => {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const binary = (res: any, cb: (err: Error | null, body: Buffer) => void): void => {
     const chunks: Buffer[] = [];
     res.on('data', (c: Buffer) => chunks.push(c));
     res.on('end', () => cb(null, Buffer.concat(chunks)));
