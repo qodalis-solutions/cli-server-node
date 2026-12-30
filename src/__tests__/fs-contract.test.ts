@@ -316,6 +316,21 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             }
         });
 
+        it('dl-8b: an inline PDF has the same policy without `sandbox`; every other inline type keeps it; attachment=1 forces a download', async () => {
+            await h.put('doc.pdf', '%PDF-1.4');
+            await h.put('doc.PDF', '%PDF-1.4');
+            for (const name of ['doc.pdf', 'doc.PDF']) {
+                const inline = await request(app()).get(`/fs/download?path=${encodeURIComponent(h.p(name))}&inline=1`).expect(200);
+                expect(inline.headers['content-type']).toBe('application/pdf');
+                expect(inline.headers['content-disposition']).toBe('inline');
+                expect(inline.headers['x-content-type-options']).toBe('nosniff');
+                expect(inline.headers['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'");
+            }
+            const forced = await request(app()).get(`/fs/download?path=${encodeURIComponent(h.p('doc.pdf'))}&inline=1&attachment=1`).expect(200);
+            expect(forced.headers['content-disposition']).toMatch(/^attachment/);
+            expect(forced.headers['content-security-policy']).toBeUndefined();
+        });
+
         it('dl-9: a name that is not plain ASCII also has filename*; a folder is 400; a missing file 404', async () => {
             const res = await request(app()).get(`/fs/download?path=${encodeURIComponent(h.p('ünï "q".txt'))}`).expect(200);
             expect(res.headers['content-disposition']).toBe(`attachment; filename="_n_ _q_.txt"; filename*=UTF-8''%C3%BCn%C3%AF%20%22q%22.txt`);

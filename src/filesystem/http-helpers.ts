@@ -60,3 +60,12 @@ export const INLINE_HEADERS = {
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
 } as const;
+
+/**
+ * The headers of an `inline=1` download of a file of media type `mime`: the {@link INLINE_HEADERS}, except that a PDF is sent without
+ * the `sandbox` directive (browsers' PDF viewers refuse to show a sandboxed document).
+ */
+export function inlineHeadersFor(mime: string): Record<string, string> {
+    if (mime.toLowerCase() === 'application/pdf') return { ...INLINE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" };
+    return { ...INLINE_HEADERS };
+}

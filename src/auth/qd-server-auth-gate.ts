@@ -25,11 +25,11 @@ declare global {
     }
 }
 
-/** The ticket of a `GET .../fs/download?inline=1&ticket=` request, when the gate accepts tickets; otherwise undefined. */
+/** The ticket of a `GET .../fs/download?inline=1&ticket=` (or `attachment=1`) request, when the gate accepts tickets; otherwise undefined. */
 function downloadTicketOf(req: Request, method: string, path: string, options: Pick<ServerAuthGateOptions, 'downloadTickets'>): string | undefined {
     if (!options.downloadTickets || (method !== 'GET' && method !== 'HEAD') || path !== '/api/qd/fs/download') return undefined;
-    const { ticket, inline } = req.query;
-    return typeof ticket === 'string' && ticket !== '' && inline === '1' ? ticket : undefined;
+    const { ticket } = req.query;
+    return typeof ticket === 'string' && ticket !== '' ? ticket : undefined;
 }
 
 /** Normalizes a request path for classification: lower-case, single slashes, no trailing slash. */
@@ -94,7 +94,7 @@ export interface ServerAuthGateOptions {
     selfServiceRoutes?: QdSelfServiceRoutes;
     /**
      * Download tickets of the filesystem API: `GET /api/qd/fs/download?inline=1&ticket=<t>` is authenticated by the ticket instead of the
-     * usual sign-in (and by nothing else: any other route, or the same one without `inline=1`, ignores a ticket). `resolve` gives the
+     * usual sign-in (and by nothing else: any other route ignores a ticket; on this route one of `inline=1` / `attachment=1`, not both, is required: 400). `resolve` gives the
      * live identity of a ticket, undefined when it is wrong, expired or ended.
      */
     downloadTickets?: { resolve(ticket: string): Promise<QdServerAuthContext | undefined> };
@@ -294,6 +294,11 @@ export function createServerAuthGate(
         }
         const ticket = downloadTicketOf(req, method, path, options);
         if (ticket !== undefined) {
+            // A ticket says how the file is delivered: exactly one of inline=1 or attachment=1
+            if ((req.query.inline === '1') === (req.query.attachment === '1')) {
+                res.status(400).json({ error: 'A download ticket needs exactly one of inline=1 or attachment=1', code: 'invalid_request' });
+                return;
+            }
             ticketAuthenticate(ticket);
             return;
         }

@@ -10,7 +10,7 @@ import { baseNameOf } from '../filesystem/paths';
 import { TempFileStorage, makeTempUpload, readSpooled, spoolBody } from '../filesystem/temp-uploads';
 import { readFile as readWhole } from 'fs/promises';
 import type { DownloadTickets } from '../filesystem/download-tickets';
-import { INLINE_HEADERS, attachmentHeader, contentTypeOf, etagList, etagMatches, parseRange } from '../filesystem/http-helpers';
+import { attachmentHeader, inlineHeadersFor, contentTypeOf, etagList, etagMatches, parseRange } from '../filesystem/http-helpers';
 
 const logger = createLogger('FileSystem');
 
@@ -189,15 +189,21 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             res.setHeader('Accept-Ranges', 'bytes');
             if (lastModified) res.setHeader('Last-Modified', lastModified);
             res.setHeader('Content-Type', contentTypeOf(stat.mime ?? mimeOf(filename)));
-            if (req.query.inline === '1') {
-                for (const [name, value] of Object.entries(INLINE_HEADERS)) res.setHeader(name, value);
-                // Loaded through a ticket URL (an <img>, <video>, PDF viewer): cacheable for the ticket's life, never leaks the URL
-                if (typeof req.query.ticket === 'string' && req.query.ticket !== '') {
-                    res.setHeader('Cache-Control', 'private, max-age=300');
-                    res.setHeader('Referrer-Policy', 'no-referrer');
-                }
+            const ticketed = typeof req.query.ticket === 'string' && req.query.ticket !== '';
+            const mime = stat.mime ?? mimeOf(filename);
+            if (ticketed && (req.query.inline === '1') === (req.query.attachment === '1')) {
+                throw new FsApiError(400, 'invalid_request', 'A download ticket needs exactly one of inline=1 or attachment=1');
+            }
+            // `attachment=1` forces a download even when `inline=1` is also sent on a signed-in request
+            if (req.query.inline === '1' && req.query.attachment !== '1') {
+                for (const [name, value] of Object.entries(inlineHeadersFor(mime))) res.setHeader(name, value);
             } else {
                 res.setHeader('Content-Disposition', attachmentHeader(filename));
+            }
+            // Loaded through a ticket URL (an <img>, <video>, PDF viewer, a plain link): cacheable for the ticket's life, never leaks the URL
+            if (ticketed) {
+                res.setHeader('Cache-Control', 'private, max-age=300');
+                res.setHeader('Referrer-Policy', 'no-referrer');
             }
 
             const noneMatch = req.headers['if-none-match'];

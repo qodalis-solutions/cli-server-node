@@ -101,13 +101,11 @@ describe('download tickets (ticket-1 ... ticket-9)', () => {
         expect(res.body.code).toBe('invalid_ticket');
     });
 
-    it('ticket-5: a ticket on any other route, on another method, or without inline=1 is ignored: 401 as unauthenticated', async () => {
+    it('ticket-5: a ticket on any other route or method is ignored: 401 as unauthenticated; on /download it needs exactly one of inline=1 / attachment=1 (400)', async () => {
         const s = setup();
         await s.provider.writeFile('/pic.txt', 'x');
         const { ticket } = await s.issue();
         for (const url of [
-            `/api/qd/fs/download?path=/pic.txt&ticket=${ticket}`,
-            `/api/qd/fs/download?path=/pic.txt&inline=0&ticket=${ticket}`,
             `/api/qd/fs/stat?path=/pic.txt&inline=1&ticket=${ticket}`,
             `/api/qd/fs/ls?path=/&ticket=${ticket}`,
             `/api/qd/fs/cat?path=/pic.txt&inline=1&ticket=${ticket}`,
@@ -117,6 +115,24 @@ describe('download tickets (ticket-1 ... ticket-9)', () => {
             expect(res.body.code, url).toBeUndefined();
         }
         expect((await request(s.app).post(`/api/qd/fs/ticket?inline=1&ticket=${ticket}`)).status).toBe(401);
+        for (const q of ['', '&inline=0', '&inline=1&attachment=1']) {
+            const res = await request(s.app).get(`/api/qd/fs/download?path=/pic.txt${q}&ticket=${ticket}`);
+            expect(res.status, q).toBe(400);
+            expect(res.body.code, q).toBe('invalid_request');
+        }
+    });
+
+    it('ticket-5b: attachment=1 with a ticket forces Content-Disposition: attachment, without the inline headers', async () => {
+        const s = setup();
+        await s.provider.writeFile('/pic.txt', 'hello');
+        const { ticket } = await s.issue();
+        const res = await request(s.app).get(`/api/qd/fs/download?path=/pic.txt&attachment=1&ticket=${ticket}`);
+        expect(res.status).toBe(200);
+        expect(res.text).toBe('hello');
+        expect(res.headers['content-disposition']).toBe('attachment; filename="pic.txt"');
+        expect(res.headers['content-security-policy']).toBeUndefined();
+        expect(res.headers['cache-control']).toBe('private, max-age=300');
+        expect(res.headers['referrer-policy']).toBe('no-referrer');
     });
 
     it('ticket-6: the read permission is re-checked on every request: revoked after issue is 403', async () => {
