@@ -111,11 +111,15 @@ describe.each(['memory', 'sql'] as const)('AI store (%s)', (kind) => {
         expect(await store.approvals.decide(ap.id, { status: 'denied', decidedBy: 'u3', decidedAt: at(6) })).toBe(false);
         expect(await store.approvals.get(ap.id)).toMatchObject({ status: 'approved', scope: 'once', decidedBy: 'u2', decidedAt: at(5) });
         expect(await store.approvals.pending(c.id)).toEqual([]);
+        const reclassed = approval(c.id, { callId: 'c9' });
+        await store.approvals.create(reclassed);
+        await store.approvals.decide(reclassed.id, { status: 'approved', decidedBy: 'u2', decidedAt: at(7), class: 'destructive', args: { path: '/b' }, argsHash: 'h2' });
+        expect(await store.approvals.get(reclassed.id)).toMatchObject({ class: 'destructive', args: { path: '/b' }, argsHash: 'h2' });
         const other = approval(c.id, { callId: 'c2' });
         await store.approvals.create(other);
         expect(await store.approvals.expire(c.id)).toBe(1);
         expect((await store.approvals.get(other.id))?.status).toBe('expired');
-        expect((await store.approvals.list(c.id)).map((a) => a.status).sort()).toEqual(['approved', 'expired']);
+        expect((await store.approvals.list(c.id)).map((a) => a.status).sort()).toEqual(['approved', 'approved', 'expired']);
     });
 
     it('deleteForUser removes conversations, messages, approvals and events and keeps usage rows', async () => {

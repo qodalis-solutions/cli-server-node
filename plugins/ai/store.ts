@@ -1,5 +1,5 @@
 import type { PageRequest } from '@qodalis/server-abstractions';
-import type { AiApproval, AiConversation, AiEvent, AiStoredMessage, AiUsageRow, AiApprovalStatus } from './model';
+import type { AiApproval, AiConversation, AiEvent, AiStoredMessage, AiUsageRow, AiApprovalStatus, AiToolClass } from './model';
 
 export interface Page<T> {
     items: T[];
@@ -20,6 +20,8 @@ export interface AiDecision {
     /** The arguments the person edited (the hash comes with them). */
     args?: Record<string, unknown>;
     argsHash?: string;
+    /** The class of the edited arguments. */
+    class?: AiToolClass;
 }
 
 /** Tokens summed over rows (`billable` as {@link billableTokens} adds it per call). */

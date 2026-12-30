@@ -99,6 +99,7 @@ export class MemoryAiStore implements AiStore {
             if (d.reason !== undefined) a.reason = d.reason;
             if (d.args !== undefined) a.args = copy(d.args);
             if (d.argsHash !== undefined) a.argsHash = d.argsHash;
+            if (d.class !== undefined) a.class = d.class;
             a.decidedBy = d.decidedBy;
             a.decidedAt = d.decidedAt;
             return true;

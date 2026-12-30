@@ -43,6 +43,7 @@ export interface HarnessOptions {
     guide?: GuideTopic[];
     audit?: AiTurnDeps['audit'];
     retryDelayMs?: AiTurnDeps['retryDelayMs'];
+    logger?: AiTurnDeps['logger'];
 }
 
 /** What the fake tools saw. */
@@ -78,6 +79,9 @@ function fakeTools(log: ToolLog, startSlow: () => void): McpTool[] {
             ['v'],
             async (a) => text(`changed:${a.v}`),
         ),
+        tool('t_flex', 'A call whose class depends on its arguments', { classify: (a) => (a.mode === 'delete' ? 'destructive' : 'change') }, { mode: { type: 'string' } }, ['mode'], async (a) => text(`flex:${a.mode}`)),
+        tool('t_wide', 'Returns long text and long blocks', { annotations: { readOnlyHint: true } }, {}, [], async () => ({ text: 'x'.repeat(600_000), blocks: [{ type: 'text', value: 'y'.repeat(600_000) }], isError: false })),
+        tool('t_utf8', 'Returns long multi-byte text', { annotations: { readOnlyHint: true } }, {}, [], async () => text('é'.repeat(700_000))),
         tool('t_delete', 'Deletes a thing', { annotations: { destructiveHint: true } }, { id: { type: 'string' } }, ['id'], async (a) => text(`deleted:${a.id}`)),
         tool('t_big', 'Returns a very long text', { annotations: { readOnlyHint: true } }, {}, [], async () => text('b'.repeat(10_000_000))),
         tool('t_secret', 'Returns a secret', { annotations: { readOnlyHint: true } }, {}, [], async () => text(`the key is ${SECRET_VALUE}`)),
@@ -159,6 +163,7 @@ export async function aiHarness(options: HarnessOptions = {}) {
         ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
         ...(options.guide ? { guide: options.guide } : {}),
         ...(options.audit ? { audit: options.audit } : {}),
+        ...(options.logger ? { logger: options.logger } : {}),
     });
 
     const caller: QdCaller = { userId: 'u1', userName: 'Ann', permissions: ['*'] };

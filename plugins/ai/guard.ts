@@ -8,8 +8,9 @@
 export const OWN_SETTINGS_MESSAGE = 'The assistant cannot change its own settings.';
 
 const OWN_ID = /^ai(-.+)?$/i;
-/** Tools that change settings: the config and plugin-settings tools, and the commands of `admin plugins` that do. */
-const isSettingsTool = (tool: string): boolean => tool === 'config_set' || tool === 'plugins_settings_set' || tool.startsWith('admin_plugins_settings');
+/** Tools and command forms that write settings: the `config_*`, `plugins_settings_*` and `admin_plugins_settings*` ones that are not a read. */
+const READS = /_(get|list|show|read|schema|info)$/;
+const isSettingsTool = (tool: string): boolean => /^(config_|plugins_settings|admin_plugins_settings)/.test(tool) && !READS.test(tool);
 
 /**
  * True when the call targets the settings of an `ai` plugin: the argument `provider`, `section`, `plugin` or `id` names one, or the first word of `value`
@@ -23,6 +24,9 @@ export function targetsOwnSettings(tool: string, args: Record<string, unknown>):
         const v = args[key];
         if (typeof v === 'string') targets.push(v.trim());
     }
-    if (typeof args.value === 'string') targets.push(...args.value.trim().split(/\s+/)[0].split('.').slice(0, 2));
+    for (const key of ['value', 'path']) {
+        const v = args[key];
+        if (typeof v === 'string') targets.push(...v.trim().split(/\s+/)[0].split('.').slice(0, 2));
+    }
     return targets.some((t) => OWN_ID.test(t));
 }

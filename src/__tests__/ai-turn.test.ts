@@ -618,3 +618,157 @@ describe('which tools the model gets', () => {
         expect(assistant.providerData).toEqual({ type: 'test', data: { sig: 1 } });
     });
 });
+
+describe('fix round 1', () => {
+    const firstUserText = (request: AiChatRequest): string => {
+        const user = request.messages.find((m) => m.role === 'user') as { parts: Array<{ text?: string }> };
+        return user.parts[0].text ?? '';
+    };
+
+    it('1: a send issued while decide sits between its check and its registration ends with one run: turn_running, and the approved call runs once', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        // pause decide inside its locked section, after its first look at the runs
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let paused!: () => void;
+        const pausedAt = new Promise<void>((r) => (paused = r));
+        const pending = h.store.approvals.pending.bind(h.store.approvals);
+        h.store.approvals.pending = async (id) => {
+            paused();
+            await gate;
+            return pending(id);
+        };
+        const deciding = h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve' });
+        await pausedAt;
+        expect(await failure(h.runner.send(conv.id, h.caller, message('meanwhile')))).toMatchObject({ code: 'turn_running', status: 409 });
+        release();
+        await deciding;
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toHaveLength(1);
+        const events = await types(h, conv.id);
+        expect(events.filter((t) => t === 'turn')).toHaveLength(1);
+        expect(events.filter((t) => t === 'done')).toEqual(['done', 'done']);
+        expect((await h.messages(conv.id)).filter((m) => m.role === 'user')).toHaveLength(1);
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(2);
+    });
+
+    it('2: a turn resumed by decide counts against the two running turns of the person: 429, the approval stays pending, and it works once a slot is free', async () => {
+        const gates: Array<() => void> = [];
+        const provider = customProvider(async function* (request) {
+            const last = request.messages[request.messages.length - 1];
+            if (last.role === 'tool') {
+                yield { type: 'text', delta: 'done' };
+                yield END_STOP;
+                return;
+            }
+            if (firstUserText(request) === 'ask') {
+                yield call('c1', 't_change', { v: '1' });
+                yield END_CALLS;
+                return;
+            }
+            await new Promise<void>((resolve) => gates.push(resolve));
+            yield END_STOP;
+        });
+        const h = await harness({ provider });
+        const [a, b, c] = [await h.conversation(), await h.conversation(), await h.conversation()];
+        await h.runner.send(c.id, h.caller, message('ask'));
+        await h.runner.idle(c.id);
+        await h.runner.send(a.id, h.caller, message('wait'));
+        await h.runner.send(b.id, h.caller, message('wait'));
+        const approval = (await h.approvalOf(c.id, 'c1'))!;
+        expect(await failure(h.runner.decide(c.id, approval.id, h.caller, { decision: 'approve' }))).toMatchObject({ code: 'too_many_turns', status: 429 });
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('pending');
+        expect((await h.store.conversations.get(c.id))!.status).toBe('waiting_approval');
+        while (gates.length < 2) await new Promise((r) => setTimeout(r, 5));
+        gates.forEach((g) => g());
+        await Promise.all([a.id, b.id].map((id) => h.runner.idle(id)));
+        await h.runner.decide(c.id, approval.id, h.caller, { decision: 'approve' });
+        await h.runner.idle(c.id);
+        expect(await doneOf(h, c.id)).toMatchObject({ status: 'completed' });
+        expect(h.log.calls.filter((x) => x.tool === 't_change')).toHaveLength(1);
+    });
+
+    it('3: a call id from an earlier step is renamed in the stored message and its approved call runs; later requests have one result per call', async () => {
+        const h = await harness({ script: [[call('call_0', 't_change', { v: '1' }), END_CALLS], [END_STOP], [call('call_0', 't_change', { v: '2' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('one'));
+        await h.runner.idle(conv.id);
+        await h.runner.decide(conv.id, (await h.approvalOf(conv.id, 'call_0'))!.id, h.caller, { decision: 'approve' });
+        await h.runner.idle(conv.id);
+        await h.runner.send(conv.id, h.caller, message('two'));
+        await h.runner.idle(conv.id);
+        const second = (await h.approvalOf(conv.id, 'call_0~2'))!;
+        expect(second).toBeDefined();
+        await h.runner.decide(conv.id, second.id, h.caller, { decision: 'approve' });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change').map((c) => c.args)).toEqual([{ v: '1' }, { v: '2' }]);
+        const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
+        const last = requests[requests.length - 1].messages;
+        const calls = last.flatMap((m) => (m.role === 'assistant' ? m.parts.filter((p) => p.kind === 'tool-call').map((p) => (p as { callId: string }).callId) : []));
+        const results = last.filter((m) => m.role === 'tool').map((m) => (m as { callId: string }).callId);
+        expect(calls).toEqual(['call_0', 'call_0~2']);
+        expect(results).toEqual(['call_0', 'call_0~2']);
+    });
+
+    it('4: edited arguments are classified again: destructive + conversation scope is a 400 and the approval stays pending; once, it runs and the stored class and the audit say destructive', async () => {
+        const audit: Array<{ class?: string; argsHash: string }> = [];
+        const h = await harness({ audit: (e) => audit.push(e as never), script: [[call('c1', 't_flex', { mode: 'edit' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        expect(approval.class).toBe('change');
+        expect(await failure(h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', scope: 'conversation', args: { mode: 'delete' } }))).toMatchObject({ code: 'bad_request', status: 400 });
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('pending');
+        expect((await h.store.conversations.get(conv.id))!.grants).toEqual([]);
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { mode: 'delete' } });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_flex').map((c) => c.args)).toEqual([{ mode: 'delete' }]);
+        expect(await h.store.approvals.get(approval.id)).toMatchObject({ class: 'destructive', args: { mode: 'delete' }, argsHash: argsHash({ mode: 'delete' }) });
+        expect(audit).toEqual([expect.objectContaining({ class: 'destructive', argsHash: argsHash({ mode: 'delete' }) })]);
+    });
+
+    it('5: an unexpected failure is logged with the conversation id and no message content, and the turn still ends as internal_error', async () => {
+        const logged: string[] = [];
+        const h = await harness({ logger: { error: (m: string) => void logged.push(m), debug: () => undefined }, script: [[END_STOP]] });
+        const conv = await h.conversation();
+        const all = h.store.messages.all.bind(h.store.messages);
+        let fail = true;
+        h.store.messages.all = async (id) => {
+            if (fail) {
+                fail = false;
+                throw new Error('disk gone');
+            }
+            return all(id);
+        };
+        await h.runner.send(conv.id, h.caller, message('very private words'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'error', code: 'internal_error' });
+        expect(logged).toHaveLength(1);
+        expect(logged[0]).toContain(conv.id);
+        expect(logged[0]).toContain('disk gone');
+        expect(logged[0]).not.toContain('very private words');
+    });
+
+    it('6: the stored result as a whole is at most 1 MiB of UTF-8: blocks go first, then the text is cut by bytes', async () => {
+        const h = await harness({ script: [[call('c1', 't_wide'), call('c2', 't_utf8'), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const stored = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        const bytes = (r: (typeof stored)[number]) => Buffer.byteLength(r.text, 'utf8') + Buffer.byteLength(JSON.stringify(r.blocks ?? []), 'utf8') + Buffer.byteLength(JSON.stringify(r.structured ?? {}), 'utf8');
+        const wide = stored.find((r) => r.callId === 'c1')!;
+        expect(wide.blocks).toBeUndefined();
+        expect(wide.truncated).toBe(true);
+        expect(wide.text).toHaveLength(600_000);
+        expect(bytes(wide)).toBeLessThanOrEqual(1024 * 1024);
+        const utf8 = stored.find((r) => r.callId === 'c2')!;
+        expect(utf8.truncated).toBe(true);
+        expect(Buffer.byteLength(utf8.text, 'utf8')).toBeLessThanOrEqual(1024 * 1024);
+        expect(Buffer.byteLength(utf8.text, 'utf8')).toBeGreaterThan(1024 * 1024 - 100);
+    });
+});
