@@ -144,15 +144,63 @@ const VIDEO_FRAME_SOURCES = ['https://www.youtube-nocookie.com/', 'https://playe
  */
 export function unsafeHtml(html: string): string | undefined {
     if (/<script[\s>/]/i.test(html) || /<script$/i.test(html)) return '<script>';
-    if (/<meta\b[^>]*\bhttp-equiv/i.test(html)) return 'http-equiv';
+    // Every check below is linear in the size of the page: a fixed pattern is searched once, and what is looked for between a position and the next `>` is looked up
+    // against positions found by one pass (the `>` that ends a tag is found once for all the tags before it), never by a scan that starts again at each candidate.
+    const gt = new GreaterThan(html);
+    const equiv = [...html.matchAll(/\bhttp-equiv/gi)].map((m) => m.index!);
+    let at = 0;
+    for (const m of html.matchAll(/<meta\b/gi)) {
+        const from = m.index! + m[0].length;
+        while (at < equiv.length && equiv[at] < from) at++;
+        if (at < equiv.length && equiv[at] < gt.after(from)) return 'http-equiv';
+    }
     if (/<base[\s>/]/i.test(html)) return '<base>';
-    if (/\b[\w:-]+\s*=\s*["']?\s*javascript:/i.test(html)) return 'a javascript: address';
-    for (const m of html.matchAll(/<iframe\b[^>]*>/gi)) {
-        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[0]);
+    // an attribute value that starts with `javascript:`: `name = "javascript:`, the name holding a word character, quotes and spaces optional
+    for (const m of html.matchAll(/javascript:/gi)) {
+        let i = m.index! - 1;
+        while (i >= 0 && /\s/.test(html[i])) i--;
+        if (i >= 0 && (html[i] === '"' || html[i] === "'")) i--;
+        while (i >= 0 && /\s/.test(html[i])) i--;
+        if (i < 0 || html[i] !== '=') continue;
+        i--;
+        while (i >= 0 && /\s/.test(html[i])) i--;
+        // the run of name characters before it must hold a word character
+        let word = false;
+        while (i >= 0 && /[\w:-]/.test(html[i])) {
+            if (/\w/.test(html[i])) {
+                word = true;
+                break;
+            }
+            i--;
+        }
+        if (word) return 'a javascript: address';
+    }
+    // an <iframe> tag runs to the next `>`; the next search starts after it, as a global match does
+    const frameEnd = new GreaterThan(html);
+    const frames = /<iframe\b/gi;
+    for (let m = frames.exec(html); m; m = frames.exec(html)) {
+        const end = frameEnd.after(m.index + m[0].length);
+        if (end === Infinity) break;
+        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(html.slice(m.index, end + 1));
         const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
         if (!VIDEO_FRAME_SOURCES.some((p) => value.toLowerCase().startsWith(p))) return 'an <iframe> outside the video hosts';
+        frames.lastIndex = end + 1;
     }
     return undefined;
+}
+
+/** The position of the first `>` at or after a position, for positions asked in increasing order: one `indexOf` per `>` (Infinity: none). */
+class GreaterThan {
+    private found = -2;
+    constructor(private readonly text: string) {}
+    after(from: number): number {
+        if (this.found === -1) return Infinity;
+        if (this.found < from) {
+            this.found = this.text.indexOf('>', from);
+            if (this.found === -1) return Infinity;
+        }
+        return this.found;
+    }
 }
 
 /** `YYYY-MM-DD` that is a real calendar date (2026-02-31 is not). */

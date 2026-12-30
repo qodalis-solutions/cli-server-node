@@ -9,6 +9,7 @@
  *  4. publishing: stamp, build checks, redirects        8. permissions
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import { unsafeHtml } from '../../plugins/site/service';
 import { LIMITS, RESERVED_ROOT_SLUGS, PAGE_LAYOUTS, SUBMISSION_STATUSES } from '../../plugins/site/model';
 import { ADMIN, PNG, PUBLIC, api, doc, engine, formBlock, imageBlock, publish, publishOnClient, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
 
@@ -614,5 +615,60 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const names = h.cli.builder.permissions.all().filter((p: any) => p.group === 'Site').map((p: any) => p.name);
         expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin']);
         expect(a).toBeDefined();
+    });
+});
+
+// ------------------------------------------------------------------ 11. the build checks are linear
+
+/** The checks as they were written first (regular expressions that start again at every candidate): the verdicts the linear scan must keep. */
+function referenceUnsafeHtml(html: string): string | undefined {
+    const hosts = ['https://www.youtube-nocookie.com/', 'https://player.vimeo.com/'];
+    if (/<script[\s>/]/i.test(html) || /<script$/i.test(html)) return '<script>';
+    if (/<meta\b[^>]*\bhttp-equiv/i.test(html)) return 'http-equiv';
+    if (/<base[\s>/]/i.test(html)) return '<base>';
+    if (/\b[\w:-]+\s*=\s*["']?\s*javascript:/i.test(html)) return 'a javascript: address';
+    for (const m of html.matchAll(/<iframe\b[^>]*>/gi)) {
+        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[0]);
+        const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
+        if (!hosts.some((p) => value.toLowerCase().startsWith(p))) return 'an <iframe> outside the video hosts';
+    }
+    return undefined;
+}
+
+describe('11. the build checks for unsafe HTML take time in proportion to the size of the page', () => {
+    it('11a. a 2 MB adversarial page is judged in well under a second, for every check; the verdicts are the first implementation\'s on a thousand random pages', () => {
+        const big = 2 * 1024 * 1024;
+        const pages: Array<[string, string]> = [
+            ['a-a-a- (the attribute-name check)', 'a-'.repeat(big / 2)],
+            ['a:a:a: =', 'a:'.repeat(big / 2) + ' ='],
+            ['words and spaces then an equals sign', 'a '.repeat(big / 2) + '='],
+            ['<meta without a >', '<meta '.repeat(big / 6)],
+            ['<meta http-equiv without a >', '<meta http-equiv'.repeat(big / 16)],
+            ['<iframe without a >', '<iframe '.repeat(big / 8)],
+            ['<iframe src= many', '<iframe src='.repeat(big / 12) + '>'],
+            ['javascript: many, no name', 'javascript:'.repeat(big / 11)],
+            ['javascript: after a long run of spaces', `x=${' '.repeat(big / 2)}javascript:`.repeat(2)],
+            ['= and quotes', '="\' '.repeat(big / 4) + 'javascript:'],
+            ['<scrip<scrip', '<scrip'.repeat(big / 6)],
+        ];
+        for (const [label, html] of pages) {
+            const started = Date.now();
+            unsafeHtml(html);
+            expect([label, Date.now() - started < 1500]).toEqual([label, true]);
+        }
+        // the same verdicts as the regular expressions give, on small random pages made of the pieces the checks look for
+        const pieces = ['<meta ', 'http-equiv', '=', '"', "'", ' ', '>', '<base', '<base ', '<script', '<iframe ', 'src=', 'https://player.vimeo.com/v', 'https://evil.example/', 'javascript:', 'JavaScript:', 'a', 'x-y', ':', '-', '\n', '<', 'href', 'onclick'];
+        let seed = 12345;
+        const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+        let unsafe = 0;
+        for (let n = 0; n < 1000; n++) {
+            const length = 1 + Math.floor(random() * 14);
+            let html = '';
+            for (let i = 0; i < length; i++) html += pieces[Math.floor(random() * pieces.length)];
+            const expected = referenceUnsafeHtml(html);
+            if (expected) unsafe++;
+            expect([html, unsafeHtml(html)]).toEqual([html, expected]);
+        }
+        expect(unsafe).toBeGreaterThan(100);
     });
 });

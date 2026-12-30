@@ -83,7 +83,7 @@ For the Python and .NET ports: these are what the Node plugin does, pinned by th
    `https://www.youtube-nocookie.com/` or `https://player.vimeo.com/` (no `src` is refused). Text that merely mentions these words is escaped by the engine and does not match (`&lt;script&gt;`, `javascript:` not in an attribute value).
 4. **Redirect `toPath`**: an internal one starts with `/` and has no `//`, no `\`, no whitespace and no control character (so `/\evil.com`, `//evil.com` and `/a//b` are 400 field `toPath`); otherwise an absolute `http(s)` URL.
 5. **`POST /sites/{id}/versions` checks `site:publish` before the body is read** (a reader gets 403 for a 28 MB body, never 413 or a parse). Pinned in `site-permissions.test.ts` (it needs a protected server).
-6. **Form rate limit**: the count of the last hour and the save of the submission run inside one lock per `form:<formId>:<ipHash>` (in a SQL store of several processes, any equivalent atomic step), so a burst cannot all pass the count.
+6. **Form rate limit**: the count of the last hour and the save of the submission run inside one lock per `form:<formId>:<ipHash>` **in one process**, so a burst on one process cannot all pass the count. There is no distributed lock: with several workers on one SQL store the limit is exact within a process and approximate across processes (at most workers × `submissionsPerHour`). It is an abuse brake, not a guarantee.
 7. **CSV export** has the `_consent` column only when the form has a consent label.
 
 ## Porter findings (pinned by `site-contract.test.ts` tests 10a-10h)
@@ -132,3 +132,15 @@ For the Python and .NET ports: these are what the Node plugin does, pinned by th
 **Commands, MCP, settings**
 - `site data collections <site>`, `site data sets`; tools `site_data_collections` (`site:read`) and `site_datasets_list` (`site:admin`), both read-only. Settings `dataMaxRows` and `dataCacheSeconds` (read at start, like `cacheSeconds`); builder `dataMaxRows()`, `dataCacheSeconds()`, `useServices(services)` (where `site.sources:*` and `data-explorer` are looked up).
 - Migration step 2 of source `qd-site`: `SiteSites.DataCollections` (JSON text), `SitePages.Kind` and `.ItemCollection`, `SiteForms.PublicFields`, table `SiteDatasets`; existing rows read as ordinary pages with no collections. Up only adds; down drops the data set table (the added columns stay, as the other plugins do).
+
+## Build checks are linear (pinned by `site-contract.test.ts` 11a)
+
+`unsafeHtml(html)` (run on every HTML file of a build, uploaded or rendered on the server) must take time in proportion to the size of the page: a 2 MB page of `a-a-a-...`, of `<meta ` or of `<iframe ` repeated must be judged in well under a second (the test asserts 1500 ms). The verdicts, in this order (the first that applies is the answer), are exactly those of the first implementation (regular expressions, case-insensitive):
+
+1. `<script` followed by whitespace, `>`, `/` or the end of the page: `<script>`.
+2. a `<meta` + word boundary whose tag (up to the next `>`, or the end of the page when there is none) holds `http-equiv` at a word boundary: `http-equiv`.
+3. `<base` followed by whitespace, `>` or `/`: `<base>`.
+4. an attribute value that starts with `javascript:`: the text `javascript:` preceded by optional whitespace, an optional `"` or `'`, optional whitespace, `=`, optional whitespace, and a run of `[A-Za-z0-9_:-]` characters that holds at least one `[A-Za-z0-9_]` character: `a javascript: address`.
+5. every `<iframe` + word boundary up to the next `>` (none: no more iframes are checked), then the next search starts after that `>`: the tag's `src` value (`src` at a word boundary, optional whitespace, `=`, optional whitespace, then a `"..."`, a `'...'` or a run without whitespace or `>`; first match; trimmed; lower-cased) must start with `https://www.youtube-nocookie.com/` or `https://player.vimeo.com/`, else `an <iframe> outside the video hosts`.
+
+How to keep it linear (any way is fine; the ports must not search again from every candidate): search the fixed patterns once over the whole page; find the end of a tag with one forward `indexOf('>')` per `>` (cache the last one found while the candidates only move forward); for rule 2 collect the positions of `http-equiv` once and look the first one at or after the end of `<meta` up against the next `>`; for rule 4 find each `javascript:` and look **backwards** from it (whitespace, one optional quote, whitespace, `=`, whitespace, then the name run, stopping at the first word character) — the runs of different occurrences never overlap, so the total is linear. Never use a pattern of the form `\b[\w:-]+\s*=` over the whole page: it starts again inside every name (`a-a-a-...` is quadratic). The same function runs for the server-render path and the upload path (`checkBuild`).

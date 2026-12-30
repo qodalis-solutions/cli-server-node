@@ -44,7 +44,7 @@ builder.addPlugin(siteEntry, { database: 'main' });
 | `mediaDir` | empty | Where uploaded files are kept, one file per media id; empty: `<dataDir>/site/media` |
 | `maxUploadMb` | 10 | The largest upload |
 | `cacheSeconds` | 60 | `Cache-Control: public, max-age` of the served pages |
-| `submissionsPerHour` | 10 | Form posts from one address to one form per hour |
+| `submissionsPerHour` | 10 | Form posts from one address to one form per hour (exact within one process; with several workers on one SQL store approximate: at most workers × the limit) |
 | `keepVersions` | 20 | Versions kept per site, newest first (the live one is never deleted) |
 
 Code options of the same names (`.maxUploadMb(...)`, `.cacheSeconds(...)`, ...) are the defaults of the settings. Two builder
