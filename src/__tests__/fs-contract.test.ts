@@ -438,6 +438,19 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             expect((await request(app()).get('/fs/stat').query({ path: h.p('new.bin') })).body.etag).toBe(res.body.etag);
         });
 
+        it('write-parents: a write or an upload to a path whose parent folders are missing creates them (every storage)', async () => {
+            const res = await request(app()).put('/fs/write').query({ path: h.p('np/q/new.txt') }).set('If-None-Match', '*').set('Content-Type', 'text/plain').send('hello');
+            expect(res.status).toBe(200);
+            expect(await h.provider.readFile(h.p('np/q/new.txt'))).toBe('hello');
+            expect((await h.provider.stat(h.p('np/q'))).type).toBe('directory');
+            const legacy = await request(app()).post('/fs/upload').field('path', h.p('up/r/legacy.txt')).attach('file', Buffer.from('L'), 'legacy.txt');
+            expect(legacy.status).toBe(200);
+            expect(await h.provider.readFile(h.p('up/r/legacy.txt'))).toBe('L');
+            const rel = await request(app()).post('/fs/upload').field('path', h.p()).field('relativePath', 'nu/v/rel.txt').attach('file', Buffer.from('R'), 'rel.txt');
+            expect(rel.status).toBe(200);
+            expect(await h.provider.readFile(h.p('nu/v/rel.txt'))).toBe('R');
+        });
+
         it('write-3: If-None-Match: * on an existing file is 409 exists and leaves it unchanged', async () => {
             await h.put('e.txt', 'orig');
             const res = await request(app()).put('/fs/write').query({ path: h.p('e.txt') }).set('If-None-Match', '*').set('Content-Type', 'text/plain').send('new').expect(409);

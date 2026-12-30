@@ -290,7 +290,7 @@ neither. The etag is the same in `ls`, `stat`, `cat`, `download`, `search` and `
 
 Body: raw bytes (any content type except JSON, e.g. `application/octet-stream`; no body = an empty file) **or** JSON `{ "content": <string> }`
 (`Content-Type: application/json`; no string `content`: 400 `invalid_request`, `field: "content"`). Body larger than `maxUploadBytes`: 413
-`too_large`, nothing written (a JSON body: `maxTextBytes`, see Limits). The last segment of `path` and any new parent folder follow the name rules.
+`too_large`, nothing written (a JSON body: `maxTextBytes`, see Limits). The last segment of `path` and any new parent folder follow the name rules. **A write whose parent folders are missing creates them** (on every storage: the service makes them with `mkdir` recursive before the write; the same for the legacy upload form, the streamed write, MCP `fs_write` and the flow step; a conditional write that fails its condition creates nothing). The new-form upload `POST /upload` with a missing target folder `path` stays 404 (`up-7`); only its `relativePath` folders are created.
 
 Conditions (header values are one etag, quoted/weak/bare):
 
@@ -629,3 +629,4 @@ One line per behaviour change (the Python and .NET ports follow these; the revie
 15. **JSON storage `move`** keeps the etag.
 16. **Contract text**: `mkdir` checks every segment (§3 contradicted §1); `to` missing is 400, a `to` that does not exist is 404; `POST /usage` documents `warning`; ticket storage and re-validation are described; known limits (§10) written down.
 17. **JSON and SQLite etags carry a generation** (the storage's creation: a value saved with the JSON tree, the root row's creation time in SQLite), so a storage made again (its file deleted or corrupt, counters back at 0) never gives a path the etag of other bytes; existing etags change once on the first start after the upgrade.
+18. **A write to a path with missing parent folders creates them** on every storage (in-memory, JSON and SQLite answered 404 before; OS and S3 already did); case `write-parents`.

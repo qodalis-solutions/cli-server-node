@@ -287,6 +287,12 @@ export class FileService {
         for (const name of missing) assertValidName(name);
     }
 
+    /** A write to a path whose parent folders are missing creates them (the names were checked by `assertNewParentNames`), on every storage. */
+    private async ensureParents(path: string): Promise<void> {
+        const parent = parentOf(path);
+        if (parent !== '/' && !(await this.provider.exists(parent))) await this.provider.mkdir(parent, true);
+    }
+
     /** Creates folders (and missing parents); the new (last) name follows the name rules. */
     async mkdir(rawPath: string): Promise<void> {
         // every segment: the ones that do not exist yet are created with the name given here
@@ -309,6 +315,7 @@ export class FileService {
         let existed = true;
         if (precondition.unconditional && precondition.ifMatch === undefined && precondition.ifNoneMatch === undefined) {
             existed = await this.provider.exists(path);
+            await this.ensureParents(path);
             await this.provider.writeFile(path, content);
             etag = await this.ops.etag(path);
         } else {
@@ -327,6 +334,7 @@ export class FileService {
                 throw new FsApiError(400, 'invalid_request', 'If-None-Match must be *', { field: 'If-None-Match' });
             }
             existed = ifMatch !== undefined;
+            if (!existed) await this.ensureParents(path);
             etag = (await this.ops.writeFileIf(path, content, { ifMatch, ifNoneMatch: precondition.ifNoneMatch })).etag;
         }
         if (existed) await this.notify([path], 'onChanged', (p) => [p]);
@@ -532,6 +540,7 @@ export class FileService {
         const max = this.maxUploadBytes;
         if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         const existed = this.usage.size > 0 && (await this.provider.exists(path));
+        await this.ensureParents(path);
         await this.ops.writeStream(path, file.stream(), file.size);
         if (existed) await this.notify([path], 'onChanged', (p) => [p]);
         return { path, size: file.size };
@@ -564,6 +573,7 @@ export class FileService {
             if (precondition.ifMatch !== undefined && (current === null || (precondition.ifMatch !== '*' && precondition.ifMatch !== current))) {
                 throw new FsApiError(412, 'conflict', 'The file changed since it was read', { etag: current });
             }
+            if (current === null) await this.ensureParents(path);
             await this.ops.writeStream(path, file.stream(), file.size);
             return current !== null;
         });
