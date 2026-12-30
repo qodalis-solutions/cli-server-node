@@ -104,23 +104,28 @@ export class S3FileStorageProvider implements IFileStorageProvider {
     async list(path: string): Promise<FileEntry[]> {
         const prefix = path === '/' || path === '' ? this.prefix : this.toDirKey(path);
 
-        const response = await this.client.send(
-            new ListObjectsV2Command({
-                Bucket: this.bucket,
-                Prefix: prefix,
-                Delimiter: '/',
-            }),
-        );
-
         const entries: FileEntry[] = [];
+        const seen = new Set<string>();
 
-        // Directories from CommonPrefixes
-        if (response.CommonPrefixes) {
-            for (const cp of response.CommonPrefixes) {
+        // One S3 page holds at most 1000 keys: follow the continuation token until the folder is complete
+        let continuationToken: string | undefined;
+        do {
+            const response = await this.client.send(
+                new ListObjectsV2Command({
+                    Bucket: this.bucket,
+                    Prefix: prefix,
+                    Delimiter: '/',
+                    ContinuationToken: continuationToken,
+                }),
+            );
+
+            // Directories from CommonPrefixes
+            for (const cp of response.CommonPrefixes ?? []) {
                 if (!cp.Prefix) continue;
                 const fullPath = this.fromKey(cp.Prefix);
                 const name = fullPath.replace(/\/+$/, '').split('/').pop() ?? '';
-                if (name) {
+                if (name && !seen.has(`d:${name}`)) {
+                    seen.add(`d:${name}`);
                     entries.push({
                         name,
                         type: 'directory',
@@ -129,17 +134,16 @@ export class S3FileStorageProvider implements IFileStorageProvider {
                     });
                 }
             }
-        }
 
-        // Files from Contents
-        if (response.Contents) {
-            for (const obj of response.Contents) {
+            // Files from Contents
+            for (const obj of response.Contents ?? []) {
                 if (!obj.Key) continue;
                 // Skip the directory marker itself
                 if (obj.Key === prefix) continue;
                 const fullPath = this.fromKey(obj.Key);
                 const name = fullPath.split('/').pop() ?? '';
-                if (name) {
+                if (name && !seen.has(`f:${name}`)) {
+                    seen.add(`f:${name}`);
                     entries.push({
                         name,
                         type: 'file',
@@ -149,7 +153,8 @@ export class S3FileStorageProvider implements IFileStorageProvider {
                     });
                 }
             }
-        }
+            continuationToken = response.IsTruncated === false ? undefined : response.NextContinuationToken;
+        } while (continuationToken);
 
         return entries.sort((a, b) => a.name.localeCompare(b.name));
     }
