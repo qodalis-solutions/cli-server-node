@@ -218,6 +218,10 @@ describe('site builder', () => {
             ['site:data-changed', 'internal'],
             ['site:published', { permission: 'site:read' }],
             ['site:form-submitted', { permission: 'site:forms' }],
+            ['site:page-saved', { permission: 'site:read' }],
+            ['site:page-published', { permission: 'site:read' }],
+            ['site:theme-applied', { permission: 'site:read' }],
+            ['site:address-changed', { permission: 'site:read' }],
         ]);
         expect(plugin.shared).toEqual([{ name: 'site', value: plugin.service }]);
         expect(plugin.routePermissions).toEqual([{ path: '/api/v1/qd/site', read: 'site:read', write: 'site:read' }]);
