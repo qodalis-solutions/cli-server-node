@@ -398,5 +398,1515 @@
     "weather": "read",
     "weather_current": "read",
     "weather_forecast": "read"
+  },
+  "approvalDecisions": {
+    "description": "Section 5.1, rules in order: 1 the shell tools except shell_read ask and cannot be granted; 2 destructive asks, cannot be granted; 3 a tool in alwaysAsk asks (a trailing * matches a prefix, case ignored), can be granted; 4 read runs; 5 change in grants runs; 6 otherwise ask, can be granted.",
+    "cases": [
+      {
+        "name": "shell_read with class read runs",
+        "tool": "shell_read",
+        "class": "read",
+        "alwaysAsk": [],
+        "grants": [],
+        "expected": {
+          "action": "run",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "shell_run asks even when granted",
+        "tool": "shell_run",
+        "class": "destructive",
+        "alwaysAsk": [],
+        "grants": [
+          "shell_run"
+        ],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "shell_start with class change asks and cannot be granted",
+        "tool": "shell_start",
+        "class": "change",
+        "alwaysAsk": [],
+        "grants": [
+          "shell_start"
+        ],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "shell_stop asks",
+        "tool": "shell_stop",
+        "class": "destructive",
+        "alwaysAsk": [],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "shell_run in alwaysAsk is still not grantable",
+        "tool": "shell_run",
+        "class": "destructive",
+        "alwaysAsk": [
+          "shell_run"
+        ],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "destructive in grants asks, no grant",
+        "tool": "files_delete",
+        "class": "destructive",
+        "alwaysAsk": [],
+        "grants": [
+          "files_delete"
+        ],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "destructive in alwaysAsk asks, no grant (rule 2 before 3)",
+        "tool": "files_delete",
+        "class": "destructive",
+        "alwaysAsk": [
+          "files_delete"
+        ],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "read in alwaysAsk asks, can be granted",
+        "tool": "flows_get",
+        "class": "read",
+        "alwaysAsk": [
+          "flows_get"
+        ],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": true
+        }
+      },
+      {
+        "name": "read matched by a prefix in alwaysAsk asks, can be granted",
+        "tool": "flows_get",
+        "class": "read",
+        "alwaysAsk": [
+          "FLOWS_*"
+        ],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": true
+        }
+      },
+      {
+        "name": "read runs",
+        "tool": "flows_get",
+        "class": "read",
+        "alwaysAsk": [],
+        "grants": [],
+        "expected": {
+          "action": "run",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "read with unrelated alwaysAsk runs",
+        "tool": "flows_get",
+        "class": "read",
+        "alwaysAsk": [
+          "reports_*"
+        ],
+        "grants": [],
+        "expected": {
+          "action": "run",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "change in grants runs",
+        "tool": "flows_save_draft",
+        "class": "change",
+        "alwaysAsk": [],
+        "grants": [
+          "flows_save_draft"
+        ],
+        "expected": {
+          "action": "run",
+          "canGrant": false
+        }
+      },
+      {
+        "name": "change in alwaysAsk and in grants asks (rule 3 before 5)",
+        "tool": "flows_save_draft",
+        "class": "change",
+        "alwaysAsk": [
+          "flows_*"
+        ],
+        "grants": [
+          "flows_save_draft"
+        ],
+        "expected": {
+          "action": "ask",
+          "canGrant": true
+        }
+      },
+      {
+        "name": "change not in grants asks, can be granted",
+        "tool": "flows_save_draft",
+        "class": "change",
+        "alwaysAsk": [],
+        "grants": [
+          "reports_create"
+        ],
+        "expected": {
+          "action": "ask",
+          "canGrant": true
+        }
+      },
+      {
+        "name": "change with empty lists asks, can be granted",
+        "tool": "flows_save_draft",
+        "class": "change",
+        "alwaysAsk": [],
+        "grants": [],
+        "expected": {
+          "action": "ask",
+          "canGrant": true
+        }
+      }
+    ]
+  },
+  "argsHash": {
+    "description": "sha256 (lowercase hex) of the UTF-8 bytes of the canonical JSON of args: object keys sorted by code unit at every depth, arrays in order, numbers as JSON prints them (1.0 is 1), no whitespace, strings as JSON.stringify writes them, keys with an undefined value left out. `args` is a JSON text so every language parses it itself.",
+    "cases": [
+      {
+        "args": "{\"b\":1,\"a\":{\"d\":2,\"c\":[3,{\"f\":1,\"e\":2}]}}",
+        "canonical": "{\"a\":{\"c\":[3,{\"e\":2,\"f\":1}],\"d\":2},\"b\":1}",
+        "sha256": "9b2f9cf8dd7ff0d2ed7b7f7a0a2959a3657acde03d65d1783b313ac6c372ec6b"
+      },
+      {
+        "args": "{}",
+        "canonical": "{}",
+        "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      {
+        "args": "{\"path\":\"/a b\",\"n\":1.5,\"ok\":true,\"none\":null,\"list\":[]}",
+        "canonical": "{\"list\":[],\"n\":1.5,\"none\":null,\"ok\":true,\"path\":\"/a b\"}",
+        "sha256": "6de75ba92e7cd10c4a1a671aaa0c5f1b200d9c8005c2d801954c538bb32dcc3c"
+      },
+      {
+        "args": "{\"s\":\"é\\\"\\n\"}",
+        "canonical": "{\"s\":\"é\\\"\\n\"}",
+        "sha256": "34cefa01ca0e03845977fc0345f4e7dabcae827baee691c2dd81169231685ca7"
+      }
+    ],
+    "same": [
+      [
+        "{\"b\":1,\"a\":{\"d\":2,\"c\":[3,{\"f\":1,\"e\":2}]}}",
+        "{\"a\":{\"c\":[3,{\"e\":2,\"f\":1}],\"d\":2},\"b\":1}"
+      ],
+      [
+        "{\"n\":1}",
+        "{\"n\":1.0}"
+      ],
+      [
+        "{ \"a\" : [ 1 , 2 ] }",
+        "{\"a\":[1,2]}"
+      ]
+    ],
+    "different": [
+      [
+        "{\"n\":1}",
+        "{\"n\":\"1\"}"
+      ],
+      [
+        "{\"a\":[1,2]}",
+        "{\"a\":[2,1]}"
+      ],
+      [
+        "{\"a\":null}",
+        "{}"
+      ]
+    ]
+  },
+  "ownSettingsGuard": {
+    "description": "Section 4.5: a call whose target is the configuration of the plugins ai or ai-* is refused before any approval with the result \"The assistant cannot change its own settings.\" The target is read from the argument named provider, section or plugin (config_set, plugins_settings_set), or from the first word of `value` read as <provider>.<section>.<key> (the command tools config_set and admin_plugins_settings*; only the provider and section parts count, never the key). An id is ai or ai-<anything>, case ignored.",
+    "message": "The assistant cannot change its own settings.",
+    "cases": [
+      {
+        "name": "config_set section ai",
+        "tool": "config_set",
+        "args": {
+          "provider": "ai",
+          "section": "ai",
+          "changes": {
+            "shell": true
+          }
+        },
+        "expected": true
+      },
+      {
+        "name": "config_set section ai-anthropic",
+        "tool": "config_set",
+        "args": {
+          "provider": "x",
+          "section": "ai-anthropic",
+          "changes": {}
+        },
+        "expected": true
+      },
+      {
+        "name": "config_set provider ai, section settings",
+        "tool": "config_set",
+        "args": {
+          "provider": "ai",
+          "section": "settings",
+          "changes": {
+            "tools": []
+          }
+        },
+        "expected": true
+      },
+      {
+        "name": "config_set section AI in capitals",
+        "tool": "config_set",
+        "args": {
+          "provider": "x",
+          "section": "AI",
+          "changes": {}
+        },
+        "expected": true
+      },
+      {
+        "name": "plugins_settings_set plugin ai-ollama",
+        "tool": "plugins_settings_set",
+        "args": {
+          "plugin": "ai-ollama",
+          "changes": {
+            "baseUrl": "http://x"
+          }
+        },
+        "expected": true
+      },
+      {
+        "name": "plugins_settings_set plugin ai",
+        "tool": "plugins_settings_set",
+        "args": {
+          "plugin": "ai",
+          "changes": {}
+        },
+        "expected": true
+      },
+      {
+        "name": "the command tool config_set with a path in the ai plugin",
+        "tool": "config_set",
+        "args": {
+          "value": "ai.settings.shell true"
+        },
+        "expected": true
+      },
+      {
+        "name": "the command tool config_set with ai-openai",
+        "tool": "config_set",
+        "args": {
+          "value": "ai-openai.settings.model gpt"
+        },
+        "expected": true
+      },
+      {
+        "name": "admin plugins settings of ai",
+        "tool": "admin_plugins_settings_set",
+        "args": {
+          "value": "ai shell true"
+        },
+        "expected": true
+      },
+      {
+        "name": "admin plugins settings of ai-anthropic, by plugin",
+        "tool": "admin_plugins_settings_set",
+        "args": {
+          "plugin": "ai-anthropic",
+          "value": "x"
+        },
+        "expected": true
+      },
+      {
+        "name": "config_set on flows",
+        "tool": "config_set",
+        "args": {
+          "provider": "flows",
+          "section": "flows",
+          "changes": {
+            "a": 1
+          }
+        },
+        "expected": false
+      },
+      {
+        "name": "config_set on flows with the key ai in the changes",
+        "tool": "config_set",
+        "args": {
+          "provider": "flows",
+          "section": "flows",
+          "changes": {
+            "ai": true
+          }
+        },
+        "expected": false
+      },
+      {
+        "name": "the command tool config_set on flows with the key ai",
+        "tool": "config_set",
+        "args": {
+          "value": "flows.flows.ai true"
+        },
+        "expected": false
+      },
+      {
+        "name": "a section that only starts with ai letters",
+        "tool": "config_set",
+        "args": {
+          "provider": "x",
+          "section": "airline",
+          "changes": {}
+        },
+        "expected": false
+      },
+      {
+        "name": "plugins_settings_set on messaging",
+        "tool": "plugins_settings_set",
+        "args": {
+          "plugin": "messaging",
+          "changes": {}
+        },
+        "expected": false
+      },
+      {
+        "name": "fs_write anywhere",
+        "tool": "fs_write",
+        "args": {
+          "path": "ai/settings",
+          "section": "ai",
+          "plugin": "ai"
+        },
+        "expected": false
+      },
+      {
+        "name": "flows_get is not a settings tool",
+        "tool": "flows_get",
+        "args": {
+          "section": "ai"
+        },
+        "expected": false
+      }
+    ]
+  },
+  "toolList": {
+    "description": "Section 4.5. Up to 40 visible tools: all of them plus the built-ins. More: the built-ins, server_info, the tools whose provider is pagePlugin and the loaded names that are still visible. A name is listed once. Sorted by name by code unit (ordinal, not locale). matches: a list entry equals the name ignoring case, or ends in * and is a prefix of it (ignoring case).",
+    "builtin": [
+      "tools_search",
+      "docs_search",
+      "docs_read"
+    ],
+    "selection": [
+      {
+        "name": "40 visible: all plus the built-ins",
+        "visible": [
+          {
+            "name": "a_01",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_02",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_03",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_04",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_05",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_06",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_07",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_08",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_09",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_10",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_11",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_12",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_13",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_14",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_15",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_16",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_17",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_18",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_19",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_20",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_21",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_22",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_23",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_24",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_25",
+            "provider": "alpha"
+          },
+          {
+            "name": "b_01",
+            "provider": "beta"
+          },
+          {
+            "name": "b_02",
+            "provider": "beta"
+          },
+          {
+            "name": "b_03",
+            "provider": "beta"
+          },
+          {
+            "name": "b_04",
+            "provider": "beta"
+          },
+          {
+            "name": "b_05",
+            "provider": "beta"
+          },
+          {
+            "name": "b_06",
+            "provider": "beta"
+          },
+          {
+            "name": "b_07",
+            "provider": "beta"
+          },
+          {
+            "name": "b_08",
+            "provider": "beta"
+          },
+          {
+            "name": "b_09",
+            "provider": "beta"
+          },
+          {
+            "name": "b_10",
+            "provider": "beta"
+          },
+          {
+            "name": "b_11",
+            "provider": "beta"
+          },
+          {
+            "name": "b_12",
+            "provider": "beta"
+          },
+          {
+            "name": "b_13",
+            "provider": "beta"
+          },
+          {
+            "name": "b_14",
+            "provider": "beta"
+          },
+          {
+            "name": "b_15",
+            "provider": "beta"
+          }
+        ],
+        "pagePlugin": null,
+        "loaded": [],
+        "expected": [
+          "a_01",
+          "a_02",
+          "a_03",
+          "a_04",
+          "a_05",
+          "a_06",
+          "a_07",
+          "a_08",
+          "a_09",
+          "a_10",
+          "a_11",
+          "a_12",
+          "a_13",
+          "a_14",
+          "a_15",
+          "a_16",
+          "a_17",
+          "a_18",
+          "a_19",
+          "a_20",
+          "a_21",
+          "a_22",
+          "a_23",
+          "a_24",
+          "a_25",
+          "b_01",
+          "b_02",
+          "b_03",
+          "b_04",
+          "b_05",
+          "b_06",
+          "b_07",
+          "b_08",
+          "b_09",
+          "b_10",
+          "b_11",
+          "b_12",
+          "b_13",
+          "b_14",
+          "b_15",
+          "docs_read",
+          "docs_search",
+          "tools_search"
+        ]
+      },
+      {
+        "name": "40 visible: loaded names change nothing",
+        "visible": [
+          {
+            "name": "a_01",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_02",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_03",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_04",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_05",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_06",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_07",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_08",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_09",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_10",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_11",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_12",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_13",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_14",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_15",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_16",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_17",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_18",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_19",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_20",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_21",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_22",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_23",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_24",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_25",
+            "provider": "alpha"
+          },
+          {
+            "name": "b_01",
+            "provider": "beta"
+          },
+          {
+            "name": "b_02",
+            "provider": "beta"
+          },
+          {
+            "name": "b_03",
+            "provider": "beta"
+          },
+          {
+            "name": "b_04",
+            "provider": "beta"
+          },
+          {
+            "name": "b_05",
+            "provider": "beta"
+          },
+          {
+            "name": "b_06",
+            "provider": "beta"
+          },
+          {
+            "name": "b_07",
+            "provider": "beta"
+          },
+          {
+            "name": "b_08",
+            "provider": "beta"
+          },
+          {
+            "name": "b_09",
+            "provider": "beta"
+          },
+          {
+            "name": "b_10",
+            "provider": "beta"
+          },
+          {
+            "name": "b_11",
+            "provider": "beta"
+          },
+          {
+            "name": "b_12",
+            "provider": "beta"
+          },
+          {
+            "name": "b_13",
+            "provider": "beta"
+          },
+          {
+            "name": "b_14",
+            "provider": "beta"
+          },
+          {
+            "name": "b_15",
+            "provider": "beta"
+          }
+        ],
+        "pagePlugin": "flows",
+        "loaded": [
+          "a_01"
+        ],
+        "expected": [
+          "a_01",
+          "a_02",
+          "a_03",
+          "a_04",
+          "a_05",
+          "a_06",
+          "a_07",
+          "a_08",
+          "a_09",
+          "a_10",
+          "a_11",
+          "a_12",
+          "a_13",
+          "a_14",
+          "a_15",
+          "a_16",
+          "a_17",
+          "a_18",
+          "a_19",
+          "a_20",
+          "a_21",
+          "a_22",
+          "a_23",
+          "a_24",
+          "a_25",
+          "b_01",
+          "b_02",
+          "b_03",
+          "b_04",
+          "b_05",
+          "b_06",
+          "b_07",
+          "b_08",
+          "b_09",
+          "b_10",
+          "b_11",
+          "b_12",
+          "b_13",
+          "b_14",
+          "b_15",
+          "docs_read",
+          "docs_search",
+          "tools_search"
+        ]
+      },
+      {
+        "name": "41 visible: built-ins, server_info, the page plugin and the loaded ones; a loaded name no longer visible is dropped",
+        "visible": [
+          {
+            "name": "a_01",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_02",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_03",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_04",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_05",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_06",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_07",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_08",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_09",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_10",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_11",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_12",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_13",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_14",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_15",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_16",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_17",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_18",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_19",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_20",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_21",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_22",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_23",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_24",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_25",
+            "provider": "alpha"
+          },
+          {
+            "name": "b_01",
+            "provider": "beta"
+          },
+          {
+            "name": "b_02",
+            "provider": "beta"
+          },
+          {
+            "name": "b_03",
+            "provider": "beta"
+          },
+          {
+            "name": "b_04",
+            "provider": "beta"
+          },
+          {
+            "name": "b_05",
+            "provider": "beta"
+          },
+          {
+            "name": "b_06",
+            "provider": "beta"
+          },
+          {
+            "name": "b_07",
+            "provider": "beta"
+          },
+          {
+            "name": "b_08",
+            "provider": "beta"
+          },
+          {
+            "name": "b_09",
+            "provider": "beta"
+          },
+          {
+            "name": "b_10",
+            "provider": "beta"
+          },
+          {
+            "name": "b_11",
+            "provider": "beta"
+          },
+          {
+            "name": "b_12",
+            "provider": "beta"
+          },
+          {
+            "name": "b_13",
+            "provider": "beta"
+          },
+          {
+            "name": "b_14",
+            "provider": "beta"
+          },
+          {
+            "name": "flows_get",
+            "provider": "flows"
+          },
+          {
+            "name": "flows_list",
+            "provider": "flows"
+          },
+          {
+            "name": "server_info",
+            "provider": "server"
+          }
+        ],
+        "pagePlugin": "flows",
+        "loaded": [
+          "b_05",
+          "gone_tool",
+          "a_01"
+        ],
+        "expected": [
+          "a_01",
+          "b_05",
+          "docs_read",
+          "docs_search",
+          "flows_get",
+          "flows_list",
+          "server_info",
+          "tools_search"
+        ]
+      },
+      {
+        "name": "41 visible, no page plugin, nothing loaded",
+        "visible": [
+          {
+            "name": "a_01",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_02",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_03",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_04",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_05",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_06",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_07",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_08",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_09",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_10",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_11",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_12",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_13",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_14",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_15",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_16",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_17",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_18",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_19",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_20",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_21",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_22",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_23",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_24",
+            "provider": "alpha"
+          },
+          {
+            "name": "a_25",
+            "provider": "alpha"
+          },
+          {
+            "name": "b_01",
+            "provider": "beta"
+          },
+          {
+            "name": "b_02",
+            "provider": "beta"
+          },
+          {
+            "name": "b_03",
+            "provider": "beta"
+          },
+          {
+            "name": "b_04",
+            "provider": "beta"
+          },
+          {
+            "name": "b_05",
+            "provider": "beta"
+          },
+          {
+            "name": "b_06",
+            "provider": "beta"
+          },
+          {
+            "name": "b_07",
+            "provider": "beta"
+          },
+          {
+            "name": "b_08",
+            "provider": "beta"
+          },
+          {
+            "name": "b_09",
+            "provider": "beta"
+          },
+          {
+            "name": "b_10",
+            "provider": "beta"
+          },
+          {
+            "name": "b_11",
+            "provider": "beta"
+          },
+          {
+            "name": "b_12",
+            "provider": "beta"
+          },
+          {
+            "name": "b_13",
+            "provider": "beta"
+          },
+          {
+            "name": "b_14",
+            "provider": "beta"
+          },
+          {
+            "name": "flows_get",
+            "provider": "flows"
+          },
+          {
+            "name": "flows_list",
+            "provider": "flows"
+          },
+          {
+            "name": "server_info",
+            "provider": "server"
+          }
+        ],
+        "pagePlugin": null,
+        "loaded": [],
+        "expected": [
+          "docs_read",
+          "docs_search",
+          "server_info",
+          "tools_search"
+        ]
+      },
+      {
+        "name": "a visible tool with a built-in name is listed once",
+        "visible": [
+          {
+            "name": "docs_read",
+            "provider": "x"
+          }
+        ],
+        "pagePlugin": null,
+        "loaded": [],
+        "expected": [
+          "docs_read",
+          "docs_search",
+          "tools_search"
+        ]
+      }
+    ],
+    "matches": [
+      {
+        "name": "flows_get",
+        "list": [
+          "flows_get"
+        ],
+        "expected": true
+      },
+      {
+        "name": "Flows_Get",
+        "list": [
+          "flows_get"
+        ],
+        "expected": true
+      },
+      {
+        "name": "flows_get",
+        "list": [
+          "FLOWS_*"
+        ],
+        "expected": true
+      },
+      {
+        "name": "flows_get",
+        "list": [
+          "flows_getx"
+        ],
+        "expected": false
+      },
+      {
+        "name": "flows_get",
+        "list": [
+          "reports_*",
+          "flows_*"
+        ],
+        "expected": true
+      },
+      {
+        "name": "flows_get",
+        "list": [],
+        "expected": false
+      },
+      {
+        "name": "flows_get",
+        "list": [
+          "*"
+        ],
+        "expected": true
+      },
+      {
+        "name": "flows",
+        "list": [
+          "flows_*"
+        ],
+        "expected": false
+      }
+    ],
+    "filter": [
+      {
+        "name": "empty allow-list allows all, exclude removes",
+        "tools": [],
+        "exclude": [
+          "t_*"
+        ],
+        "shell": true,
+        "visible": [
+          "t_read",
+          "files_ls",
+          "shell_run"
+        ],
+        "expected": [
+          "files_ls",
+          "shell_run"
+        ]
+      },
+      {
+        "name": "allow-list then exclude",
+        "tools": [
+          "files_*",
+          "flows_*"
+        ],
+        "exclude": [
+          "files_rm"
+        ],
+        "shell": true,
+        "visible": [
+          "files_ls",
+          "files_rm",
+          "flows_get",
+          "reports_get"
+        ],
+        "expected": [
+          "files_ls",
+          "flows_get"
+        ]
+      },
+      {
+        "name": "shell off removes the four shell tools whatever the lists say",
+        "tools": [
+          "shell_*",
+          "files_*"
+        ],
+        "exclude": [],
+        "shell": false,
+        "visible": [
+          "shell_run",
+          "shell_start",
+          "shell_read",
+          "shell_stop",
+          "files_ls"
+        ],
+        "expected": [
+          "files_ls"
+        ]
+      }
+    ]
+  },
+  "truncation": {
+    "description": "truncateMiddle(text, limit): text of at most `limit` UTF-16 code units is unchanged. Longer: head + marker + tail, where marker is \"\\n[... <cut> characters cut ...]\\n\", cut is the number of characters removed (original length - kept), kept = limit - marker length (the marker is sized with its own cut number), head = first ceil(kept / 2) characters, tail = last floor(kept / 2). The result is exactly `limit` long. The input is `pattern` repeated to `length` characters (character i is pattern[i mod pattern length]).",
+    "cases": [
+      {
+        "name": "20000 characters stay",
+        "input": {
+          "pattern": "0123456789abcdef",
+          "length": 20000
+        },
+        "limit": 20000,
+        "expected": {
+          "truncated": false,
+          "length": 20000
+        }
+      },
+      {
+        "name": "20001 characters are cut to 20000",
+        "input": {
+          "pattern": "0123456789abcdef",
+          "length": 20001
+        },
+        "limit": 20000,
+        "expected": {
+          "truncated": true,
+          "cut": 30,
+          "headLength": 9986,
+          "tailLength": 9985,
+          "length": 20000
+        }
+      },
+      {
+        "name": "one million characters",
+        "input": {
+          "pattern": "0123456789abcdef",
+          "length": 1000000
+        },
+        "limit": 20000,
+        "expected": {
+          "truncated": true,
+          "cut": 980033,
+          "headLength": 9984,
+          "tailLength": 9983,
+          "length": 20000
+        }
+      },
+      {
+        "name": "4000 stay",
+        "input": {
+          "pattern": "0123456789abcdef",
+          "length": 4000
+        },
+        "limit": 4000,
+        "expected": {
+          "truncated": false,
+          "length": 4000
+        }
+      },
+      {
+        "name": "a small limit",
+        "input": {
+          "pattern": "0123456789abcdef",
+          "length": 100
+        },
+        "limit": 60,
+        "expected": {
+          "truncated": true,
+          "cut": 69,
+          "headLength": 16,
+          "tailLength": 15,
+          "length": 60
+        }
+      }
+    ]
+  },
+  "budget": {
+    "description": "billable = input + output + cacheWrite + ceil(cacheRead / 10). dayRange / monthRange: the UTC calendar day / month that contains `now`: from is its first instant, to the first instant of the next one (exclusive), both as ISO 8601 UTC text with milliseconds.",
+    "billable": [
+      {
+        "name": "the spec example",
+        "usage": {
+          "input": 100,
+          "output": 50,
+          "cacheRead": 1001,
+          "cacheWrite": 10
+        },
+        "expected": 261
+      },
+      {
+        "name": "cacheRead rounds up",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 1,
+          "cacheWrite": 0
+        },
+        "expected": 1
+      },
+      {
+        "name": "cacheRead 10 is 1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 10,
+          "cacheWrite": 0
+        },
+        "expected": 1
+      },
+      {
+        "name": "zeros",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "expected": 0
+      }
+    ],
+    "dayRange": [
+      {
+        "now": "2026-12-31T23:59:59.000Z",
+        "from": "2026-12-31T00:00:00.000Z",
+        "to": "2027-01-01T00:00:00.000Z"
+      },
+      {
+        "now": "2027-01-01T00:00:00.000Z",
+        "from": "2027-01-01T00:00:00.000Z",
+        "to": "2027-01-02T00:00:00.000Z"
+      },
+      {
+        "now": "2028-02-28T12:00:00.000Z",
+        "from": "2028-02-28T00:00:00.000Z",
+        "to": "2028-02-29T00:00:00.000Z"
+      }
+    ],
+    "monthRange": [
+      {
+        "now": "2026-12-31T23:59:59.000Z",
+        "from": "2026-12-01T00:00:00.000Z",
+        "to": "2027-01-01T00:00:00.000Z"
+      },
+      {
+        "now": "2027-01-01T00:00:00.000Z",
+        "from": "2027-01-01T00:00:00.000Z",
+        "to": "2027-02-01T00:00:00.000Z"
+      },
+      {
+        "now": "2028-02-10T08:00:00.000Z",
+        "from": "2028-02-01T00:00:00.000Z",
+        "to": "2028-03-01T00:00:00.000Z"
+      }
+    ]
   }
 }
