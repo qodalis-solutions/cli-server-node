@@ -762,7 +762,8 @@ export class SiteService {
         const fromTheme = await this.readNewSiteTheme(body);
         const theme = (await this.readTheme(body)) ?? (fromTheme ? keepSiteOwn(tokensOf(fromTheme.manifest, fromTheme.scheme), defaultTheme, new Set()).tokens : structuredClone(defaultTheme));
         const now = this.iso();
-        const site = await this.locked('addresses', async () => {
+        const site = await this.withThemeLock(fromTheme?.themeId, () => this.locked('addresses', async () => {
+            if (fromTheme && fromTheme.themeId !== BASE_THEME_ID && !(await this.themes.manifestOf(fromTheme.themeId))) throw new SiteError(`the theme "${fromTheme.themeId}" is not installed`, 400, 'themeId', 'unknown_theme');
             await this.checkAddress({ pathPrefix, hosts });
             const home: PageRecord = {
                 id: newId(), siteId: newId(), parentId: '', slug: '', title: name, position: 0, layout: 'default', document: structuredClone(templates.find((t) => t.id === 'blank')!.document),
@@ -776,7 +777,7 @@ export class SiteService {
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
             return record;
-        });
+        }));
         let warnings: string[] = [];
         let withTheme = site;
         if (fromTheme) {
@@ -1193,7 +1194,9 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         await this.requireSite(siteId);
         // All or nothing: the parts it adds, the site and their audit entries go together (a failure takes the parts back and audits nothing)
-        const result = await this.staged(() => this.lockSite(siteId, async () => {
+        // The theme is held while the site takes it, so that removing it cannot slip in between (lock order: the site, then the theme)
+        const target = typeof body.themeId === 'string' ? body.themeId : v.isObject(body.restore) && typeof body.restore.themeId === 'string' ? body.restore.themeId : undefined;
+        const result = await this.staged(() => this.lockSite(siteId, () => this.withThemeLock(target, async () => {
             const site = await this.requireSite(siteId);
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
             if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
@@ -1286,7 +1289,7 @@ export class SiteService {
                 throw err;
             }
             return { site, next, undo, warnings, added, tokensChanged, chromeChanged, mode };
-        }));
+        })));
         const { next, undo, warnings, added, tokensChanged, chromeChanged, mode } = result;
         await this.audit('site.theme.apply', caller, `site:${siteId}`, `Theme "${next.themeId ?? BASE_THEME_ID}" ${mode === 'restore' ? 'restored on' : 'applied to'} "${next.name}"`, { siteId, themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme });
         await this.emit('site:theme-applied', next, { themeId: next.themeId ?? BASE_THEME_ID, themeVersion: next.themeVersion, scheme: next.themeScheme, change: mode === 'restore' ? 'restore' : 'apply' });
@@ -2090,6 +2093,11 @@ export class SiteService {
     }
 
     private readonly versionThemes = new Map<string, string | null>();
+
+    /** Runs `fn` holding the lock of a theme id (nothing for the built-in look): the lock `remove` takes. */
+    private withThemeLock<T>(themeId: string | undefined, fn: () => Promise<T>): Promise<T> {
+        return themeId && themeId.length <= 40 && themeId !== BASE_THEME_ID ? this.locked(`theme:${themeId}`, fn) : fn();
+    }
 
     /**
      * Of the script addresses a page of a version links (`<prefix>/assets/theme.<hash>.js`, `.../pack.<id>.<hash>.js`), the ones the current setting `themeScripts` lets run:

@@ -148,9 +148,10 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         const down = await uploadTo(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('1.0.5')));
         expect([down.status, down.body.version]).toEqual([200, '1.0.5']);
         const same = await uploadTo(a, '/themes/upload?replace=true', packTheme('harbor', withVersion('1.0.5')));
-        expect(same.status).toBe(200);
+        // the same package again changes nothing and is not audited as an update
+        expect([same.status, same.body.unchanged]).toEqual([200, true]);
         expect((await a.get('/themes')).body.total).toBe(1);
-        expect(h!.audit.filter((e) => String(e.event).startsWith('site.theme.')).map((e) => e.event)).toEqual(['site.theme.install', 'site.theme.update', 'site.theme.update', 'site.theme.update']);
+        expect(h!.audit.filter((e) => String(e.event).startsWith('site.theme.')).map((e) => e.event)).toEqual(['site.theme.install', 'site.theme.update', 'site.theme.update']);
     });
 
     it('lists paginated as { items, total } with q; a bad page or size is 400', async () => {
@@ -204,6 +205,55 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         expect(check.errors.map((e: any) => [e.path, e.code]).sort()).toEqual([['pages/contact.json', 'reserved_address'], ['parts/footer-columns.json', 'reserved_address']]);
     });
 
+    it('the same id and version: the same bytes are a no-op (200, unchanged), other bytes are 409 theme_version_exists, a newer version replaces', async () => {
+        const a = await start();
+        const up = (zip: Buffer) => uploadTo(a, '/themes/upload?replace=1', zip);
+        expect((await uploadTo(a, '/themes/upload', packTheme('harbor'))).status).toBe(201);
+        const same = await up(packTheme('harbor'));
+        expect([same.status, same.body.unchanged]).toEqual([200, true]);
+        const other = await up(packTheme('harbor', (files) => {
+            files.push({ path: 'css/extra.css', content: Buffer.from('/* more */') } as any);
+        }));
+        expect([other.status, other.body.code]).toEqual([409, 'theme_version_exists']);
+        const newer = await up(packTheme('harbor', withVersion('99.0.0')));
+        expect([newer.status, newer.body.version]).toEqual([200, '99.0.0']);
+        // the list of the sites that use a theme is a page of its own; the item carries the first ten and the count
+        const site = await a.site({ pathPrefix: '/demo' });
+        await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' });
+        expect((await a.get('/themes/harbor')).body).toMatchObject({ usedBy: 1, sites: [{ id: site.id }] });
+        expect((await a.get('/themes/harbor/sites?page=1&size=1')).body).toMatchObject({ total: 1, items: [{ id: site.id }] });
+        const inUse = await a.del('/themes/harbor');
+        expect([inUse.status, inUse.body.code, inUse.body.total]).toEqual([409, 'theme_in_use', 1]);
+        // downloading packs the stored files again: a theme the engine accepts, with the same id and version
+        const dl = await a.agent.get(`${ADMIN}/themes/harbor/download`).buffer(true).parse((r, cb) => {
+            const chunks: Buffer[] = [];
+            r.on('data', (c: Buffer) => chunks.push(c));
+            r.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+        expect([dl.status, (dl.body as Buffer).subarray(0, 2).toString('latin1')]).toEqual([200, 'PK']);
+        const checked = await uploadTo(a, '/themes/check', dl.body as Buffer);
+        expect([checked.body.ok, checked.body.manifest.id, checked.body.manifest.version]).toEqual([true, 'harbor', '99.0.0']);
+    });
+
+    it('removing a theme and applying it at the same moment: the site never ends up on a theme that is gone', async () => {
+        const a = await start();
+        await uploadTo(a, '/themes/upload', packTheme('harbor'));
+        const site = await a.site({ pathPrefix: '/demo' });
+        const results = await Promise.all([a.del('/themes/harbor'), a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' })]);
+        const themeNow = (await a.get(`/sites/${site.id}`)).body.themeId;
+        const installed = (await a.get('/themes/harbor')).status === 200;
+        // either the apply won (the theme stays, the delete is 409) or the delete won (the apply is 400/409): never a site on a missing theme
+        expect(themeNow === 'harbor' ? installed : true).toBe(true);
+        expect(results.map((r) => r.status).some((s) => s >= 400)).toBe(themeNow === 'harbor' || !installed);
+    });
+
+    it('the reserved check resolves the address as a browser does: dot segments, escapes, backslashes and double slashes', async () => {
+        const { isReservedAddress } = await import('../../plugins/site/theme-apply');
+        for (const url of ['/api/x', '/./api/x', '/x/../api/v1/qd/site', '/%2e/qd/admin', '/%2e%2e/api', '/\\api', '/a/%2e%2e/%2e%2e/ws', '/API/x', '/%61pi/x']) expect(isReservedAddress(url), url).toBe(true);
+        for (const url of ['/', '/about', '/about/../contact', '/apiary', '/x?next=/api', '/x#/qd', '/a/./b']) expect(isReservedAddress(url), url).toBe(false);
+        expect(isReservedAddress('/blog', ['blog'])).toBe(true);
+    });
+
     it('apply and add check the address again: a theme stored with a page under a reserved prefix is refused at use (409 reserved_address), and a site at / does not take the prefix of another site', async () => {
         const a = await start();
         // stored directly (the install check would have refused it): the second check is what protects apply
@@ -226,7 +276,7 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         expect([added.status, added.body.code]).toEqual([409, 'reserved_address']);
         const created = await a.agent.post(`${ADMIN}/sites`).send({ name: 'X', pathPrefix: '/x', themeId: 'harbor', pages: ['contact'] });
         expect([created.status, created.body.code]).toEqual([409, 'reserved_address']);
-        expect((await uploadTo(a, '/themes/upload?replace=1', packTheme('harbor'))).status).toBe(200);
+        expect((await uploadTo(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('9.0.0')))).status).toBe(200);
         // a site at the root: the pages added cannot be named like the prefix of another site
         await a.agent.put(`${ADMIN}/sites/${site.id}`).send({ pathPrefix: '/contact' });
         const root = await a.site({ name: 'Root', pathPrefix: '' });

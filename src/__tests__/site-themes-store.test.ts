@@ -56,7 +56,7 @@ describe('site migration step 7: themes', () => {
             expect(shape(old.db)).toEqual(shape(fresh.db));
             const s = shape(old.db);
             expect(s.QdSiteThemes.columns.map((c: any) => [c[0], c[2], c[4]])).toEqual(
-                [['Archive', 1, 0], ['Author', 1, 0], ['Description', 1, 0], ['HasScripts', 1, 0], ['Id', 1, 1], ['InstalledAt', 1, 0], ['InstalledBy', 0, 0], ['Integrity', 1, 0], ['Manifest', 1, 0], ['Name', 1, 0], ['Package', 0, 0], ['Size', 1, 0], ['Source', 1, 0], ['Version', 1, 0]],
+                [['Author', 1, 0], ['Description', 1, 0], ['HasScripts', 1, 0], ['Id', 1, 1], ['InstalledAt', 1, 0], ['InstalledBy', 0, 0], ['Integrity', 1, 0], ['Manifest', 1, 0], ['Name', 1, 0], ['Package', 0, 0], ['Size', 1, 0], ['Source', 1, 0], ['Version', 1, 0]],
             );
             expect(s.QdSiteThemeFiles.columns.filter((c: any) => c[4] > 0).map((c: any) => [c[0], c[4]]).sort()).toEqual([['Path', 2], ['ThemeId', 1]]);
             expect(s.QdSiteSites.indexes.map((i: any) => i[0])).toContain('IX_QdSiteSites_ThemeId');
@@ -140,17 +140,15 @@ const stores: Array<[string, () => Promise<{ store: SiteStore; close: () => void
 ];
 
 describe.each(stores)('theme storage (%s store)', (_name, make) => {
-    it('saves a theme with its files and archive, reads them back, lists by name with q and paging', async () => {
+    it('saves a theme with its files, reads them back, lists by name with q and paging', async () => {
         const { store, close } = await make();
         try {
-            await store.saveTheme(theme('harbor', { name: 'Harbor', hasScripts: true }), [file('theme.json'), file('css/theme.css', 'YQ==')], 'QVJDSElWRQ==', { replace: false });
-            await store.saveTheme(theme('atlas', { name: 'Atlas', description: 'Sober navy for consulting' }), [file('theme.json')], 'QQ==', { replace: false });
-            await store.saveTheme(theme('quill', { name: 'Quill' }), [], 'Qg==', { replace: false });
+            await store.saveTheme(theme('harbor', { name: 'Harbor', hasScripts: true }), [file('theme.json'), file('css/theme.css', 'YQ==')], { replace: false });
+            await store.saveTheme(theme('atlas', { name: 'Atlas', description: 'Sober navy for consulting' }), [file('theme.json')], { replace: false });
+            await store.saveTheme(theme('quill', { name: 'Quill' }), [], { replace: false });
             expect(await store.getTheme('harbor')).toMatchObject({ id: 'harbor', name: 'Harbor', hasScripts: true, source: 'upload', package: null, installedBy: 'ana', size: 1234, integrity: 'sha512-abc' });
             expect((await store.getTheme('harbor'))!.manifest).toMatchObject({ api: 1, id: 'harbor' });
             expect(await store.getTheme('nope')).toBeUndefined();
-            expect(await store.getThemeArchive('harbor')).toBe('QVJDSElWRQ==');
-            expect(await store.getThemeArchive('nope')).toBeUndefined();
             expect((await store.listThemeFiles('harbor')).map((f) => f.path)).toEqual(['css/theme.css', 'theme.json']);
             expect(Object.keys((await store.listThemeFiles('harbor'))[0])).not.toContain('content');
             expect(await store.getThemeFile('harbor', 'css/theme.css')).toMatchObject({ content: 'YQ==', contentType: 'text/css', hash: 'a'.repeat(64) });
@@ -172,15 +170,14 @@ describe.each(stores)('theme storage (%s store)', (_name, make) => {
     it('an id that exists is a conflict without replace; replace swaps the record, the files and the archive', async () => {
         const { store, close } = await make();
         try {
-            await store.saveTheme(theme('harbor'), [file('a.css'), file('b.css')], 'QQ==', { replace: false });
-            await expect(store.saveTheme(theme('harbor', { version: '2.0.0' }), [file('a.css')], 'Qg==', { replace: false })).rejects.toBeInstanceOf(StoreConflictError);
+            await store.saveTheme(theme('harbor'), [file('a.css'), file('b.css')], { replace: false });
+            await expect(store.saveTheme(theme('harbor', { version: '2.0.0' }), [file('a.css')], { replace: false })).rejects.toBeInstanceOf(StoreConflictError);
             expect((await store.getTheme('harbor'))!.version).toBe('1.0.0');
-            await store.saveTheme(theme('harbor', { version: '2.0.0' }), [file('c.css')], 'Qw==', { replace: true });
+            await store.saveTheme(theme('harbor', { version: '2.0.0' }), [file('c.css')], { replace: true });
             expect((await store.getTheme('harbor'))!.version).toBe('2.0.0');
             expect((await store.listThemeFiles('harbor')).map((f) => f.path)).toEqual(['c.css']);
-            expect(await store.getThemeArchive('harbor')).toBe('Qw==');
             // a duplicate path inside one package is refused and nothing of it is kept
-            await expect(store.saveTheme(theme('dup'), [file('x.css'), file('x.css')], 'QQ==', { replace: false })).rejects.toBeInstanceOf(StoreConflictError);
+            await expect(store.saveTheme(theme('dup'), [file('x.css'), file('x.css')], { replace: false })).rejects.toBeInstanceOf(StoreConflictError);
             expect(await store.getTheme('dup')).toBeUndefined();
         } finally {
             close();
@@ -190,8 +187,8 @@ describe.each(stores)('theme storage (%s store)', (_name, make) => {
     it('deletes the theme with its files; sites that use a theme are found by name, and counted', async () => {
         const { store, close } = await make();
         try {
-            await store.saveTheme(theme('harbor'), [file('a.css')], 'QQ==', { replace: false });
-            await store.saveTheme(theme('atlas'), [], 'QQ==', { replace: false });
+            await store.saveTheme(theme('harbor'), [file('a.css')], { replace: false });
+            await store.saveTheme(theme('atlas'), [], { replace: false });
             await store.saveSite(site({ id: 's1', name: 'Zed', themeId: 'harbor', themeVersion: '1.0.0', themeScheme: 'dark' }), { create: true });
             await store.saveSite(site({ id: 's2', name: 'Alpha', pathPrefix: '/a', themeId: 'harbor', themeVersion: '1.0.0' }), { create: true });
             await store.saveSite(site({ id: 's3', name: 'None', pathPrefix: '/n' }), { create: true });
@@ -200,10 +197,15 @@ describe.each(stores)('theme storage (%s store)', (_name, make) => {
             expect(await store.themeUsage()).toEqual({ harbor: 2 });
             expect(await store.getSite('s1')).toMatchObject({ themeId: 'harbor', themeVersion: '1.0.0', themeScheme: 'dark' });
             expect(await store.getSite('s3')).toMatchObject({ themeId: null, themeVersion: null, themeScheme: null });
+            // a theme a site uses is kept by a conditional delete, decided with the delete itself; an unused one goes
+            expect(await store.deleteTheme('harbor', { unlessUsed: true })).toBe(false);
+            expect(await store.getTheme('harbor')).toBeDefined();
+            expect(await store.deleteTheme('atlas', { unlessUsed: true })).toBe(true);
+            expect(await store.getTheme('atlas')).toBeUndefined();
+            await store.saveTheme(theme('atlas'), [], { replace: false });
             await store.deleteTheme('harbor');
             expect(await store.getTheme('harbor')).toBeUndefined();
             expect(await store.listThemeFiles('harbor')).toEqual([]);
-            expect(await store.getThemeArchive('harbor')).toBeUndefined();
             expect(await store.getTheme('atlas')).toBeDefined();
         } finally {
             close();

@@ -85,6 +85,8 @@ export interface InstallFlags {
     source?: ThemeSource;
     /** The npm name of a package from the Plugin store. */
     package?: string | null;
+    /** The caller already holds the lock of this theme id (the reinstall of a bundled theme inside `remove`). */
+    held?: boolean;
 }
 
 export interface ThemeCheckResult {
@@ -208,12 +210,20 @@ export class SiteThemes {
     }
 
     /** What an upload of this package would replace, with the rule that decides whether it may (the 409s of the upload). */
-    private async conflictOf(manifest: ThemeManifest, flags: InstallFlags): Promise<{ installed?: ThemeRecord; refusal?: SiteError }> {
+    private async conflictOf(manifest: ThemeManifest, flags: InstallFlags, integrity: string): Promise<{ installed?: ThemeRecord; refusal?: SiteError; same?: boolean }> {
         const installed = await this.store.getTheme(manifest.id);
         if (!installed) return {};
         const info = { installed: { id: installed.id, version: installed.version, source: installed.source } };
         if (!flags.replace) return { installed, refusal: new SiteError(`the theme "${installed.id}" is installed (version ${installed.version}); send replace=1 to replace it`, 409, 'id', 'theme_exists', info) };
-        const lower = compareVersions(manifest.version, installed.version) < 0;
+        const order = compareVersions(manifest.version, installed.version);
+        const lower = order < 0;
+        if (flags.source !== 'bundled') {
+            // A package of the same id and version is the same package: the same bytes are a no-op, other bytes need a new version number
+            if (order === 0 && installed.integrity === integrity) return { installed, same: true };
+            // Only a newer version replaces a bundled theme (and removing the upload brings the bundled copy back)
+            if (installed.source === 'bundled' && order <= 0) return { installed, refusal: new SiteError(`the theme "${installed.id}" is bundled with the server (version ${installed.version}); only a newer version can replace it`, 409, 'version', 'theme_builtin', info) };
+            if (order === 0) return { installed, refusal: new SiteError(`the theme "${installed.id}" ${installed.version} is installed with other contents: give the package a new version number`, 409, 'version', 'theme_version_exists', info) };
+        }
         if (lower && installed.source === 'bundled') return { installed, refusal: new SiteError(`the theme "${installed.id}" is bundled with the server (version ${installed.version}); an older version cannot replace it`, 409, 'version', 'theme_builtin', info) };
         if (lower && !flags.downgrade) return { installed, refusal: new SiteError(`the installed version ${installed.version} is newer than ${manifest.version}; send downgrade=1 to install the older one`, 409, 'version', 'theme_newer', info) };
         return { installed };
@@ -245,7 +255,7 @@ export class SiteThemes {
         if (errors.length || !manifest) {
             throw new SiteError(`the theme package is not valid (${errors.length} problem${errors.length === 1 ? '' : 's'}): ${errors[0]?.message ?? 'no theme.json'}`, 400, 'file', 'invalid_package', { errors: errors.map(issue), warnings: warnings.map(issue) });
         }
-        return this.install(manifest, files, bytes, caller, { source: 'upload', ...flags }, warnings);
+        return this.install(manifest, files, bytes, caller, { ...flags, source: 'upload' }, warnings);
     }
 
     /** Packs files made by the server (an export of a site), reads them back through the same checks as an upload and installs them: a package that fails is 409 `export_invalid`. */
@@ -272,17 +282,20 @@ export class SiteThemes {
             integrity: `sha512-${createHash('sha512').update(packedBuffer).digest('base64')}`, manifest, hasScripts: (manifest.js ?? []).length > 0, size: packedBuffer.length,
             installedAt: this.o.now().toISOString(), installedBy: caller.name ?? null,
         };
-        const { created, previous } = await this.o.locked(`theme:${manifest.id}`, async () => {
-            const { installed, refusal } = await this.conflictOf(manifest, flags);
+        const { created, previous, same } = await (flags.held ? (fn: () => Promise<any>) => fn() : (fn: () => Promise<any>) => this.o.locked(`theme:${manifest.id}`, fn))(async () => {
+            const { installed, refusal, same } = await this.conflictOf(manifest, flags, record.integrity);
             if (refusal) throw refusal;
+            if (same) return { created: false, previous: installed, same: true };
             try {
-                await this.store.saveTheme(record, stored, packedBuffer.toString('base64'), { replace: !!installed });
+                await this.store.saveTheme(record, stored, { replace: !!installed });
             } catch (err) {
                 if (err instanceof StoreConflictError) throw new SiteError('the theme was installed at the same moment; try again', 409, undefined, 'conflict');
                 throw err;
             }
-            return { created: !installed, previous: installed };
+            return { created: !installed, previous: installed, same: false };
         });
+        // The same package again changes nothing
+        if (same) return { theme: { ...(await this.item(previous!)), previousVersion: previous!.version, warnings: warnings.map(issue), unchanged: true }, created: false };
         if (!flags.silent) await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
             themeId: record.id, version: record.version, source, ...(previous ? { previousVersion: previous.version } : {}),
         });
@@ -323,8 +336,16 @@ export class SiteThemes {
             license: m.license ?? null, homepage: m.homepage ?? null, demo: m.demo ?? null, engine: m.engine, integrity: theme.integrity, package: theme.package, installedBy: theme.installedBy,
             contents: { pages: (m.pages ?? []).length, sections: (m.sections ?? []).length, parts: (m.parts ?? []).length, blocks: (m.blocks ?? []).length, schemes: (m.schemes ?? []).map((s) => ({ id: s.id, name: s.name })) },
             screenshots: files.filter((f) => f.path.startsWith('screenshots/')).map((f) => this.fileUrl(id, f.path)),
-            manifest: m, files, sites,
+            manifest: m, files, sites: sites.slice(0, 10), usedBy: sites.length,
         };
+    }
+
+    /** `GET /themes/{id}/sites?page&size`: the sites that use the theme, paged. */
+    async sitesOf(id: string, query: Record<string, unknown>): Promise<{ items: Array<{ id: string; name: string }>; total: number }> {
+        await this.require(id);
+        const { skip, size } = v.pageParams(query);
+        const all = await this.store.sitesUsingTheme(id);
+        return { items: all.slice(skip, skip + size), total: all.length };
     }
 
     /** The item of a list: what a card shows. */
@@ -360,13 +381,11 @@ export class SiteThemes {
         return { contentType: file.contentType, bytes: Buffer.from(file.content, 'base64'), hash: file.hash };
     }
 
-    /** `GET /themes/{id}/download`: the packed file as it was installed (the same bytes; an exported theme is the zip the export made). */
+    /** `GET /themes/{id}/download`: the package packed again from the stored files (same contents; the bytes of the zip are the engine's, not those uploaded). */
     async download(id: string, caller: SiteCaller): Promise<{ fileName: string; bytes: Buffer }> {
         this.o.require(caller, SitePermissions.Themes);
         const theme = await this.require(id);
-        const archive = await this.store.getThemeArchive(id);
-        if (archive === undefined) throw new SiteError('theme not found', 404, undefined, 'not_found');
-        return { fileName: `${theme.id}-${theme.version}.zip`, bytes: Buffer.from(archive, 'base64') };
+        return { fileName: `${theme.id}-${theme.version}.zip`, bytes: await this.repack(id) };
     }
 
     /** `DELETE /themes/{id}`: refused (409) for a bundled theme and while a site uses it. */
@@ -377,14 +396,26 @@ export class SiteThemes {
             const theme = await this.require(id);
             if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server and cannot be removed; install a newer version over it to replace it`, 409, undefined, 'theme_builtin');
             const sites = await this.store.sitesUsingTheme(id);
-            if (sites.length) throw new SiteError(`the theme "${id}" is used by ${sites.length} site${sites.length === 1 ? '' : 's'}: ${sites.map((s) => s.name).join(', ')}`, 409, undefined, 'theme_in_use', { sites });
-            await this.store.deleteTheme(id);
+            const inUse = () => new SiteError(`the theme "${id}" is used by ${sites.length} site${sites.length === 1 ? '' : 's'}: ${sites.slice(0, 10).map((s) => s.name).join(', ')}${sites.length > 10 ? ', ...' : ''}`, 409, undefined, 'theme_in_use', { total: sites.length, sites: sites.slice(0, 10) });
+            if (sites.length) throw inUse();
+            // decided again in the same transaction as the delete: a site that took the theme meanwhile (another copy of the server) keeps it
+            if (!(await this.store.deleteTheme(id, { unlessUsed: true }))) {
+                const now = await this.store.sitesUsingTheme(id);
+                sites.splice(0, sites.length, ...now);
+                throw inUse();
+            }
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
             await this.o.emit('site:theme-removed', { themeId: id, name: theme.name, version: theme.version, source: theme.source });
+            // A bundled theme that an upload replaced goes back to the bundled copy (in the same lock: an upload cannot slip in between)
+            const bundled = this.bundled.get(id);
+            if (bundled) {
+                try {
+                    await this.install(bundled.manifest, bundled.files, bundled.bytes, START_CALLER, { source: 'bundled', silent: true, held: true });
+                } catch (err) {
+                    if (!(err instanceof SiteError && err.status === 409)) throw err;
+                }
+            }
         });
-        // A bundled theme that an upload replaced goes back to the bundled copy: the server always has its ten
-        const bundled = this.bundled.get(id);
-        if (bundled && !(await this.store.getTheme(id))) await this.install(bundled.manifest, bundled.files, bundled.bytes, START_CALLER, { source: 'bundled', silent: true });
     }
 
     /** Packs the stored files of a theme again (when the packed file is not kept). */
@@ -422,7 +453,8 @@ export class SiteThemes {
         const result = readThemePackage(files);
         if (!result.theme) throw new SiteError(`the installed theme "${id}" is not valid any more: ${result.errors[0]?.message ?? 'unknown error'}`, 409, 'themeId', 'theme_invalid');
         const theme = scripts ? result.theme : { ...result.theme, js: [] };
-        this.built.set(id, { key, theme });
+        // a replace between the two reads would cache the new files under the old key: cache only when the record is still the one the files were read for
+        if ((await this.store.getTheme(id))?.integrity === record.integrity) this.built.set(id, { key, theme });
         return { theme, record };
     }
 

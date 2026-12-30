@@ -42,7 +42,6 @@ export class MemorySiteStore implements SiteStore {
     private readonly datasets = new Map<string, DatasetRecord>();
     private readonly themes = new Map<string, ThemeRecord>();
     private readonly themeFiles = new Map<string, Map<string, ThemeFileRecord>>();
-    private readonly themeArchives = new Map<string, string>();
 
     // Sites
     async getSite(id: string) {
@@ -338,20 +337,17 @@ export class MemorySiteStore implements SiteStore {
     async readThemeFiles(themeId: string) {
         return [...(this.themeFiles.get(themeId)?.values() ?? [])].sort((a, b) => byText(a.path, b.path)).map(copy);
     }
-    async getThemeArchive(themeId: string) {
-        return this.themeArchives.get(themeId);
-    }
-    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], archive: string, options: { replace: boolean }) {
+    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], options: { replace: boolean }) {
         if (!options.replace && this.themes.has(theme.id)) throw new StoreConflictError('theme');
         if (new Set(files.map((f) => f.path)).size !== files.length) throw new StoreConflictError('theme file');
         this.themes.set(theme.id, copy(theme));
         this.themeFiles.set(theme.id, new Map(files.map((f) => [f.path, copy(f)])));
-        this.themeArchives.set(theme.id, archive);
     }
-    async deleteTheme(id: string) {
+    async deleteTheme(id: string, options: { unlessUsed?: boolean } = {}) {
+        if (options.unlessUsed && [...this.sites.values()].some((s) => s.themeId === id)) return false;
         this.themes.delete(id);
         this.themeFiles.delete(id);
-        this.themeArchives.delete(id);
+        return true;
     }
     async sitesUsingTheme(themeId: string) {
         return [...this.sites.values()].filter((s) => s.themeId === themeId).sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map((s) => ({ id: s.id, name: s.name }));

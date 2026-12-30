@@ -127,7 +127,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     SiteThemes: {
         cols: [
             ['Id', 'tid'], ['Version', 'ctype'], ['Name', 'short'], ['Author', 'short'], ['Description', 'title'], ['Source', 'key'], ['Package', 'short', true], ['Integrity', 'ctype'],
-            ['Manifest', 'long'], ['HasScripts', 'int'], ['Size', 'int'], ['Archive', 'long'], ['InstalledAt', 'time'], ['InstalledBy', 'short', true],
+            ['Manifest', 'long'], ['HasScripts', 'int'], ['Size', 'int'], ['InstalledAt', 'time'], ['InstalledBy', 'short', true],
         ],
         pk: ['Id'],
         since: 7,
@@ -971,13 +971,7 @@ export class SqlSiteStore implements SiteStore {
     readThemeFiles(themeId: string) {
         return this.many('SiteThemeFiles', [['ThemeId', themeId]], [quoteIdent(this.connection.dialect, 'Path')], this.themeFileFrom);
     }
-    async getThemeArchive(themeId: string) {
-        return this.session(async ({ db, t, q }) => {
-            const rows = await db.query<Row>(`SELECT ${q('Archive')} FROM ${t('SiteThemes')} WHERE ${q('Id')} = ?`, [themeId]);
-            return rows[0] ? String(rows[0].Archive ?? '') : undefined;
-        });
-    }
-    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], archive: string, options: { replace: boolean }) {
+    async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], options: { replace: boolean }) {
         try {
             await this.tx(async (c) => {
                 const { db, t, q } = c;
@@ -989,7 +983,7 @@ export class SqlSiteStore implements SiteStore {
                 }
                 await this.insert(c, 'SiteThemes', [
                     ['Id', theme.id], ['Version', theme.version], ['Name', theme.name], ['Author', theme.author], ['Description', theme.description], ['Source', theme.source], ['Package', theme.package],
-                    ['Integrity', theme.integrity], ['Manifest', JSON.stringify(theme.manifest)], ['HasScripts', theme.hasScripts ? 1 : 0], ['Size', theme.size], ['Archive', archive], ['InstalledAt', theme.installedAt], ['InstalledBy', theme.installedBy],
+                    ['Integrity', theme.integrity], ['Manifest', JSON.stringify(theme.manifest)], ['HasScripts', theme.hasScripts ? 1 : 0], ['Size', theme.size], ['InstalledAt', theme.installedAt], ['InstalledBy', theme.installedBy],
                 ]);
                 // One file per insert: a file is up to 5 MB of text, never batch them
                 for (const f of files) await this.insert(c, 'SiteThemeFiles', [['ThemeId', theme.id], ['Path', f.path], ['ContentType', f.contentType], ['Size', f.size], ['Hash', f.hash], ['Content', f.content]]);
@@ -999,11 +993,21 @@ export class SqlSiteStore implements SiteStore {
             throw err;
         }
     }
-    async deleteTheme(id: string) {
+    async deleteTheme(id: string, options: { unlessUsed?: boolean } = {}) {
+        let removed = true;
         await this.tx(async (c) => {
+            if (options.unlessUsed) {
+                const { db, t, q } = c;
+                const used = await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSites')} WHERE ${q('ThemeId')} = ?`, [id]);
+                if (num(used[0]?.N) > 0) {
+                    removed = false;
+                    return;
+                }
+            }
             await this.remove(c, 'SiteThemeFiles', [['ThemeId', id]]);
             await this.remove(c, 'SiteThemes', [['Id', id]]);
         });
+        return removed;
     }
     async sitesUsingTheme(themeId: string) {
         return this.session(async ({ db, t, q }) =>

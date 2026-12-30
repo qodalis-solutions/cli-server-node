@@ -89,9 +89,33 @@ export const RESERVED_ADDRESS_SEGMENTS = ['api', 'ws', 'qd', 'assets'] as const;
 
 /** Whether a path of this server (`/api/...`) is under a reserved prefix. Query and fragment are ignored; only paths that start with a single `/` count. */
 export function isReservedAddress(path: string, extra: readonly string[] = []): boolean {
-    const m = /^\/(?!\/)([^/?#]*)/.exec(path.trim());
-    const first = m?.[1].toLowerCase();
-    return !!first && ((RESERVED_ADDRESS_SEGMENTS as readonly string[]).includes(first) || extra.includes(first));
+    const first = firstSegment(path.trim());
+    // an address that still holds a dot segment after one decode, or does not decode, is refused too: a browser would resolve it somewhere else
+    if (first === undefined) return /^\/(?!\/)/.test(path.trim());
+    return (RESERVED_ADDRESS_SEGMENTS as readonly string[]).includes(first) || extra.includes(first);
+}
+
+/**
+ * The first segment of a path as a browser would reach it: the address is cut at `?` or `#`, backslashes read as slashes, percent escapes decoded once, `.` and `..` resolved
+ * and slashes collapsed, then lower-cased. `undefined` for an address that is not a root path, or whose segments still hold a dot segment after the decode (`%252e`).
+ */
+export function firstSegment(path: string): string | undefined {
+    if (!/^[/\\](?![/\\])/.test(path)) return undefined;
+    let raw = path.replace(/[?#].*$/s, '').replace(/\\/g, '/');
+    try {
+        raw = decodeURIComponent(raw);
+    } catch {
+        return undefined;
+    }
+    const out: string[] = [];
+    for (const part of raw.split('/')) {
+        if (part === '' || part === '.') continue;
+        if (part === '..') out.pop();
+        else out.push(part);
+    }
+    // a dot segment hidden under a second layer of escapes is not resolved here: refuse it as reserved
+    if (out.some((p) => /^(%2e|\.)+$/i.test(p) && /%2e/i.test(p))) return undefined;
+    return out[0]?.toLowerCase() ?? '';
 }
 
 /** The link targets (`{ type: 'url', url: '/api/x' }`) anywhere in a JSON value that point under a reserved prefix of the server. */

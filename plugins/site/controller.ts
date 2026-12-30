@@ -353,6 +353,9 @@ export function createSiteController(service: SiteService): Router {
         const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
         res.status(created ? 201 : 200).json(theme);
     }));
+    router.get('/themes/:id/sites', wrap(async (req, res) => {
+        res.json(await service.themes.sitesOf(req.params.id, req.query));
+    }));
     router.get('/themes/:id', wrap(async (req, res) => {
         res.json(await service.themes.get(req.params.id));
     }));

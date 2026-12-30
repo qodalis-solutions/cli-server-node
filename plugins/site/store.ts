@@ -139,12 +139,10 @@ export interface SiteStore {
     getThemeFile(themeId: string, path: string): Promise<ThemeFileRecord | undefined>;
     /** Every file of the theme with its bytes (a build, an export, a check). */
     readThemeFiles(themeId: string): Promise<ThemeFileRecord[]>;
-    /** The packed file as installed (base64), or undefined. */
-    getThemeArchive(themeId: string): Promise<string | undefined>;
     /** Installs or replaces (the old files go in the same transaction). Without `replace`, an id that exists throws StoreConflictError('theme'). */
-    saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], archive: string, options: { replace: boolean }): Promise<void>;
-    /** Removes the theme and its files; the service refuses a theme that a site uses. */
-    deleteTheme(id: string): Promise<void>;
+    saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], options: { replace: boolean }): Promise<void>;
+    /** Removes the theme and its files. With `unlessUsed` nothing is removed (false) when a site uses it, decided in the same transaction as the delete. */
+    deleteTheme(id: string, options?: { unlessUsed?: boolean }): Promise<boolean>;
     /** The sites that have this theme (id and name), by name. */
     sitesUsingTheme(themeId: string): Promise<Array<{ id: string; name: string }>>;
     /** How many sites use each theme id. */

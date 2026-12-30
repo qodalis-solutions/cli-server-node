@@ -69,6 +69,14 @@ d('bundled themes', () => {
         expect(h.audit.filter((e) => e.event === 'site.theme.update')).toHaveLength(1);
     });
 
+    it('an upload with the version of the bundled theme is refused, whatever its contents (409 theme_builtin); only a higher version replaces it', async () => {
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const a = api(h);
+        const other = await upload(a, '/themes/upload?replace=1', packTheme('harbor', (files) => { files.push({ path: 'css/extra.css', content: Buffer.from('/* more */') } as any); }));
+        expect([other.status, other.body.code]).toEqual([409, 'theme_builtin']);
+        expect((await a.get('/themes/harbor')).body).toMatchObject({ source: 'bundled', version: '3.1.1' });
+    });
+
     it('removing the upload that replaced one brings the bundled copy back', async () => {
         const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
         const a = api(h);

@@ -53,9 +53,9 @@ d.each(STORES)('serving the files of a theme (%s store)', (kind: StoreKind) => {
             const again = await a.agent.get(`/demo${f.path}`).set('If-None-Match', res.headers.etag);
             expect(again.status).toBe(304);
         }
-        // the site stylesheet and the pages keep the site policy
+        // the site stylesheet keeps the site policy; a page that links a theme script gets the script policy (see the apply tests)
         const home = await a.agent.get('/demo');
-        expect(home.headers['content-security-policy']).not.toContain('sandbox');
+        expect(home.headers['content-security-policy']).toContain('sandbox allow-scripts');
         // nothing else of the package is a file of the site
         for (const path of ['/demo/theme.json', '/demo/screenshots/cover.png', '/demo/blocks/hours.html', '/demo/js/harbor.js', '/demo/fonts/fraunces.woff2', '/demo/assets/hero-quay.svg', '/demo/assets/theme.0123456789abcdef0123.svg']) {
             const res = await a.agent.get(path);
