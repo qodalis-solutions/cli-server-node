@@ -120,8 +120,8 @@ describe('site terminal commands', () => {
 
         const media = (await upload(a, site.id, PNG, 'pic.png')).body;
         expect((await runCommand(h.cli, `site media list ${site.id}`)).plain).toMatch(/pic\.png/);
-        expect((await runCommand(h.cli, `site media list ${site.id} --q nothing`)).plain).toContain('No uploads');
-        expect((await runCommand(h.cli, `site media rm ${media.id}`)).plain).toMatch(/Deleted 1 upload/);
+        expect((await runCommand(h.cli, `site media list ${site.id} --q nothing`)).plain).toContain('No files linked');
+        expect((await runCommand(h.cli, `site media rm ${media.id}`)).plain).toMatch(/Unlinked 1 file/);
 
         expect((await runCommand(h.cli, `site export ${site.id}`)).plain).toMatch(/has no live version/);
         await publish(a, site.id, [site.homePageId, about.id]);

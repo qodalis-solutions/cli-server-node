@@ -293,9 +293,8 @@ export function isCalendarDate(value: string): boolean {
 const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-/** The permissions of the filesystem plugin a caller needs to link (read) or upload (write) a file of Files. */
+/** The permission of the filesystem plugin a caller needs to link a file of Files (an upload needs only `site:edit`: the folder is the site's own, set by a site admin). */
 const FILES_READ_PERMISSION = 'files:read';
-const FILES_WRITE_PERMISSION = 'files:write';
 /** The `v` of a media address: the first 8 letters and digits of the file's etag. */
 /** The last part of the public address: the file name made safe (`[A-Za-z0-9._-]`), with the extension of the type. */
 const urlName = (m: { fileName: string; contentType: string }): string => {
@@ -2465,11 +2464,10 @@ export class SiteService {
 
     /**
      * The upload form of the site editor, a convenience over `linkMedia`: the file is stored in the site's media folder through the file service (a name clash is renamed, ` (2)`)
-     * and linked. The type is the one the first bytes say (the declared type and the extension are ignored). Needs `site:edit` and `files:write`.
+     * and linked. The type is the one the first bytes say (the declared type and the extension are ignored). Needs `site:edit` (not `files:write`: the folder is the site's own, set by a site admin).
      */
     async uploadMedia(siteId: string, file: { buffer: Buffer; originalname: string } | undefined, fields: Json, caller: SiteCaller) {
         this.require(caller, SitePermissions.Edit);
-        this.require(caller, FILES_WRITE_PERMISSION);
         const site = await this.requireSite(siteId);
         if (!file) throw new SiteError('send the file as multipart/form-data in the field "file"', 400, 'file');
         if (file.buffer.length > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'file', 'too_large');

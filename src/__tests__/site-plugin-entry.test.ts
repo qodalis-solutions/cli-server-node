@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'fs';
 import { join, resolve } from 'path';
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
@@ -15,6 +15,7 @@ import { QdSiteBuilder, SITE_TABLES, PURGE_JOB_ID } from '../../plugins/site/ind
 import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { QdDatabasesBuilder, sqliteConnection } from '@qodalis/server-plugin-databases';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
+import { OsFileStorageProvider, InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { PNG, engine } from './site/site-test-helpers';
 
 const ROOT = resolve(__dirname, '..', '..');
@@ -43,6 +44,9 @@ async function start(dir: string, options: QdServerOptions = {}, siteOptions: Re
         dataDir: dir,
         allowAnonymousAdmin: true,
         configure: (b) => {
+            // The media of a site are files of Files: the storage is the data folder's `files` (it survives a restart)
+            mkdirSync(join(dir, 'files'), { recursive: true });
+            b.setFileStorageProvider(new OsFileStorageProvider({ allowedPaths: [join(dir, 'files')] }), {});
             b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'site.db', name: 'local' });
             b.addPlugin(jobsEntry);
             b.addPlugin(siteEntry, siteOptions);
@@ -69,14 +73,15 @@ describe('site plugin entry', () => {
         expect((await request(cli.app).get(`${V1}/site/info`)).body).toMatchObject({ render: 'server' });
     });
 
-    it('keeps sites, pages, uploads and published versions across a restart; uploads are files under the data folder', async () => {
+    it('keeps sites, pages, links and published versions across a restart; the uploaded file is a file of Files in the media folder of the site', async () => {
         const dir = dataDir();
         const first = await start(dir);
         const site = (await request(first.app).post(`${V1}/site/sites`).send({ name: 'Persistent', pathPrefix: '/p' })).body;
         const image = await request(first.app).post(`${V1}/site/sites/${site.id}/media`).field('alt', 'Pic').attach('file', PNG, 'pic.png');
         expect(image.status).toBe(201);
         expect((await request(first.app).post(`${V1}/site/sites/${site.id}/publish`).send({ publish: [site.homePageId] })).status).toBe(201);
-        expect(readdirSync(join(dir, 'site', 'media'))).toEqual([image.body.id]);
+        expect(image.body.path).toBe(`${realpathSync(join(dir, 'files'))}/site-media/persistent/pic.png`);
+        expect(readdirSync(join(dir, 'files', 'site-media', 'persistent'))).toEqual(['pic.png']);
         first.eventSocketManager.dispose();
 
         const second = await start(dir);
@@ -90,21 +95,22 @@ describe('site plugin entry', () => {
         expect(Buffer.compare(bytes.body, PNG)).toBe(0);
     });
 
-    it('the settings drive it: mediaDir, maxUploadMb and cacheSeconds', async () => {
+    it('the settings drive it: maxUploadMb and cacheSeconds', async () => {
         const dir = dataDir();
-        const cli = await start(dir, {}, { database: 'local', mediaDir: 'uploads', maxUploadMb: 1, cacheSeconds: 7 });
+        const cli = await start(dir, {}, { database: 'local', maxUploadMb: 1, cacheSeconds: 7 });
         const site = (await request(cli.app).post(`${V1}/site/sites`).send({ name: 'S', pathPrefix: '/s' })).body;
         const big = Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]);
         expect((await request(cli.app).post(`${V1}/site/sites/${site.id}/media`).field('alt', 'x').attach('file', big, 'big.png')).status).toBe(413);
         const ok = await request(cli.app).post(`${V1}/site/sites/${site.id}/media`).field('alt', 'x').attach('file', PNG, 'ok.png');
-        expect(readdirSync(join(dir, 'uploads'))).toEqual([ok.body.id]);
+        expect(ok.status).toBe(201);
+        expect(readdirSync(join(dir, 'files', 'site-media', 's'))).toEqual(['ok.png']);
         await request(cli.app).post(`${V1}/site/sites/${site.id}/publish`).send({ publish: [site.homePageId] });
         expect((await request(cli.app).get('/s')).headers['cache-control']).toBe('public, max-age=7');
     });
 
     it('without a database setting it is in memory; a named database that is not loaded fails the plugin with why', async () => {
         const dir = dataDir();
-        const memory = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(siteEntry) });
+        const memory = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => { b.setFileStorageProvider(new InMemoryFileStorageProvider()); b.addPlugin(siteEntry); } });
         servers.push(memory);
         await memory.serverPlugins.ready();
         expect(memory.serverPlugins.states()[0]).toMatchObject({ name: 'site', status: 'loaded' });
@@ -113,7 +119,7 @@ describe('site plugin entry', () => {
         expect((await request(memory.app).post(`${V1}/site/sites/${site.body.id}/media`).field('alt', 'x').attach('file', PNG, 'a.png')).status).toBe(201);
         expect((await request(memory.app).get(`${V1}/capabilities`)).body.jobs).toBeUndefined();
 
-        const failing = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => b.addPlugin(siteEntry, { database: 'main' }) });
+        const failing = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => { b.setFileStorageProvider(new InMemoryFileStorageProvider()); b.addPlugin(siteEntry, { database: 'main' }); } });
         servers.push(failing);
         await failing.serverPlugins.ready();
         const [state] = failing.serverPlugins.states();
@@ -122,7 +128,7 @@ describe('site plugin entry', () => {
     });
 
     it('configure(builder) adds to the same plugin (client rendering): /publish answers 409 render_on_client and /info says client', async () => {
-        const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(siteEntry, { configure: (sb: QdSiteBuilder) => sb.render('client') }) });
+        const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => { b.setFileStorageProvider(new InMemoryFileStorageProvider()); b.addPlugin(siteEntry, { configure: (sb: QdSiteBuilder) => sb.render('client') }); } });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect((await request(cli.app).get(`${V1}/site/info`)).body.render).toBe('client');
@@ -137,6 +143,16 @@ describe('site plugin entry', () => {
         expect((await request(cli.app).get('/c')).status).toBe(200);
     });
 
+    it('requires the filesystem plugin: without a file storage it does not load and says why', async () => {
+        const cli = createQdServer({ dataDir: dataDir(), allowAnonymousAdmin: true, configure: (b) => b.addPlugin(siteEntry) });
+        servers.push(cli);
+        await cli.serverPlugins.ready();
+        const [state] = cli.serverPlugins.states();
+        expect(state).toMatchObject({ name: 'site', requires: { filesystem: '*' } });
+        expect(state.status).not.toBe('loaded');
+        expect(state.dependencies).toEqual([expect.objectContaining({ id: 'filesystem', status: expect.not.stringMatching(/^ok$/) })]);
+    });
+
     it('its package.json qodalis block follows its entry; the entry is load order 60', () => {
         const pkg = JSON.parse(readFileSync(join(ROOT, 'plugins', 'site', 'package.json'), 'utf8'));
         expect(expectedQodalisBlock(pkg.qodalis, siteEntry as any)).toEqual(pkg.qodalis);
@@ -144,7 +160,7 @@ describe('site plugin entry', () => {
         expect(pkg.name).toBe('@qodalis/server-plugin-site');
         expect(siteEntry.order).toBe(60);
         const keys = pkg.qodalis.config.entries.map((e: any) => e.key);
-        expect(keys).toEqual(['database', 'mediaDir', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'dataMaxRows', 'dataCacheSeconds', 'keepVersions']);
+        expect(keys).toEqual(['database', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'dataMaxRows', 'dataCacheSeconds', 'keepVersions']);
     });
 });
 

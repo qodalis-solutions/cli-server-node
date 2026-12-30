@@ -25,7 +25,7 @@ const ROLES = {
     admin: ['commands:execute', 'site:read', 'site:admin'],
     // a role with the permission of the action but not site:read is refused by the route gate
     writeOnly: ['commands:execute', 'site:edit', 'site:publish', 'site:forms', 'site:admin'],
-    everything: ['commands:execute', 'site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin'],
+    everything: ['commands:execute', 'site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin', 'files:read'],
 };
 
 async function protectedServer(options: { mcp?: boolean } = {}) {
@@ -319,6 +319,20 @@ describe('site permissions', () => {
             await new Promise((resolve) => server.close(resolve));
         }
     }, 30_000);
+
+    it('linking a file needs site:edit and files:read, checked before the body: 403 before 400; an upload needs only site:edit', async () => {
+        const { h, tokens, call, site } = await protectedServer();
+        for (const role of ['reader', 'editor', 'publisher', 'none']) {
+            const withBody = await call('post', `/sites/${site.id}/media`, tokens[role], { path: '/nope.png', alt: 'x' });
+            const badBody = await call('post', `/sites/${site.id}/media`, tokens[role], { nonsense: true });
+            expect([role, withBody.status, badBody.status]).toEqual([role, 403, 403]);
+        }
+        const missing = await call('post', `/sites/${site.id}/media`, tokens.everything, { path: '/nope.png', alt: 'x' });
+        expect([missing.status, missing.body.code]).toEqual([404, 'not_found']);
+        expect((await call('post', `/sites/${site.id}/media`, tokens.everything, { nonsense: true })).status).toBe(400);
+        const up = await request(h.cli.app).post(`${ADMIN}/sites/${site.id}/media`).set('Authorization', `Bearer ${tokens.editor}`).field('alt', 'x').attach('file', PNG, 'e.png');
+        expect(up.status).toBe(201);
+    });
 
     it('a media upload checks site:edit before its body is read: a reader gets 403 for a file far over the limit, an editor gets 413', async () => {
         const { h, tokens, site } = await protectedServer();

@@ -286,7 +286,7 @@ export function createSiteController(service: SiteService): Router {
         // The permissions first: a caller without them gets 403 and a multipart body is never read
         try {
             service.requirePermission(caller(req), SitePermissions.Edit);
-            service.requirePermission(caller(req), multipart(req) ? 'files:write' : 'files:read');
+            if (!multipart(req)) service.requirePermission(caller(req), 'files:read');
             next();
         } catch (err) {
             next(err);

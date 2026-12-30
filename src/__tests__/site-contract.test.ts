@@ -98,7 +98,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'mediaFolder', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
         );
         expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
@@ -109,7 +109,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
         expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
-        expect(keys(media)).toEqual(sorted(['alt', 'contentType', 'createdAt', 'createdBy', 'fileName', 'height', 'id', 'siteId', 'size', 'url', 'width']));
+        expect(keys(media)).toEqual(sorted(['alt', 'createdAt', 'createdBy', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']));
         expect(keys(redirect)).toEqual(sorted(['auto', 'createdAt', 'fromPath', 'id', 'siteId', 'toPath']));
         for (const id of [site.id, site.homePageId, page.id, menu.id, form.id, media.id, redirect.id, version.id, submission.id]) expect(id).toMatch(ULID);
         for (const t of [site.createdAt, page.updatedAt, version.createdAt, media.createdAt, redirect.createdAt, submission.createdAt]) expect(t).toMatch(ISO);
@@ -292,13 +292,13 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const a = await start();
         const site = await a.site();
         const png = await upload(a, site.id, PNG, 'x.bin', { alt: 'ok' });
-        expect([png.status, png.body.contentType, png.body.fileName]).toEqual([201, 'image/png', 'x.png']);
+        expect([png.status, png.body.mime, png.body.name]).toEqual([201, 'image/png', 'x.png']);
         const svg = await upload(a, site.id, Buffer.from('<svg/>'), 'a.svg', { alt: 'x' });
         expect([svg.status, svg.body.code]).toEqual([415, 'unsupported_type']);
         const noAlt = await upload(a, site.id, PNG, 'a.png', {});
         expect([noAlt.status, noAlt.body.field]).toEqual([400, 'alt']);
         const file = await a.agent.get(png.body.url);
-        expect(file.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect(file.headers['cache-control']).toBe('public, max-age=300');
         expect(file.headers['x-content-type-options']).toBe('nosniff');
         expect(file.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
     });

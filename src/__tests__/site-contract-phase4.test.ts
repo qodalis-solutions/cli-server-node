@@ -242,7 +242,7 @@ describe.each(STORES)('site contract, phase 4 (%s)', (kind) => {
     it('P4-10 fonts: font/woff2 is accepted by its signature wOF2 up to 2 MB (413 over), a theme font must be such an upload of the site, a font in use cannot be deleted, the build writes @font-face and the CSP has font-src', async () => {
         const { h, a, site } = await start();
         const font = await upload(a, site.id, WOFF2, 'brand.woff2', {});
-        expect([font.status, font.body.contentType, font.body.fileName]).toEqual([201, 'font/woff2', 'brand.woff2']);
+        expect([font.status, font.body.mime, font.body.name]).toEqual([201, 'font/woff2', 'brand.woff2']);
         expect((await upload(a, site.id, Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(2 * 1024 * 1024)]), 'big.woff2', {})).status).toBe(413);
         expect((await a.get('/info')).body.mediaTypes).toContain('font/woff2');
         const image = (await upload(a, site.id, PNG, 'p.png')).body;
