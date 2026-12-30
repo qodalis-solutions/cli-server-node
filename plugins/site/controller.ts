@@ -295,7 +295,8 @@ export function createSiteController(service: SiteService): Router {
         }
     }, (req, res, next) => (multipart(req) ? upload.single('file')(req, res, next) : next()), wrap(async (req, res) => {
         if (multipart(req)) {
-            res.status(201).json(await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req)));
+            const { item, created } = await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req));
+            res.status(created ? 201 : 200).json(item);
             return;
         }
         const { item, created } = await service.linkMedia(req.params.id, req.body, caller(req));

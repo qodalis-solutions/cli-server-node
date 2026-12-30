@@ -209,6 +209,21 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await a.get(`/media/${item.id}`)).body).toMatchObject({ status: 'changed', size: PNG.length });
     });
 
+    it('an upload onto a path that already has a link refreshes that link (200, same id) and leaves nothing orphaned', async () => {
+        const { a, site } = await start();
+        const first = await upload(a, site.id, PNG, 'real.png', { alt: 'First' });
+        expect(first.status).toBe(201);
+        await drop(first.body.path);
+        expect((await a.get(`/media/${first.body.id}`)).body.status).toBe('missing');
+        const again = await upload(a, site.id, Buffer.concat([PNG, Buffer.alloc(40)]), 'real.png', { alt: 'Second', width: '3', height: '4' });
+        expect(again.status).toBe(200);
+        expect(again.body).toMatchObject({ id: first.body.id, path: first.body.path, status: 'ok', alt: 'Second', size: PNG.length + 40, width: 3, height: 4 });
+        const stat = await files().stat(first.body.path);
+        expect(again.body.etag).toBe(stat.etag);
+        const list = (await a.get(`/sites/${site.id}/media`)).body;
+        expect([list.total, list.items.length, list.items[0].status]).toEqual([1, 1, 'ok']);
+    });
+
     it('a missing file fails validation: a page that uses it is invalid (unknown media), a logo cannot point at it; changed ones still work', async () => {
         const { a, site } = await start();
         await put('/p/a.png', PNG);

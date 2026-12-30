@@ -2551,13 +2551,22 @@ export class SiteService {
             }
             if (!stored.path) throw new SiteError(stored.error ?? 'the file could not be stored', status >= 400 ? status : 400, 'file', stored.code);
             const path = normalizeFilePath(stored.path);
+            const etag = stored.etag ?? (await files.stat(path)).etag ?? '';
+            // The path may already have a link of this site (its file was gone, so Files did not rename): that link is refreshed, as when an existing path is linked
+            const existing = await this.store.getMediaByPath(siteId, path);
+            if (existing) {
+                const media: MediaRecord = { ...existing, contentType: type.contentType, etag, size: file.buffer.length, width, height, alt: typeof fields.alt === 'string' ? alt : existing.alt };
+                await this.store.saveMedia(media, { create: false });
+                await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded over its link`, { siteId });
+                return { item: this.mediaJson(media, 'ok'), created: false };
+            }
             const media: MediaRecord = {
-                id: newId(), siteId, path, fileName: baseName(path), contentType: type.contentType, etag: stored.etag ?? (await files.stat(path)).etag ?? '', size: file.buffer.length, width, height, alt,
+                id: newId(), siteId, path, fileName: baseName(path), contentType: type.contentType, etag, size: file.buffer.length, width, height, alt,
                 createdAt: this.iso(), createdBy: actorName(caller),
             };
             await this.store.saveMedia(media, { create: true });
             await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
-            return this.mediaJson(media, 'ok');
+            return { item: this.mediaJson(media, 'ok'), created: true };
         });
     }
 
