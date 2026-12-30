@@ -113,8 +113,10 @@ export function createSiteController(service: SiteService): Router {
         res.json(await service.updateSite(req.params.id, req.body, caller(req)));
     }));
     router.delete('/sites/:id', wrap(async (req, res) => {
-        await service.deleteSite(req.params.id, caller(req));
-        res.status(204).end();
+        // 204, or 200 with how many flows scoped to the site were disabled (only when there were some)
+        const disabledFlows = await service.deleteSite(req.params.id, caller(req));
+        if (disabledFlows > 0) res.json({ disabledFlows });
+        else res.status(204).end();
     }));
 
     // Pages and revisions

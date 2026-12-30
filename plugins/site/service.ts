@@ -50,6 +50,7 @@ import {
     newId,
     snapshotOf,
     stateOf,
+    type PageState,
     type FormRecord,
     type MediaPatch,
     type MediaRecord,
@@ -132,6 +133,8 @@ export interface SiteServiceOptions {
     /** The server's `server.root` service: whether `GET /` goes to the Console (see `ServerRootService`). */
     rootCheck?: () => { consoleRedirect?: () => boolean } | undefined;
     /** The server's `server.errorPages` service: maintenance (503) and the server's pages. */
+    /** The flows plugin's service, when it is mounted: flows scoped to a site are disabled when the site is deleted. */
+    flows?: () => { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number> } | undefined;
     errorPages?: () => { maintenance?: () => boolean; render(req: import('express').Request, res: import('express').Response, status: 403 | 404 | 500 | 503): Promise<void> } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -424,6 +427,18 @@ export class SiteService {
         return table;
     }
 
+    /**
+     * Raises one of the site's events with `siteId` and `siteName` (every event carries both, so a flow filters on its site). Never throws: a failing bus is logged.
+     * Callers inside a lock do not await it (`void this.emit(...)`): a subscriber must not be able to hold the site's lock.
+     */
+    private async emit(type: string, site: { id: string; name: string }, data: Record<string, unknown> = {}): Promise<void> {
+        try {
+            await this.options.publishEvent?.(type, { siteId: site.id, siteName: site.name, ...data });
+        } catch (err) {
+            this.options.logger?.warn(`site: publishing the event ${type} failed: ${String(err)}`);
+        }
+    }
+
     private async audit(event: string, caller: SiteCaller, target: string, details: string, properties: Record<string, unknown> & { siteId?: string } = {}): Promise<void> {
         this.invalidateRouting();
         try {
@@ -498,6 +513,28 @@ export class SiteService {
         const every = await this.store.listSites();
         const all = q ? every.filter((s) => [s.name, s.pathPrefix, ...s.hosts].some((text) => text.toLowerCase().includes(q))) : every;
         return { items: await Promise.all(all.slice(skip, skip + size).map((s) => this.siteJson(s))), total: all.length };
+    }
+
+    /** A site by its id, else by its exact name (a flow names the site it works on); undefined when none. */
+    async findSite(ref: string): Promise<SiteRecord | undefined> {
+        if (ID_PATTERN.test(ref)) {
+            const byId = await this.store.getSite(ref);
+            if (byId) return byId;
+        }
+        return (await this.store.listSites()).find((s) => s.name === ref);
+    }
+
+    /** A page of a site by its id, else by its path (`/about`); with its path and state. */
+    async findPage(siteId: string, ref: string): Promise<{ id: string; title: string; path: string; state: PageState } | undefined> {
+        const pages = await this.store.listPages(siteId);
+        const paths = this.pathsOf(pages);
+        const page = pages.find((p) => p.id === ref) ?? pages.find((p) => paths.get(p.id) === ref);
+        return page ? { id: page.id, title: page.title, path: paths.get(page.id) ?? joinPath('/', page.slug), state: stateOf(page) } : undefined;
+    }
+
+    /** The pages "Publish the site" takes: those that are not live as they are now (drafts and changed pages), in tree order. */
+    async pagesToPublish(siteId: string): Promise<string[]> {
+        return this.treeOrder(await this.store.listPages(siteId)).filter((p) => stateOf(p) !== 'published').map((p) => p.id);
     }
 
     async getSite(id: string) {
@@ -732,6 +769,10 @@ export class SiteService {
         });
         if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
+        if (touched.has('theme')) await this.emit('site:theme-applied', next, { themeId: 'base' });
+        if (touched.has('pathPrefix') || touched.has('hosts')) {
+            await this.emit('site:address-changed', next, { pathPrefix: next.pathPrefix, hosts: next.hosts, previousPathPrefix: site.pathPrefix, previousHosts: site.hosts, rebuilt: !!version });
+        }
         const json = await this.siteJson(next);
         if (version) return { ...json, rebuilt: true, version };
         return rebuildNeeded ? { ...json, rebuilt: false, rebuildNeeded: true } : { ...json, rebuilt: false };
@@ -761,12 +802,20 @@ export class SiteService {
         if (!caller.can(permission)) throw new SiteError(`forbidden: changing ${field} needs permission ${permission}`, 403, field);
     }
 
-    async deleteSite(id: string, caller: SiteCaller): Promise<void> {
+    /** Deletes a site; answers how many flows scoped to it were disabled (0 without the flows plugin). */
+    async deleteSite(id: string, caller: SiteCaller): Promise<number> {
         this.require(caller, SitePermissions.Admin);
         const site = await this.requireSite(id);
         // The links go with the site; the files stay in Files
         await this.store.deleteSite(id);
-        await this.audit('site.site.delete', caller, `site:${id}`, `Site "${site.name}" deleted`, { siteId: id });
+        let disabledFlows = 0;
+        try {
+            disabledFlows = (await this.options.flows?.()?.disableScope({ plugin: 'site', id }, caller.name ?? 'system')) ?? 0;
+        } catch (err) {
+            this.options.logger?.warn(`site: disabling the flows of the deleted site failed: ${String(err)}`);
+        }
+        await this.audit('site.site.delete', caller, `site:${id}`, `Site "${site.name}" deleted${disabledFlows ? `; ${disabledFlows} flow(s) disabled` : ''}`, { siteId: id, disabledFlows });
+        return disabledFlows;
     }
 
     // ---------------------------------------------------------------- pages
@@ -1000,6 +1049,7 @@ export class SiteService {
         };
         await this.writePage(page, { create: true, revision: { pageId: page.id, revision: 1, snapshot: snapshotOf(page), createdAt: now, createdBy: actorName(caller) } });
         await this.audit('site.page.create', caller, `page:${page.id}`, `Page "${title}" created`, { siteId, pageId: page.id });
+        void this.emit('site:page-saved', site, { pageId: page.id, title: page.title, slug: page.slug, revision: page.revision, action: 'create' });
         return this.pageView(page);
     }
 
@@ -1075,6 +1125,7 @@ export class SiteService {
         next.updatedBy = actorName(caller);
         await this.writePage(next, { create: false, expectedRevision: page.revision, revision: { pageId: id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: actorName(caller) } });
         await this.audit(`site.page.${action}`, caller, `page:${id}`, `Page "${next.title}" ${action === 'restore' ? 'restored' : 'saved'} (revision ${next.revision})`, { siteId: site.id, pageId: id, revision: next.revision });
+        void this.emit('site:page-saved', site, { pageId: id, title: next.title, slug: next.slug, revision: next.revision, action });
         return this.pageView(next);
     }
 
@@ -1165,6 +1216,7 @@ export class SiteService {
         this.checkSlug(slug, page.parentId, page.parentId ? (paths.get(page.parentId) ?? '/') : '/');
         await this.writePage(copy, { create: true, revision: { pageId: copy.id, revision: 1, snapshot: snapshotOf(copy), createdAt: now, createdBy: actorName(caller) } });
         await this.audit('site.page.create', caller, `page:${copy.id}`, `Page "${copy.title}" created by duplicating "${page.title}"`, { siteId: site.id, pageId: copy.id, from: id });
+        void this.emit('site:page-saved', site, { pageId: copy.id, title: copy.title, slug: copy.slug, revision: copy.revision, action: 'create' });
         return this.pageView(copy);
     }
 
@@ -1466,13 +1518,14 @@ export class SiteService {
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
             const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision };
             const byPage = bundledPages;
+            const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
             await change?.save();
             try {
                 const pruned = await this.store.commitPublish({
                     siteId,
                     version,
                     files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
-                    publish: publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id)).map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
+                    publish: toPublish.map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],
                     redirectIdsToDelete: [...toDelete].filter((id) => ![...toSave.values()].some((r) => r.id === id)),
@@ -1487,14 +1540,13 @@ export class SiteService {
                 }
                 throw err;
             }
-            return { site, version };
+            const pathOf = new Map(routes.map((r) => [r.pageId, r.path]));
+            const published = toPublish.map((id) => ({ pageId: id, title: byPage.get(id)!.title, path: pathOf.get(id) ?? null, revision: revisions.get(id)! }));
+            return { site, version, published };
         });
         await this.audit('site.publish', caller, `site:${siteId}`, `Site "${result.site.name}" published as version ${result.version.number}`, { siteId, versionId: result.version.id, number: result.version.number });
-        try {
-            await this.options.publishEvent?.('site:published', { siteId, versionId: result.version.id, number: result.version.number });
-        } catch (err) {
-            this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
-        }
+        await this.emit('site:published', result.site, { versionId: result.version.id, number: result.version.number, note: result.version.note });
+        for (const page of result.published) await this.emit('site:page-published', result.site, { pageId: page.pageId, title: page.title, path: page.path, revision: page.revision, versionId: result.version.id });
         return this.versionJson(result.version, result.version.id);
     }
 
@@ -2733,7 +2785,7 @@ export class SiteService {
         });
         if (!spam) {
             try {
-                await this.options.publishEvent?.('site:form-submitted', { siteId: site.id, formId: form.id, submissionId: submission.id });
+                await this.emit('site:form-submitted', site, { formId: form.id, formName: form.name, submissionId: submission.id, data: submission.data, pagePath });
             } catch (err) {
                 this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
             }

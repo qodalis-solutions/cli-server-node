@@ -1,6 +1,6 @@
 import type { Router, RequestHandler, Request, Response } from 'express';
 import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
-import { SITE_DATA_CHANGED_EVENT, eventFields } from '@qodalis/server-abstractions';
+import { SITE_DATA_CHANGED_EVENT, eventFields, type FlowStepType } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CliSiteCommandProcessor } from './commands';
 import { SITE_PERMISSION_ENTRIES, SITE_PREFIX, createSiteController } from './controller';
@@ -14,6 +14,7 @@ import { SITE_PUBLIC_PREFIX, SitePermissions } from './model';
 import { siteInstalledPlugin } from './package-info';
 import { createPublicSiteController } from './public-controller';
 import { createSiteHandler, siteNotFoundOwner } from './serve';
+import { createSiteFlowSteps } from './flow-steps';
 import { SiteService, type SiteServiceOptions } from './service';
 import { SqlSiteStore, type SiteTableOptions } from './sql-store';
 import type { SiteStore } from './store';
@@ -40,6 +41,10 @@ export function changeOf(event: string): { kind: string; action: string } {
 }
 export const SITE_PUBLISHED_EVENT = 'site:published';
 export const SITE_FORM_SUBMITTED_EVENT = 'site:form-submitted';
+export const SITE_PAGE_SAVED_EVENT = 'site:page-saved';
+export const SITE_PAGE_PUBLISHED_EVENT = 'site:page-published';
+export const SITE_THEME_APPLIED_EVENT = 'site:theme-applied';
+export const SITE_ADDRESS_CHANGED_EVENT = 'site:address-changed';
 
 export interface QdSitePluginResult {
     /** The admin API (`/api/v1/qd/site`). */
@@ -63,6 +68,8 @@ export interface QdSitePluginResult {
     mcpProviders: SiteMcpToolProvider[];
     /** Shared with other plugins as the plugin service `site`. */
     shared: Array<{ name: string; value: unknown }>;
+    /** The steps `site.publish`, `site.page.unpublish`, `site.rebuild` and `site.submission.mark` for the flows plugin (the server shares them as `flows.steps:site`). */
+    flowSteps: { plugin: 'site'; steps: FlowStepType[] };
     service: SiteService;
     store: SiteStore;
     /** Resolves once the store is ready; rejects when the schema fails. */
@@ -183,6 +190,7 @@ export class QdSiteBuilder {
         this.serviceOptions.explorer = explorerOf(services);
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
         this.serviceOptions.rootCheck = () => services?.get<{ consoleRedirect?: () => boolean }>('server.root');
+        this.serviceOptions.flows = () => services?.get<NonNullable<ReturnType<NonNullable<SiteServiceOptions['flows']>>>>('flows');
         this.serviceOptions.errorPages = () => services?.get<NonNullable<ReturnType<NonNullable<SiteServiceOptions['errorPages']>>>>('server.errorPages');
         return this;
     }
@@ -303,6 +311,8 @@ export class QdSiteBuilder {
             consolePages: page ? [page] : [],
             mcpProviders: [new SiteMcpToolProvider(service)],
             shared: [{ name: 'site', value: service }],
+            // The steps for the flows plugin (the server shares them as `flows.steps:site`); nothing reads them without it
+            flowSteps: { plugin: 'site', steps: createSiteFlowSteps(service) },
             service,
             store,
             ready,
@@ -315,6 +325,7 @@ export class QdSiteBuilder {
                 // A live site at the root wins over the Console redirect of `/` (whatever the order the plugins are mounted in)
                 services.get<{ owners: Array<(req: Request) => Promise<boolean>> }>('server.root')?.owners.push((req) => service.servesRoot(req.hostname || String(req.headers.host ?? '')));
                 // Maintenance, and the root site's own 404 for what no route serves (the server runs its not-found owners after every route)
+                service.options.flows = () => services.get<NonNullable<ReturnType<NonNullable<typeof service.options.flows>>>>('flows');
                 service.options.errorPages = () => services.get<NonNullable<ReturnType<NonNullable<typeof service.options.errorPages>>>>('server.errorPages');
                 services.get<{ notFound: Array<(req: Request, res: Response) => Promise<boolean>> }>('server.errorPages')?.notFound.push(siteNotFoundOwner(service));
             },
@@ -332,8 +343,12 @@ export class QdSiteBuilder {
             events: [
                 { type: SITE_CHANGED_EVENT, description: 'A site changed (a page, a menu, a publish, ...): every copy of the server reads its routing table again', group: 'Site', audience: 'internal', triggers: false, sample: { kind: 'page', action: 'update', siteId: '01H...' }, schema: eventFields({ kind: 'string', action: 'string', siteId: 'string' }) },
                 { type: SITE_DATA_CHANGED_EVENT, description: 'Rows of a data source changed (a data set, approved submissions, articles, ...): every copy of the server drops the rows it kept', group: 'Site', audience: 'internal', triggers: false, publishable: true, sample: { source: 'content', collection: 'articles' }, schema: eventFields({ source: 'string', collection: 'string' }) },
-                { type: SITE_PUBLISHED_EVENT, description: 'A site was published: a new version is live', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', versionId: '01H...', number: 3 }, schema: eventFields({ siteId: 'string', versionId: 'string', number: 'integer' }) },
-                { type: SITE_FORM_SUBMITTED_EVENT, description: 'A visitor submitted a form of a site (spam is not reported)', group: 'Site', audience: { permission: SitePermissions.Forms }, sample: { siteId: '01H...', formId: '01H...', submissionId: '01H...' }, schema: eventFields({ siteId: 'string', formId: 'string', submissionId: 'string' }) },
+                { type: SITE_PUBLISHED_EVENT, description: 'A site was published: a new version is live', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', versionId: '01H...', number: 3, note: '' }, schema: eventFields({ siteId: 'string', siteName: 'string', versionId: 'string', number: 'integer', note: 'string' }) },
+                { type: SITE_FORM_SUBMITTED_EVENT, description: 'A visitor submitted a form of a site (spam is not reported)', group: 'Site', audience: { permission: SitePermissions.Forms }, sample: { siteId: '01H...', siteName: 'Company', formId: '01H...', formName: 'Contact', submissionId: '01H...', data: { email: 'ana@example.com' }, pagePath: '/contact' }, schema: eventFields({ siteId: 'string', siteName: 'string', formId: 'string', formName: 'string', submissionId: 'string', data: { type: 'object', description: 'The values the visitor sent, by field name' }, pagePath: { type: 'string', description: 'The page the form was on' } }) },
+                { type: SITE_PAGE_SAVED_EVENT, description: 'A page of a site was created, saved or restored (a draft: it is not live until published)', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', pageId: '01H...', title: 'About', slug: 'about', revision: 4, action: 'update' }, schema: eventFields({ siteId: 'string', siteName: 'string', pageId: 'string', title: 'string', slug: 'string', revision: 'integer', action: { type: 'string', description: 'create, update or restore' } }) },
+                { type: SITE_PAGE_PUBLISHED_EVENT, description: 'A page went live with a publish of its site', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', pageId: '01H...', title: 'About', path: '/about', revision: 4, versionId: '01H...' }, schema: eventFields({ siteId: 'string', siteName: 'string', pageId: 'string', title: 'string', path: 'string', revision: 'integer', versionId: 'string' }) },
+                { type: SITE_THEME_APPLIED_EVENT, description: 'The look (theme) of a site was changed', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', themeId: 'base' }, schema: eventFields({ siteId: 'string', siteName: 'string', themeId: 'string' }) },
+                { type: SITE_ADDRESS_CHANGED_EVENT, description: 'The address of a site (its path or hosts) was changed', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', pathPrefix: '/shop', hosts: [], previousPathPrefix: '', previousHosts: [], rebuilt: true }, schema: eventFields({ siteId: 'string', siteName: 'string', pathPrefix: 'string', hosts: 'array', previousPathPrefix: 'string', previousHosts: 'array', rebuilt: { type: 'boolean', description: 'A live site was built again for the new address' } }) },
             ],
             dispose: () => {
                 unregisterUsage();

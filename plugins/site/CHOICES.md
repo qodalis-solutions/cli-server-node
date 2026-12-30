@@ -291,3 +291,27 @@ The server (core) owns the final answer for requests no route took. It installs 
 - **Order for an unmatched address:** the site that owns it, else maintenance (503), else the server's 404 page for a request that accepts `text/html`, else the framework's answer. Under `/qd` the site never answers (the server's page).
 - **Maintenance.** `server.errorPages.maintenance()` true: a request a site would answer (a site was found for host and path) answers **503** with the server's page (`Retry-After: 120`, `Cache-Control: no-store`) instead of the site's file; an unmatched address outside `/api`, `/ws`, `/qd` answers the same 503 (any `GET`/`HEAD`, whatever it accepts). Routes of plugins and the host are not affected.
 - **Port rule.** A port needs the same two properties: the site's fallback runs after all other routes, and the root site's own 404 replaces the framework's for every `GET`/`HEAD` outside `/api`, `/ws`, `/qd`. In ASP.NET that is the endpoint-routing fallback (`MapFallback`) or middleware after `UseEndpoints`, in FastAPI an exception handler for 404 (`StarletteHTTPException`).
+
+## Site flows, server side (pinned by `site-flows.test.ts`)
+
+**Events** (declared in the event catalogue with a JSON schema, raised **after** the change is stored and outside any lock; an error in a subscriber never fails the request). Every one carries `siteId` and `siteName` besides its own members:
+
+| Event | Raised when | Members |
+|---|---|---|
+| `site:published` | a version is built (publish, publish again, the rebuild after an address change) | `versionId`, `number`, `note` |
+| `site:page-published` | once per page that was published in that version, after `site:published` | `pageId`, `title`, `path`, `revision`, `versionId` |
+| `site:page-saved` | a page is created, updated, restored or duplicated | `pageId`, `title`, `slug`, `revision`, `action` (`create`, `update`, `restore`, `duplicate`) |
+| `site:form-submitted` | a submission is stored and is not spam (a filled honeypot raises nothing) | `formId`, `formName`, `submissionId`, `data`, `pagePath` |
+| `site:theme-applied` | a site update changes its `theme` | `themeId` (`base` until themes exist) |
+| `site:address-changed` | a site update changes `pathPrefix` or `hosts` | `pathPrefix`, `hosts`, `previousPathPrefix`, `previousHosts`, `rebuilt` |
+
+The internal event `site:data-changed` is not part of this list.
+
+**Steps** (group `Site`; registered through the flows step registry as `flowSteps` of the mounted plugin, like `jobs.trigger`; they appear when the flows plugin is mounted, and the site plugin works the same without it). Each runs as the flow's identity, `ctx.caller.permissions`, with the same permission checks as the routes (403 before 400); the step lists the permission in `requiredPermissions`, so a flow must grant it to be published. Errors: a missing site, page or submission, or a bad setting, is `config_error`; anything else `step_error`.
+
+- `site.publish` (`site:publish`): `site` (id or name), `pages` (ids or paths; **without `pages`, the drafts and changed pages**), `note`. Output: `{ versionId, number, pages }` (`pages`: how many were chosen). `site.page.unpublish` outputs `{ versionId, number, pageId }`, `site.rebuild` `{ versionId, number }`; `site.rebuild` accepts an optional `note` (default `Rebuilt`).
+- `site.page.unpublish` (`site:publish`): `site`, `page` (id or path); the page goes back to draft and a version without it is built.
+- `site.rebuild` (`site:publish`): `site`; builds a new version from what is published now (note `Rebuilt`), publishing no draft.
+- `site.submission.mark` (`site:forms`): `submission` (id), `status` (`read` or `spam`; anything else is refused when the flow is saved).
+
+**Scope.** A flow made for a site carries `scope: { plugin: 'site', id: <site id> }` (see the flows README). **Deleting a site** disables the enabled flows with that scope (flows a definition source switches are left alone), when the flows plugin is mounted. `DELETE /sites/{id}` answers `204` as before when none were disabled, and `200 { "disabledFlows": n }` when some were; the audit entry says how many. The flows stay (read, moved, or enabled again by hand). Step names may have up to three parts joined by dots (`site.page.unpublish`); the flows plugin accepts this for every plugin's steps.
