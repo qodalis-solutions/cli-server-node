@@ -1,0 +1,207 @@
+/**
+ * The plugin tools of the admin plugin (`plugins_*`): the Plugin store, the plan, install, update, remove and the settings of a plugin, as tools the
+ * assistant and the MCP endpoint share. Each tool calls the service its `admin plugins` command uses; the plugin store and npm are in-memory fakes.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { QdStoredConfigProvider, qdConfigContext, type QdCaller } from '@qodalis/server-abstractions';
+import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
+import { cleanupServerHosts, FakeServerNet, startServer, type ServerHost } from './server-marketplace-test-helpers';
+
+afterEach(cleanupServerHosts);
+
+const root: QdCaller = { userId: 'root', userName: 'root', permissions: ['*'] };
+const NINE = ['plugins_search', 'plugins_info', 'plugins_installed', 'plugins_plan', 'plugins_install', 'plugins_update', 'plugins_remove', 'plugins_settings_get', 'plugins_settings_set'];
+
+function seeded(): FakeServerNet {
+    const net = new FakeServerNet();
+    net.publish('weather', { icon: '🌤️', versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
+    net.publish('jobs', { versions: [{ version: '2.0.0', serverRange: '^99.0.0' }] });
+    return net;
+}
+
+function demoSettings() {
+    return new QdStoredConfigProvider({
+        id: 'demo',
+        title: 'Demo',
+        sections: [
+            {
+                id: 'main',
+                settings: [
+                    { key: 'limit', type: 'number', default: 5 },
+                    { key: 'apiKey', type: 'secret' },
+                    { key: 'label', type: 'string', default: 'x' },
+                ],
+            },
+        ],
+    });
+}
+
+async function host(extra: { users?: Record<string, string[]> } = {}): Promise<{ h: ServerHost; tools: QdTools }> {
+    const h = await startServer({ net: seeded(), ...extra, configure: (cli) => cli.builder.addConfigProvider(demoSettings()) });
+    return { h, tools: h.cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)! };
+}
+
+const data = (r: { structured?: Record<string, unknown> }) => r.structured as Record<string, any>;
+
+describe('plugin tools: classes and permissions', () => {
+    it('lists the nine tools with their classes, hints and permissions', async () => {
+        const { tools } = await host();
+        const list = await tools.list(root);
+        const byName = Object.fromEntries(list.map((t) => [t.name, t]));
+        for (const name of NINE) expect(byName[name], name).toBeDefined();
+        const classes: Record<string, string> = {};
+        for (const name of NINE) classes[name] = await tools.classify(root, name, { name: 'x', plugin: 'x', action: 'install' });
+        expect(classes).toEqual({
+            plugins_search: 'read',
+            plugins_info: 'read',
+            plugins_installed: 'read',
+            plugins_plan: 'read',
+            plugins_install: 'change',
+            plugins_update: 'change',
+            plugins_remove: 'destructive',
+            plugins_settings_get: 'read',
+            plugins_settings_set: 'change',
+        });
+        expect(byName.plugins_remove.annotations?.destructiveHint).toBe(true);
+        expect(byName.plugins_install.annotations?.readOnlyHint).not.toBe(true);
+        expect(byName.plugins_search.annotations?.readOnlyHint).toBe(true);
+        expect(byName.plugins_install.requiredPermissions).toEqual(['admin:access', 'plugins:install']);
+        expect(byName.plugins_search.requiredPermissions).toEqual(['admin:access']);
+        expect(byName.plugins_settings_get.requiredPermissions).toContain('config:read');
+        expect(byName.plugins_settings_set.requiredPermissions).toContain('config:write');
+        for (const name of ['plugins_install', 'plugins_update', 'plugins_remove']) expect(byName[name].hasPreview, name).toBe(true);
+    });
+
+    it('all are absent without admin:access, and the changes need plugins:install too', async () => {
+        const { tools } = await host({ users: { viewer: ['admin:access'] } });
+        const none: QdCaller = { userId: 'n', userName: 'n', permissions: ['commands:execute'] };
+        const names = (await tools.list(none)).map((t) => t.name);
+        for (const name of NINE) expect(names, name).not.toContain(name);
+        const viewer: QdCaller = { userId: 'v', userName: 'v', permissions: ['admin:access'] };
+        const seen = (await tools.list(viewer)).map((t) => t.name);
+        for (const name of ['plugins_search', 'plugins_info', 'plugins_installed', 'plugins_plan']) expect(seen, name).toContain(name);
+        for (const name of ['plugins_install', 'plugins_update', 'plugins_remove', 'plugins_settings_get', 'plugins_settings_set']) expect(seen, name).not.toContain(name);
+    });
+});
+
+describe('plugin tools: reading', () => {
+    it('plugins_search and plugins_info answer what the service answers', async () => {
+        const { h, tools } = await host();
+        const search = await tools.call(root, 'plugins_search', { query: 'weather' });
+        expect(search.isError).toBe(false);
+        const direct = await h.admin.serverMarketplace!.search({ query: 'weather', pageSize: 50 });
+        expect(data(search).items.map((i: any) => i.name)).toEqual(direct.items.map((i) => i.name));
+        expect(data(search).total).toBe(direct.total);
+        const info = await tools.call(root, 'plugins_info', { name: 'weather' });
+        expect(data(info).name).toBe('weather');
+        expect(data(info).versions.length).toBeGreaterThan(0);
+        const missing = await tools.call(root, 'plugins_info', { name: 'nope' });
+        expect(missing.isError).toBe(true);
+    });
+
+    it('plugins_plan answers the plan of an install, and of a blocked one', async () => {
+        const { tools } = await host();
+        const plan = await tools.call(root, 'plugins_plan', { name: 'weather', action: 'install' });
+        expect(data(plan).ok).toBe(true);
+        expect(data(plan).plugin.name).toBe('weather');
+        const blocked = await tools.call(root, 'plugins_plan', { name: 'jobs', action: 'install' });
+        // The store refuses a version the server cannot run before there is a plan: an error result with the reason
+        expect(blocked.isError).toBe(true);
+        expect(blocked.text).toMatch(/99/);
+    });
+});
+
+describe('plugin tools: install, update, remove', () => {
+    it('the preview of plugins_install lists the plugin and installs nothing', async () => {
+        const { h, tools } = await host();
+        const preview = await tools.preview(root, 'plugins_install', { name: 'weather' });
+        expect(preview).toBeDefined();
+        const table = preview!.blocks.find((b) => b.type === 'table') as { rows: unknown[][] } | undefined;
+        expect(table?.rows.some((r) => r[0] === 'weather')).toBe(true);
+        expect(preview!.blocks.some((b) => b.type === 'callout' && /restart/i.test(b.value))).toBe(true);
+        expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
+    });
+
+    it('the preview of a blocked install says why in a callout', async () => {
+        const { tools } = await host();
+        const preview = await tools.preview(root, 'plugins_install', { name: 'jobs' });
+        expect(preview!.blocks.some((b) => b.type === 'callout' && b.tone === 'danger')).toBe(true);
+    });
+
+    it('a blocked plan makes plugins_install an error result with the reason', async () => {
+        const { h, tools } = await host();
+        const r = await tools.call(root, 'plugins_install', { name: 'jobs' });
+        expect(r.isError).toBe(true);
+        expect(r.text).toMatch(/jobs|99/);
+        expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
+    });
+
+    it('installs, reports the restart, updates and removes (with the dependents refusal and force)', async () => {
+        const { h, tools } = await host();
+        const installed = await tools.call(root, 'plugins_install', { name: 'weather', version: '1.0.0' });
+        expect(installed.isError).toBe(false);
+        expect(data(installed).restartRequired).toBe(true);
+        expect(data(installed).version).toBe('1.0.0');
+        expect((await tools.call(root, 'plugins_installed', {})).structured?.plugins).toHaveLength(1);
+        expect((await tools.call(root, 'plugins_install', { name: 'weather' })).isError).toBe(true);
+
+        const updatePreview = await tools.preview(root, 'plugins_update', { name: 'weather' });
+        expect(updatePreview!.blocks.some((b) => b.type === 'table')).toBe(true);
+        const updated = await tools.call(root, 'plugins_update', { name: 'weather' });
+        expect(data(updated).version).toBe('1.1.0');
+        expect(data(updated).previousVersion).toBe('1.0.0');
+
+        const removePreview = await tools.preview(root, 'plugins_remove', { name: 'weather' });
+        expect(removePreview!.blocks.some((b) => b.type === 'table')).toBe(true);
+        expect((await h.admin.serverMarketplace!.installed()).length).toBe(1);
+        const removed = await tools.call(root, 'plugins_remove', { name: 'weather' });
+        expect(removed.isError).toBe(false);
+        expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
+        expect((await tools.call(root, 'plugins_remove', { name: 'weather' })).isError).toBe(true);
+    });
+});
+
+describe('plugin tools: settings', () => {
+    it('plugins_settings_get never returns a secret value, nor an error that holds it', async () => {
+        const { h, tools } = await host();
+        await h.cli.builder.config.update('demo', 'main', { changes: { apiKey: 'sk-LIVE-123456', limit: 7 } }, qdConfigContext(undefined));
+        const r = await tools.call(root, 'plugins_settings_get', { plugin: 'demo' });
+        expect(r.isError).toBe(false);
+        expect(JSON.stringify(r)).not.toContain('sk-LIVE-123456');
+        const values = data(r).values;
+        expect(values['main.apiKey']).toEqual({ secret: true, set: true });
+        expect(values['main.limit']).toBe(7);
+        expect(values['main.label']).toBe('x');
+        const unset = await tools.call(root, 'plugins_settings_get', { plugin: 'demo', section: 'main' });
+        expect(unset.isError).toBe(false);
+        const none = await tools.call(root, 'plugins_settings_get', { plugin: 'nope' });
+        expect(none.isError).toBe(true);
+    });
+
+    it('plugins_settings_set refuses a plain value for a secret and stores a secret:// reference', async () => {
+        const { h, tools } = await host();
+        const plain = await tools.call(root, 'plugins_settings_set', { plugin: 'demo', values: { 'main.apiKey': 'sk-PLAIN-999999' } });
+        expect(plain.isError).toBe(true);
+        expect(plain.text).toContain('secret://');
+        expect(JSON.stringify(plain)).not.toContain('sk-PLAIN-999999');
+        expect((await h.cli.builder.config.get('demo', qdConfigContext(undefined))).sections[0].entries.find((e) => e.key === 'apiKey')?.isSet).toBeFalsy();
+
+        await h.cli.builder.secrets!.set('db-pass', 'vault-value-1');
+        const ok = await tools.call(root, 'plugins_settings_set', { plugin: 'demo', values: { 'main.apiKey': 'secret://db-pass', 'main.limit': 9 } });
+        expect(ok.isError, ok.text).toBe(false);
+        const after = await tools.call(root, 'plugins_settings_get', { plugin: 'demo' });
+        expect(data(after).values['main.apiKey']).toEqual({ secret: true, set: true });
+        expect(data(after).values['main.limit']).toBe(9);
+        expect(JSON.stringify(after)).not.toContain('vault-value-1');
+        const entry = (await h.cli.builder.config.get('demo', qdConfigContext(undefined))).sections[0].entries.find((e) => e.key === 'apiKey');
+        expect(entry?.secretRef).toBe('db-pass');
+    });
+
+    it('plugins_settings_set refuses an unknown key and changes nothing', async () => {
+        const { tools } = await host();
+        const r = await tools.call(root, 'plugins_settings_set', { plugin: 'demo', values: { 'main.limit': 3, 'main.nope': 1 } });
+        expect(r.isError).toBe(true);
+        const got = await tools.call(root, 'plugins_settings_get', { plugin: 'demo' });
+        expect(data(got).values['main.limit']).toBe(5);
+    });
+});
