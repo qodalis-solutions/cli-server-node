@@ -89,6 +89,7 @@ export {
     SQL_OUTSIDE_FUNCTIONS_SQLITE,
     SQL_SIDE_EFFECT_FUNCTIONS,
     splitSqlStatements,
+    statementIrreversible,
     sqlReadingFor,
     statementKind,
     writeEstimateQuery,

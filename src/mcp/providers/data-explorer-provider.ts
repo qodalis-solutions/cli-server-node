@@ -1,4 +1,4 @@
-import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS, isReadOnly, outsideAccessError, queryParseError, readOnlyError, splitSqlStatements, statementKind } from '@qodalis/server-plugin-data-explorer';
+import { DataExplorerFacade, DataExplorerExecutor, DataExplorerRegistry, EXPORT_DEFAULT_ROWS, EXPORT_MAX_ROWS, DATA_EXPLORER_EXPORT_FORMATS, isReadOnly, outsideAccessError, queryParseError, readOnlyError, splitSqlStatements, statementIrreversible, statementKind } from '@qodalis/server-plugin-data-explorer';
 import { DataExplorerLanguage } from '@qodalis/server-abstractions';
 import type { DataAnswer, DataCall, DataExplorerSavedQueryStore, SavedQueryAuditEntry } from '@qodalis/server-plugin-data-explorer';
 import { DataExplorerCaller } from '@qodalis/server-abstractions';
@@ -117,27 +117,6 @@ const QUERY_TOOL_NOTE =
  * shared file `mcp-data-tools.json`, which the Python and .NET servers are held to as well.
  */
 
-/** The words of one SQL statement outside comments, strings, quoted names and parentheses (what is left decides what the statement is), upper case. */
-function topLevelWords(sql: string): string {
-    let text = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ').replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]/g, ' ');
-    // Parenthesised parts (subqueries, lists) are not the statement: a WHERE in one does not count as the statement's own
-    for (let before = ''; before !== text; ) {
-        before = text;
-        text = text.replace(/\([^()]*\)/g, ' ');
-    }
-    return ` ${text.replace(/[^A-Za-z0-9_]+/g, ' ').toUpperCase()} `;
-}
-
-/** One SQL statement that drops or truncates, alters with a DROP clause, or deletes or updates with no condition of its own. */
-function cannotBeUndone(statement: string): boolean {
-    const words = topLevelWords(statement);
-    const first = words.trim().split(' ')[0];
-    if (first === 'DROP' || first === 'TRUNCATE') return true;
-    if (first === 'ALTER') return words.includes(' DROP ');
-    if ((first === 'DELETE' || first === 'UPDATE') && !words.includes(' WHERE ')) return true;
-    return false;
-}
-
 export class DataExplorerMcpToolProvider implements McpToolProvider {
     readonly name = 'data-explorer';
     /** The operations: the same functions the `data` server command calls. */
@@ -177,17 +156,17 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
         if (!refusal && !queryParseError(language, query)) return 'read';
         // A script: one of its statements may be a write whatever the others are
         if (language === DataExplorerLanguage.Sql && splitSqlStatements(query, options.dialect).length !== 1) return 'destructive';
+        // Text the reader cannot parse is never less than the worst
+        if (queryParseError(language, query)) return 'destructive';
         switch (statementKind(language, query, options.dialect)) {
             case 'insert':
             case 'update':
             case 'delete':
             case 'ddl':
-                // What cannot be undone is destructive: drop, truncate, alter ... drop, and delete or update with no condition
-                return language === DataExplorerLanguage.Sql && cannotBeUndone(query) ? 'destructive' : 'change';
-            case 'read':
-                // A read the guard refuses (it reaches outside the database): not a read
-                return 'change';
+                // What cannot be undone, or cannot be told to, is destructive: drop, truncate, alter ... drop, a delete or update with no condition
+                return statementIrreversible(language, query) ? 'destructive' : 'change';
             default:
+                // Including a text the kind calls a read that the read-only guard refuses: it cannot be understood
                 return 'destructive';
         }
     }

@@ -573,13 +573,19 @@ export class FlowsService {
         return (await this.options.guards?.issues(flow ?? {}, definition as never)) ?? [];
     }
 
-    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
+    /** What `create` checks before it writes: the permission, the name, texts and definition, and the secrets the caller may use. Writes nothing. */
+    async checkCreate(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }): Promise<{ name: string; title: string; description: string; draft: FlowDefinition }> {
         this.require(caller, FlowsPermissions.edit);
         const name = FlowsService.checkName(body.name);
         const title = FlowsService.checkText(body.title, 'title', 200) ?? name;
         const description = FlowsService.checkText(body.description, 'description', 2000) ?? '';
         const draft = body.definition === undefined ? MANUAL_DEFINITION() : this.definitionOf(body.definition);
         this.checkSecretUse(caller, draft);
+        return { name, title, description, draft };
+    }
+
+    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
+        const { name, title, description, draft } = await this.checkCreate(caller, body);
         const now = this.now();
         const flow: FlowRecord = {
             id: randomUUID(),
@@ -623,7 +629,12 @@ export class FlowsService {
         }
     }
 
-    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
+    /** What `saveDraft` checks before it writes (the revision is compared with the stored one here and again, atomically, by the write). Writes nothing. */
+    async checkSaveDraft(
+        caller: FlowsCaller,
+        idOrName: string,
+        body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown },
+    ): Promise<{ flow: FlowRecord; expectedRevision: number; title: string | undefined; description: string | undefined; draft: FlowDefinition }> {
         this.require(caller, FlowsPermissions.edit);
         if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) {
             throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the draftRevision you loaded');
@@ -635,6 +646,11 @@ export class FlowsService {
         if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
         const draft = definition ?? flow.draft;
         if (definition) this.checkSecretUse(caller, definition, flow.draft);
+        return { flow, expectedRevision: body.expectedRevision, title, description, draft };
+    }
+
+    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown; recipe?: { recipe: string; params: Record<string, unknown> } }, options: { audit?: boolean } = {}): Promise<FlowView> {
+        const { flow, expectedRevision, title, description, draft } = await this.checkSaveDraft(caller, idOrName, body);
         const next: FlowRecord = {
             ...flow,
             title: title ?? flow.title,
@@ -650,14 +666,14 @@ export class FlowsService {
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
-        if (!(await this.store.updateFlow(next, body.expectedRevision))) {
+        if (!(await this.store.updateFlow(next, expectedRevision))) {
             const current = await this.store.getFlow(flow.id);
             if (!current) throw FlowsError.notFound('flow');
             throw FlowsError.conflict(current.draftRevision);
         }
         if (options.audit !== false) await this.audit('flows.update', caller, `flow:${flow.name}`, `Updated the draft of flow ${flow.name}`, { flowId: flow.id });
         await this.emit('flow:updated', flow);
-        return this.viewOf({ ...next, draftRevision: body.expectedRevision + 1 });
+        return this.viewOf({ ...next, draftRevision: expectedRevision + 1 });
     }
 
     async remove(caller: FlowsCaller, idOrName: string, options: { force?: boolean } = {}): Promise<void> {
@@ -733,7 +749,8 @@ export class FlowsService {
 
     // ------------------------------------------------------------------ versions and publishing
 
-    async publish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ version: number; issues: FlowIssue[] }> {
+    /** What `publish` checks before it writes: the permission, a valid draft that differs from the published one, the permissions it lists, the subflow runners and the guards of other plugins. Writes nothing. */
+    async checkPublish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ flow: FlowRecord; note: string | undefined; issues: FlowIssue[] }> {
         this.require(caller, FlowsPermissions.publish);
         const note = FlowsService.checkText(body.note, 'note', 500);
         const flow = await this.load(idOrName);
@@ -745,6 +762,16 @@ export class FlowsService {
         if (lacking.length) throw FlowsError.permissionEscalation(lacking);
         await this.checkSubflowRunners(caller, flow.draft);
         await this.checkGuards(caller, flow, flow.draft);
+        return { flow, note, issues };
+    }
+
+    /** The published version of a flow as a definition (undefined before the first publication). */
+    async publishedDefinition(flow: { id: string; publishedVersion: number | null }): Promise<FlowDefinition | undefined> {
+        return flow.publishedVersion === null ? undefined : (await this.store.getVersion(flow.id, flow.publishedVersion))?.definition;
+    }
+
+    async publish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ version: number; issues: FlowIssue[] }> {
+        const { flow, note, issues } = await this.checkPublish(caller, idOrName, body);
         const newest = (await this.store.listVersions(flow.id, { page: 1, size: 1, skip: 0 })).items[0];
         const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
         const now = this.now();
