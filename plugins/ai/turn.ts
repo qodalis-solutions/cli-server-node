@@ -94,6 +94,8 @@ export interface AiAuditEvent {
     conversationId: string;
     tool: string;
     argsHash: string;
+    /** The class of the arguments that were approved. */
+    class: AiToolClass;
     userId: string;
     userName: string;
 }
@@ -114,6 +116,8 @@ export interface AiTurnDeps {
     /** The system text of a model call (default: {@link defaultInstructions}). */
     instructions?: (input: InstructionsInput) => string;
     audit?: (event: AiAuditEvent) => void;
+    /** Where unexpected failures are logged (conversation id and the error, never message content, arguments or results). */
+    logger?: { error(message: string): void; debug(message: string): void };
 }
 
 export interface InstructionsInput {
@@ -144,8 +148,7 @@ export const MAX_TURNS_PER_USER = 2;
 export const MODEL_RESULT_LIMIT = 20_000;
 export const STORED_RESULT_LIMIT = 1024 * 1024;
 export const EVENT_RESULT_LIMIT = 4000;
-/** The most the blocks of a result may weigh (JSON text) when stored, and in an event. */
-const STORED_BLOCKS_LIMIT = 1024 * 1024;
+/** The most the blocks of a result may weigh (JSON text) in an event. */
 const EVENT_BLOCKS_LIMIT = 16 * 1024;
 const MAX_CONTEXT_BYTES = 2048;
 const MODEL_TRIES = 3;
@@ -201,6 +204,18 @@ interface ResolvedModel {
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** The text cut in the middle to at most `limit` bytes of UTF-8. */
+function cutToBytes(text: string, limit: number): { text: string; truncated: boolean } {
+    if (Buffer.byteLength(text, 'utf8') <= limit) return { text, truncated: false };
+    let chars = limit;
+    let cut = truncateMiddle(text, chars);
+    // Multi-byte characters weigh more than one unit: shrink the room until the bytes fit
+    for (let i = 0; i < 20 && Buffer.byteLength(cut.text, 'utf8') > limit; i++) {
+        chars = Math.max(1, Math.floor((chars * limit) / Buffer.byteLength(cut.text, 'utf8')) - 8);
+        cut = truncateMiddle(text, chars);
+    }
+    return { text: cut.text, truncated: true };
+}
 const jsonSafe = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -252,9 +267,8 @@ export class AiTurnRunner {
         if (!message.text.trim() && attachments.length === 0) throw new AiError('bad_request', 'The message is empty.', 400);
         if (message.context !== undefined && Buffer.byteLength(JSON.stringify(message.context), 'utf8') > MAX_CONTEXT_BYTES) throw new AiError('bad_request', 'The page context is over 2 KiB.', 400);
         // From here to the registration nothing awaits, so two sends cannot both pass the checks
-        if (this.runs.has(conversationId) || conversation.status === 'running') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
-        if (this.activeTurnsOf(caller.userId) >= MAX_TURNS_PER_USER) throw new AiError('too_many_turns', 'You already have two turns running.', 429);
-        const run = this.register(conversationId, caller);
+        if (conversation.status === 'running') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
+        const run = this.claim(conversationId, caller);
         try {
             const blocked = await this.budgetProblem(caller.userId);
             if (blocked) throw new AiError(blocked.code, blocked.message, 429);
@@ -280,7 +294,7 @@ export class AiTurnRunner {
                 });
             });
         } catch (error) {
-            this.runs.delete(conversationId);
+            this.release(run);
             throw error;
         }
         const seq = await this.emit(conversationId, 'turn', { turnId: run.turnId });
@@ -301,45 +315,80 @@ export class AiTurnRunner {
         if (approval.status !== 'pending') throw new AiError('approval_stale', 'The approval was already decided.', 409);
         const settings = this.deps.settings();
         const approving = d.decision === 'approve';
-        if (approving && d.scope === 'conversation' && !decideApproval({ tool: approval.tool, cls: approval.class, alwaysAsk: settings.alwaysAsk, grants: [] }).canGrant) {
-            throw new AiError('bad_request', 'This call cannot be approved for the whole conversation.', 400);
-        }
-        let edited: { args: Record<string, unknown>; argsHash: string } | undefined;
+        let edited: { args: Record<string, unknown>; argsHash: string; class: AiToolClass } | undefined;
         if (approving && d.args !== undefined) {
             if (!isPlainObject(d.args)) throw new AiError('bad_request', SENTENCES.notAnObject, 400);
             if (targetsOwnSettings(approval.tool, d.args)) throw new AiError('bad_request', OWN_SETTINGS_MESSAGE, 400);
             const invalid = BUILTIN_NAMES.includes(approval.tool) ? undefined : await this.deps.tools.validate(caller, approval.tool, d.args).catch(() => SENTENCES.unknownTool);
             if (invalid) throw new AiError('bad_request', `Invalid arguments for tool ${approval.tool}: ${invalid}`, 400);
-            edited = { args: d.args, argsHash: argsHash(d.args) };
+            // The class of the arguments that will run, not of the ones the model sent
+            const cls: AiToolClass = BUILTIN_NAMES.includes(approval.tool) ? 'read' : await this.deps.tools.classify(caller, approval.tool, d.args).catch(() => 'destructive' as const);
+            edited = { args: d.args, argsHash: argsHash(d.args), class: cls };
+        }
+        const approvedClass = edited?.class ?? approval.class;
+        if (approving && d.scope === 'conversation' && !decideApproval({ tool: approval.tool, cls: approvedClass, alwaysAsk: settings.alwaysAsk, grants: [] }).canGrant) {
+            throw new AiError('bad_request', 'This call cannot be approved for the whole conversation.', 400);
         }
         await this.locked(conversationId, async () => {
-            const decided = await this.deps.store.approvals.decide(approvalId, {
-                status: approving ? 'approved' : 'denied',
-                ...(approving ? { scope: d.scope ?? 'once' } : {}),
-                ...(d.reason ? { reason: d.reason } : {}),
-                decidedBy: caller.userId,
-                decidedAt: this.stamp(),
-                ...(edited ?? {}),
-            });
-            if (!decided) throw new AiError('approval_stale', 'The approval was already decided.', 409);
-            if (approving && d.scope === 'conversation') {
-                const current = (await this.deps.store.conversations.get(conversationId))!;
-                if (!current.grants.includes(approval.tool)) await this.deps.store.conversations.update(conversationId, { grants: [...current.grants, approval.tool] });
+            // Take the conversation's run slot first (nothing awaits between the check and the claim), so a send cannot start a second run in the
+            // gaps below; a run that is already there picks the decision up at the end of its batch
+            let reserved: Run | undefined;
+            try {
+                reserved = this.claim(conversationId, caller, false);
+            } catch {
+                reserved = undefined;
             }
-            this.deps.audit?.({
-                action: approving ? 'ai.approval.approved' : 'ai.approval.denied',
-                conversationId,
-                tool: approval.tool,
-                argsHash: edited?.argsHash ?? approval.argsHash,
-                userId: caller.userId,
-                userName: caller.userName,
-            });
-            await this.emit(conversationId, 'approval-decided', { approvalId, status: approving ? 'approved' : 'denied' });
-            // A run that is still busy with the batch picks the decision up when the batch ends; otherwise the last decision resumes the turn
-            if (this.runs.has(conversationId) || (await this.deps.store.approvals.pending(conversationId)).length > 0) return;
-            const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', updatedAt: this.stamp() }, { status: 'waiting_approval' });
-            if (resumed) this.launch(this.register(conversationId, caller), true);
+            let resuming: Run | undefined;
+            try {
+                if (reserved && (await this.deps.store.approvals.pending(conversationId)).every((a) => a.id === approvalId) && this.activeTurnsOf(caller.userId) - 1 >= MAX_TURNS_PER_USER) {
+                    throw new AiError('too_many_turns', 'You already have two turns running.', 429);
+                }
+                resuming = await this.record(conversationId, approvalId, approval, caller, d, edited, reserved);
+            } finally {
+                if (reserved && reserved !== resuming) this.release(reserved);
+            }
+            if (resuming) this.launch(resuming, true);
         });
+    }
+
+    /** Records the decision under the lock; the run to start when it was the last one of the batch (and a slot was reserved). */
+    private async record(
+        conversationId: string,
+        approvalId: string,
+        approval: AiApproval,
+        caller: QdCaller,
+        d: { decision: 'approve' | 'deny'; scope?: 'once' | 'conversation'; reason?: string },
+        edited: { args: Record<string, unknown>; argsHash: string; class: AiToolClass } | undefined,
+        reserved: Run | undefined,
+    ): Promise<Run | undefined> {
+        const approving = d.decision === 'approve';
+        const decided = await this.deps.store.approvals.decide(approvalId, {
+            status: approving ? 'approved' : 'denied',
+            ...(approving ? { scope: d.scope ?? 'once' } : {}),
+            ...(d.reason ? { reason: d.reason } : {}),
+            decidedBy: caller.userId,
+            decidedAt: this.stamp(),
+            ...(edited ?? {}),
+        });
+        if (!decided) throw new AiError('approval_stale', 'The approval was already decided.', 409);
+        if (approving && d.scope === 'conversation') {
+            const current = (await this.deps.store.conversations.get(conversationId))!;
+            if (!current.grants.includes(approval.tool)) await this.deps.store.conversations.update(conversationId, { grants: [...current.grants, approval.tool] });
+        }
+        this.deps.audit?.({
+            action: approving ? 'ai.approval.approved' : 'ai.approval.denied',
+            conversationId,
+            tool: approval.tool,
+            argsHash: edited?.argsHash ?? approval.argsHash,
+            class: edited?.class ?? approval.class,
+            userId: caller.userId,
+            userName: caller.userName,
+        });
+        await this.emit(conversationId, 'approval-decided', { approvalId, status: approving ? 'approved' : 'denied' });
+        // A run that is still busy with the batch picks the decision up when the batch ends; otherwise the last decision resumes the turn
+        if (!reserved || (await this.deps.store.approvals.pending(conversationId)).length > 0) return undefined;
+        const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', updatedAt: this.stamp() }, { status: 'waiting_approval' });
+        return resumed ? reserved : undefined;
     }
 
     /** Stops the running turn (the provider call and the tools see their signal abort) and waits until it has ended; a conversation that waits for approvals is closed. */
@@ -388,10 +437,20 @@ export class AiTurnRunner {
         return [...this.runs.values()].filter((r) => r.userId === userId).length;
     }
 
-    private register(conversationId: string, caller: QdCaller): Run {
+    /**
+     * The one place a run is registered: it refuses (nothing awaits between the check and the registration) when the conversation has a run or the person has
+     * two running turns. `limit: false` skips the second check (decide checks it itself before it records a decision).
+     */
+    private claim(conversationId: string, caller: QdCaller, limit = true): Run {
+        if (this.runs.has(conversationId)) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
+        if (limit && this.activeTurnsOf(caller.userId) >= MAX_TURNS_PER_USER) throw new AiError('too_many_turns', 'You already have two turns running.', 429);
         const run: Run = { conversationId, userId: caller.userId, turnId: randomUUID(), caller, controller: new AbortController(), promise: Promise.resolve(), steps: 0 };
         this.runs.set(conversationId, run);
         return run;
+    }
+
+    private release(run: Run): void {
+        if (this.runs.get(run.conversationId) === run) this.runs.delete(run.conversationId);
     }
 
     /** Starts the work of a registered run in the background; the run leaves the map when it ends. */
@@ -409,7 +468,8 @@ export class AiTurnRunner {
     }
 
     /** An unexpected failure (a store that fails): end the turn as an error if it can still be written. */
-    private async crash(run: Run, _error: unknown): Promise<void> {
+    private async crash(run: Run, error: unknown): Promise<void> {
+        this.deps.logger?.error(`ai: the turn of conversation ${run.conversationId} failed: ${(error as Error)?.message ?? error}`);
         try {
             await this.finish(run, 'error', 'internal_error', SENTENCES.internal);
         } catch {
@@ -443,7 +503,10 @@ export class AiTurnRunner {
         const connection = this.deps.connection();
         const provider = connection ? this.deps.providers.forConnection(connection) : undefined;
         if (!connection || !provider || !settings.model.trim()) throw new AiError('not_configured', SENTENCES.notConfigured, 503);
-        const models = await this.deps.providers.models(connection, settings.models).catch(() => settings.models);
+        const models = await this.deps.providers.models(connection, settings.models).catch((error) => {
+            this.deps.logger?.debug(`ai: the models of the connection could not be listed: ${(error as Error)?.message ?? error}`);
+            return settings.models;
+        });
         const capabilities = models.find((m) => m.id === settings.model)?.capabilities;
         if (capabilities && capabilities.tools === false) throw new AiError('capability_missing', 'The model of the assistant has no tools capability.', 400, { capability: 'tools' });
         return { provider, connection, capabilities };
@@ -557,7 +620,10 @@ export class AiTurnRunner {
 
     /** One model call with its tries; stores the assistant message and tells what comes next. */
     private async modelCall(run: Run, usedBefore: number): Promise<CallOutcome> {
-        const model = await this.resolveModel(this.deps.settings()).catch(() => undefined);
+        const model = await this.resolveModel(this.deps.settings()).catch((error) => {
+            this.deps.logger?.error(`ai: the model of conversation ${run.conversationId} cannot be used: ${(error as Error)?.message ?? error}`);
+            return undefined;
+        });
         if (!model) return { kind: 'error', code: 'not_configured', message: SENTENCES.notConfigured };
         const conversation = (await this.deps.store.conversations.get(run.conversationId))!;
         const stored = await this.deps.store.messages.all(run.conversationId);
@@ -580,11 +646,11 @@ export class AiTurnRunner {
         } finally {
             await this.recordUsage(run, model, state);
         }
-        return this.afterCall(run, model, state, failure);
+        return this.afterCall(run, model, state, failure, stored);
     }
 
     /** Stores what the call produced and decides what comes next. */
-    private async afterCall(run: Run, model: ResolvedModel, state: StreamState, failure: unknown): Promise<CallOutcome> {
+    private async afterCall(run: Run, model: ResolvedModel, state: StreamState, failure: unknown, stored: AiStoredMessage[]): Promise<CallOutcome> {
         const aborted = run.controller.signal.aborted;
         const calls = state.parts.filter((p): p is Extract<AiPart, { kind: 'tool-call' }> => p.kind === 'tool-call');
         if (failure !== undefined || aborted || !state.ended) {
@@ -609,12 +675,15 @@ export class AiTurnRunner {
             await this.emit(run.conversationId, 'text', { messageId: state.messageId, delta: text });
         }
         // A second use of an id in one answer gets its own id: the history sent back to the provider must not repeat one
-        const seen = new Set<string>();
+        // ... and so does an id an earlier step of the conversation used (providers that count calls from 0 repeat them)
+        const seen = new Set<string>(stored.flatMap((m) => m.parts.filter((p) => p.kind === 'tool-call').map((p) => (p as { callId: string }).callId)));
+        const inAnswer = new Set<string>();
         const pending: PendingCall[] = [];
         parts = parts.map((p) => {
             if (p.kind !== 'tool-call') return p;
             let callId = p.callId;
-            const duplicate = seen.has(callId);
+            const duplicate = inAnswer.has(callId);
+            inAnswer.add(callId);
             for (let n = 2; seen.has(callId); n++) callId = `${p.callId}~${n}`;
             seen.add(callId);
             pending.push({ callId, name: p.name, args: p.args, duplicate });
@@ -847,14 +916,18 @@ export class AiTurnRunner {
 
     /** Masks the secrets of a result, applies the limits, stores it as a `tool` message and announces it. */
     private async storeResult(run: Run, callId: string, raw: RawResult): Promise<void> {
+        let truncated = false;
+        let blocksText = raw.blocks ? JSON.stringify(redactDeep(raw.blocks)) : undefined;
+        let structuredText = raw.structured ? JSON.stringify(redactDeep(raw.structured)) : undefined;
         const redacted = redactSecretValues(raw.text);
-        const text = truncateMiddle(redacted, STORED_RESULT_LIMIT);
-        let truncated = text.truncated;
-        const blocksText = raw.blocks ? JSON.stringify(redactDeep(raw.blocks)) : undefined;
-        const keepBlocks = blocksText !== undefined && blocksText.length <= STORED_BLOCKS_LIMIT;
-        const structuredText = raw.structured ? JSON.stringify(redactDeep(raw.structured)) : undefined;
-        const keepStructured = structuredText !== undefined && structuredText.length <= STORED_BLOCKS_LIMIT;
-        if ((blocksText !== undefined && !keepBlocks) || (structuredText !== undefined && !keepStructured)) truncated = true;
+        // The stored result as a whole (text, blocks, structured) is at most 1 MiB of UTF-8: structured and blocks go first, then the text is cut
+        const size = () => Buffer.byteLength(redacted, 'utf8') + Buffer.byteLength(blocksText ?? '', 'utf8') + Buffer.byteLength(structuredText ?? '', 'utf8');
+        if (size() > STORED_RESULT_LIMIT && structuredText !== undefined) (structuredText = undefined), (truncated = true);
+        if (size() > STORED_RESULT_LIMIT && blocksText !== undefined) (blocksText = undefined), (truncated = true);
+        const keepBlocks = blocksText !== undefined;
+        const keepStructured = structuredText !== undefined;
+        const text = cutToBytes(redacted, STORED_RESULT_LIMIT);
+        truncated = truncated || text.truncated;
         const result: AiToolResult = {
             callId,
             text: text.text,

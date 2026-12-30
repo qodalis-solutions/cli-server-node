@@ -647,7 +647,7 @@
     ]
   },
   "ownSettingsGuard": {
-    "description": "Section 4.5: a call whose target is the configuration of the plugins ai or ai-* is refused before any approval with the result \"The assistant cannot change its own settings.\" The target is read from the argument named provider, section or plugin (config_set, plugins_settings_set), or from the first word of `value` read as <provider>.<section>.<key> (the command tools config_set and admin_plugins_settings*; only the provider and section parts count, never the key). An id is ai or ai-<anything>, case ignored.",
+    "description": "Section 4.5: a call whose target is the configuration of the plugins ai or ai-* is refused before any approval with the result \"The assistant cannot change its own settings.\" The target is read from the argument named provider, section or plugin (config_set, plugins_settings_set), or from the first word of `value` read as <provider>.<section>.<key> (the command tools config_set and admin_plugins_settings*; only the provider and section parts count, never the key). An id is ai or ai-<anything>, case ignored. Fix round 1: every other config/plugin-settings tool or command form that is not a read (name ending _get, _list, _show, _read, _schema or _info) is guarded the same way (config_reset, plugins_settings_reset, admin_plugins_settings_*...); `path` is read like `value`.",
     "message": "The assistant cannot change its own settings.",
     "cases": [
       {
@@ -813,6 +813,74 @@
         "tool": "flows_get",
         "args": {
           "section": "ai"
+        },
+        "expected": false
+      },
+      {
+        "name": "config_reset section ai",
+        "tool": "config_reset",
+        "args": {
+          "provider": "ai",
+          "section": "settings"
+        },
+        "expected": true
+      },
+      {
+        "name": "config_reset section ai-anthropic",
+        "tool": "config_reset",
+        "args": {
+          "provider": "x",
+          "section": "ai-anthropic"
+        },
+        "expected": true
+      },
+      {
+        "name": "config_reset by path",
+        "tool": "config_reset",
+        "args": {
+          "path": "ai.settings.shell"
+        },
+        "expected": true
+      },
+      {
+        "name": "config_reset on flows",
+        "tool": "config_reset",
+        "args": {
+          "provider": "flows",
+          "section": "flows"
+        },
+        "expected": false
+      },
+      {
+        "name": "plugins_settings_reset plugin ai",
+        "tool": "plugins_settings_reset",
+        "args": {
+          "plugin": "ai"
+        },
+        "expected": true
+      },
+      {
+        "name": "admin plugins settings reset of ai-openai",
+        "tool": "admin_plugins_settings_reset",
+        "args": {
+          "value": "ai-openai"
+        },
+        "expected": true
+      },
+      {
+        "name": "reading the settings of ai is not guarded (config_get)",
+        "tool": "config_get",
+        "args": {
+          "provider": "ai",
+          "section": "settings"
+        },
+        "expected": false
+      },
+      {
+        "name": "reading the settings of ai is not guarded (plugins_settings_get)",
+        "tool": "plugins_settings_get",
+        "args": {
+          "plugin": "ai"
         },
         "expected": false
       }
@@ -1910,7 +1978,7 @@
     ]
   },
   "turns": {
-    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end.",
+    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end. Fix round 1: a call id that was already used in an earlier step of the conversation gets the next free `<id>~n` too.",
     "fakeTools": [
       {
         "name": "t_read",
@@ -4505,6 +4573,183 @@
           }
         ],
         "providerCalls": 2
+      },
+      {
+        "name": "a call id used again in a later step gets its own id, so the approved call runs and the history stays valid",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "call_0",
+              "name": "t_read",
+              "args": {
+                "q": "a"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "tool-call",
+              "callId": "call_0",
+              "name": "t_change",
+              "args": {
+                "v": "1"
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Ok"
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          },
+          {
+            "approve": "call_0~2"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "call_0",
+              "name": "t_read"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "call_0",
+              "text": "read:a"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "call_0~2",
+              "name": "t_change",
+              "class": "change"
+            }
+          },
+          {
+            "type": "approval",
+            "data": {
+              "callId": "call_0~2"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "waiting_approval"
+            }
+          },
+          {
+            "type": "approval-decided",
+            "data": {
+              "status": "approved"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "call_0~2",
+              "isError": false,
+              "text": "changed:1"
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Ok"
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Go"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "call_0",
+                "name": "t_read",
+                "args": {
+                  "q": "a"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "call_0",
+              "text": "read:a"
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "tool-call",
+                "callId": "call_0~2",
+                "name": "t_change",
+                "args": {
+                  "v": "1"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "call_0~2",
+              "text": "changed:1"
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Ok"
+              }
+            ]
+          }
+        ],
+        "providerCalls": 3
       }
     ]
   }

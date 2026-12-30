@@ -448,6 +448,7 @@ export class SqlAiStore implements AiStore {
                 if (decision.reason !== undefined) fields.push(['Reason', decision.reason]);
                 if (decision.args !== undefined) fields.push(['Args', JSON.stringify(decision.args)]);
                 if (decision.argsHash !== undefined) fields.push(['ArgsHash', decision.argsHash]);
+                if (decision.class !== undefined) fields.push(['Class', decision.class]);
                 await db.query(`UPDATE ${t('Approvals')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ? AND ${q('Status')} = 'pending'`, [...fields.map(([, v]) => v), id]);
                 return true;
             }),
