@@ -33,7 +33,7 @@ import {
     DEFAULT_SEARCH_TIMEOUT_MS,
     FileSystemApiOptions,
 } from './filesystem-options';
-import { assertValidName, baseNameOf, isSameOrInside, joinPaths, normalizePath, numberedName, parentOf, splitRelativePath } from './paths';
+import { assertValidName, baseNameOf, canonicalPath, isSameOrInside, joinPaths, normalizePath, numberedName, parentOf, splitRelativePath } from './paths';
 import { ZipEntry, zipStream } from './zip-writer';
 
 const logger = createLogger('FileSystem');
@@ -227,27 +227,31 @@ export class FileService {
     }
 
     /** The entries of a folder, with `mime` and `etag`, filtered and ordered by `query`. */
-    async list(path: string, query: ListQuery = {}, defaults = { hidden: true, order: false }): Promise<FileEntry[]> {
+    async list(rawPath: string, query: ListQuery = {}, defaults = { hidden: true, order: false }): Promise<FileEntry[]> {
+        const path = canonicalPath(rawPath);
         const entries = (await this.provider.list(path)).map(enrich);
         return applyListQuery(entries, query, defaults);
     }
 
     /** The metadata of a file or folder; files get `etag` and `mime`. */
-    async stat(path: string): Promise<FileStat> {
+    async stat(rawPath: string): Promise<FileStat> {
+        const path = canonicalPath(rawPath);
         const stat = await this.provider.stat(path);
         if (stat.type !== 'file') return stat;
         return { ...stat, mime: stat.mime ?? mimeOf(stat.name), etag: stat.etag ?? (await this.ops.etag(path)) };
     }
 
     /** A file's stat, refusing a folder (400 `is_a_directory`). */
-    async statFile(path: string): Promise<FileStat> {
+    async statFile(rawPath: string): Promise<FileStat> {
+        const path = canonicalPath(rawPath);
         const stat = await this.stat(path);
         if (stat.type === 'directory') throw new IsADirectoryError(path);
         return stat;
     }
 
     /** A text file: 413 `too_large` over `maxTextBytes` (before reading it), 415 `not_text` when it is not valid UTF-8. */
-    async cat(path: string): Promise<{ content: string; etag: string }> {
+    async cat(rawPath: string): Promise<{ content: string; etag: string }> {
+        const path = canonicalPath(rawPath);
         const stat = await this.statFile(path);
         const max = this.maxTextBytes;
         if (stat.size > max) throw new FsApiError(413, 'too_large', `The file is ${stat.size} bytes: at most ${max} can be read as text`, { limit: max });
@@ -262,14 +266,15 @@ export class FileService {
 
     /** The up to `max` first bytes of a file. */
     readBytes(path: string, max: number): Promise<Buffer> {
-        return this.ops.readBytes(path, max);
+        return this.ops.readBytes(canonicalPath(path), max);
     }
 
     // ----- writing
     /** Creates folders (and missing parents); the new (last) name follows the name rules. */
-    async mkdir(path: string): Promise<void> {
+    async mkdir(rawPath: string): Promise<void> {
         // every segment: the ones that do not exist yet are created with the name given here
-        for (const segment of normalizePath(path).split('/').filter((x) => x !== '')) assertValidName(segment);
+        for (const segment of normalizePath(rawPath).split('/').filter((x) => x !== '')) assertValidName(segment);
+        const path = canonicalPath(rawPath);
         await this.provider.mkdir(path, true);
     }
 
@@ -277,8 +282,9 @@ export class FileService {
      * Writes a file. `If-Match` (an etag): 412 `conflict` (with the current `etag`, `null` when the file is gone) when it differs;
      * `If-None-Match: *`: 409 `exists` when the file is there; neither (and not `unconditional`): 428 `precondition_required`.
      */
-    async write(path: string, content: Buffer, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
-        assertValidName(baseNameOf(path));
+    async write(rawPath: string, content: Buffer, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
+        assertValidName(baseNameOf(rawPath));
+        const path = canonicalPath(rawPath);
         const max = this.maxUploadBytes;
         if (content.length > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         let etag: string;
@@ -314,7 +320,7 @@ export class FileService {
     /** A new name in the same folder (409 `exists`); a used file's links follow it. */
     async rename(path: string, name: unknown): Promise<{ path: string; warning?: string }> {
         assertValidName(name);
-        const from = normalizePath(path);
+        const from = canonicalPath(path);
         const dest = joinPaths(parentOf(from), name);
         if (dest === from) return { path: dest };
         if (await this.provider.exists(dest)) throw new FsApiError(409, 'exists', `Path already exists: ${dest}`);
@@ -327,14 +333,15 @@ export class FileService {
         const sources = this.readSources(from);
         const folder = await this.targetFolder(to);
         return this.batch(sources, async (source) => {
-            const src = normalizePath(source);
+            const src = canonicalPath(source, 'from');
             const dest = joinPaths(folder, baseNameOf(src));
             if (src === '/') throw new FsApiError(400, 'invalid_target', 'The root cannot be moved');
             if (dest === src) return { path: dest };
             const stat = await this.provider.stat(src);
-            if (stat.type === 'directory' && isSameOrInside(src, folder)) throw new FsApiError(400, 'invalid_target', 'A folder cannot be moved into itself');
+            if (stat.type === 'directory' && (await this.isInside(src, folder))) throw new FsApiError(400, 'invalid_target', 'A folder cannot be moved into itself');
             if (await this.provider.exists(dest)) {
                 if (!overwrite) throw new FsApiError(409, 'exists', `Path already exists: ${dest}`);
+                await this.assertOverwritable(src, dest);
                 await this.provider.remove(dest, true);
                 await this.notify([dest], 'onChanged', (p) => [p]);
             }
@@ -348,15 +355,16 @@ export class FileService {
         const sources = this.readSources(from);
         const folder = await this.targetFolder(to);
         return this.batch(sources, async (source) => {
-            const src = normalizePath(source);
+            const src = canonicalPath(source, 'from');
             if (src === '/') throw new FsApiError(400, 'invalid_target', 'The root cannot be copied');
             const stat = await this.provider.stat(src);
-            if (stat.type === 'directory' && isSameOrInside(src, folder)) throw new FsApiError(400, 'invalid_target', 'A folder cannot be copied into itself');
+            if (stat.type === 'directory' && (await this.isInside(src, folder))) throw new FsApiError(400, 'invalid_target', 'A folder cannot be copied into itself');
             const name = baseNameOf(src);
             let dest = joinPaths(folder, name);
             let warning: string | undefined;
             if (await this.provider.exists(dest)) {
                 if (overwrite && dest !== src) {
+                    await this.assertOverwritable(src, dest);
                     await this.provider.remove(dest, true);
                     warning = await this.notify([dest], 'onChanged', (p) => [p]);
                 } else {
@@ -372,12 +380,29 @@ export class FileService {
         });
     }
 
+    /** The path as the storage really holds it (a storage that has links or case folding resolves them; others keep the path). */
+    private async identityOf(path: string): Promise<string> {
+        return this.provider.identityOf ? normalizePath(await this.provider.identityOf(path)) : path;
+    }
+
+    /** True when `inner` is `outer` or below it, also through links or case variants the storage resolves. */
+    private async isInside(outer: string, inner: string): Promise<boolean> {
+        return isSameOrInside(outer, inner) || isSameOrInside(await this.identityOf(outer), await this.identityOf(inner));
+    }
+
+    /** An overwrite deletes the destination first: refused (400 `invalid_target`) when that would delete the source itself. */
+    private async assertOverwritable(src: string, dest: string): Promise<void> {
+        if (await this.isInside(dest, src)) {
+            throw new FsApiError(400, 'invalid_target', 'The destination is the source or contains it: overwriting would delete the source');
+        }
+    }
+
     /**
      * Deletes a file or folder. A used file, or a folder with a used file inside, is refused (409 `in_use` with the usages) unless
      * `force`. `recursive` defaults to true (what `DELETE /rm` always did).
      */
     async remove(path: string, options: { recursive?: boolean; force?: boolean } = {}): Promise<{ path: string; warning?: string }> {
-        const target = normalizePath(path);
+        const target = canonicalPath(path);
         const stat = await this.provider.stat(target);
         let warning: string | undefined;
         let used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }> = [];
@@ -419,7 +444,7 @@ export class FileService {
      * folders are created. Per file results.
      */
     async upload(folder: string, files: UploadFile[], conflict: ConflictPolicy): Promise<BatchOutcome> {
-        const base = normalizePath(folder);
+        const base = canonicalPath(folder);
         const stat = await this.provider.stat(base);
         if (stat.type !== 'directory') throw new NotADirectoryError(base);
         const outcomes: BatchOutcome = { status: 200, results: [] };
@@ -471,8 +496,9 @@ export class FileService {
     }
 
     /** The upload of before: the file lands exactly at `path`, replacing what is there. */
-    async uploadAt(path: string, file: { size: number; stream(): Readable }): Promise<{ path: string; size: number }> {
-        assertValidName(baseNameOf(path));
+    async uploadAt(rawPath: string, file: { size: number; stream(): Readable }): Promise<{ path: string; size: number }> {
+        assertValidName(baseNameOf(rawPath));
+        const path = canonicalPath(rawPath);
         const max = this.maxUploadBytes;
         if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         const existed = this.usage.size > 0 && (await this.provider.exists(path));
@@ -485,8 +511,9 @@ export class FileService {
      * `write` for a body too large to hold (a spooled file): the condition is checked under the per-path lock of this process, then
      * the stream is written. (Small bodies go through `write`, which uses a storage's native condition, e.g. S3's.)
      */
-    async writeStreamed(path: string, file: { size: number; stream(): Readable }, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
-        assertValidName(baseNameOf(path));
+    async writeStreamed(rawPath: string, file: { size: number; stream(): Readable }, precondition: WritePrecondition): Promise<{ etag: string; size: number; modified: string }> {
+        assertValidName(baseNameOf(rawPath));
+        const path = canonicalPath(rawPath);
         const max = this.maxUploadBytes;
         if (file.size > max) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${max} bytes`, { limit: max });
         if (precondition.ifMatch === undefined && precondition.ifNoneMatch === undefined && !precondition.unconditional) {
@@ -518,7 +545,7 @@ export class FileService {
     /** Entries below `root` whose name contains `q`: stops at `maxVisited` entries or `searchTimeoutMs` (`truncated`). */
     async search(root: string, q: unknown): Promise<{ items: SearchHit[]; truncated: boolean }> {
         if (typeof q !== 'string' || q.trim() === '') throw new FsApiError(400, 'invalid_request', 'Missing required query parameter: q', { field: 'q' });
-        const result = await this.ops.search(root, q, { limit: MAX_SEARCH_HITS, maxVisited: this.maxVisited, timeoutMs: this.searchTimeoutMs });
+        const result = await this.ops.search(canonicalPath(root), q, { limit: MAX_SEARCH_HITS, maxVisited: this.maxVisited, timeoutMs: this.searchTimeoutMs });
         const items = result.items.map((hit) => ({ ...enrich(hit), path: hit.path }) as SearchHit);
         items.sort((a, b) => byName(a.path, b.path));
         return { items, truncated: result.truncated };
@@ -527,7 +554,7 @@ export class FileService {
     // ----- usage
     /** Where each path is used (a folder: what is used below it). */
     async usages(paths: unknown): Promise<{ items: Array<{ path: string; usages: FileUsage[] }>; warning?: string }> {
-        const requested = this.readSources(paths, 'paths').map(normalizePath);
+        const requested = this.readSources(paths, 'paths').map((p) => canonicalPath(p));
         const items: Array<{ path: string; usages: FileUsage[] }> = [];
         let unknown = false;
         for (const path of requested) {
@@ -551,7 +578,7 @@ export class FileService {
      * `maxZipEntries` and `maxZipBytes` (413 `too_large`). Symbolic links are skipped, never followed.
      */
     async planZip(paths: unknown, name?: unknown): Promise<ZipPlan> {
-        const selected = [...new Set(this.readSources(paths, 'paths').map(normalizePath))];
+        const selected = [...new Set(this.readSources(paths, 'paths').map((p) => canonicalPath(p)))];
         if (selected.includes('/')) throw new FsApiError(400, 'invalid_target', 'The root cannot be zipped');
         let archive = 'files.zip';
         if (name !== undefined && name !== null && name !== '') {
@@ -629,7 +656,7 @@ export class FileService {
 
     private async targetFolder(to: unknown): Promise<string> {
         if (typeof to !== 'string' || to === '') throw new FsApiError(400, 'invalid_request', 'Missing required field: to', { field: 'to' });
-        const folder = normalizePath(to);
+        const folder = canonicalPath(to, 'to');
         const stat = await this.provider.stat(folder);
         if (stat.type !== 'directory') throw new NotADirectoryError(folder);
         return folder;

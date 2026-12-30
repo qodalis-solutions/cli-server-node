@@ -264,6 +264,24 @@ export class OsFileStorageProvider implements IFileStorageProvider {
         return this.allowedPaths.map((p) => ({ path: p, name: nodePath.basename(p) || p, writable: true }));
     }
 
+    /** The real path of `path` (links resolved, the case the volume keeps), also when the last segments do not exist yet. */
+    async identityOf(path: string): Promise<string> {
+        const validated = await this.validate(path);
+        let existing = validated;
+        const pending: string[] = [];
+        for (;;) {
+            try {
+                const real = await fs.realpath.native(existing);
+                return pending.length > 0 ? nodePath.join(real, ...pending) : real;
+            } catch {
+                const parent = nodePath.dirname(existing);
+                if (parent === existing) return validated;
+                pending.unshift(nodePath.basename(existing));
+                existing = parent;
+            }
+        }
+    }
+
     async etag(path: string): Promise<string> {
         const resolved = await this.validate(path);
         let stat;

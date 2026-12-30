@@ -6,6 +6,19 @@ export function normalizePath(path: string): string {
     return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
 }
 
+/**
+ * The one form a path takes inside the API: duplicate slashes collapsed, no trailing `/`. A `.` or `..` segment is refused
+ * (403 `forbidden`, the code the contract already has for a path that leaves the storage) on every storage, so no storage resolves it differently from another and a path never aliases another by string.
+ */
+export function canonicalPath(path: unknown, field = 'path'): string {
+    if (typeof path !== 'string' || path === '') throw new FsApiError(400, 'invalid_request', `Missing required field: ${field}`, { field });
+    const normalized = normalizePath(path);
+    if (normalized.split('/').some((segment) => segment === '.' || segment === '..')) {
+        throw new FsApiError(403, 'forbidden', 'Access denied: . and .. segments are not allowed in a path');
+    }
+    return normalized;
+}
+
 /** The folder of a path (`/` for a top-level entry). */
 export function parentOf(path: string): string {
     const normalized = normalizePath(path);

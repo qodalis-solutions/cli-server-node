@@ -45,6 +45,11 @@ export interface IFileStorageProvider {
     /** The top-level folders. Default: one root `/` (writable unless the storage is read-only). */
     roots?(): Promise<FileRoot[]>;
     /**
+     * The path as the storage really holds it, with links and case variants resolved (the OS storage: the real path). Used to
+     * tell that two different path strings name the same entry. Absent: paths are compared as written.
+     */
+    identityOf?(path: string): Promise<string>;
+    /**
      * A value that changes whenever the file's content changes. Default: hex SHA-256 of `"<size>:<modified ISO>"`, first 32
      * characters (never a hash of the content). The value `list` puts in an entry's `etag` must be the same.
      */
