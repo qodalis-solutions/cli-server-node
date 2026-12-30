@@ -161,6 +161,7 @@ Unlinking (`DELETE /media/{id}`) never deletes the file; deleting a site removes
 | `site:design` | a site's name, texts, logo, theme, and menus in use |
 | `site:forms` | submissions (read, mark, delete, export), with `site:read` |
 | `site:admin` | create and delete sites, addresses (`pathPrefix`, `hosts`, `baseUrl`, `indexable`), delete versions, export |
+| `site:themes` | install, replace, download and remove theme packages, and export a site as one (with `site:design`). Reading themes needs only `site:read` |
 
 `PUT /sites/{id}` checks the permission per changed field (a field sent with its current value is not a change).
 
@@ -183,6 +184,8 @@ GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
 GET|POST /sites/{id}/media (JSON { path, alt?, width?, height? } links a file of Files; multipart: file, alt, width?, height? uploads into the site's mediaFolder and links)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
 GET|POST /sites/{id}/redirects       DELETE /redirects/{id}
 GET    /sites/{id}/data/collections  POST /sites/{id}/data/rows       (dynamic data)
+GET    /themes[?q]  /themes/{id}  /themes/{id}/files/{path}  /themes/{id}/download     POST /themes/check|upload     DELETE /themes/{id}
+POST   /sites/{id}/theme  /sites/{id}/theme/export  /sites/{id}/preview     GET /catalog?site={id}     (themes, see below)
 GET|POST /datasets   POST /datasets/test   GET|PUT|DELETE /datasets/{id}   (site:admin, need the data explorer)
 ```
 
@@ -233,14 +236,53 @@ wins). On a server that does not render, the publishing commands end with 1 and 
 | `site versions activate <version> --yes`, `site redirects add <site> <from> <to>`, `site redirects rm <id> --yes` | rollback; redirects | `site:publish` |
 | `site redirects list <site>` | redirects | `site:read` |
 | `site versions rm <version> --yes`, `site versions export <version>`, `site export <site>` | deletes a version; prints the address of the zip | `site:admin` |
+| `site themes list [--q]`, `show <theme>` | installed themes; one theme (what it brings, who uses it) | `site:read` |
+| `site themes install <file in Files> [--replace] [--downgrade]`, `download <theme>`, `rm <theme> --yes` | installs a zip (needs `files:read`); prints the address of the zip; removes | `site:themes` |
+| `site themes apply <site> <theme> [--scheme] [--keep-tokens] [--keep-chrome]` | puts a theme on a site (nothing is published) | `site:design` |
+| `site themes preview <site> <page> [<theme>] [--scheme]` | the page rendered with a theme, nothing changed | `site:read` |
+| `site themes export <site> <id> --name [--version --author --description --pages --sections --replace]` | saves a site as a theme | `site:design` + `site:themes` |
 | `site flows list <site>` | the flows scoped to the site (only with the flows plugin) | `site:read` (+ `flows:read`) |
 
 ## MCP tools
 
 `site_sites_list`, `site_pages_list`, `site_page_get`, `site_parts_list`, `site_part_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
 `site_data_collections`, `site_datasets_list` (read-only) and
+`site_themes_list` (read-only), `site_theme_apply` and
 `site_page_create`, `site_page_update`, `site_publish` (not on a read-only server; `site_publish` is an error where the
 server does not render).
+
+## Themes
+
+A theme is a **package** (a zip, one version per server) that gives a site a look: colours and fonts, a header and footer, pages and shared sections to start
+from, own blocks, styles and scripts. The built-in look is the theme `base` (no files, cannot be removed; stored as `themeId` null, shown as `"base"`). The
+format and the checks belong to `@qodalis/site-engine` (`readThemePackage`); the plugin stores, serves and applies packages. Spec:
+`web-cli/docs/superpowers/specs/2026-12-30-site-themes-design.md`. Every rule the plugin chose is in `CHOICES.md`, "Themes rules".
+
+| Route | What it does | Permission |
+|---|---|---|
+| `GET /themes?q&page&size` | `{ items, total }`: `id, name, version, author, description, source, builtin, hasScripts, scriptsActive, cover, usedBy, size, installedAt` | `site:read` |
+| `GET /themes/{id}` | the item plus `license, homepage, demo, engine, integrity, contents { pages, sections, parts, blocks, schemes }, screenshots, manifest, files, sites` | `site:read` |
+| `GET /themes/{id}/files/{path}` | a file of the package that a browser may be sent: `screenshots/`, `assets/`, `fonts/`, `css/`, `js/`; any other path is 404 | `site:read` |
+| `GET /themes/{id}/download` | the zip as installed (the same bytes) | `site:themes` |
+| `POST /themes/check` (multipart `file`) | `{ ok, manifest, errors[], warnings[], replaces? }`; installs nothing; a bad package is an answer, not an error | `site:themes` |
+| `POST /themes/upload?replace=1&downgrade=1` (multipart `file`) | installs: 201 new, 200 replaced. 400 `invalid_package` (with `errors`), 409 `theme_exists`, `theme_newer`, `theme_builtin` | `site:themes` |
+| `DELETE /themes/{id}` | 204; 409 `theme_builtin` (bundled), `theme_in_use` (with the sites) | `site:themes` |
+| `POST /sites/{id}/theme` `{ themeId, scheme?, tokens: theme\|keep, chrome: theme\|keep, revision? }` or `{ restore, revision? }` | applies a theme (never publishes): `{ site, changes { theme, tokens, chrome }, addedParts, warnings, unpublished: true, undo }`; send `undo` back as `restore` to undo | `site:design` |
+| `POST /sites/{id}/preview` `{ pageId, themeId?, scheme? }` | `{ html, csp, sandbox }` for an iframe; no theme scripts, pictures inline | `site:read` |
+| `POST /sites/{id}/theme/export` `{ id, name, version, author, description?, pages[], sections[], replace? }` | the site as a package, installed with source `export`; the answer is the theme item plus `warnings` | `site:design` + `site:themes` |
+| `POST /sites` with `{ themeId, scheme?, pages: [theme page ids] }` | a new site from a theme (home page, chosen pages as drafts, chrome parts, pictures in `theme/<id>/`); the answer has `warnings` | `site:admin` |
+| `GET /catalog?site={id}` | the block catalogue of the site's theme (the theme's own blocks and variants) | `site:read` |
+
+Limits: 20 MB packed, 40 MB unpacked, 400 files, 5 MB a file, a path of at most 160 characters, at most 8 stylesheets and 8 scripts. Bundled themes: the ten
+(harbor, lumen, quill, atlas, ember, folio, market, summit, verde, manual) are packed from `site-engine` at build (`scripts/pack-themes.js`, into
+`bundled-themes/`, git-ignored) and installed at start when missing or older (`source: bundled`; `setBundledThemesDir(dir|false)`). The setting
+`themeScripts` (`allow` default, `official`, `deny`) decides whether theme scripts run: when not, pages are built without them.
+
+Serving: a built page references `/assets/theme.<hash>.<ext>` and `/assets/pack.<id>.<hash>.<ext>` (stylesheets, scripts, fonts, pictures of a theme and its
+own blocks). They are served with `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options: nosniff` and
+`Cache-Control: public, max-age=31536000, immutable`. Publishing a site on a theme runs `checkBuiltScripts` on every page: a finding is 400 `invalid_build`.
+Events: `site:theme-applied` (`{ siteId, siteName, themeId, themeVersion, scheme, change: apply|restore|create|tokens }`), `site:theme-installed`,
+`site:theme-removed`. Audit: `site.theme.install|update|remove|apply|export`. Flow step `site.theme.apply`.
 
 ## Data
 
