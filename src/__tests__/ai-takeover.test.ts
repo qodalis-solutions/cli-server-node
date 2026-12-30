@@ -199,6 +199,23 @@ describe('fix round 1', () => {
         expect((await a.store.conversations.get(conv.id))!.status).toBe('restarting');
     });
 
+    it('5: a decision during the shutdown grace is refused 503 shutting_down: the approval stays pending and the conversation keeps waiting', async () => {
+        const { make } = await copies({ script: [[call('c1', 't_slow'), call('c2', 't_change', { v: '1' }), END_CALLS]], shutdownGraceMs: 300 });
+        const a = await make('A', { shutdownGraceMs: 300 });
+        const waiting = await a.conversation();
+        await a.runner.send(waiting.id, a.caller, message('go'));
+        await a.log.slowStarted;
+        // a second conversation that waits for the person while the first one is still in its tool
+        const w2 = await a.conversation({ status: 'waiting_approval' });
+        await a.store.approvals.create({ id: 'ap-w2', conversationId: w2.id, callId: 'x1', tool: 't_change', args: { v: '1' }, argsHash: 'h', class: 'change', status: 'pending' });
+        const shutting = a.lease!.shutdown();
+        await new Promise((r) => setTimeout(r, 20));
+        await expect(a.runner.decide(w2.id, 'ap-w2', a.caller, { decision: 'approve' })).rejects.toMatchObject({ code: 'shutting_down', status: 503 });
+        expect((await a.store.approvals.get('ap-w2'))!.status).toBe('pending');
+        expect((await a.store.conversations.get(w2.id))!.status).toBe('waiting_approval');
+        await shutting;
+    });
+
     it('4: a send on a restarting conversation is turn_running 409 and changes nothing', async () => {
         const { store, c, make } = await copies({ script: [[text('no')]] });
         const a = await make('A');
