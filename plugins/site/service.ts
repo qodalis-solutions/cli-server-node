@@ -181,7 +181,7 @@ export function itemAddress(path: string): string {
 }
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is 16 to 64 hex characters of its SHA-256). */
-const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{16,64}\.(js|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
+export const THEME_ASSET = /^\/assets\/(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{16,64}\.(js|png|jpg|jpeg|webp|gif|avif|svg|woff2)$/;
 const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
 /** Built files that hold bytes, not text: sent and stored as base64. */
 const isBinaryType = (type: string) => /^(image\/(png|jpeg|webp|gif|avif)|font\/woff2)$/.test(type);

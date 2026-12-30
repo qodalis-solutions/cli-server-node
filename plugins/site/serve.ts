@@ -4,7 +4,7 @@ import { fillTemplate, type DataRow } from '@qodalis/site-engine';
 import { scanRegions } from './regions';
 import { isSiteKey, SourceUnavailableError } from './data';
 import type { RoutingEntry, VersionFileRecord } from './model';
-import type { SiteService } from './service';
+import { THEME_ASSET, type SiteService } from './service';
 
 /** Sent on every response of a site: no script, styles and images from the site, frames of two video hosts, forms to itself. */
 export const SITE_CSP =
@@ -69,6 +69,9 @@ export function pickSite(table: RoutingEntry[], host: string, path: string): Rou
     return matching[0];
 }
 
+/** What every file of a theme or a block pack is sent with (spec "How the servers send theme and pack files"). */
+export const THEME_FILE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+
 function baseHeaders(res: Response, cacheControl: string): void {
     res.removeHeader('X-Powered-By');
     res.set({ 'Content-Security-Policy': SITE_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Cache-Control': cacheControl });
@@ -106,9 +109,11 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             // An item page's own file (`<path>/[key]`) is a template: it is never sent as it is
             const file = unsafe || rel.endsWith('/[key]') ? undefined : await service.store.getVersionFile(site.activeVersionId, rel);
             if (file) {
-                const collections = regionCollections(file);
+                const collections = file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
                 if (!collections) {
                     baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
+                    // A file a theme or a plugin brought (an SVG above all) never runs anything, whatever the checks missed: sandboxed, nothing loadable, never sniffed
+                    if (THEME_ASSET.test(rel)) res.set('Content-Security-Policy', THEME_FILE_CSP);
                     res.set('ETag', file.etag);
                     if (req.headers['if-none-match'] === file.etag && file.status === 200) {
                         res.status(304).end();
