@@ -35,6 +35,8 @@ export const PUBLISH_JOB_ID = 'content-publish-scheduled';
 export const importJobId = (sourceId: string) => `content-import:${sourceId}`;
 
 export const CONTENT_CHANGED_EVENT = 'content:changed';
+/** The event the site plugin listens to (the name is `SITE_DATA_CHANGED_EVENT` of the abstractions; written out so this plugin needs nothing from the site plugin). */
+const SITE_DATA_CHANGED = 'site:data-changed';
 
 export interface QdContentPluginResult {
     /** The admin API (`/api/v1/qd/content`). */
@@ -290,6 +292,7 @@ export class QdContentBuilder {
                     const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
                     await cache?.deleteByTag('content:articles').catch(() => undefined);
                     void bus?.publish(CONTENT_CHANGED_EVENT, { kind: 'content', action: prop })?.catch?.(() => undefined);
+                    void bus?.publish(SITE_DATA_CHANGED, { source: 'content', collection: 'articles' })?.catch?.(() => undefined);
                     return result;
                 };
             },
@@ -302,6 +305,8 @@ export class QdContentBuilder {
                 // This copy drops its answers before the change is reported done; the event tells the other copies
                 await cache?.deleteByTag('content:articles').catch(() => undefined);
                 void bus?.publish(CONTENT_CHANGED_EVENT, { kind, action, ...(typeof properties?.slug === 'string' ? { slug: properties.slug } : {}) })?.catch?.(() => undefined);
+                // Sites that show articles drop the rows they kept (the site plugin declares this event)
+                void bus?.publish(SITE_DATA_CHANGED, { source: 'content', collection: 'articles' })?.catch?.(() => undefined);
             },
             store,
             ...(notifications ? { notifications } : {}),
