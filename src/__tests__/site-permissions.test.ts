@@ -3,6 +3,7 @@
  * service checks the permission of each action); per-field checks of PUT /sites/{id}; public routes and served pages need no sign-in.
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import http from 'http';
 import request from 'supertest';
 import { ADMIN, PNG, PUBLIC, doc, formBlock, startSite, type Harness } from './site/site-test-helpers';
 import { protect, runCommand, subPermissions } from './command-test-helpers';
@@ -276,10 +277,46 @@ describe('site permissions', () => {
 
     it('a build upload checks site:publish before its body is read: a reader gets 403 for a body far over the limit, a publisher would get 413', async () => {
         const { h, tokens, site } = await protectedServer();
-        const big = JSON.stringify({ stamp: 'x', files: [], routes: [], pad: 'a'.repeat(28 * 1024 * 1024) });
-        const post = (token: string) => request(h.cli.app).post(`${ADMIN}/sites/${site.id}/versions`).set('Authorization', `Bearer ${token}`).set('Content-Type', 'application/json').send(big);
-        const reader = await post(tokens.reader);
-        expect([reader.status, reader.body.code]).toEqual([403, 'forbidden']);
-        expect((await post(tokens.publisher)).status).toBe(413);
+        const big = Buffer.from(JSON.stringify({ stamp: 'x', files: [], routes: [], pad: 'a'.repeat(28 * 1024 * 1024) }));
+        const server = http.createServer(h.cli.app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = (server.address() as { port: number }).port;
+        // The server answers before it has read the body, so the client's write may end in EPIPE/ECONNRESET: the pass condition is the status line (and the body when it arrives), never the whole body being written
+        const post = (token: string) =>
+            new Promise<{ status: number; body: any }>((resolve, reject) => {
+                const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `${ADMIN}/sites/${site.id}/versions`, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Content-Length': big.length } });
+                let settled = false;
+                const done = (status: number, text: string) => {
+                    if (settled) return;
+                    settled = true;
+                    let body: any = {};
+                    try {
+                        body = JSON.parse(text);
+                    } catch {
+                        // a reset can cut the body
+                    }
+                    resolve({ status, body });
+                };
+                req.on('response', (res) => {
+                    const chunks: Buffer[] = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => done(res.statusCode ?? 0, Buffer.concat(chunks).toString('utf8')));
+                    res.on('error', () => done(res.statusCode ?? 0, Buffer.concat(chunks).toString('utf8')));
+                    res.on('close', () => done(res.statusCode ?? 0, Buffer.concat(chunks).toString('utf8')));
+                });
+                req.on('error', (err) => {
+                    if (!settled) setTimeout(() => !settled && reject(err), 200);
+                });
+                req.end(big);
+            });
+        try {
+            const reader = await post(tokens.reader);
+            expect(reader.status).toBe(403);
+            if (reader.body.code !== undefined) expect(reader.body.code).toBe('forbidden');
+            expect((await post(tokens.publisher)).status).toBe(413);
+        } finally {
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(resolve));
+        }
     }, 30_000);
 });
