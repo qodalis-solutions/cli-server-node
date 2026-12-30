@@ -339,13 +339,13 @@ export class FileService {
             if (dest === src) return { path: dest };
             const stat = await this.provider.stat(src);
             if (stat.type === 'directory' && (await this.isInside(src, folder))) throw new FsApiError(400, 'invalid_target', 'A folder cannot be moved into itself');
+            let overwriteWarning: string | undefined;
             if (await this.provider.exists(dest)) {
                 if (!overwrite) throw new FsApiError(409, 'exists', `Path already exists: ${dest}`);
                 await this.assertOverwritable(src, dest);
-                await this.provider.remove(dest, true);
-                await this.notify([dest], 'onChanged', (p) => [p]);
+                overwriteWarning = await this.clearDestination(dest);
             }
-            const warning = await this.relocate(src, dest);
+            const warning = (await this.relocate(src, dest)) ?? overwriteWarning;
             return { path: dest, ...(warning ? { warning } : {}) };
         });
     }
@@ -365,8 +365,7 @@ export class FileService {
             if (await this.provider.exists(dest)) {
                 if (overwrite && dest !== src) {
                     await this.assertOverwritable(src, dest);
-                    await this.provider.remove(dest, true);
-                    warning = await this.notify([dest], 'onChanged', (p) => [p]);
+                    warning = await this.clearDestination(dest);
                 } else {
                     for (let n = 2; ; n++) {
                         dest = joinPaths(folder, numberedName(name, n, stat.type === 'file'));
@@ -388,6 +387,17 @@ export class FileService {
     /** True when `inner` is `outer` or below it, also through links or case variants the storage resolves. */
     private async isInside(outer: string, inner: string): Promise<boolean> {
         return isSameOrInside(outer, inner) || isSameOrInside(await this.identityOf(outer), await this.identityOf(inner));
+    }
+
+    /**
+     * Removes what an overwrite replaces. A file is replaced: a provider that uses it hears `onChanged`. A folder is deleted: the delete
+     * guard runs (409 `in_use` when a used file is inside) and the providers hear `onRemoved`. Answers the `usage_unknown` warning.
+     */
+    private async clearDestination(dest: string): Promise<string | undefined> {
+        const stat = await this.provider.stat(dest);
+        if (stat.type === 'directory') return (await this.remove(dest, { recursive: true })).warning;
+        await this.provider.remove(dest, true);
+        return this.notify([dest], 'onChanged', (p) => [p]);
     }
 
     /** An overwrite deletes the destination first: refused (400 `invalid_target`) when that would delete the source itself. */
@@ -730,7 +740,15 @@ export class FileService {
                 } else if (provider.usagesUnder) {
                     map = await provider.usagesUnder(path);
                 } else {
-                    below ??= await this.filesBelow(path);
+                    if (below === undefined) {
+                        const walked = await this.filesBelow(path);
+                        below = walked.files;
+                        if (walked.truncated) {
+                            // Used files beyond the walk are not seen: the operation goes through and says so, as for a provider that fails
+                            logger.warn('File usage of %s could not be checked below %d entries (maxVisited): usage_unknown', path, this.maxVisited);
+                            unknown = true;
+                        }
+                    }
                     map = below.length > 0 ? await provider.usages(below) : new Map();
                 }
                 const filtered = new Map([...map].filter(([, list]) => list.length > 0));
@@ -750,7 +768,7 @@ export class FileService {
     }
 
     /** Every file below a folder (bounded by `maxVisited`; symbolic links are not followed). */
-    private async filesBelow(folder: string): Promise<string[]> {
+    private async filesBelow(folder: string): Promise<{ files: string[]; truncated: boolean }> {
         const files: string[] = [];
         const queue = [folder];
         let visited = 0;
@@ -771,7 +789,7 @@ export class FileService {
                 else files.push(path);
             }
         }
-        return files;
+        return { files, truncated: queue.length > 0 };
     }
 }
 
