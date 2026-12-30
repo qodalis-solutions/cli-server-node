@@ -17,6 +17,8 @@ export const EVENTS_KEPT_MS = 24 * 3_600_000;
 
 /** `stop` was asked on a copy that does not run the turn: the copy that does stops it. */
 export const AI_STOP_EVENT = 'ai:stop';
+/** An approval was decided on a copy that may not own the turn: every copy looks whether the conversation can go on. */
+export const AI_DECIDED_EVENT = 'ai:decided';
 
 /** The events the ai plugin publishes (its event catalog entries; source `ai`). */
 export const AI_EVENTS: QdEventDeclaration[] = [
@@ -29,6 +31,16 @@ export const AI_EVENTS: QdEventDeclaration[] = [
         history: false,
         sample: { conversationId: 'c1' },
         schema: eventFields({ conversationId: 'string' }),
+    },
+    {
+        type: AI_DECIDED_EVENT,
+        description: 'An approval of the assistant was decided: the copies of the server see whether the conversation that waited for it can go on',
+        group: 'AI assistant',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+        sample: { conversationId: 'c1', userId: 'u1' },
+        schema: eventFields({ conversationId: 'string', userId: 'string' }),
     },
 ];
 
@@ -62,9 +74,15 @@ export class AiLease {
     private handlers: AiLeaseHandlers | undefined;
     private scanTimer: ReturnType<typeof setInterval> | undefined;
     private scanning: Promise<void> | undefined;
+    private shuttingDown = false;
 
     constructor(private readonly deps: AiLeaseDeps) {
         this.ownerId = deps.ownerId ?? randomUUID();
+    }
+
+    /** True once a graceful shutdown began: nothing takes a conversation over and no run starts. */
+    get closing(): boolean {
+        return this.shuttingDown;
     }
 
     bind(handlers: AiLeaseHandlers): void {
@@ -117,10 +135,11 @@ export class AiLease {
     /** Takes over the `running` and `restarting` conversations whose lease ran out and are not this copy's. */
     async takeOver(): Promise<void> {
         const handlers = this.handlers;
-        if (!handlers) return;
+        if (!handlers || this.shuttingDown) return;
         const now = this.deps.now();
         const candidates = await this.deps.store.conversations.takeOverCandidates(now.toISOString());
         for (const c of candidates) {
+            if (this.shuttingDown) return;
             if (handlers.running().includes(c.id)) continue;
             const mine = this.fields();
             // Only one copy wins: the write finds the conversation as it was read
@@ -165,6 +184,10 @@ export class AiLease {
 
     /** Graceful shutdown: the turns this copy owns become `restarting` for the copy that takes them over, then nothing of the lease runs. */
     async shutdown(): Promise<void> {
+        // First of all: no scan takes a conversation (this copy's own `restarting` ones included) and no request starts a run
+        this.shuttingDown = true;
+        if (this.scanTimer) clearInterval(this.scanTimer);
+        this.scanTimer = undefined;
         await this.handlers?.halt();
         await this.scanning;
         this.dispose();

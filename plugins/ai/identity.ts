@@ -57,8 +57,9 @@ export class AiIdentity {
     async current(stored: StoredIdentity): Promise<QdCaller | undefined> {
         const auth = this.deps.auth;
         const context = stored.context;
-        // No auth provider (or one that protects nothing): open to whoever reaches the server, nothing is checked
-        if (!auth || !auth.protectServer) return context as unknown as QdCaller;
+        // No auth provider (no users plugin): open to whoever reaches the server, nothing is checked. A provider that protects nothing (guard-only mode)
+        // still has real sessions and tokens: they are asked again like any other
+        if (!auth) return context as unknown as QdCaller;
         // A host adapter's identity (no session, no token) cannot be asked again without its request, and a provider may have no way to ask at all
         const canAsk = typeof auth.revalidate === 'function' && (context.sessionId !== undefined || context.tokenId !== undefined);
         if (!canAsk) {

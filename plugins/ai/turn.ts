@@ -15,7 +15,7 @@ import { utcDayRange, utcMonthRange } from './budget';
 import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 import { AiIdentity, type QdServerAuthContext } from './identity';
-import { AI_STOP_EVENT, type AiLease } from './lease';
+import { AI_DECIDED_EVENT, AI_STOP_EVENT, type AiLease } from './lease';
 import {
     AiProviderError,
     billableTokens,
@@ -293,6 +293,8 @@ export class AiTurnRunner {
     private readonly guide: readonly GuideTopic[];
     private readonly identity: AiIdentity;
     private readonly unsubscribe: Array<() => void> = [];
+    /** A graceful shutdown began on this runner: no run starts. */
+    private halting = false;
 
     constructor(private readonly deps: AiTurnDeps) {
         this.now = deps.now ?? (() => new Date());
@@ -314,6 +316,13 @@ export class AiTurnRunner {
                     // Only the copy that runs the turn answers
                     if (typeof id === 'string' && this.runs.has(id)) void this.stop(id).catch(() => undefined);
                 }),
+                // A decision made anywhere: if the conversation waited for it alone and nobody runs it, one copy (the first to write) resumes it
+                deps.bus.subscribe(AI_DECIDED_EVENT, (event) => {
+                    const id = event.data?.conversationId;
+                    const userId = event.data?.userId;
+                    if (typeof id !== 'string' || typeof userId !== 'string' || this.runs.has(id)) return;
+                    void this.resumeIfSettled(id, { userId, userName: '', permissions: [] }).catch(() => undefined);
+                }),
             );
         }
     }
@@ -329,13 +338,15 @@ export class AiTurnRunner {
         if (!message.text.trim() && attachments.length === 0) throw new AiError('bad_request', 'The message is empty.', 400);
         if (message.context !== undefined && Buffer.byteLength(JSON.stringify(message.context), 'utf8') > MAX_CONTEXT_BYTES) throw new AiError('bad_request', 'The page context is over 2 KiB.', 400);
         // From here to the registration nothing awaits, so two sends cannot both pass the checks
-        if (conversation.status === 'running') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
+        // A restarting turn belongs to the copy that takes it over: a message now would leave its call without a result
+        if (conversation.status === 'running' || conversation.status === 'restarting') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
         const run = this.claim(conversationId, caller);
         try {
             const blocked = await this.budgetProblem(caller.userId);
             if (blocked) throw new AiError(blocked.code, blocked.message, 429);
             await this.locked(conversationId, async () => {
                 const current = (await this.deps.store.conversations.get(conversationId))!;
+                if (current.status === 'restarting') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
                 const started = await this.deps.store.conversations.update(
                     conversationId,
                     { status: 'running', providerType: model.provider.type, model: settings.model, auth: this.storedAuth(caller), ...this.deps.lease?.fields(), updatedAt: this.stamp() },
@@ -510,6 +521,8 @@ export class AiTurnRunner {
         await this.emit(conversationId, 'approval-decided', { approvalId, status: approving ? 'approved' : 'denied' });
         // The identity of the turn is the one of the person's last request on it (the decision is one)
         await this.deps.store.conversations.update(conversationId, { auth: this.storedAuth(caller) });
+        // Announced so that a copy that owns the turn, or one that can resume it, hears of it
+        void this.deps.bus?.publish(AI_DECIDED_EVENT, { conversationId, userId: caller.userId }).catch(() => undefined);
         // A run that is still busy with the batch picks the decision up when the batch ends; otherwise the last decision resumes the turn
         if (!reserved || (await this.deps.store.approvals.pending(conversationId)).length > 0) return undefined;
         const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', ...this.deps.lease?.fields(), updatedAt: this.stamp() }, { status: 'waiting_approval' });
@@ -590,6 +603,7 @@ export class AiTurnRunner {
      * two running turns. `limit: false` skips the second check (decide checks it itself before it records a decision).
      */
     private claim(conversationId: string, caller: QdCaller, limit = true): Run {
+        if (this.deps.lease?.closing || this.halting) throw new AiError('shutting_down', 'The server is restarting. Try again in a moment.', 503);
         if (this.runs.has(conversationId)) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
         if (limit && this.activeTurnsOf(caller.userId) >= MAX_TURNS_PER_USER) throw new AiError('too_many_turns', 'You already have two turns running.', 429);
         const run: Run = {
@@ -768,8 +782,18 @@ export class AiTurnRunner {
         this.release(run);
     }
 
+    /**
+     * Waits when an approval of the batch is pending. A decision another copy made between the read of the pending approvals and the write of
+     * `waiting_approval` found the status `running` and could not resume: look again once the status is written, and go on when nothing is pending.
+     */
+    private async endBatch(run: Run): Promise<boolean> {
+        if (!(await this.endBatchOnce(run))) return false;
+        if (!run.lost) await this.resumeIfSettled(run.conversationId, run.caller).catch(() => undefined);
+        return true;
+    }
+
     /** True when the turn must wait: an approval of the batch is still pending (the run ends as `waiting_approval`). */
-    private endBatch(run: Run): Promise<boolean> {
+    private endBatchOnce(run: Run): Promise<boolean> {
         return this.locked(run.conversationId, async () => {
             if (await this.notOurs(run)) return true;
             if ((await this.deps.store.approvals.pending(run.conversationId)).length === 0) return false;
@@ -811,6 +835,7 @@ export class AiTurnRunner {
 
     /** Graceful shutdown: provider calls stop at once, tool calls get the grace, then every turn this copy owns is `restarting`. */
     private async halt(): Promise<void> {
+        this.halting = true;
         const runs = [...this.runs.values()];
         for (const run of runs) run.halt.abort();
         const grace = this.deps.shutdownGraceMs ?? 10_000;
