@@ -164,7 +164,7 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
             case 'delete':
             case 'ddl':
                 // What cannot be undone, or cannot be told to, is destructive: drop, truncate, alter ... drop, a delete or update with no condition
-                return statementIrreversible(language, query) ? 'destructive' : 'change';
+                return statementIrreversible(language, query, options.dialect) ? 'destructive' : 'change';
             default:
                 // Including a text the kind calls a read that the read-only guard refuses: it cannot be understood
                 return 'destructive';

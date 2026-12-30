@@ -377,10 +377,10 @@ export function statementKind(language: DataExplorerLanguage | string, statement
  * `DELETE` and `UPDATE` with no condition (see {@link sqlIrreversible}); Mongo `deleteMany` / `updateMany` (and any `delete*` / `update*` but the
  * `One` forms) with an empty or missing filter, and a text the Mongo reader refuses. Other languages: false.
  */
-export function statementIrreversible(language: DataExplorerLanguage | string, statement: string): boolean {
+export function statementIrreversible(language: DataExplorerLanguage | string, statement: string, dialect?: DataExplorerDialect): boolean {
     switch (language) {
         case DataExplorerLanguage.Sql:
-            return sqlIrreversible(statement);
+            return sqlIrreversible(statement, dialect);
         case DataExplorerLanguage.Shell:
         case DataExplorerLanguage.Json: {
             const parsed = parseMongoQuery(statement);
