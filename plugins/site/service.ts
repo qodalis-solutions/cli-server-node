@@ -14,6 +14,7 @@ import {
     catalog,
     catalogFor,
     checkBuiltScripts,
+    siteBuiltPlan,
     defaultTheme,
     normalizeDocument,
     renderPreviewDocument,
@@ -2479,7 +2480,9 @@ export class SiteService {
         const allowed = files.filter((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+)\.[0-9a-f]+\.js$/.test(f.path) && (!known || known.has(f.path))).map((f) => `${bundle.site.basePath}${f.path}`);
         for (const f of files) {
             if (expectedContentType(f.path) !== 'text/html') continue;
-            const checked = checkBuiltScripts(f.content, allowed);
+            // what the engine itself plans for this page: the tags of the site's own scripts and the paths its forms post to
+            const pageId = routes.find((r) => r.path === f.path)?.pageId ?? bundle.site.homePageId;
+            const checked = checkBuiltScripts(f.content, allowed, siteBuiltPlan(bundle, pageId));
             if (!checked.ok) throw new SiteError(`the page ${f.path} is not allowed: ${checked.message ?? checked.code}`, 400, 'files', 'invalid_build', { finding: checked.code ?? 'script_not_allowed', path: f.path });
         }
         const pageById = new Map(bundle.pages.map((p) => [p.id, p]));
