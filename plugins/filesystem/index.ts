@@ -1,12 +1,16 @@
 export { IFileStorageProvider } from './i-file-storage-provider';
 export { createFilesystemFlowSteps } from './flow-steps';
-export { FileEntry, FileStat } from './models';
+export { FileEntry, FileStat, FileRoot, WriteCondition, SearchOptions, SearchHit, SearchResult } from './models';
+export { MIME_TABLE, DEFAULT_MIME, mimeOf, kindOfMime, FileKind } from './mime';
+export { storageOps, StorageOps, defaultEtag, defaultSearch, joinPath, withPathLock } from './provider-defaults';
+export { FileUsage, FileUsageProvider, FileUsageRegistry, getFileUsageRegistry, registerFileUsageProvider } from './file-usage';
 export {
     FileNotFoundError,
     PermissionDeniedError,
     FileExistsError,
     NotADirectoryError,
     IsADirectoryError,
+    WriteConflictError,
 } from './errors';
 export { InMemoryFileStorageProvider } from './providers';
 export { OsFileStorageProvider, OsProviderOptions, readOnlyFileStorage } from './providers';

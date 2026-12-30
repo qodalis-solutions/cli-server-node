@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Readable } from 'stream';
 import { IFileStorageProvider } from '../i-file-storage-provider';
 import { FileEntry, FileStat } from '../models';
@@ -13,7 +14,9 @@ import { filesystemInstalledPlugin } from '../package-info';
 interface FileNode {
     name: string;
     type: 'file' | 'directory';
-    content?: string;
+    content?: Buffer;
+    /** Counts the writes of the file: its etag changes with every one, even within one millisecond. */
+    version: number;
     children?: Map<string, FileNode>;
     createdAt: string;
     modifiedAt: string;
@@ -27,6 +30,7 @@ function createDirNode(name: string): FileNode {
         name,
         type: 'directory',
         children: new Map(),
+        version: 0,
         createdAt: now,
         modifiedAt: now,
         size: 0,
@@ -34,17 +38,23 @@ function createDirNode(name: string): FileNode {
     };
 }
 
-function createFileNode(name: string, content: string): FileNode {
+function createFileNode(name: string, content: Buffer): FileNode {
     const now = new Date().toISOString();
     return {
         name,
         type: 'file',
         content,
+        version: 1,
         createdAt: now,
         modifiedAt: now,
-        size: Buffer.byteLength(content, 'utf-8'),
+        size: content.length,
         permissions: '644',
     };
+}
+
+/** The etag of a file node: its size, modification time and write count. */
+function etagOf(node: FileNode): string {
+    return createHash('sha256').update(`${node.size}:${node.modifiedAt}:${node.version}`).digest('hex').slice(0, 32);
 }
 
 /** File storage provider backed by an in-memory tree structure (volatile, lost on restart). */
@@ -106,6 +116,7 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
         const clone: FileNode = {
             name: node.name,
             type: node.type,
+            version: node.version,
             createdAt: node.createdAt,
             modifiedAt: node.modifiedAt,
             size: node.size,
@@ -145,6 +156,7 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
                     size: child.size,
                     modified: child.modifiedAt,
                     permissions: child.permissions,
+                    ...(child.type === 'file' ? { etag: etagOf(child) } : {}),
                 });
             }
         }
@@ -164,7 +176,7 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        return node.content ?? '';
+        return (node.content ?? Buffer.alloc(0)).toString('utf-8');
     }
 
     async writeFile(path: string, content: string | Buffer): Promise<void> {
@@ -180,18 +192,19 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
             throw new NotADirectoryError(parentPath);
         }
 
-        const contentStr = typeof content === 'string' ? content : content.toString('utf-8');
+        const bytes = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
         const existing = parent.children!.get(name);
 
         if (existing) {
             if (existing.type === 'directory') {
                 throw new IsADirectoryError(normalized);
             }
-            existing.content = contentStr;
-            existing.size = Buffer.byteLength(contentStr, 'utf-8');
+            existing.content = bytes;
+            existing.size = bytes.length;
+            existing.version++;
             existing.modifiedAt = new Date().toISOString();
         } else {
-            parent.children!.set(name, createFileNode(name, contentStr));
+            parent.children!.set(name, createFileNode(name, bytes));
         }
     }
 
@@ -210,6 +223,7 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
             created: node.createdAt,
             modified: node.modifiedAt,
             permissions: node.permissions,
+            ...(node.type === 'file' ? { etag: etagOf(node) } : {}),
         };
     }
 
@@ -320,9 +334,29 @@ export class InMemoryFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        const content = node.content ?? '';
-        const buffer = Buffer.from(content, 'utf-8');
-        return Readable.from(buffer);
+        return Readable.from(node.content ?? Buffer.alloc(0));
+    }
+
+    async etag(path: string): Promise<string> {
+        const normalized = this.normalizePath(path);
+        const node = this.resolve(normalized);
+        if (!node) throw new FileNotFoundError(normalized);
+        if (node.type === 'directory') throw new IsADirectoryError(normalized);
+        return etagOf(node);
+    }
+
+    async readRange(path: string, start: number, end: number): Promise<Readable> {
+        const node = this.resolve(this.normalizePath(path));
+        if (!node) throw new FileNotFoundError(this.normalizePath(path));
+        if (node.type === 'directory') throw new IsADirectoryError(this.normalizePath(path));
+        return Readable.from((node.content ?? Buffer.alloc(0)).subarray(start, end + 1));
+    }
+
+    async readBytes(path: string, max: number): Promise<Buffer> {
+        const node = this.resolve(this.normalizePath(path));
+        if (!node) throw new FileNotFoundError(this.normalizePath(path));
+        if (node.type === 'directory') throw new IsADirectoryError(this.normalizePath(path));
+        return Buffer.from((node.content ?? Buffer.alloc(0)).subarray(0, max));
     }
 
     async uploadFile(path: string, content: Buffer): Promise<void> {

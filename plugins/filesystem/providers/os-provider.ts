@@ -1,9 +1,10 @@
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as nodePath from 'path';
+import { createHash } from 'crypto';
 import { Readable } from 'stream';
 import { IFileStorageProvider } from '../i-file-storage-provider';
-import { FileEntry, FileStat } from '../models';
+import { FileEntry, FileRoot, FileStat } from '../models';
 import {
     FileNotFoundError,
     PermissionDeniedError,
@@ -12,6 +13,11 @@ import {
 } from '../errors';
 import { QD_INSTALLED_PLUGIN } from '@qodalis/server-abstractions';
 import { filesystemInstalledPlugin } from '../package-info';
+
+/** The etag of a file on disk: its size and its modification time to the finest the file system keeps (not only to the millisecond). */
+function etagOfStats(s: { size: number; mtimeMs: number }): string {
+    return createHash('sha256').update(`${s.size}:${s.mtimeMs}`).digest('hex').slice(0, 32);
+}
 
 /** Configuration for the OS file storage provider. */
 export interface OsProviderOptions {
@@ -148,22 +154,28 @@ export class OsFileStorageProvider implements IFileStorageProvider {
             let size = 0;
             let modified = '';
             let permissions: string | undefined;
+            let etag: string | undefined;
+            let isDir = d.isDirectory();
 
             try {
                 const s = await fs.stat(fullPath);
                 size = s.size;
                 modified = s.mtime.toISOString();
                 permissions = (s.mode & 0o777).toString(8);
+                if (d.isSymbolicLink()) isDir = s.isDirectory();
+                if (!isDir) etag = etagOfStats(s);
             } catch {
                 // Entry may have been removed between readdir and stat
             }
 
             entries.push({
                 name: d.name,
-                type: d.isDirectory() ? 'directory' as const : 'file' as const,
+                type: isDir ? 'directory' as const : 'file' as const,
                 size,
                 modified,
                 permissions,
+                ...(etag ? { etag } : {}),
+                ...(d.isSymbolicLink() ? { symlink: true } : {}),
             });
         }
 
@@ -224,7 +236,55 @@ export class OsFileStorageProvider implements IFileStorageProvider {
             created: stat.birthtime.toISOString(),
             modified: stat.mtime.toISOString(),
             permissions: (stat.mode & 0o777).toString(8),
+            ...(stat.isDirectory() ? {} : { etag: etagOfStats(stat) }),
         };
+    }
+
+    async roots(): Promise<FileRoot[]> {
+        return this.allowedPaths.map((p) => ({ path: p, name: nodePath.basename(p) || p, writable: true }));
+    }
+
+    async etag(path: string): Promise<string> {
+        const resolved = await this.validate(path);
+        let stat;
+        try {
+            stat = await fs.stat(resolved);
+        } catch {
+            throw new FileNotFoundError(path);
+        }
+        if (stat.isDirectory()) throw new IsADirectoryError(path);
+        return etagOfStats(stat);
+    }
+
+    async readRange(path: string, start: number, end: number): Promise<Readable> {
+        const resolved = await this.validate(path);
+        let stat;
+        try {
+            stat = await fs.stat(resolved);
+        } catch {
+            throw new FileNotFoundError(path);
+        }
+        if (stat.isDirectory()) throw new IsADirectoryError(path);
+        return fsSync.createReadStream(resolved, { start, end });
+    }
+
+    async readBytes(path: string, max: number): Promise<Buffer> {
+        const resolved = await this.validate(path);
+        let stat;
+        try {
+            stat = await fs.stat(resolved);
+        } catch {
+            throw new FileNotFoundError(path);
+        }
+        if (stat.isDirectory()) throw new IsADirectoryError(path);
+        const handle = await fs.open(resolved, 'r');
+        try {
+            const buffer = Buffer.alloc(Math.min(max, stat.size));
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+            return buffer.subarray(0, bytesRead);
+        } finally {
+            await handle.close();
+        }
     }
 
     async mkdir(path: string, recursive: boolean = false): Promise<void> {

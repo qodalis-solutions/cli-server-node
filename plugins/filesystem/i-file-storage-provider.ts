@@ -1,9 +1,12 @@
 import { Readable } from 'stream';
-import { FileEntry, FileStat } from './models';
+import { FileEntry, FileRoot, FileStat, SearchOptions, SearchResult, WriteCondition } from './models';
 
 /**
  * Abstraction over file storage backends (in-memory, OS, SQLite, S3, etc.).
  * All paths are virtual and provider-specific.
+ *
+ * The members from `roots` on are optional: a provider without them works, the filesystem API uses the defaults of
+ * {@link storageOps} (`provider-defaults.ts`). A built-in provider implements the ones it can do cheaper.
  */
 export interface IFileStorageProvider {
     /** Human-readable provider name (e.g. 'in-memory', 'os', 's3'). */
@@ -31,4 +34,27 @@ export interface IFileStorageProvider {
     getDownloadStream(path: string): Promise<Readable>;
     /** Upload raw bytes to a file path. */
     uploadFile(path: string, content: Buffer): Promise<void>;
+
+    /** The top-level folders. Default: one root `/` (writable unless the storage is read-only). */
+    roots?(): Promise<FileRoot[]>;
+    /**
+     * A value that changes whenever the file's content changes. Default: hex SHA-256 of `"<size>:<modified ISO>"`, first 32
+     * characters (never a hash of the content). The value `list` puts in an entry's `etag` must be the same.
+     */
+    etag?(path: string): Promise<string>;
+    /** A stream of the bytes `start` to `end` (both inclusive, `end` < size) of a file. Default: the full stream, skipped and cut. */
+    readRange?(path: string, start: number, end: number): Promise<Readable>;
+    /** At most `max` bytes from the start of a file. Default: from the stream. */
+    readBytes?(path: string, max: number): Promise<Buffer>;
+    /**
+     * Write a file when the condition holds, else throw `WriteConflictError` (`ifMatch` differs, or the file is gone) or
+     * `FileExistsError` (`ifNoneMatch: '*'` and the file exists); answers the new etag. Default: compare `etag`, then write, under
+     * a per-path lock of this process. A storage with a native condition (S3 `If-Match`, SQL `WHERE`) uses it.
+     */
+    writeFileIf?(path: string, content: Buffer, condition: WriteCondition): Promise<{ etag: string }>;
+    /**
+     * Entries below `root` whose name contains `q` (case-insensitive), breadth first. Default: a bounded walk over `list`
+     * that never follows entries marked `symlink`.
+     */
+    search?(root: string, q: string, options: SearchOptions): Promise<SearchResult>;
 }

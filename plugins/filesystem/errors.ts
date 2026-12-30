@@ -37,3 +37,14 @@ export class IsADirectoryError extends Error {
         this.name = 'IsADirectoryError';
     }
 }
+
+/** Thrown by `writeFileIf` when `ifMatch` differs from the current etag or the file is gone (412 `conflict`). */
+export class WriteConflictError extends Error {
+    /** The current etag, `null` when the file is gone. */
+    readonly etag: string | null;
+    constructor(path: string, etag: string | null) {
+        super(`The file changed or is gone: ${path}`);
+        this.name = 'WriteConflictError';
+        this.etag = etag;
+    }
+}
