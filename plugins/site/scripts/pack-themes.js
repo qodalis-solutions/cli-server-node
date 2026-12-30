@@ -23,15 +23,18 @@ if (fs.existsSync(path.join(engine, 'dist', 'bin.js')) && IDS.every((id) => fs.e
     process.exit(0);
 }
 
-// Source 2: the npm packages @qodalis/site-theme-<id> (a package is the theme folder), packed with the installed @qodalis/site-engine
+// Source 2: the themes shipped inside the installed @qodalis/site-engine package (`@qodalis/site-engine/themes`), packed with its own command line
 try {
     const bin = path.join(path.dirname(require.resolve('@qodalis/site-engine/package.json')), 'dist', 'bin.js');
-    const folders = IDS.map((id) => path.dirname(require.resolve(`@qodalis/site-theme-${id}/package.json`)));
-    for (const folder of folders) pack(bin, folder);
-    console.log(`Themes packed from the @qodalis/site-theme-* packages (${IDS.length})`);
-    process.exit(0);
+    const { listBundledThemes } = require('@qodalis/site-engine/themes');
+    const found = listBundledThemes();
+    if (IDS.every((id) => found.some((t) => t.id === id))) {
+        for (const id of IDS) pack(bin, found.find((t) => t.id === id).dir);
+        console.log(`Themes packed from @qodalis/site-engine/themes (${IDS.length})`);
+        process.exit(0);
+    }
 } catch {
-    // Not installed
+    // Not available
 }
 
 fs.rmSync(dest, { recursive: true, force: true });
