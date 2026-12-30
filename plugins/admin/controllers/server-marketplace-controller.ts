@@ -3,6 +3,7 @@ import { hasQdPermission } from '@qodalis/server-abstractions';
 import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 import { PLUGINS_INSTALL_PERMISSION, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 import { callerOf, intParam, nameBelow, sendError } from './console-marketplace-controller';
+import type { PluginSetupCaller, PluginSetupService } from '../services/plugin-setup-service';
 
 /**
  * Server plugins from the marketplace (`/api/v1/qd/server/marketplace`): reading needs `admin:access`, installing,
@@ -23,8 +24,12 @@ import { callerOf, intParam, nameBelow, sendError } from './console-marketplace-
  * - `PUT /installed/{name}` `{ version?, force? }` — 202 (200 with `changed: false` when it already is that version);
  *   409 `breaks-dependents` with the plan unless `force`
  * - `DELETE /installed/{name}?force=true` — 202, the removed plugin; 409 `has-dependents` with them unless `force`
+ * - `GET /installed/{name}/setup` — the setup wizard's plan and state (`plugins:install`); 404 `no-setup` for a plugin without setup
+ * - `PUT /installed/{name}/setup` `{ values?, grants?, finish? }` — saves the answers and grants of a step; `finish` marks it done
+ *   (400 `missing` with the keys while a required setting has no value); 400 with `errors` per key; 409 `needs-load` / `vault-read-only`
+ * - `POST /installed/{name}/setup/skip` — marks the wizard skipped
  */
-export function createServerMarketplaceController(marketplace: ServerPluginMarketplace): Router {
+export function createServerMarketplaceController(marketplace: ServerPluginMarketplace, setup?: PluginSetupService): Router {
     const router = Router();
 
     const canInstall = (req: Request, res: Response): ConsoleMarketplaceActor | undefined => {
@@ -78,6 +83,45 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
             sendError(res, err);
         }
     });
+
+    const setupCaller = (req: Request, res: Response): PluginSetupCaller | undefined => {
+        const actor = canInstall(req, res);
+        if (!actor) return undefined;
+        const language = typeof req.headers['accept-language'] === 'string' ? req.headers['accept-language'] : undefined;
+        return { ...actor, permissions: callerOf(req).permissions, ...(language ? { language } : {}) };
+    };
+    /** `/installed/{name}/setup[/skip]`: the name may hold a `/` (`@scope/name`). */
+    const setupName = (req: Request, suffix: string): string => nameBelow(req, '/installed/').slice(0, -suffix.length);
+
+    if (setup) {
+        router.get(/^\/installed\/.+\/setup$/, async (req, res) => {
+            const caller = setupCaller(req, res);
+            if (!caller) return;
+            try {
+                res.json(await setup.view(setupName(req, '/setup'), caller));
+            } catch (err) {
+                sendError(res, err);
+            }
+        });
+        router.put(/^\/installed\/.+\/setup$/, async (req, res) => {
+            const caller = setupCaller(req, res);
+            if (!caller) return;
+            try {
+                res.json(await setup.save(setupName(req, '/setup'), req.body, caller));
+            } catch (err) {
+                sendError(res, err);
+            }
+        });
+        router.post(/^\/installed\/.+\/setup\/skip$/, async (req, res) => {
+            const caller = setupCaller(req, res);
+            if (!caller) return;
+            try {
+                res.json(await setup.skip(setupName(req, '/setup/skip'), caller));
+            } catch (err) {
+                sendError(res, err);
+            }
+        });
+    }
 
     router.get('/installed', async (_req, res) => {
         try {
