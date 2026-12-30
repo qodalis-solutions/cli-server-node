@@ -40,8 +40,8 @@ describe('site: a root site and the server pages', () => {
         expect(qd.text).toContain('Page not found');
         expect(qd.headers['content-security-policy']).toContain("form-action 'none'");
         const apiRes = await a.agent.get('/api/nope').set('Accept', HTML);
-        expect([apiRes.status, apiRes.text.includes('Cannot GET')]).toEqual([404, true]);
-        expect((await a.agent.get('/ws/nope').set('Accept', HTML)).text).toContain('Cannot GET');
+        expect([apiRes.status, apiRes.body]).toEqual([404, { error: 'Not found', code: 'not_found' }]);
+        expect((await a.agent.get('/ws/nope').set('Accept', HTML)).body).toEqual({ error: 'Not found', code: 'not_found' });
     });
 
     it('without a live site the server page answers', async () => {

@@ -65,3 +65,19 @@ describe('an unexpected error under /api', () => {
         expect(log.mock.calls.map((c) => c.map(String).join(' ')).filter((l) => l.includes(SECRET))).toHaveLength(1);
     });
 });
+
+describe('an unknown path under /api', () => {
+    it.each(['get', 'post', 'put', 'patch', 'delete'] as const)('%s answers 404 JSON, not the HTML page', async (method) => {
+        const cli = setup();
+        const res = await request(cli.app)[method]('/api/v1/qd/nope').set('Accept', 'text/html');
+        expect(res.status).toBe(404);
+        expect(res.headers['content-type']).toMatch(/json/);
+        expect(res.body).toEqual({ error: 'Not found', code: 'not_found' });
+    });
+    it('a path outside /api keeps the HTML page', async () => {
+        const cli = setup();
+        const res = await request(cli.app).get('/nope').set('Accept', 'text/html');
+        expect(res.status).toBe(404);
+        expect(res.headers['content-type']).toMatch(/html/);
+    });
+});

@@ -60,11 +60,16 @@ describe('the server answers its own page for a browser', () => {
 
     it('a request that does not accept HTML, /api and /ws keep the framework answers', async () => {
         const { app } = await setup();
-        for (const [path, accept] of [['/nope', undefined], ['/nope', 'application/json'], ['/nope', '*/*'], ['/api/nope', HTML], ['/api/v1/qd/nope', HTML], ['/ws/nope', HTML]] as const) {
+        for (const [path, accept] of [['/nope', undefined], ['/nope', 'application/json'], ['/nope', '*/*'], ] as const) {
             const req = request(app).get(path);
             const res = accept ? await req.set('Accept', accept) : await req;
             expect([path, accept, res.status, res.headers['content-security-policy'] === PAGE_CSP]).toEqual([path, accept, 404, false]);
             expect(res.text).toContain('Cannot GET');
+        }
+        // /api and /ws answer JSON, never the HTML page
+        for (const path of ['/api/nope', '/api/v1/qd/nope', '/ws/nope']) {
+            const res = await request(app).get(path).set('Accept', HTML);
+            expect([res.status, res.body]).toEqual([404, { error: 'Not found', code: 'not_found' }]);
         }
         // not a GET: also the framework's
         expect((await request(app).post('/nope').set('Accept', HTML)).text).toContain('Cannot POST');

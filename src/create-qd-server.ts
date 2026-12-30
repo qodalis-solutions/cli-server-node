@@ -328,8 +328,12 @@ function installFinalHandler(app: express.Express, pages: ServerErrorPagesServic
             logger.error('request failed: %s', String((err as Error)?.stack ?? err));
             return pages.render(req, res, 500);
         }
+        // Under /api and /ws an unknown path is JSON for every method, never Express's HTML page
+        if (isApiPath(req.path)) {
+            res.status(404).json({ error: 'Not found', code: 'not_found' });
+            return;
+        }
         if (req.method !== 'GET' && req.method !== 'HEAD') return framework(req, res);
-        if (isApiPath(req.path)) return framework(req, res);
         if (!reserved.test(req.path)) {
             if (pages.maintenance?.()) return pages.render(req, res, 503);
             for (const owner of pages.notFound) if (await owner(req, res)) return;
