@@ -59,7 +59,7 @@ import {
 import { requestOrigin } from './auth/qd-server-auth';
 import { HostPolicy, parseAllowedHosts, type QdRequestGate } from './auth/allowed-hosts';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
-import { getQdCaller } from './auth/qd-caller';
+import { getQdCaller, withToolOrigin } from './auth/qd-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type QdRoutePermission } from './auth/qd-server-auth-gate';
 import { QdShellOptions, tokensEqual } from './services/qd-shell-options';
 import { SHELL_TICKET_TTL_SECONDS } from './services/qd-shell-tickets';
@@ -1298,7 +1298,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
                       userId: entry.userId,
                       userName: entry.userName,
                       details: String(entry.metadata.source ?? entry.metadata.name ?? ''),
-                      metadata: entry.metadata,
+                      metadata: withToolOrigin(entry.metadata),
                   })
             : undefined;
     };

@@ -7,6 +7,8 @@ import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { mcpObjectSchema, type McpTool, type McpToolProvider } from '../mcp';
 import { QD_TOOLS_SERVICE, QdToolNotFoundError, type QdTools } from '../tools/qd-tools';
 import { protect } from './command-test-helpers';
+import { DataExplorerLanguage, DataExplorerOutputFormat, type DataExplorerResult, type IDataExplorerProvider } from '@qodalis/server-abstractions';
+import { QdUsersBuilder, InMemoryAuditStore } from '../../plugins/users/index';
 
 const running: QdServerResult[] = [];
 afterEach(() => {
@@ -148,5 +150,33 @@ describe('the tool service', () => {
         expect(names.some((n) => n.startsWith('fs_'))).toBe(true);
         const res = await request(cli.app).post('/api/qd/mcp').send({ jsonrpc: '2.0', id: 1, method: 'ping' });
         expect(res.status).toBe(404);
+    });
+
+    it('stamps the data explorer audit entries too (they go straight to the sign-in provider)', async () => {
+        const result: DataExplorerResult = {
+            success: true, source: 'db', language: DataExplorerLanguage.Sql, defaultOutputFormat: DataExplorerOutputFormat.Table, executionTime: 1,
+            columns: ['n'], rows: [[1]], rowCount: 1, truncated: false, error: null,
+        };
+        const provider: IDataExplorerProvider = { capabilities: {}, async executeAsync() { return result; } };
+        const audit = new InMemoryAuditStore();
+        const cli = createQdServer({
+            allowAnonymousAdmin: true,
+            mcp: true,
+            configure: (b) => b.addDataExplorerProvider(provider, { name: 'db', description: 'db', language: DataExplorerLanguage.Sql, defaultOutputFormat: DataExplorerOutputFormat.Table }),
+        });
+        const users = new QdUsersBuilder().setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).setProtectServer(true).setAuditStore(audit).build(() => {});
+        await users.ready;
+        cli.mountPlugin(users);
+        running.push(cli);
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        const ann = caller(['data:query', 'commands:execute']);
+        expect((await tools.call(ann, 'data_query', { source: 'db', query: 'SELECT 1' }, { origin: { kind: 'ai', id: 'c1' } })).isError).toBe(false);
+        expect((await tools.call(ann, 'data_query', { source: 'db', query: 'SELECT 2' })).isError).toBe(false);
+        const entries = (await audit.getEntries()).filter((e) => e.event === 'data_query');
+        const withOrigin = entries.find((e) => (e.metadata as any)?.query === 'SELECT 1')!;
+        const without = entries.find((e) => (e.metadata as any)?.query === 'SELECT 2')!;
+        expect(withOrigin.metadata).toMatchObject({ via: 'ai', viaId: 'c1' });
+        expect((without.metadata as any).via).toBeUndefined();
+        expect((without.metadata as any).viaId).toBeUndefined();
     });
 });

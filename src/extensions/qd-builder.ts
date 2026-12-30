@@ -1,4 +1,4 @@
-import { getQdCaller } from '@qodalis/server-abstractions';
+import { withToolOrigin } from '../auth/qd-caller';
 import type { IQdCacheStore } from '@qodalis/server-abstractions';
 import { ICliCommandProcessor, ICliModule, IDataExplorerProvider, DataExplorerProviderOptions } from '../abstractions';
 import { QdSelfServiceRoutes } from '../auth/server-access';
@@ -327,9 +327,8 @@ export class QdBuilder {
         if (!sink) return undefined;
         // Every entry written while a tool call with an origin runs (the assistant's) says so: `metadata.via` and `metadata.viaId`
         return (entry) => {
-            const origin = getQdCaller()?.origin;
-            if (!origin) return sink(entry);
-            return sink({ ...entry, metadata: { ...entry.metadata, via: origin.kind, ...(origin.id !== undefined ? { viaId: origin.id } : {}) } });
+            const metadata = withToolOrigin(entry.metadata);
+            return sink(metadata === entry.metadata ? entry : { ...entry, metadata });
         };
     }
 
