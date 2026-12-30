@@ -1605,13 +1605,16 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
 
     // The mounts of the plugins (their API prefix and asset routes), so a public prefix cannot cover another plugin's routes
     const claimedMounts: Array<{ owner: MountablePlugin; path: string }> = [];
+    // The Console prefixes of the mounted admin plugins, whether or not the CLI routes are served (the first segment is the server's all the same)
+    const consolePrefixes = new Set<string>();
     // The public GET prefixes of CLI-route plugins, with their owners: checked against mounts that come later too, so the result does not depend on the mount order
     const claimedPublicPrefixes: Array<{ owner: MountablePlugin; prefix: string }> = [];
     // The first path segments the server answers itself, for plugins that give the root of the host to content (the site plugin): API and Console prefixes, mounts, public prefixes
     builder.pluginServices.set('server.mounts', {
         segments: (): string[] => {
-            const all = [...qdRoutePrefixes, ...claimedMounts.map((c) => c.path), ...claimedPublicPrefixes.map((c) => c.prefix), ...publicPrefixes];
-            return [...new Set(all.map((p) => p.split('/').filter(Boolean)[0]?.toLowerCase()).filter((x): x is string => !!x))];
+            const all = [...qdRoutePrefixes, ...consolePrefixes, ...claimedMounts.map((c) => c.path), ...claimedPublicPrefixes.map((c) => c.prefix), ...publicPrefixes];
+            // only a literal first segment is a name the server answers: a parameter (`:id`) or a wildcard says nothing about one
+            return [...new Set(all.map((p) => p.split('/').filter(Boolean)[0]?.toLowerCase()).filter((x): x is string => !!x && !/^[:*]|[*()?]/.test(x)))];
         },
     });
     // The CLI's own routes, which no plugin may open: the versioned API, the file system, the data explorer, MCP and the core routes
@@ -1776,6 +1779,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         }
         const consolePrefix = plugin.consolePrefix;
         const consoleRouter = plugin.consoleRouter;
+        if (consolePrefix) consolePrefixes.add(normalizePath(consolePrefix));
         for (const extension of plugin.consoleExtensions ?? []) {
             builder.addConsoleExtension(extension);
         }
