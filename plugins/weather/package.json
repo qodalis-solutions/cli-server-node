@@ -48,6 +48,9 @@
             "python": "qodalis-server-plugin-weather",
             "dotnet": "Qodalis.Server.Plugin.Weather"
         },
+        "setup": {
+            "intro": "Weather shows the current weather and a forecast. Pick the place it uses when a command names none; it needs no account or API key."
+        },
         "config": {
             "entries": [
                 {
