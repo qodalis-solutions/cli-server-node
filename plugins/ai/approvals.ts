@@ -1,6 +1,7 @@
 /** When a tool call asks the person first (spec section 5.1) and what an approval is bound to (5.2). Pure; the vectors file holds the cases. */
 import { createHash } from 'crypto';
-import type { AiToolClass } from './model';
+import type { AiApproval, AiToolClass } from './model';
+import { redactDeep } from './results';
 import { matchesList } from './tool-list';
 
 /** The shell tools that always ask and can never be granted for a conversation (`shell_read` only reads). */
@@ -20,6 +21,25 @@ export function decideApproval(i: { tool: string; cls: AiToolClass; alwaysAsk: r
     if (i.cls === 'read') return { action: 'run', canGrant: false };
     if (i.cls === 'change' && i.grants.includes(i.tool)) return { action: 'run', canGrant: false };
     return { action: 'ask', canGrant: true };
+}
+
+/** Whether the person may approve this tool for the rest of the conversation: the one expression the decision, the `approval` event and the conversation view all use. */
+export function canGrantApproval(tool: string, cls: AiToolClass, alwaysAsk: readonly string[]): boolean {
+    return decideApproval({ tool, cls, alwaysAsk, grants: [] }).canGrant;
+}
+
+/** An approval as a client sees it, in the stream's `approval` event and in the conversation view: the arguments redacted, never the hash or the owner. */
+export function approvalView(approval: AiApproval, canGrant: boolean) {
+    return {
+        id: approval.id,
+        callId: approval.callId,
+        tool: approval.tool,
+        args: redactDeep(approval.args),
+        class: approval.class,
+        ...(approval.preview ? { preview: approval.preview } : {}),
+        canGrant,
+        status: approval.status,
+    };
 }
 
 /** The canonical JSON of a value: object keys sorted (by code unit) at every depth, arrays in order, no whitespace; a key with an undefined value is left out. */

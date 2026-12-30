@@ -219,6 +219,24 @@ describe('conversations: ownership, paging, titles, deletion', () => {
         expect(JSON.stringify(entry)).not.toContain('"auth"');
     });
 
+    it('a pending approval of a conversation carries canGrant and the same keys as the stream\'s approval event', async () => {
+        const s = await apiServer({ config: { shell: true, tools: ['t_*', 'shell_*'] }, script: [[call('c1', 't_change', { v: '1' }), call('c2', 't_delete', { id: 'x' }), call('c3', 'shell_run', { command: 'ls' }), END_CALLS]] });
+        const id = await s.conversation('ann');
+        await s.say('ann', id, 'do things');
+        const approvals = (await s.get('ann', `/conversations/${id}`).expect(200)).body.approvals as Array<Record<string, unknown>>;
+        const byTool = (t: string) => approvals.find((a) => a.tool === t)!;
+        expect(byTool('t_change').canGrant).toBe(true);
+        expect(byTool('t_delete').canGrant).toBe(false);
+        expect(byTool('shell_run').canGrant).toBe(false);
+        const events = (await s.store.events.after(id, 0, 100)).filter((e) => e.type === 'approval');
+        expect(events).toHaveLength(3);
+        for (const e of events) {
+            const view = approvals.find((a) => a.id === (e.data as { id: string }).id)!;
+            expect(Object.keys(view).sort()).toEqual(Object.keys(e.data as object).sort());
+            expect(view.canGrant).toBe((e.data as { canGrant: boolean }).canGrant);
+        }
+    });
+
     it('answers a conversation with its pending approvals, and never the stored identity or the owner internals', async () => {
         const s = await apiServer({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS]] });
         const id = await s.conversation('ann');
