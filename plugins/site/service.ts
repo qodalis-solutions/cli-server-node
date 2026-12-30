@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
+import { scanRegions } from './regions';
 import { DATASETS_SOURCE, FORMS_SOURCE, RESERVED_FORM_COLUMNS, SiteData, SourceUnavailableError } from './data';
 import {
     ENGINE,
@@ -775,7 +776,13 @@ export class SiteService {
         return seo;
     }
 
+    // The page writes that look at the siblings (one item page per parent, slugs) run one at a time for a site in this process; across processes the check stays best effort
+    // (the unique index of the slug still holds, the one-item-page rule can then be broken by two writes at the same moment).
     async createPage(siteId: string, body: unknown, caller: SiteCaller) {
+        return this.locked(`pages:${siteId}`, () => this.createPageUnlocked(siteId, body, caller));
+    }
+
+    private async createPageUnlocked(siteId: string, body: unknown, caller: SiteCaller) {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         const site = await this.requireSite(siteId);
@@ -838,6 +845,11 @@ export class SiteService {
     }
 
     async updatePage(id: string, body: unknown, caller: SiteCaller, action: 'update' | 'restore' = 'update') {
+        const first = await this.requirePage(id);
+        return this.locked(`pages:${first.site.id}`, () => this.updatePageUnlocked(id, body, caller, action));
+    }
+
+    private async updatePageUnlocked(id: string, body: unknown, caller: SiteCaller, action: 'update' | 'restore') {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         const { page, site } = await this.requirePage(id);
@@ -904,6 +916,11 @@ export class SiteService {
     }
 
     async movePage(id: string, body: unknown, caller: SiteCaller) {
+        const first = await this.requirePage(id);
+        return this.locked(`pages:${first.site.id}`, () => this.movePageUnlocked(id, body, caller));
+    }
+
+    private async movePageUnlocked(id: string, body: unknown, caller: SiteCaller) {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         const { page, site } = await this.requirePage(id);
@@ -946,6 +963,11 @@ export class SiteService {
     }
 
     async duplicatePage(id: string, caller: SiteCaller) {
+        const first = await this.requirePage(id);
+        return this.locked(`pages:${first.site.id}`, () => this.duplicatePageUnlocked(id, caller));
+    }
+
+    private async duplicatePageUnlocked(id: string, caller: SiteCaller) {
         this.require(caller, SitePermissions.Edit);
         const { page, site } = await this.requirePage(id);
         if (page.id === site.homePageId) throw new SiteError('the home page cannot be duplicated', 400, undefined, 'home_page');
@@ -1162,6 +1184,8 @@ export class SiteService {
             if (expected === 'text/html') {
                 const problem = unsafeHtml(f.content);
                 if (problem) throw bad(`the page ${f.path} contains ${problem}, which a site never has`);
+                const regions = scanRegions(f.content);
+                if (regions.error) throw bad(`the page ${f.path}: ${regions.error}`);
             }
             if (f.status !== undefined && (f.status !== 404 || f.path !== '/404')) throw bad(`status is only allowed as 404 on /404 (${f.path})`);
             bytes += Buffer.byteLength(f.content, 'utf8');
@@ -1880,7 +1904,7 @@ export class SiteService {
         const toPath = v.text(body, 'toPath', 700, { required: true })!;
         if (!BUILD_PATH.test(fromPath) || fromPath === '/' || fromPath.includes('//') || fromPath.endsWith('/') || fromPath.split('/').includes('..')) throw new SiteError('fromPath must be a path like /old-page', 400, 'fromPath');
         const internal = toPath.startsWith('/') && !toPath.includes('//') && !/[\\\s\u0000-\u001f\u007f]/.test(toPath);
-        if (!internal && !v.isAbsoluteHttpUrl(toPath)) throw new SiteError('toPath must be a path starting with / or an absolute http(s) URL', 400, 'toPath');
+        if (!internal && !(/^https?:\/\//i.test(toPath) && v.isAbsoluteHttpUrl(toPath))) throw new SiteError('toPath must be a path starting with / or an absolute http(s) URL', 400, 'toPath');
         if (toPath === fromPath) throw new SiteError('a redirect cannot point at itself', 400, 'toPath');
         const redirect: RedirectRecord = { id: newId(), siteId, fromPath, toPath, auto: false, createdAt: this.iso() };
         try {

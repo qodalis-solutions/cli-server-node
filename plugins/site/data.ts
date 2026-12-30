@@ -118,6 +118,9 @@ export class SiteData {
     private readonly allowedCache = new Map<string, CacheEntry<Map<string, OfferedCollection>> & { signature: string }>();
     /** Bumped by every drop of the cache: a fetch that started before a drop does not store its result as fresh. */
     private epoch = 0;
+    /** Counts every drop of the cache (any scope): what is worked out across several awaits (the allowed map, a source's listing) is stored only if no drop happened meanwhile. */
+    private drops = 0;
+    private readonly listing = new Map<string, Promise<SiteCollection[]>>();
     private readonly generations = new Map<string, number>();
     private readonly warned = new Map<string, number>();
     static readonly MAX_ITEMS = 2000;
@@ -126,12 +129,14 @@ export class SiteData {
 
     /** Drops what is cached: everything, or only the entries of a source (and collection). A fetch under way is not joined by later requests and does not store its rows. */
     invalidate(source?: string, collection?: string): void {
+        this.drops++;
         this.allowedCache.clear();
         if (!source) {
             this.epoch++;
             this.rowCache.clear();
             this.sourceCache.clear();
             this.inflight.clear();
+            this.listing.clear();
             this.itemCache.clear();
             return;
         }
@@ -141,6 +146,7 @@ export class SiteData {
         const gen = collection ? `${source}/${collection}` : `${source}/`;
         this.generations.set(gen, (this.generations.get(gen) ?? 0) + 1);
         this.sourceCache.delete(source);
+        this.listing.delete(source);
     }
 
     private version(key: string): string {
@@ -151,7 +157,8 @@ export class SiteData {
     /** A failure of a source is logged, at most once a minute for each collection; the visitor never sees it. */
     private warnOnce(key: string, message: string): void {
         const now = this.options.now();
-        if (now - (this.warned.get(key) ?? 0) < 60_000) return;
+        const last = this.warned.get(key);
+        if (last !== undefined && now - last < 60_000) return;
         if (this.warned.size > 1000) this.warned.clear();
         this.warned.set(key, now);
         this.options.warn(message);
@@ -163,18 +170,28 @@ export class SiteData {
     }
 
     /** The collections of an external source, each valid one; a source that fails or answers nonsense offers none. */
-    private async externalCollections(source: SiteDataSource): Promise<SiteCollection[]> {
+    private externalCollections(source: SiteDataSource): Promise<SiteCollection[]> {
         const cached = this.sourceCache.get(source.id);
-        if (this.fresh(cached)) return cached.value;
-        let list: SiteCollection[] = [];
-        try {
-            const raw = await source.collections();
-            list = (Array.isArray(raw) ? raw : []).filter((c) => c && SITE_COLLECTION_ID_PATTERN.test(String(c.id)) && Array.isArray(c.fields)).map((c) => cleanCollection(c));
-        } catch (err) {
-            this.warnOnce(`${source.id}/`, `site: the data source ${source.id} failed to list its collections: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        this.sourceCache.set(source.id, { at: this.options.now(), value: list });
-        return list;
+        if (this.fresh(cached)) return Promise.resolve(cached.value);
+        // one listing call per source at a time; a drop while it runs removes it from the map and its answer is not kept
+        const running = this.listing.get(source.id);
+        if (running) return running;
+        const drops = this.drops;
+        const promise = (async () => {
+            let list: SiteCollection[] = [];
+            try {
+                const raw = await source.collections();
+                list = (Array.isArray(raw) ? raw : []).filter((c) => c && SITE_COLLECTION_ID_PATTERN.test(String(c.id)) && Array.isArray(c.fields)).map((c) => cleanCollection(c));
+            } catch (err) {
+                this.warnOnce(`${source.id}/`, `site: the data source ${source.id} failed to list its collections: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            if (drops === this.drops) this.sourceCache.set(source.id, { at: this.options.now(), value: list });
+            return list;
+        })().finally(() => {
+            if (this.listing.get(source.id) === promise) this.listing.delete(source.id);
+        });
+        this.listing.set(source.id, promise);
+        return promise;
     }
 
     private externalSources(): SiteDataSource[] {
@@ -237,11 +254,11 @@ export class SiteData {
         const signature = `${this.options.explorer() ? 1 : 0}|${site.dataCollections.join(',')}`;
         const cached = this.allowedCache.get(site.id);
         if (cached && cached.signature === signature && this.fresh(cached)) return cached.value;
-        const version = this.epoch;
+        const drops = this.drops;
         const list = new Set(site.dataCollections);
         const map = new Map<string, OfferedCollection>();
         for (const c of await this.offered(site.id)) if (c.source === FORMS_SOURCE || list.has(c.id)) map.set(c.id, c);
-        if (version === this.epoch && this.options.cacheSeconds() > 0) this.allowedCache.set(site.id, { at: this.options.now(), value: map, signature });
+        if (drops === this.drops && this.options.cacheSeconds() > 0) this.allowedCache.set(site.id, { at: this.options.now(), value: map, signature });
         return map;
     }
 

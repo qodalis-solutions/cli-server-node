@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { RequestHandler, Response } from 'express';
 import { fillTemplate, type DataRow } from '@qodalis/site-engine';
+import { scanRegions } from './regions';
 import { isSiteKey, SourceUnavailableError } from './data';
 import type { RoutingEntry, VersionFileRecord } from './model';
 import type { SiteService } from './service';
@@ -35,11 +36,12 @@ export function isUnsafeRequestPath(path: string): boolean {
     return [path, decoded].some((p) => p.startsWith('//') || p.startsWith('/\\') || /[\\\u0000-\u001f\u007f]/.test(p));
 }
 
-/** Regions of a built file: `<!--qs:list {json}-->` and `<!--qs:item {json}-->`; the JSON escapes `-`, `<` and `>`, so a region never holds `-->` itself. */
-const REGION = /<!--qs:(list|item) (\{[\s\S]*?\})-->/g;
 const regionCache = new Map<string, string[] | null>();
 
-/** The collections the regions of a file name (null: the file has no regions), found once per file and kept by its etag. */
+/**
+ * The collections the regions of a file name (null: the file has no regions), found once per file and kept by its etag. The scan is synchronous, so requests that arrive together
+ * for a file not yet seen cannot parse it twice (single flight by construction); a region that is not well formed fills to nothing.
+ */
 function regionCollections(file: VersionFileRecord): string[] | null {
     const cached = regionCache.get(file.etag);
     if (cached !== undefined) return cached;
@@ -47,13 +49,9 @@ function regionCollections(file: VersionFileRecord): string[] | null {
     let result: string[] | null = null;
     if (text.includes('<!--qs:')) {
         const names = new Set<string>();
-        for (const m of text.matchAll(REGION)) {
-            try {
-                const c = (JSON.parse(m[2]) as { collection?: unknown }).collection;
-                if (typeof c === 'string') names.add(c);
-            } catch {
-                // an invalid region fills to nothing
-            }
+        for (const region of scanRegions(text).regions) {
+            const c = (JSON.parse(region.json) as { collection?: unknown }).collection;
+            if (typeof c === 'string') names.add(c);
         }
         result = [...names];
     }
@@ -121,8 +119,17 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             }
             const redirect = unsafe ? undefined : await service.store.findRedirect(site.siteId, rel);
             if (redirect) {
-                const location = redirect.toPath.startsWith('/') ? `${site.pathPrefix}${redirect.toPath}` : redirect.toPath;
-                if (redirect.toPath.startsWith('/') ? isSafeInternalLocation(location) : /^https?:\/\//i.test(location)) {
+                const internal = redirect.toPath.startsWith('/');
+                let location = internal ? `${site.pathPrefix}${redirect.toPath}` : redirect.toPath;
+                if (!internal && /^https?:\/\//i.test(location)) {
+                    // An external target is sent as the WHATWG URL serialisation (punycode host, percent-encoded path), so clients that are not browsers follow it too
+                    try {
+                        location = new URL(location).href;
+                    } catch {
+                        location = '';
+                    }
+                }
+                if (internal ? isSafeInternalLocation(location) : /^https?:\/\//i.test(location)) {
                     baseHeaders(res, maxAge);
                     res.redirect(301, location);
                     return;
@@ -183,10 +190,10 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
     }
     let row: DataRow | null | undefined;
     if (key !== undefined) {
-        const collection = /^<!--qs:item (\{[\s\S]*?\})-->/.exec(text);
+        const first = text.startsWith('<!--qs:item {') ? scanRegions(text).regions[0] : undefined;
         let id = '';
         try {
-            id = String((JSON.parse(collection?.[1] ?? '{}') as { collection?: unknown }).collection ?? '');
+            id = String((JSON.parse(first?.json ?? '{}') as { collection?: unknown }).collection ?? '');
         } catch {
             id = '';
         }

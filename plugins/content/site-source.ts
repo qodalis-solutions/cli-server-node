@@ -1,4 +1,4 @@
-import type { ArticleRecord } from './model';
+import { ContentError, type ArticleRecord } from './model';
 import type { ContentService } from './service';
 
 /**
@@ -61,8 +61,10 @@ export function createContentSiteSource(service: ContentService): ContentSiteSou
                 // An old slug is not the article: it answers no row (404). The site serves a redirect from its own list first (a manual redirect from the old address works); nothing creates one automatically
                 if ('redirect' in found) return null;
                 return row(found.article, await service.categoryNames());
-            } catch {
-                return null;
+            } catch (err) {
+                // Only "article not found" is a missing row; any other failure (the database is down) propagates, so the site answers 503 and never caches a 404 for it
+                if (err instanceof ContentError && err.status === 404) return null;
+                throw err;
             }
         },
     };

@@ -628,7 +628,8 @@ function referenceUnsafeHtml(html: string): string | undefined {
     if (/<base[\s>/]/i.test(html)) return '<base>';
     if (/\b[\w:-]+\s*=\s*["']?\s*javascript:/i.test(html)) return 'a javascript: address';
     for (const m of html.matchAll(/<iframe\b[^>]*>/gi)) {
-        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[0]);
+        // whole attribute names: `src` preceded by whitespace or `/` (so `-src`, `data-src` and `xsrc` are other attributes); the first one counts
+        const src = /(?<=[\s/])src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[0]);
         const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
         if (!hosts.some((p) => value.toLowerCase().startsWith(p))) return 'an <iframe> outside the video hosts';
     }

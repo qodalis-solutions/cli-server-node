@@ -45,7 +45,7 @@ type Kind = 'key' | 'ctype' | 'short' | 'title' | 'path' | 'url' | 'long' | 'tim
 const TYPES: Record<QdSqlDialect, Record<Kind, string>> = {
     postgres: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
     mysql: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
-    mssql: { key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(200)', title: 'nvarchar(500)', path: 'nvarchar(400)', url: 'nvarchar(700)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    mssql: { key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(400)', title: 'nvarchar(1000)', path: 'nvarchar(400)', url: 'nvarchar(1400)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
@@ -191,6 +191,24 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names[base], schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
                     }
                 },
+            },
+            {
+                // SQL Server counts nvarchar(n) in UTF-16 units and the validation in code points: the free-text columns are 2x the limit wide (short 400, title 1000, url 1400).
+                // Only SQL Server needs it; the other dialects count characters. Re-runnable: altering to the width a column has is harmless.
+                id: '3',
+                name: 'sql server text columns hold the validated length in UTF-16 units',
+                up: async (db) => {
+                    if (db.dialect !== 'mssql') return;
+                    const d = db.dialect;
+                    const columns: Array<[TableBase, Col]> = [...SITE_TABLES.flatMap((base) => SPECS[base].cols.map((col): [TableBase, Col] => [base, col])), ...STEP2_COLUMNS];
+                    for (const [base, [name, kind, nullable, cs]] of columns) {
+                        if (kind !== 'short' && kind !== 'title' && kind !== 'url') continue;
+                        if (!(await tableExists(db, names[base], schema)) || !(await columnExists(db, names[base], name, schema))) continue;
+                        const type = cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind];
+                        await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ALTER COLUMN ${quoteIdent(d, name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                    }
+                },
+                down: async () => undefined,
             },
         ],
         { tables: Object.values(names) },
