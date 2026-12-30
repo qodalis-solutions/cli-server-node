@@ -11,10 +11,11 @@ const FORM_KEYS: KeySpec = {
     'error-message': { field: 'errorMessage', type: 'text' },
     'consent-label': { field: 'consentLabel', type: 'text' },
     notify: { field: 'notify', type: 'bool' },
+    moderation: { field: 'moderation', type: 'bool' },
     'retention-days': { field: 'retentionDays', type: 'int' },
     'public-fields': { field: 'publicFields', type: 'list' },
 };
-const FORM_BODY_KEYS = ['name', 'fields', 'submitLabel', 'successMessage', 'errorMessage', 'consentLabel', 'notify', 'retentionDays', 'publicFields'] as const;
+const FORM_BODY_KEYS = ['name', 'fields', 'submitLabel', 'successMessage', 'errorMessage', 'consentLabel', 'notify', 'moderation', 'retentionDays', 'publicFields'] as const;
 
 const target = (c: Ctx, ref: string): Promise<Json> => {
     const s = c.service;
@@ -135,7 +136,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const subMark = command(service, {
         command: 'mark',
-        description: 'Sets the status of submissions: new, read, spam or approved (approved ones may be shown on a site; needs site:forms)',
+        description: 'Sets the status of submissions: new, read, approved, rejected, spam or done (approved ones are shown by a form with moderation; needs site:forms)',
         usage: 'site forms submission mark <status> <submission>...',
         example: 'site forms submission mark read 01H...',
         permission: SitePermissions.Forms,
@@ -147,6 +148,21 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
             c.out.success(`${ids.length} submission(s) marked ${status}.`);
         },
     });
+    const bulk = (name: string, status: string, text: string) =>
+        command(service, {
+            command: name,
+            description: `${text} (needs site:forms)`,
+            usage: `site forms submission ${name} <submission>...`,
+            example: `site forms submission ${name} 01H...`,
+            permission: SitePermissions.Forms,
+            async run(c) {
+                if (!c.plain.length) throw new SiteError(`usage: site forms submission ${name} <submission>...`, 400, undefined, 'usage');
+                for (const id of c.plain) await service.updateSubmission(id, { status }, c.caller);
+                c.out.success(`${c.plain.length} submission(s) ${status}.`);
+            },
+        });
+    const subApprove = bulk('approve', 'approved', 'Approves submissions: a form with moderation then shows them in its public lists');
+    const subReject = bulk('reject', 'rejected', 'Rejects submissions: they are never shown');
     const subRm = command(service, {
         command: 'rm',
         description: 'Deletes submissions (needs site:forms)',
@@ -172,7 +188,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
             c.out.text(await service.exportSubmissions(form.id, c.caller));
         },
     });
-    return [list, show, create, set, rm, submissions, group('submission', 'One submission: show, mark, rm', [subShow, subMark, subRm]), exportCsv];
+    return [list, show, create, set, rm, submissions, group('submission', 'One submission: show, mark, approve, reject, rm', [subShow, subMark, subApprove, subReject, subRm]), exportCsv];
 }
 
 export const formsGroup = (service: SiteService): ICliCommandProcessor => {

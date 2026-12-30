@@ -218,6 +218,7 @@ describe('site builder', () => {
             ['site:data-changed', 'internal'],
             ['site:published', { permission: 'site:read' }],
             ['site:form-submitted', { permission: 'site:forms' }],
+            ['site:submission-status-changed', { permission: 'site:forms' }],
             ['site:page-saved', { permission: 'site:read' }],
             ['site:page-published', { permission: 'site:read' }],
             ['site:theme-applied', { permission: 'site:read' }],

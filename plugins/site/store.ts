@@ -96,7 +96,10 @@ export interface SiteStore {
     saveSubmission(submission: SubmissionRecord): Promise<void>;
     setSubmissionStatus(id: string, status: SubmissionStatus): Promise<void>;
     deleteSubmission(id: string): Promise<void>;
-    listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number): Promise<{ items: SubmissionRecord[]; total: number }>;
+    /** `status` may be a list: the submissions in any of them. */
+    listSubmissions(formId: string, status: SubmissionStatus | SubmissionStatus[] | undefined, skip: number, take: number): Promise<{ items: SubmissionRecord[]; total: number }>;
+    /** Replaces the values of a submission (the fields a flow sets). */
+    setSubmissionData(id: string, data: Record<string, string | boolean>): Promise<void>;
     /** Every submission of the form, oldest first (CSV export). */
     allSubmissions(formId: string): Promise<SubmissionRecord[]>;
     /** Submissions of the form from this hashed address since `since` (any status). */

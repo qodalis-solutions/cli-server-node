@@ -233,8 +233,13 @@ export class MemorySiteStore implements SiteStore {
     async deleteSubmission(id: string) {
         this.submissions.delete(id);
     }
-    async listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number) {
-        const all = [...this.submissions.values()].filter((s) => s.formId === formId && (!status || s.status === status)).sort((a, b) => byText(b.createdAt, a.createdAt) || byText(b.id, a.id));
+    async setSubmissionData(id: string, data: Record<string, string | boolean>) {
+        const s = this.submissions.get(id);
+        if (s) s.data = { ...data };
+    }
+    async listSubmissions(formId: string, status: SubmissionStatus | SubmissionStatus[] | undefined, skip: number, take: number) {
+        const wanted = status === undefined ? undefined : Array.isArray(status) ? status : [status];
+        const all = [...this.submissions.values()].filter((s) => s.formId === formId && (!wanted || wanted.includes(s.status))).sort((a, b) => byText(b.createdAt, a.createdAt) || byText(b.id, a.id));
         return { items: all.slice(skip, skip + take).map(copy), total: all.length };
     }
     async allSubmissions(formId: string) {

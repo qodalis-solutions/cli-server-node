@@ -12,6 +12,7 @@ import {
     type SiteFieldType,
     type SiteRow,
 } from '@qodalis/server-abstractions';
+import type { SubmissionStatus } from './model';
 import type { CollectionInfo } from '@qodalis/site-engine';
 import type { FormField } from '@qodalis/site-engine';
 import type { DatasetRecord, FormRecord, SiteRecord } from './model';
@@ -20,6 +21,8 @@ import type { SiteStore } from './store';
 /** The built-in sources: a collection per data set, and a collection per form of the site that has public fields. External sources cannot use these ids. */
 export const DATASETS_SOURCE = 'datasets';
 export const FORMS_SOURCE = 'forms';
+/** The statuses a public list shows for a form without moderation (everything but spam and rejected). */
+export const PUBLIC_UNMODERATED: SubmissionStatus[] = ['new', 'read', 'approved', 'done'];
 
 /** A collection a server offers, with where it comes from. */
 export interface OfferedCollection {
@@ -313,7 +316,9 @@ export class SiteData {
     private async fetchRaw(c: OfferedCollection, cap: number): Promise<unknown[]> {
         if (c.source === DATASETS_SOURCE) return this.datasetRows(c, cap);
         if (c.source === FORMS_SOURCE) {
-            const { items } = await this.options.store.listSubmissions(c.formId!, 'approved', 0, cap);
+            // moderation on (the default): approved ones only; off: every one that is not spam or rejected
+            const form = await this.options.store.getForm(c.formId!);
+            const { items } = await this.options.store.listSubmissions(c.formId!, form && form.moderation === false ? PUBLIC_UNMODERATED : 'approved', 0, cap);
             return items.map((s) => ({ ...s.data, id: s.id, createdAt: s.createdAt }));
         }
         const source = this.externalSources().find((s) => s.id === c.source);
@@ -371,7 +376,8 @@ export class SiteData {
         }
         if (collection.source === FORMS_SOURCE) {
             const s = await this.options.store.getSubmission(key);
-            if (!s || s.formId !== collection.formId || s.status !== 'approved') return null;
+            const form = s ? await this.options.store.getForm(s.formId) : undefined;
+            if (!s || s.formId !== collection.formId || !(form && form.moderation === false ? PUBLIC_UNMODERATED.includes(s.status) : s.status === 'approved')) return null;
             return coerceRow({ ...s.data, id: s.id, createdAt: s.createdAt }, collection.fields);
         }
         const rows = await this.fetchRows(collection, Math.max(1, this.options.maxRows()));

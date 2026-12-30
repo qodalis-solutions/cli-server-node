@@ -51,7 +51,8 @@ export const PAGE_CHROME = ['default', 'none'] as const;
 
 export const PAGE_LAYOUTS = ['default', 'narrow', 'landing'] as const;
 export type PageLayout = (typeof PAGE_LAYOUTS)[number];
-export const SUBMISSION_STATUSES = ['new', 'read', 'spam', 'approved'] as const;
+/** `read` is the older name of what a person does when they have looked at one; `done` is the status of a flow that has dealt with it. Public lists of a form with moderation show `approved` ones only; without moderation every one that is not `spam` or `rejected`. */
+export const SUBMISSION_STATUSES = ['new', 'read', 'approved', 'rejected', 'spam', 'done'] as const;
 export type SubmissionStatus = (typeof SUBMISSION_STATUSES)[number];
 export type PageState = 'draft' | 'published' | 'changed';
 export const RESERVED_ROOT_SLUGS = ['api', 'ws', 'qd', 'assets', '404'] as const;
@@ -219,11 +220,14 @@ export interface PartRecord {
     updatedBy: string | null;
 }
 
+/** A field of a form; `setByFlow` fields are not on the public form: only a flow writes them (`site.submission.update`). */
+export type FormFieldRecord = FormField & { setByFlow?: boolean };
+
 export interface FormRecord {
     id: string;
     siteId: string;
     name: string;
-    fields: FormField[];
+    fields: FormFieldRecord[];
     submitLabel: string;
     successMessage: string;
     errorMessage: string;
@@ -232,6 +236,8 @@ export interface FormRecord {
     retentionDays: number;
     /** Names of the fields of an approved submission that a site may show; empty: the form is not a collection. */
     publicFields: string[];
+    /** On (the default): public lists show only approved submissions. Off: every submission that is not spam or rejected. */
+    moderation: boolean;
     updatedAt: string;
 }
 

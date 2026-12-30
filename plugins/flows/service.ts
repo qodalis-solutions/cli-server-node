@@ -749,6 +749,11 @@ export class FlowsService {
      * Disables every enabled flow of a scope (what a plugin does when the thing the flows belong to is deleted); the flows stay, so they can be moved or read. A flow a
      * definition source switches by its file (`enabledBySource`) is left alone. Done by the plugin on its own account (`by` names who asked); answers how many were disabled.
      */
+    /** What a flow belongs to (`{ plugin, id }`), or null: the site plugin's steps use it to keep a flow scoped to a site inside that site. */
+    async scopeOf(idOrName: string): Promise<FlowScope | null> {
+        return (await this.store.getFlow(idOrName))?.scope ?? null;
+    }
+
     async disableScope(scope: FlowScope, by: string): Promise<number> {
         // The rows are collected first and changed after: paging a filtered list while its rows leave the filter would skip every other page
         const rows: FlowRecord[] = [];

@@ -3,7 +3,12 @@ import { SitePermissions, SiteError, SUBMISSION_STATUSES } from './model';
 import type { SiteCaller, SiteService } from './service';
 
 /** The part of the service the steps use. */
-export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme'>;
+export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId'>;
+
+export interface SiteFlowOptions {
+    /** What the flow belongs to (`{ plugin: 'site', id }`), or null: a flow scoped to a site may only touch that site. */
+    scopeOf?(flowId: string): Promise<{ plugin: string; id: string } | null>;
+}
 
 /** The run's identity as the site service knows it: what the flow grants (a flow lists the permissions it holds), nothing more. */
 const callerOf = (ctx: FlowStepContext): SiteCaller => ({ name: ctx.caller.userName, userId: ctx.caller.userId, signedIn: true, can: (permission) => hasQdPermission(ctx.caller.permissions, permission) });
@@ -15,6 +20,13 @@ function failure(err: unknown): FlowStepError {
     return new FlowStepError('step_error', err instanceof Error ? err.message : String(err));
 }
 
+const submissionProperty = { type: 'string', title: 'Submission', description: 'The id of the submission (the event site:form-submitted has it as submissionId)' } as const;
+const submissionOf = (ctx: FlowStepContext): string => {
+    const id = String(ctx.config.submission ?? '').trim();
+    if (!id) throw new FlowStepError('config_error', 'the submission is required');
+    return id;
+};
+
 const siteProperty = { type: 'string', title: 'Site', description: 'The site (its id or exact name)' } as const;
 
 /**
@@ -22,7 +34,12 @@ const siteProperty = { type: 'string', title: 'Site', description: 'The site (it
  * `site.page.unpublish`, `site.rebuild`, `site.theme.apply` and `site.submission.mark`. Each runs as the flow: the flow must grant the permission the step lists, and the service checks
  * it again for the run's identity.
  */
-export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
+export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowOptions = {}): FlowStepType[] {
+    // A flow scoped to a site (`scope: { plugin: 'site', id }`) works on that site only: a step naming something of another site fails (`out_of_scope`)
+    const inScope = async (ctx: FlowStepContext, siteId: string): Promise<void> => {
+        const scope = await options.scopeOf?.(ctx.flow.id);
+        if (scope && scope.plugin === 'site' && scope.id !== siteId) throw new FlowStepError('out_of_scope', 'this flow belongs to another site');
+    };
     const siteOf = async (ctx: FlowStepContext) => {
         const ref = String(ctx.config.site ?? '').trim();
         if (!ref) throw new FlowStepError('config_error', 'the site is required');
@@ -174,6 +191,90 @@ export function createSiteFlowSteps(service: SiteFlowService): FlowStepType[] {
                 return run(async () => {
                     await service.updateSubmission(id, { status }, callerOf(ctx));
                     return { port: 'out', output: { submissionId: id, status } };
+                });
+            },
+        },
+        {
+            type: 'site.submission.get',
+            title: 'Read a form submission',
+            group: 'Site',
+            icon: '🌐',
+            description: 'Reads one submission of a form: its values, status and page.',
+            ports: ['out'],
+            configSchema: { type: 'object', properties: { submission: submissionProperty }, required: ['submission'] },
+            outputSchema: { type: 'object', properties: { id: { type: 'string' }, formId: { type: 'string' }, status: { type: 'string' }, data: { type: 'object' }, pagePath: { type: 'string' }, createdAt: { type: 'string' } } },
+            requiredPermissions: [SitePermissions.Forms],
+            async execute(ctx) {
+                const id = submissionOf(ctx);
+                return run(async () => {
+                    await inScope(ctx, await service.submissionSiteId(id));
+                    return { port: 'out', output: await service.getSubmission(id, callerOf(ctx)) };
+                });
+            },
+        },
+        {
+            type: 'site.submission.set_status',
+            title: 'Set the status of a form submission',
+            group: 'Site',
+            icon: '🌐',
+            description: 'new, read, approved, rejected, spam or done. Only approved ones show in a public list of a form with moderation on; the event site:submission-status-changed follows.',
+            ports: ['out'],
+            configSchema: {
+                type: 'object',
+                properties: { submission: submissionProperty, status: { type: 'string', title: 'Status', enum: [...SUBMISSION_STATUSES], default: 'approved' } },
+                required: ['submission', 'status'],
+            },
+            outputSchema: { type: 'object', properties: { submissionId: { type: 'string' }, status: { type: 'string' } } },
+            requiredPermissions: [SitePermissions.Forms],
+            async execute(ctx) {
+                const id = submissionOf(ctx);
+                const status = String(ctx.config.status ?? '');
+                if (!(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new FlowStepError('config_error', `status must be one of: ${SUBMISSION_STATUSES.join(', ')}`);
+                return run(async () => {
+                    await inScope(ctx, await service.submissionSiteId(id));
+                    await service.updateSubmission(id, { status }, callerOf(ctx));
+                    return { port: 'out', output: { submissionId: id, status } };
+                });
+            },
+        },
+        {
+            type: 'site.submission.update',
+            title: 'Set values of a form submission',
+            group: 'Site',
+            icon: '🌐',
+            description: 'Writes values into fields the form declares "set by a flow" (an estimate, a reply). Other fields cannot be written.',
+            ports: ['out'],
+            configSchema: {
+                type: 'object',
+                properties: { submission: submissionProperty, values: { type: 'object', title: 'Values', description: 'Field name to value (text, number or boolean)' } },
+                required: ['submission', 'values'],
+            },
+            outputSchema: { type: 'object', properties: { id: { type: 'string' }, data: { type: 'object' } } },
+            requiredPermissions: [SitePermissions.Forms],
+            async execute(ctx) {
+                const id = submissionOf(ctx);
+                return run(async () => {
+                    await inScope(ctx, await service.submissionSiteId(id));
+                    return { port: 'out', output: await service.updateSubmissionValues(id, { values: ctx.config.values }, callerOf(ctx)) };
+                });
+            },
+        },
+        {
+            type: 'site.submission.delete',
+            title: 'Delete a form submission',
+            group: 'Site',
+            icon: '🌐',
+            description: 'Removes one submission for good.',
+            ports: ['out'],
+            configSchema: { type: 'object', properties: { submission: submissionProperty }, required: ['submission'] },
+            outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } } },
+            requiredPermissions: [SitePermissions.Forms],
+            async execute(ctx) {
+                const id = submissionOf(ctx);
+                return run(async () => {
+                    await inScope(ctx, await service.submissionSiteId(id));
+                    await service.deleteSubmission(id, callerOf(ctx));
+                    return { port: 'out', output: { submissionId: id } };
                 });
             },
         },

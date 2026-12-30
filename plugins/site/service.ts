@@ -5,7 +5,8 @@ import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotific
 import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
 import { scanRegions } from './regions';
-import { DATASETS_SOURCE, FORMS_SOURCE, RESERVED_FORM_COLUMNS, SiteData, SourceUnavailableError } from './data';
+import { DATASETS_SOURCE, FORMS_SOURCE,
+    PUBLIC_UNMODERATED, RESERVED_FORM_COLUMNS, SiteData, SourceUnavailableError } from './data';
 import {
     ENGINE,
     ENGINE_VERSION,
@@ -82,6 +83,7 @@ import {
     type SiteRecord,
     type SubmissionRecord,
     type SubmissionStatus,
+    type FormFieldRecord,
     type VersionFileRecord,
     type VersionRecord,
 } from './model';
@@ -152,7 +154,7 @@ export interface SiteServiceOptions {
     rootCheck?: () => { consoleRedirect?: () => boolean } | undefined;
     /** The server's `server.errorPages` service: maintenance (503) and the server's pages. */
     /** The flows plugin's service, when it is mounted: flows scoped to a site are disabled when the site is deleted. */
-    flows?: () => { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number> } | undefined;
+    flows?: () => { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number>; scopeOf?(idOrName: string): Promise<{ plugin: string; id: string } | null> } | undefined;
     errorPages?: () => { maintenance?: () => boolean; render(req: import('express').Request, res: import('express').Response, status: 403 | 404 | 500 | 503): Promise<void> } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -2133,7 +2135,7 @@ export class SiteService {
             pages: bundlePages,
             menus: menus.map((m) => ({ id: m.id, name: m.name, items: keep(m.items) })),
             parts: bundleParts,
-            forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
+            forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields.filter((x) => !x.setByFlow).map(({ setByFlow: _s, ...x }) => x), submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
             media: bundleMedia,
             collections,
             ...(chosen_theme ? { theme: chosen_theme } : {}),
@@ -2830,7 +2832,7 @@ export class SiteService {
 
     // ---------------------------------------------------------------- forms
 
-    private readFormFields(value: unknown): FormField[] {
+    private readFormFields(value: unknown): FormFieldRecord[] {
         if (!Array.isArray(value) || value.length < 1 || value.length > LIMITS.maxFormFields) throw new SiteError(`a form has 1 to ${LIMITS.maxFormFields} fields`, 400, 'fields');
         const names = new Set<string>();
         return value.map((raw, i) => {
@@ -2842,7 +2844,9 @@ export class SiteService {
             names.add(name);
             const type = (FIELD_TYPES as readonly unknown[]).includes(raw.type) ? (raw.type as (typeof FIELD_TYPES)[number]) : undefined;
             if (!type) throw new SiteError(`${at}.type must be one of: ${FIELD_TYPES.join(', ')}`, 400, `${at}.type`);
-            const field: FormField = { name, label: v.text(raw, 'label', 100, { required: true })!, type, required: v.boolean(raw, 'required') ?? false };
+            const setByFlow = v.boolean(raw, 'setByFlow') ?? false;
+            // a field only a flow writes is never required of a visitor
+            const field: FormFieldRecord = { name, label: v.text(raw, 'label', 100, { required: true })!, type, required: setByFlow ? false : (v.boolean(raw, 'required') ?? false), ...(setByFlow ? { setByFlow: true } : {}) };
             const maxLength = v.integer(raw, 'maxLength', 1, 5000);
             if (maxLength !== undefined) field.maxLength = maxLength;
             const placeholder = v.text(raw, 'placeholder', 200);
@@ -2862,7 +2866,7 @@ export class SiteService {
         const c = (counts ?? (await this.store.submissionCounts([f.id])))[f.id] ?? { total: 0, new: 0 };
         return {
             id: f.id, siteId: f.siteId, name: f.name, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel,
-            notify: f.notify, retentionDays: f.retentionDays, publicFields: f.publicFields, updatedAt: f.updatedAt, submissionCount: c.total, newCount: c.new,
+            notify: f.notify, moderation: f.moderation, retentionDays: f.retentionDays, publicFields: f.publicFields, updatedAt: f.updatedAt, submissionCount: c.total, newCount: c.new,
         };
     }
 
@@ -2893,6 +2897,7 @@ export class SiteService {
             errorMessage: text('errorMessage', 500, current?.errorMessage ?? 'Something went wrong. Please try again.'),
             consentLabel: consent,
             notify: v.boolean(body, 'notify') ?? current?.notify ?? false,
+            moderation: v.boolean(body, 'moderation') ?? current?.moderation ?? true,
             retentionDays: v.integer(body, 'retentionDays', 0, 3650) ?? current?.retentionDays ?? 0,
         };
     }
@@ -3158,19 +3163,61 @@ export class SiteService {
         const s = await this.requireSubmission(id);
         const status = v.oneOf(body, 'status', SUBMISSION_STATUSES);
         if (!status) throw new SiteError('status is required', 400, 'status');
+        if (status === s.status) return this.submissionJson(s);
+        const form = await this.store.getForm(s.formId);
         await this.store.setSubmissionStatus(id, status);
-        if ((status === 'approved') !== (s.status === 'approved')) {
-            await this.audit(`site.submission.${status === 'approved' ? 'approve' : 'unapprove'}`, caller, `submission:${id}`, status === 'approved' ? 'Submission approved' : 'Submission no longer approved', { siteId: s.siteId, formId: s.formId });
-            await this.dataChanged(FORMS_SOURCE);
-        }
+        // what a public list shows may have changed: approved (moderation on) or anything but spam and rejected (off)
+        const shown = (st: SubmissionStatus) => (form && form.moderation === false ? PUBLIC_UNMODERATED.includes(st) : st === 'approved');
+        if (shown(status) !== shown(s.status)) await this.dataChanged(FORMS_SOURCE);
+        if ((status === 'approved') !== (s.status === 'approved')) await this.audit(`site.submission.${status === 'approved' ? 'approve' : 'unapprove'}`, caller, `submission:${id}`, status === 'approved' ? 'Submission approved' : 'Submission no longer approved', { siteId: s.siteId, formId: s.formId });
+        await this.audit('site.submission.status', caller, `submission:${id}`, `Submission ${s.status} -> ${status}`, { siteId: s.siteId, formId: s.formId, from: s.status, to: status });
+        const site = await this.store.getSite(s.siteId);
+        if (site) await this.emit('site:submission-status-changed', site, { formId: s.formId, formName: form?.name ?? '', submissionId: id, status, previousStatus: s.status });
         return this.submissionJson({ ...s, status });
+    }
+
+    /** One submission (`site:forms`), with the site it belongs to; 404 for an id that is not one. The flow steps read it. */
+    async getSubmission(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Forms);
+        return this.submissionJson(await this.requireSubmission(id));
+    }
+
+    /** The site a submission belongs to (for a step that keeps a flow scoped to its site). */
+    async submissionSiteId(id: string): Promise<string> {
+        return (await this.requireSubmission(id)).siteId;
+    }
+
+    /**
+     * `PUT /submissions/{id}/values` `{ values: { <field>: text|number|boolean } }`: sets fields the form declares "set by a flow" (`setByFlow`); any other field is 400 `not_flow_field`.
+     * Values are checked like a visitor's (type, length), numbers and booleans written as text. Needs `site:forms`.
+     */
+    async updateSubmissionValues(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Forms);
+        const s = await this.requireSubmission(id);
+        const form = await this.requireForm(s.formId);
+        if (!v.isObject(body.values)) throw new SiteError('values must be an object of field names and values', 400, 'values');
+        const data = { ...s.data };
+        for (const [name, raw] of Object.entries(body.values)) {
+            const field = form.fields.find((f) => f.name === name);
+            if (!field?.setByFlow) throw new SiteError(`"${name}" is not a field the form lets a flow set`, 400, 'values', 'not_flow_field');
+            const text = typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : undefined;
+            if (text === undefined) throw new SiteError(`the value of "${name}" must be text, a number or a boolean`, 400, 'values');
+            const value = this.readSubmitted({ ...field, required: false }, text);
+            if (value === undefined) delete data[name];
+            else data[name] = value;
+        }
+        await this.store.setSubmissionData(id, data);
+        if (form.publicFields.some((n) => n in (body.values as object)) && (form.moderation === false ? PUBLIC_UNMODERATED.includes(s.status) : s.status === 'approved')) await this.dataChanged(FORMS_SOURCE);
+        await this.audit('site.submission.update', caller, `submission:${id}`, 'Submission values set by a flow', { siteId: s.siteId, formId: s.formId, fields: Object.keys(body.values) });
+        return this.submissionJson({ ...s, data });
     }
 
     async deleteSubmission(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Forms);
         const s = await this.requireSubmission(id);
         await this.store.deleteSubmission(id);
-        if (s.status === 'approved') await this.dataChanged(FORMS_SOURCE);
+        if (s.status === 'approved' || PUBLIC_UNMODERATED.includes(s.status)) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.submission.delete', caller, `submission:${id}`, 'Submission deleted', { siteId: s.siteId, formId: s.formId });
     }
 
@@ -3663,9 +3710,11 @@ export class SiteService {
             }
             const data: Record<string, string | boolean> = {};
             if (spam) {
-                for (const f of form.fields) if (typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
+                for (const f of form.fields) if (!f.setByFlow && typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
             } else {
                 for (const f of form.fields) {
+                    // a field a flow sets is not the visitor's to send
+                    if (f.setByFlow) continue;
                     const value = this.readSubmitted(f, body[f.name]);
                     if (value !== undefined) data[f.name] = value;
                 }

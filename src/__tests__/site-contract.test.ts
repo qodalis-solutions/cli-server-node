@@ -107,7 +107,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect(keys((await a.get(`/pages/${page.id}`)).body.seo)).toEqual(sorted(['canonicalUrl', 'description', 'noindex', 'ogImageMediaId', 'title']));
         expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId', 'siteRevision', 'warnings']));
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
-        expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
+        expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'moderation', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
         expect(keys(media)).toEqual(sorted(['alt', 'createdAt', 'createdBy', 'decorative', 'etag', 'height', 'id', 'mime', 'name', 'path', 'siteId', 'size', 'status', 'url', 'width']));
         expect(keys(redirect)).toEqual(sorted(['auto', 'createdAt', 'fromPath', 'id', 'siteId', 'toPath']));
@@ -608,7 +608,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         expect(LIMITS).toMatchObject({ maxPagesPerSite: 2000, maxDepth: 4, maxHosts: 20, maxMenuItems: 50, maxFormFields: 30, maxSelectOptions: 50, maxBuildFiles: 2500, maxBuildBytes: 20 * 1024 * 1024, maxRevisions: 50, maxFormBodyBytes: 64 * 1024 });
         expect([...RESERVED_ROOT_SLUGS].sort()).toEqual(['404', 'api', 'assets', 'qd', 'ws']);
         expect([...PAGE_LAYOUTS]).toEqual(['default', 'narrow', 'landing']);
-        expect([...SUBMISSION_STATUSES]).toEqual(['new', 'read', 'spam', 'approved']);
+        expect([...SUBMISSION_STATUSES]).toEqual(['new', 'read', 'approved', 'rejected', 'spam', 'done']);
     });
 
     // ------------------------------------------------------------------ 8. permissions (the catalog; the walk of every route is site-permissions.test.ts)

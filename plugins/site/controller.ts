@@ -289,6 +289,9 @@ export function createSiteController(service: SiteService): Router {
     router.patch('/submissions/:id', wrap(async (req, res) => {
         res.json(await service.updateSubmission(req.params.id, req.body, caller(req)));
     }));
+    router.put('/submissions/:id/values', wrap(async (req, res) => {
+        res.json(await service.updateSubmissionValues(req.params.id, req.body, caller(req)));
+    }));
     router.delete('/submissions/:id', wrap(async (req, res) => {
         await service.deleteSubmission(req.params.id, caller(req));
         res.status(204).end();

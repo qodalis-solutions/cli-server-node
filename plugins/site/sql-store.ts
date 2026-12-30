@@ -192,6 +192,8 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteVersionFiles', ['Encoding', 'key', true]],
     // a picture marked decorative (empty alt text on purpose); null reads as false
     ['SiteMedia', ['Decorative', 'int', true]],
+    // moderation of a form's public list: null reads as on (the behaviour before the setting)
+    ['SiteForms', ['Moderation', 'int', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
@@ -586,12 +588,12 @@ export class SqlSiteStore implements SiteStore {
     private formValues(f: FormRecord): Array<[string, unknown]> {
         return [
             ['SiteId', f.siteId], ['Name', f.name], ['Fields', JSON.stringify(f.fields)], ['SubmitLabel', f.submitLabel], ['SuccessMessage', f.successMessage], ['ErrorMessage', f.errorMessage],
-            ['ConsentLabel', f.consentLabel], ['Notify', f.notify ? 1 : 0], ['RetentionDays', f.retentionDays], ['PublicFields', JSON.stringify(f.publicFields)], ['UpdatedAt', f.updatedAt],
+            ['ConsentLabel', f.consentLabel], ['Notify', f.notify ? 1 : 0], ['RetentionDays', f.retentionDays], ['PublicFields', JSON.stringify(f.publicFields)], ['Moderation', f.moderation ? 1 : 0], ['UpdatedAt', f.updatedAt],
         ];
     }
     private formFrom = (r: Row): FormRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), name: String(r.Name), fields: json(r.Fields, []), submitLabel: String(r.SubmitLabel), successMessage: String(r.SuccessMessage),
-        errorMessage: String(r.ErrorMessage), consentLabel: str(r.ConsentLabel), notify: flag(r.Notify), retentionDays: num(r.RetentionDays), publicFields: json<string[]>(r.PublicFields, []), updatedAt: toIso(r.UpdatedAt) ?? '',
+        errorMessage: String(r.ErrorMessage), consentLabel: str(r.ConsentLabel), notify: flag(r.Notify), retentionDays: num(r.RetentionDays), publicFields: json<string[]>(r.PublicFields, []), moderation: r.Moderation === null || r.Moderation === undefined ? true : flag(r.Moderation), updatedAt: toIso(r.UpdatedAt) ?? '',
     });
     private submissionFrom = (r: Row): SubmissionRecord => ({
         id: String(r.Id), formId: String(r.FormId), siteId: String(r.SiteId), createdAt: toIso(r.CreatedAt) ?? '', data: json(r.Data, {}), pagePath: String(r.PagePath ?? ''), ipHash: String(r.IpHash ?? ''),
@@ -835,9 +837,13 @@ export class SqlSiteStore implements SiteStore {
     async deleteSubmission(id: string) {
         await this.tx((c) => this.remove(c, 'SiteSubmissions', [['Id', id]]));
     }
-    async listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number) {
+    async setSubmissionData(id: string, data: Record<string, string | boolean>) {
+        await this.tx((c) => this.update(c, 'SiteSubmissions', [['Data', JSON.stringify(data)]], [['Id', id]]));
+    }
+    async listSubmissions(formId: string, status: SubmissionStatus | SubmissionStatus[] | undefined, skip: number, take: number) {
         const q = (n: string) => quoteIdent(this.connection.dialect, n);
-        return this.paged('SiteSubmissions', `${q('FormId')} = ?${status ? ` AND ${q('Status')} = ?` : ''}`, status ? [formId, status] : [formId], `${q('CreatedAt')} DESC, ${q('Id')} DESC`, skip, take, this.submissionFrom);
+        const wanted = status === undefined ? [] : Array.isArray(status) ? status : [status];
+        return this.paged('SiteSubmissions', `${q('FormId')} = ?${wanted.length ? ` AND ${q('Status')} IN (${wanted.map(() => '?').join(', ')})` : ''}`, [formId, ...wanted], `${q('CreatedAt')} DESC, ${q('Id')} DESC`, skip, take, this.submissionFrom);
     }
     allSubmissions(formId: string) {
         const q = (n: string) => quoteIdent(this.connection.dialect, n);
