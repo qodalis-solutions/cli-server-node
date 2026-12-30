@@ -403,6 +403,7 @@ export class FileService {
      */
     async remove(path: string, options: { recursive?: boolean; force?: boolean } = {}): Promise<{ path: string; warning?: string }> {
         const target = canonicalPath(path);
+        if (target === '/') throw new FsApiError(400, 'invalid_target', 'The root cannot be deleted');
         const stat = await this.provider.stat(target);
         let warning: string | undefined;
         let used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }> = [];
