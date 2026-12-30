@@ -1130,8 +1130,8 @@ export class SiteService {
             if (!FIELD_NAME.test(name) || RESERVED_FIELD_NAMES.includes(name)) throw new SiteError(`${at}.name must be lowercase letters, digits and _ starting with a letter (at most 40), and not website, _page, _block or _consent`, 400, `${at}.name`);
             if (names.has(name)) throw new SiteError(`${at}.name "${name}" appears twice`, 400, `${at}.name`);
             names.add(name);
-            const type = v.oneOf(raw, 'type', FIELD_TYPES);
-            if (!type) throw new SiteError(`${at}.type is required`, 400, `${at}.type`);
+            const type = (FIELD_TYPES as readonly unknown[]).includes(raw.type) ? (raw.type as (typeof FIELD_TYPES)[number]) : undefined;
+            if (!type) throw new SiteError(`${at}.type must be one of: ${FIELD_TYPES.join(', ')}`, 400, `${at}.type`);
             const field: FormField = { name, label: v.text(raw, 'label', 100, { required: true })!, type, required: v.boolean(raw, 'required') ?? false };
             const maxLength = v.integer(raw, 'maxLength', 1, 5000);
             if (maxLength !== undefined) field.maxLength = maxLength;
