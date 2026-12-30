@@ -658,7 +658,8 @@ void sitePlugin.ready
         // Dynamic data: the articles of the content plugin. The Blog page is the paged list at /site/blog; its child item page serves the articles at /site/blog/<slug> (an item page is addressed under its parent)
         await service.updateSite(site.id, { dataCollections: ['content/articles'], revision: site.revision }, SITE_SYSTEM_CALLER);
         const listSettings = { collection: 'content/articles', heading: 'Latest articles', layout: 'cards', titleField: 'title', textField: 'excerpt', imageField: 'coverUrl', dateField: 'publishedAt', sortField: 'publishedAt', sortDir: 'desc', size: 6, paged: true, linkTo: 'item', emptyText: 'No articles yet.' };
-        const blog = await service.createPage(site.id, { title: 'Blog', slug: 'blog', document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: listSettings }] } }, SITE_SYSTEM_CALLER);
+        // The list names its item page, which is made under the Blog page: the Blog page starts without the list
+        const blog = await service.createPage(site.id, { title: 'Blog', slug: 'blog' }, SITE_SYSTEM_CALLER);
         const article = await service.createPage(
             site.id,
             {
@@ -674,7 +675,7 @@ void sitePlugin.ready
         await service.updatePage(blog.id, { revision: blog.revision, document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: { ...listSettings, itemPage: { type: 'page', pageId: article.id } } }] } }, SITE_SYSTEM_CALLER);
         await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id, blog.id, article.id], note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })
-    .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)}`));
+    .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? "")}`));
 
 // -----------------------------------------------------------
 // Messaging: send email, SMS, push and chat through providers with queued, retried delivery, templates, a delivery log,
