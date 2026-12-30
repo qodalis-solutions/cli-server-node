@@ -53,6 +53,9 @@ function bodyError(err: unknown, limit: number): unknown {
     return err;
 }
 
+/** The most bytes of one multipart text field (`path`, `conflict`, `relativePath`): the others would only fill memory. */
+const MAX_FIELD_BYTES = 4096;
+
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 const flag = (value: unknown, fallback: boolean): boolean => {
     if (value === undefined || value === '') return fallback;
@@ -160,14 +163,18 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const precondition = { ifMatch: tags('if-match'), ifNoneMatch: tags('if-none-match') };
             let result: { etag: string; size: number; modified: string };
             if (isJson(req)) {
+                // the content is a JSON string held in memory twice: capped at the text limit, not the upload limit
+                const jsonLimit = Math.min(limit, files.maxTextBytes);
                 try {
-                    await parse(express.json({ limit }), req, res);
+                    await parse(express.json({ limit: jsonLimit + 1024 }), req, res);
                 } catch (err) {
-                    throw bodyError(err, limit);
+                    throw bodyError(err, jsonLimit);
                 }
                 const content = (req.body as { content?: unknown } | undefined)?.content;
                 if (typeof content !== 'string') throw new FsApiError(400, 'invalid_request', 'Missing required field: content', { field: 'content' });
-                result = await files.write(filePath, Buffer.from(content, 'utf-8'), precondition);
+                const bytes = Buffer.from(content, 'utf-8');
+                if (bytes.length > jsonLimit) throw new FsApiError(413, 'too_large', `File too large: a JSON write takes at most ${jsonLimit} bytes`, { limit: jsonLimit });
+                result = await files.write(filePath, bytes, precondition);
             } else {
                 const declared = Number(req.headers['content-length']);
                 if (Number.isFinite(declared) && declared > limit) throw new FsApiError(413, 'too_large', `File too large: the upload limit is ${limit} bytes`, { limit });
@@ -283,7 +290,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             }
             // One byte of headroom: busboy may flag a file of exactly `fileSize` bytes as truncated depending on chunk boundaries;
             // the exact limit is checked below.
-            const parser = multer({ storage: new TempFileStorage(temp.dir, total), limits: { fileSize: limit + 1, files: files.maxUploadFiles, fields: files.maxUploadFiles * 2 + 10 } }).array('file', files.maxUploadFiles);
+            const parser = multer({ storage: new TempFileStorage(temp.dir, total), limits: { fileSize: limit + 1, fieldSize: MAX_FIELD_BYTES, files: files.maxUploadFiles, fields: files.maxUploadFiles * 2 + 10 } }).array('file', files.maxUploadFiles);
             try {
                 await parse(parser, req, res);
             } catch (err) {
