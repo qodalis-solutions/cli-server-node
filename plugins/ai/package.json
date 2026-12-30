@@ -170,9 +170,12 @@
                 {
                     "key": "alwaysAsk",
                     "label": "Always ask",
-                    "description": "Tools that ask for approval even when they only read",
+                    "description": "Tools that ask for approval every time, even after a conversation grant (names, a trailing * allowed); by default installing and updating plugins",
                     "type": "string[]",
-                    "default": [],
+                    "default": [
+                        "plugins_install",
+                        "plugins_update"
+                    ],
                     "group": "Tools",
                     "advanced": true
                 },

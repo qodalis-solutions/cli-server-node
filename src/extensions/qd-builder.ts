@@ -175,7 +175,17 @@ export class QdBuilder {
      * Why the current caller may not use these permissions (an anonymous caller on a server without sign-in, unless `allowAnonymousAdmin`), or
      * undefined: the rule the commands and `config_set` apply. Set by the server; tools of plugins that change the server call it.
      */
-    anonymousRefusal?: (permissions: string[]) => string | undefined;
+    get anonymousRefusal(): ((permissions: string[]) => string | undefined) | undefined {
+        return this._anonymousRefusal;
+    }
+
+    private _anonymousRefusal?: (permissions: string[]) => string | undefined;
+
+    /** Set by the server once; a second call throws, so a plugin cannot weaken the rule. */
+    setAnonymousRefusal(refusal: (permissions: string[]) => string | undefined): void {
+        if (this._anonymousRefusal) throw new Error('the anonymous-admin rule is already set');
+        this._anonymousRefusal = refusal;
+    }
 
     private _secrets?: QdSecrets;
     /**

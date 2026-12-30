@@ -5,6 +5,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { QdStoredConfigProvider, qdConfigContext, type QdCaller } from '@qodalis/server-abstractions';
 import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
+import { pluginsMcpProvider } from '../../plugins/admin/mcp-plugins';
+import { anonymousRefusalOf } from '../../plugins/admin/qd-admin-builder';
 import { cleanupServerHosts, FakeServerNet, startServer, type ServerHost } from './server-marketplace-test-helpers';
 
 afterEach(cleanupServerHosts);
@@ -226,7 +228,13 @@ describe('plugin tools: a server without sign-in', () => {
             expect(r.text, name).toContain(permission);
             // A preview does nothing, and for a refused tool says the same
             const p = await h.cli.builder.pluginServices.get<any>(QD_TOOLS_SERVICE).preview(undefined, name, args);
-            if (p) expect(JSON.stringify(p), name).toMatch(/sign-in required|callout/);
+            if (name !== 'plugins_settings_set') {
+                // The preview exists and is only the refusal
+                expect(p, name).toBeDefined();
+                expect(p.blocks, name).toHaveLength(1);
+                expect(p.blocks[0], name).toMatchObject({ type: 'callout', tone: 'danger' });
+                expect(p.blocks[0].value, name).toMatch(REASON);
+            }
         }
         expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
         expect(h.net.calls.filter((u) => u.endsWith('.tgz'))).toEqual([]);
@@ -246,5 +254,96 @@ describe('plugin tools: a server without sign-in', () => {
         const { tools } = await host({ allowAnonymousAdmin: false });
         const r = await tools.call(root, 'plugins_install', { name: 'weather' });
         expect(r.isError, r.text).toBe(false);
+    });
+});
+
+describe('plugin tools: fail closed', () => {
+    it('a builder without the server rule refuses the four changes and their previews for a call with no caller', async () => {
+        const { h } = await host({ allowAnonymousAdmin: true });
+        const provider = pluginsMcpProvider(h.admin.serverMarketplace!, h.cli.builder.config, anonymousRefusalOf({}));
+        const byName = Object.fromEntries(provider.getTools().map((t) => [t.name, t]));
+        for (const [name, args] of [
+            ['plugins_install', { name: 'weather' }],
+            ['plugins_update', { name: 'weather' }],
+            ['plugins_remove', { name: 'weather' }],
+            ['plugins_settings_set', { plugin: 'demo', values: { 'main.limit': 9 } }],
+        ] as Array<[string, Record<string, unknown>]>) {
+            const r = await byName[name].call(args, {});
+            expect(r.isError, name).toBe(true);
+            expect(r.text, name).toMatch(/sign-in required/);
+            const p = await byName[name].preview?.(args, {});
+            if (byName[name].preview) expect(p!.blocks[0], name).toMatchObject({ type: 'callout', tone: 'danger' });
+        }
+        expect(await h.admin.serverMarketplace!.installed()).toEqual([]);
+    });
+
+    it('the server sets its rule once: a second assignment does not take effect', async () => {
+        const { h } = await host({ allowAnonymousAdmin: false });
+        const before = h.cli.builder.anonymousRefusal;
+        expect(typeof before).toBe('function');
+        expect(() => h.cli.builder.setAnonymousRefusal(() => undefined)).toThrow();
+        expect(() => {
+            (h.cli.builder as any).anonymousRefusal = () => undefined;
+        }).toThrow();
+        expect(h.cli.builder.anonymousRefusal).toBe(before);
+        expect(h.cli.builder.anonymousRefusal!(['plugins:install'])).toMatch(/sign-in required/);
+    });
+});
+
+describe('plugin tools: settings, details', () => {
+    /** A marketplace and a config service that remember what is written: only what the tool asks of them. */
+    function stubs(settingsProvider: string) {
+        const writes: unknown[] = [];
+        const view = { id: settingsProvider, sections: [{ id: 'main', entries: [{ key: 'apiKey', type: 'secret' }, { key: 'url', type: 'string' }] }] };
+        const marketplace = { installed: async () => [{ name: 'chat', settings: settingsProvider }] } as never;
+        const config = {
+            list: async () => [{ id: settingsProvider }],
+            get: async () => view,
+            update: async (...a: unknown[]) => {
+                writes.push(a);
+                return {};
+            },
+        } as never;
+        const tool = pluginsMcpProvider(marketplace, config, () => undefined)
+            .getTools()
+            .find((t) => t.name === 'plugins_settings_set')!;
+        return { tool, writes };
+    }
+
+    it('keeps the #field of a secret reference', async () => {
+        const { tool, writes } = stubs('chat');
+        const r = await tool.call({ plugin: 'chat', values: { 'main.apiKey': 'secret://prod/db#password' } }, {});
+        expect(r.isError, r.text).toBe(false);
+        expect((writes[0] as unknown[])[2]).toEqual({ changes: { apiKey: { secretRef: 'prod/db#password' } } });
+    });
+
+    it('refuses a plugin whose resolved settings provider is ai or ai-*', async () => {
+        for (const id of ['ai', 'ai-openai', 'AI-Ollama']) {
+            const { tool, writes } = stubs(id);
+            const r = await tool.call({ plugin: 'chat', values: { 'main.url': 'http://x' } }, {});
+            expect(r.isError, id).toBe(true);
+            expect(r.text).toBe('The assistant cannot change its own settings.');
+            expect(writes, id).toEqual([]);
+        }
+        const { tool, writes } = stubs('chat-ai-x');
+        expect((await tool.call({ plugin: 'chat', values: { 'main.url': 'http://x' } }, {})).isError).toBe(false);
+        expect(writes).toHaveLength(1);
+    });
+});
+
+describe('plugin tools: the restart callout of a preview', () => {
+    const restartCallouts = (blocks: Array<{ type: string; title?: string }>) => blocks.filter((b) => b.type === 'callout' && b.title === 'Restart required');
+
+    it('shows it when the change needs a restart, not when the update changes nothing, not on a refused plan', async () => {
+        const { tools } = await host();
+        expect(restartCallouts((await tools.preview(root, 'plugins_install', { name: 'weather' }))!.blocks)).toHaveLength(1);
+        await tools.call(root, 'plugins_install', { name: 'weather' });
+        // Already at the newest version: nothing to apply
+        const same = await tools.preview(root, 'plugins_update', { name: 'weather', version: '1.1.0' });
+        expect(restartCallouts(same!.blocks)).toHaveLength(0);
+        // The store refuses it: the reason, and no restart
+        const refused = await tools.preview(root, 'plugins_install', { name: 'jobs' });
+        expect(refused!.blocks.some((b) => b.type === 'callout' && b.tone === 'danger')).toBe(true);
+        expect(restartCallouts(refused!.blocks)).toHaveLength(0);
     });
 });

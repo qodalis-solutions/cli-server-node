@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import * as aiEntry from '../../plugins/ai/plugin';
+import { decideApproval } from '../../plugins/ai/approvals';
 import { AiService } from '../../plugins/ai/service';
 import { scriptedProvider } from '../../plugins/ai/testing/scripted-provider';
 import { AI_SERVICE } from '../../plugins/ai/model';
@@ -95,7 +96,7 @@ describe('ai plugin entry', () => {
             ['instructions', 'string', ''],
             ['tools', 'string[]', []],
             ['exclude', 'string[]', []],
-            ['alwaysAsk', 'string[]', []],
+            ['alwaysAsk', 'string[]', ['plugins_install', 'plugins_update']],
             ['shell', 'boolean', false],
             ['maxSteps', 'number', 25],
             ['dailyTokensPerUser', 'number', 2000000],
@@ -212,5 +213,16 @@ describe('the Console and permissions of the plugin', () => {
     });
     it('the permissions ai:use, ai:admin and ai:audit are in the catalog group "AI assistant"', () => {
         expect(AI_PERMISSION_ENTRIES.map((p) => [p.name, p.group])).toEqual([['ai:use', 'AI assistant'], ['ai:admin', 'AI assistant'], ['ai:audit', 'AI assistant']]);
+    });
+});
+
+describe('the default of alwaysAsk', () => {
+    it('installing or replacing server code asks even when the conversation granted it', () => {
+        const entry = aiEntry.settings.find((e) => e.key === 'alwaysAsk')!;
+        const alwaysAsk = entry.default as string[];
+        expect(alwaysAsk).toEqual(['plugins_install', 'plugins_update']);
+        for (const tool of alwaysAsk) {
+            expect(decideApproval({ tool, cls: 'change', alwaysAsk, grants: [tool] }).action).toBe('ask');
+        }
     });
 });
