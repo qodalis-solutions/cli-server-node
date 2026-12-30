@@ -295,7 +295,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const site = await a.site();
         const png = await upload(a, site.id, PNG, 'x.bin', { alt: 'ok' });
         expect([png.status, png.body.mime, png.body.name]).toEqual([201, 'image/png', 'x.png']);
-        const svg = await upload(a, site.id, Buffer.from('<svg/>'), 'a.svg', { alt: 'x' });
+        const svg = await upload(a, site.id, Buffer.from('hello'), 'a.svg', { alt: 'x' });
         expect([svg.status, svg.body.code]).toEqual([415, 'unsupported_type']);
         const noAlt = await upload(a, site.id, PNG, 'a.png', {});
         expect([noAlt.status, noAlt.body.field]).toEqual([400, 'alt']);

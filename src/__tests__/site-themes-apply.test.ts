@@ -205,7 +205,6 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         expect(res.body.header).toBeTruthy();
         expect(res.body.footer).toBeTruthy();
         const pages = (await a.get(`/sites/${res.body.id}/pages?size=100`)).body.items;
-        // (the pages with pictures wait for the decision on SVG media: see CHOICES "Themes rules")
         expect(pages.map((p: any) => p.title).sort()).toEqual(['Contact', 'Pricing', 'Services', 'Studio']);
         // links between the picked pages point at the site's pages; a link to a page that was not picked is `#`
         const home = (await a.get(`/pages/${pages.find((p: any) => p.title === 'Services').id}`)).body;
@@ -217,6 +216,22 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         // the site is on the theme and its parts are in the library
         expect((await a.get('/themes/harbor')).body.usedBy).toBe(1);
         expect((await a.get(`/sites/${res.body.id}/parts?kind=header`)).body.total).toBe(1);
+    });
+
+    it('pictures of a theme (SVG too) become media of the site with the alt text the package declares; a picture the media refuse leaves its field empty', async () => {
+        const a = await start();
+        const res = await a.agent.post(`${ADMIN}/sites`).send({ name: 'Pics', pathPrefix: '/pics', themeId: 'harbor', pages: ['home', 'about'] });
+        expect([res.status, res.body.error, res.body.errors]).toEqual([201, undefined, undefined]);
+        expect((res.body.warnings ?? []).filter((w: string) => w.startsWith('media_skipped'))).toEqual([]);
+        const media = (await a.get(`/sites/${res.body.id}/media?size=100`)).body.items;
+        expect(media.length).toBeGreaterThan(3);
+        expect(media.every((m: any) => m.mime === 'image/svg+xml' && m.path.includes('/theme/harbor/'))).toBe(true);
+        // the alt text of the package, not the file name
+        expect(media.map((m: any) => m.alt)).toContain('Abstract harbour front: a row of quay houses with arched windows, a low sun and a small sailing boat on dark water');
+        expect(media.some((m: any) => m.alt === m.name)).toBe(false);
+        // and the served file is sandboxed
+        const served = await a.agent.get(media[0].url);
+        expect([served.status, served.headers['content-type'], served.headers['content-security-policy']]).toEqual([200, 'image/svg+xml', "sandbox; default-src 'none'; style-src 'unsafe-inline'"]);
     });
 
     it('a new site with an unknown theme, scheme or page is 400 and leaves no site behind', async () => {

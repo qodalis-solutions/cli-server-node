@@ -26,7 +26,7 @@ export interface ExportInput {
     catalog: Catalog;
 }
 
-const IMAGE_EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+const IMAGE_EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/svg+xml': 'svg' };
 /** What a package of the site's own making does not keep of the theme it started from. */
 const DROPPED = [/^theme\.json$/, /^package\.json$/, /^parts\//, /^pages\//, /^sections\//, /^README\.md$/, /^screenshots\/(?!cover\.)/];
 

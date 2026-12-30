@@ -1,4 +1,4 @@
-/** The types a site accepts as uploads, recognised by their first bytes (the declared type and the extension are ignored). SVG is refused. */
+/** The types a site accepts as uploads, recognised by their content (the declared type and the extension are ignored). SVG is decided by its root element (`isSvg`) and is checked with the engine's `svgProblem`; it is always served sandboxed. */
 export interface MediaType {
     contentType: string;
     extension: string;
@@ -10,13 +10,47 @@ const JPEG: MediaType = { contentType: 'image/jpeg', extension: 'jpg', image: tr
 const GIF: MediaType = { contentType: 'image/gif', extension: 'gif', image: true };
 const WEBP: MediaType = { contentType: 'image/webp', extension: 'webp', image: true };
 const AVIF: MediaType = { contentType: 'image/avif', extension: 'avif', image: true };
+const SVG: MediaType = { contentType: 'image/svg+xml', extension: 'svg', image: true };
 const WOFF2: MediaType = { contentType: 'font/woff2', extension: 'woff2', image: false };
 const PDF: MediaType = { contentType: 'application/pdf', extension: 'pdf', image: false };
 
 /** Every accepted content type (`GET /info` `mediaTypes`). */
-export const MEDIA_TYPES = [PNG, JPEG, GIF, WEBP, AVIF, PDF, WOFF2].map((t) => t.contentType);
+export const MEDIA_TYPES = [PNG, JPEG, GIF, WEBP, AVIF, SVG, PDF, WOFF2].map((t) => t.contentType);
 
 const startsWith = (bytes: Buffer, signature: number[], at = 0) => signature.every((b, i) => bytes[at + i] === b);
+
+/**
+ * Whether the bytes are an SVG document: after an optional byte order mark, white space, an XML declaration, comments, processing instructions and a doctype, the root
+ * element is `svg`. Decided by content only (never by the name or the declared type).
+ */
+export function isSvg(bytes: Buffer): boolean {
+    let text = bytes.toString('utf8', 0, Math.min(bytes.length, 64 * 1024));
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    let at = 0;
+    for (;;) {
+        while (at < text.length && /\s/.test(text[at])) at++;
+        if (text.startsWith('<?', at)) {
+            const end = text.indexOf('?>', at);
+            if (end < 0) return false;
+            at = end + 2;
+        } else if (text.startsWith('<!--', at)) {
+            const end = text.indexOf('-->', at);
+            if (end < 0) return false;
+            at = end + 3;
+        } else if (/^<!doctype/i.test(text.slice(at, at + 9))) {
+            const open = text.indexOf('[', at);
+            const close = text.indexOf('>', at);
+            if (close < 0) return false;
+            if (open >= 0 && open < close) {
+                const end = text.indexOf(']', open);
+                const after = end < 0 ? -1 : text.indexOf('>', end);
+                if (after < 0) return false;
+                at = after + 1;
+            } else at = close + 1;
+        } else break;
+    }
+    return /^<svg[\s>/]/.test(text.slice(at, at + 5)) || text.startsWith('<svg', at) && /[\s>/]/.test(text[at + 4] ?? '');
+}
 
 /** The type of the bytes, or undefined when they are none of the accepted ones. */
 export function sniffMediaType(bytes: Buffer): MediaType | undefined {
@@ -36,6 +70,7 @@ export function sniffMediaType(bytes: Buffer): MediaType | undefined {
             if (brand === 'avif' || brand === 'avis') return AVIF;
         }
     }
+    if (isSvg(bytes)) return SVG;
     return undefined;
 }
 
@@ -52,7 +87,7 @@ export function safeFileName(original: string, type: MediaType): string {
 
 /** The type with this content type (a link keeps the content type its file had when it was linked). */
 export function typeOfContentType(contentType: string): MediaType | undefined {
-    return [PNG, JPEG, GIF, WEBP, AVIF, PDF, WOFF2].find((t) => t.contentType === contentType);
+    return [PNG, JPEG, GIF, WEBP, AVIF, SVG, PDF, WOFF2].find((t) => t.contentType === contentType);
 }
 
 /** The folder of the placeholder path migration step 6 gives a media row of before the media lived in Files: `/.unlinked/<id>/<FileName>`. Such a link has no file and always reads as `missing`. */

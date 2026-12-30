@@ -9,7 +9,6 @@ const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n');
 const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)]);
 const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(20)]);
 const AVIF = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypavif'), Buffer.from([0, 0, 0, 0]), Buffer.from('mif1avif')]);
-const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 const FS = '/api/qd/fs';
 
 const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => {
@@ -79,9 +78,9 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await upload(a, site.id, PNG, 'a.png', { alt: 'x'.repeat(500) })).status).toBe(201);
     });
 
-    it('refuses SVG, HTML, text and an empty file with 415 unsupported_type, whatever the declared type; nothing is stored', async () => {
+    it('refuses HTML, text and an empty file with 415 unsupported_type, whatever the declared type; nothing is stored', async () => {
         const { a, site } = await start();
-        for (const [bytes, name] of [[SVG, 'a.svg'], [Buffer.from('<html></html>'), 'a.png'], [Buffer.from('hello'), 'a.pdf'], [Buffer.alloc(0), 'a.png']] as const) {
+        for (const [bytes, name] of [[Buffer.from('<html></html>'), 'a.png'], [Buffer.from('hello'), 'a.pdf'], [Buffer.alloc(0), 'a.png']] as const) {
             const res = await a.agent
                 .post(`/api/v1/qd/site/sites/${site.id}/media`)
                 .field('alt', 'x')

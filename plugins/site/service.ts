@@ -15,6 +15,7 @@ import {
     defaultTheme,
     normalizeDocument,
     renderPreviewDocument,
+    svgProblem,
     templates,
     validateChrome,
     validateDocument,
@@ -904,8 +905,14 @@ export class SiteService {
                 continue;
             }
             const name = path.slice(path.lastIndexOf('/') + 1);
-            const stored = await this.uploadMedia(site.id, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${from.themeId}`);
-            media.set(path, stored.item.id);
+            try {
+                const stored = await this.uploadMedia(site.id, { buffer: bytes, originalname: name }, { alt: alt || name }, everyone, `theme/${from.themeId}`);
+                media.set(path, stored.item.id);
+            } catch (err) {
+                // a picture the site media refuses (an SVG that does not pass the check, say) leaves its field empty; the rest is still made
+                if (!(err instanceof SiteError) || err.status >= 500) throw err;
+                skipped.push(path);
+            }
         }
         if (skipped.length) warnings.push(`media_skipped: ${skipped.length} picture(s) of the theme are not a kind of file the site media takes and were left empty: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
         // A form block of a theme page names no form: the site gets one contact form (name, email, message) for all of them
@@ -1178,6 +1185,8 @@ export class SiteService {
             for (const mediaId of collectRefs(normalizeDocument(doc, catalog), catalog).media) {
                 const record = media.has(mediaId) ? undefined : await this.store.getMedia(mediaId);
                 const bytes = record && record.siteId === siteId && record.contentType.startsWith('image/') ? await this.mediaBytes(record) : undefined;
+                // an SVG that no longer passes the check (the file was replaced in Files) is not put into a package
+                if (bytes && record!.contentType === 'image/svg+xml' && svgProblem(bytes.toString('utf8'))) continue;
                 if (record && bytes) media.set(mediaId, { bytes, alt: record.alt, fileName: record.fileName, contentType: record.contentType });
             }
         }
@@ -2818,15 +2827,26 @@ export class SiteService {
         };
     }
 
+    /** An SVG with a script, an event handler, an external address or a `foreignObject` (the engine's `svgProblem`) is 400 `unsafe_svg` with the engine's message. */
+    private checkSvg(bytes: Buffer, field: string): void {
+        const problem = svgProblem(bytes.toString('utf8'));
+        if (problem) throw new SiteError(problem, 400, field, 'unsafe_svg');
+    }
+
     /** The file at `path` as a site accepts it (type by its first bytes, size limits); throws a site error otherwise. */
-    private async checkFile(path: string): Promise<{ type: MediaType; size: number; etag: string; name: string }> {
+    private async checkFile(path: string, strictSvg = true): Promise<{ type: MediaType; size: number; etag: string; name: string }> {
         const files = this.fileApi();
         try {
             const stat = await files.stat(path);
             if (stat.type !== 'file') throw new SiteError('the path is a folder', 400, 'path', 'not_a_file');
             if (stat.size > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'path', 'too_large');
-            const type = sniffMediaType(await files.readBytes(path, 512));
+            const head = await files.readBytes(path, 512);
+            // An SVG is decided by its root element, which a long comment or doctype can push past the first bytes: a file that starts like text is read whole (it is at most the upload limit)
+            const textual = /^(\xef\xbb\xbf)?\s*</.test(head.toString('latin1'));
+            const bytes = textual && stat.size > head.length ? await files.readBytes(path, stat.size) : head;
+            const type = sniffMediaType(bytes);
             if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'path', 'unsupported_type');
+            if (strictSvg && type.contentType === 'image/svg+xml') this.checkSvg(bytes, 'path');
             if (type.contentType === 'font/woff2' && stat.size > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'path', 'too_large');
             return { type, size: stat.size, etag: stat.etag ?? '', name: stat.name || baseName(path) };
         } catch (err) {
@@ -2847,7 +2867,8 @@ export class SiteService {
             const stat = await files.stat(m.path);
             if (stat.type !== 'file') return { media: m, status: 'missing' };
             if ((stat.etag ?? '') === m.etag) return { media: m, status: 'ok' };
-            const checked = await this.checkFile(m.path);
+            // A file whose content changed is not refused when it is an SVG that no longer passes the check: it reads `changed`, and is served only sandboxed
+            const checked = await this.checkFile(m.path, false);
             const same = checked.size === m.size && checked.type.contentType === m.contentType;
             const patch: MediaPatch = { etag: checked.etag, size: checked.size, contentType: checked.type.contentType, width: same ? m.width : null, height: same ? m.height : null };
             await this.store.patchMedia(m.id, patch);
@@ -2976,6 +2997,7 @@ export class SiteService {
         if (file.buffer.length > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'file', 'too_large');
         const type = sniffMediaType(file.buffer);
         if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'file', 'unsupported_type');
+        if (type.contentType === 'image/svg+xml') this.checkSvg(file.buffer, 'file');
         if (type.contentType === 'font/woff2' && file.buffer.length > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'file', 'too_large');
         const alt = this.readAlt(fields);
         if (type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');

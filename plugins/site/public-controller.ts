@@ -41,7 +41,8 @@ export function createPublicSiteController(service: SiteService): Router {
             'Accept-Ranges': 'bytes',
             'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
             'X-Content-Type-Options': 'nosniff',
-            'Content-Security-Policy': "default-src 'none'; sandbox",
+            // An SVG is a document that can hold scripts and styles: it is shown only in an image, and as a page of its own it is sandboxed and empty (what the file holds now may differ from what was checked)
+            'Content-Security-Policy': media.contentType === 'image/svg+xml' ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : "default-src 'none'; sandbox",
             ETag: quoted,
         };
         if (etagMatches(req.headers['if-none-match'], media.etag)) {
