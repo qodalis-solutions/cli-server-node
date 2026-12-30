@@ -105,7 +105,7 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const one = (await w.a.get(`/sites/${w.site.id}/actions/request-a-callback`)).body;
         expect(one).toMatchObject({ stats: { total: 1, last7Days: 1 }, flow: { state: 'on', name: made.body.flow.name } });
         const autos = (await w.a.get(`/sites/${w.site.id}/automations`)).body;
-        expect(autos.items).toContainEqual(expect.objectContaining({ kind: 'action', enabled: true, editable: 'recipe', recipe: { id: 'notify-me', params: { message: 'Someone wants a callback' } }, when: expect.objectContaining({ actionId: 'request-a-callback', pageId: w.page.id }), then: { text: 'notify me in the Console' }, usedBy: [{ pageId: w.page.id, pageTitle: 'Pricing', blockId: 'cta' }] }));
+        expect(autos.items).toContainEqual(expect.objectContaining({ kind: 'action', enabled: true, editable: 'recipe', recipe: { id: 'notify-me', params: { message: 'Someone wants a callback' } }, when: expect.objectContaining({ kind: 'action', label: 'Request a callback', actionId: 'request-a-callback', pageId: w.page.id }), then: { text: 'notify me in the Console' }, usedBy: [{ pageId: w.page.id, pageTitle: 'Pricing', blockId: 'cta' }] }));
         expect((await w.a.get(`/sites/${w.site.id}/automations?actionId=nope`)).body.total).toBe(0);
         expect((await w.a.get(`/sites/${w.site.id}/actions/request-a-callback/usage`)).body.items).toHaveLength(1);
     });
@@ -204,7 +204,7 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const made = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'notify-me', params: {}, target: { kind: 'form', formId: form.id } });
         expect([made.status, Object.keys(made.body)]).toEqual([201, ['flow']]);
         const autos = (await w.a.get(`/sites/${w.site.id}/automations?formId=${form.id}`)).body;
-        expect(autos.items).toEqual([expect.objectContaining({ kind: 'form', when: expect.objectContaining({ formId: form.id, formName: 'Contact' }), editable: 'recipe' })]);
+        expect(autos.items).toEqual([expect.objectContaining({ kind: 'form', when: expect.objectContaining({ kind: 'form', formId: form.id, formName: 'Contact' }), editable: 'recipe' })]);
         const test = await w.a.post(`/sites/${w.site.id}/forms/${form.id}/flows/${made.body.flow.id}/test`, { values: { email: 'a@b.co' } });
         expect(test.status).toBe(200);
         const run = await settle(async () => { const r = (await request(h!.cli.app).get(`/api/v1/qd/flows/runs/${test.body.runId}`)).body; return r.status === 'completed' ? r : undefined; });
