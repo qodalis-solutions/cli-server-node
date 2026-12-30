@@ -175,7 +175,7 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         const site = await a.site({ pathPrefix: '/demo' });
         const plain = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId });
         expect(plain.status).toBe(200);
-        expect(Object.keys(plain.body).sort()).toEqual(['csp', 'html', 'sandbox']);
+        expect(Object.keys(plain.body).sort()).toEqual(['csp', 'html', 'notes', 'sandbox', 'scripts']);
         expect(plain.body.sandbox).toBe('');
         const shown = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'harbor', scheme: 'pine' });
         expect(shown.status).toBe(200);
@@ -194,6 +194,31 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         const themed = (await a.get(`/catalog?site=${site.id}`)).body;
         expect(base.blocks.some((b: any) => b.type === 'harbor:hours')).toBe(false);
         expect(themed.blocks.some((b: any) => b.type === 'harbor:hours')).toBe(true);
+    });
+
+    it('preview is self-sufficient: the theme\'s fonts and pictures are inside the page, its script is a public address the csp names; the script route is immutable and sandboxed', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const shown = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'harbor', scheme: 'pine' });
+        expect(shown.status).toBe(200);
+        expect(shown.body.html).toMatch(/@font-face/);
+        expect(shown.body.html).toMatch(/url\(["']?data:(font\/woff2|application\/font-woff2)/);
+        expect(shown.body.scripts).toBe('run');
+        expect(shown.body.sandbox).toBe('allow-scripts');
+        const src = /<script[^>]+src="([^"]+)"/.exec(shown.body.html)![1];
+        expect(src).toMatch(/^http:\/\/[^/]+:\d+\/api\/qd\/site\/public\/theme-scripts\/harbor\/[0-9a-f]{64}\/harbor\.js$/);
+        expect(shown.body.csp).toContain(src);
+        // readable without credentials, from anywhere
+        const path = new URL(src).pathname;
+        const js = await a.agent.get(path);
+        expect(js.status).toBe(200);
+        expect(js.headers['content-type']).toMatch(/^text\/javascript/);
+        expect(js.headers['x-content-type-options']).toBe('nosniff');
+        expect(js.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        expect(js.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect(js.text).toContain('harbor');
+        // a wrong hash, another folder, an unknown theme: 404
+        for (const bad of [path.replace(/[0-9a-f]{64}/, '0'.repeat(64)), path.replace('harbor.js', 'nothing.js'), path.replace('/harbor/', '/nope/')]) expect((await a.agent.get(bad)).status).toBe(404);
     });
 
     it('a new site can start from a theme: its tokens, its header and footer, and the pages picked, with links between them', async () => {

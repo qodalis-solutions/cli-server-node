@@ -228,6 +228,19 @@ d('themes: the themeScripts policy', () => {
         expect(res.body.notes[0]).toMatch(/themeScripts: deny/);
         expect(Buffer.compare(Buffer.from((await a.agent.get(`${ADMIN}/themes/harbor/download`).buffer(true).parse((r, cb) => { const c: Buffer[] = []; r.on('data', (x: Buffer) => c.push(x)); r.on('end', () => cb(null, Buffer.concat(c))); })).body), bytes)).toBe(0);
     });
+    it('deny: a preview of the theme has no script, says so, and its script address is not served', async () => {
+        h = await startSite('memory', { configure: (b) => void b.themeScripts('deny') });
+        const a = api(h);
+        await uploadTo(a, '/themes/upload', packTheme('harbor'));
+        const site = await a.site({ pathPrefix: '/demo' });
+        const shown = await a.post(`/sites/${site.id}/preview`, { pageId: site.homePageId, themeId: 'harbor' });
+        expect(shown.status).toBe(200);
+        expect(shown.body.html).not.toMatch(/<script[^>]+src=/);
+        expect([shown.body.scripts, shown.body.sandbox]).toEqual(['off', '']);
+        expect(shown.body.notes[0]).toMatch(/themeScripts: deny/);
+        const hash = (await a.get('/themes/harbor')).body.files.find((f: any) => f.path === 'js/harbor.js').hash;
+        expect((await a.agent.get(`/api/qd/site/public/theme-scripts/harbor/${hash}/harbor.js`)).status).toBe(404);
+    });
     it('official: an uploaded theme with scripts does not run them', async () => {
         h = await startSite('memory', { configure: (b) => void b.themeScripts('official') });
         const res = await uploadTo(api(h), '/themes/upload', packTheme('harbor'));

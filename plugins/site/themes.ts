@@ -434,6 +434,28 @@ export class SiteThemes {
         return json;
     }
 
+    /**
+     * A script of an installed theme for the preview frame (an opaque origin that cannot send credentials), by the hash of its content: the bytes when the theme runs its scripts here
+     * (`themeScripts`), `js/` is the only folder, and the hash is the one stored; undefined otherwise. The address is public and immutable, like a built `/assets/theme.<hash>.js`.
+     */
+    async previewScript(id: string, hash: string, path: string): Promise<Buffer | undefined> {
+        if (!THEME_ID_PATTERN.test(id) || !/^js\/[A-Za-z0-9._-]{1,100}\.js$/.test(path)) return undefined;
+        await this.starting;
+        const record = await this.store.getTheme(id);
+        if (!record || !this.scriptsActive(record)) return undefined;
+        const file = await this.store.getThemeFile(id, path);
+        return file && file.hash === hash ? Buffer.from(file.content, 'base64') : undefined;
+    }
+
+    /** The hash and existence of a `js/` file of an installed theme whose scripts run here. */
+    async previewScriptHash(id: string, path: string): Promise<string | undefined> {
+        if (!THEME_ID_PATTERN.test(id) || !/^js\/[A-Za-z0-9._-]{1,100}\.js$/.test(path)) return undefined;
+        await this.starting;
+        const record = await this.store.getTheme(id);
+        if (!record || !this.scriptsActive(record)) return undefined;
+        return (await this.store.getThemeFile(id, path))?.hash;
+    }
+
     /** The bytes of a file of an installed theme. */
     async fileBytes(id: string, path: string): Promise<Buffer | undefined> {
         const file = await this.store.getThemeFile(id, path);

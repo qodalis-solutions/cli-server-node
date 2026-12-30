@@ -70,6 +70,22 @@ export function createPublicSiteController(service: SiteService): Router {
         stream.pipe(res);
     }));
 
+    // A script of an installed theme for the preview frame of the Console (an opaque origin): by content hash, public and immutable; only `js/` of a theme whose scripts run on this server
+    router.get('/theme-scripts/:id/:hash/:file', wrap(async (req, res) => {
+        const bytes = await service.previewScript(req.params.id, req.params.hash, req.params.file);
+        if (!bytes) {
+            res.status(404).json({ error: 'not found', code: 'not_found' });
+            return;
+        }
+        res.status(200).set({
+            'Content-Type': 'text/javascript; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'Content-Length': String(bytes.length),
+        }).end(req.method === 'HEAD' ? undefined : bytes);
+    }));
+
     router.post('/forms/:formId', (req, _res, next) => {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);

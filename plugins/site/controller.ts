@@ -162,7 +162,7 @@ export function createSiteController(service: SiteService): Router {
         res.status(created ? 201 : 200).json(theme);
     }));
     router.post('/sites/:id/preview', wrap(async (req, res) => {
-        res.json(await service.previewPage(req.params.id, req.body, caller(req)));
+        res.json(await service.previewPage(req.params.id, req.body, caller(req), `${req.protocol}://${req.get('host')}`));
     }));
 
     // Publishing and versions

@@ -323,6 +323,8 @@ const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** The permission of the filesystem plugin a caller needs to link a file of Files (an upload needs only `site:edit`: the folder is the site's own, set by a site admin). */
 const FILES_READ_PERMISSION = 'files:read';
+/** The largest document a preview answers (pictures and fonts of a theme travel inside it). */
+const MAX_PREVIEW_BYTES = 8 * 1024 * 1024;
 /** The `v` of a media address: the first 8 letters and digits of the file's etag. */
 /** The last part of the public address: the file name made safe (`[A-Za-z0-9._-]`), with the extension of the type. */
 const urlName = (m: { fileName: string; contentType: string }): string => {
@@ -1123,10 +1125,13 @@ export class SiteService {
 
     /**
      * `POST /sites/{id}/preview` `{ pageId, themeId?, scheme? }`: the page as the draft looks, for the Console's frame: the engine's `html`, `csp` and `sandbox`, untouched. With
-     * `themeId` the page is shown in that theme (its tokens, with `scheme`) without applying it. Needs `site:read`. Pictures and fonts of the theme travel inside the page as
-     * data addresses and no theme script runs in a preview (the engine's default without an address resolver): the frame is sandboxed without scripts.
+     * `themeId` the page is shown in that theme (its tokens, with `scheme`) without applying it. Needs `site:read`. The answer is self-sufficient for a frame of an opaque origin:
+     * pictures, fonts and stylesheets travel inside the page (data addresses, the engine's default), and a script of the theme (only where `themeScripts` lets it run) is the
+     * absolute address of a public, immutable route of this server (`<origin>/api/qd/site/public/theme-scripts/<theme>/<hash>/<file>`, which the returned `csp` names, answered with
+     * `nosniff` and a sandbox policy; no cookie or CORS is needed for a script). `scripts` says what happened: `run` (the page has theme scripts, the frame must allow them), `off` (the
+     * theme has scripts the server does not run: `notes` says so) or `none`. A page over 8 MB (large pictures inline) is 413 `preview_too_large`.
      */
-    async previewPage(siteId: string, body: unknown, caller: SiteCaller) {
+    async previewPage(siteId: string, body: unknown, caller: SiteCaller, origin?: string): Promise<{ html: string; csp: string; sandbox: string; scripts: 'run' | 'off' | 'none'; notes: string[] }> {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Read);
         const site = await this.requireSite(siteId);
@@ -1142,11 +1147,32 @@ export class SiteService {
         }
         const { bundle } = await this.makeBundle(site, { publish: [], unpublish: [], draft: true, preview });
         if (!bundle.pages.some((p) => p.id === pageId)) throw new SiteError('page not found', 404, 'pageId', 'not_found');
+        const themeId = preview ? (body.themeId as string) : site.themeId;
+        const hashes = new Map<string, string>();
+        if (origin && themeId && themeId !== BASE_THEME_ID) {
+            for (const path of bundle.theme?.js?.map((j) => j.path) ?? []) {
+                const hash = await this.themes.previewScriptHash(themeId, path);
+                if (hash) hashes.set(path, hash);
+            }
+        }
+        const notes: string[] = [];
+        const record = themeId && themeId !== BASE_THEME_ID ? await this.store.getTheme(themeId) : undefined;
+        if (record?.hasScripts && !this.themes.scriptsActive(record)) notes.push(`this server does not run the scripts of the theme "${record.id}" (themeScripts: ${this.options.themeScripts ?? 'allow'}): the preview shows it without them`);
+        let rendered: { html: string; csp: string; sandbox: string };
         try {
-            return renderPreviewDocument(bundle, pageId);
+            rendered = renderPreviewDocument(bundle, pageId, {
+                assets: (ref) => {
+                    // pictures, fonts and styles stay inside the page; only a script of the installed theme gets an address
+                    if (ref.kind !== 'script' || ref.owner !== 'theme' || !origin || ref.id !== themeId) return null;
+                    const hash = hashes.get(ref.path);
+                    return hash ? `${origin}${SITE_PUBLIC_PREFIX}/theme-scripts/${themeId}/${hash}/${ref.path.slice('js/'.length)}` : null;
+                },
+            });
         } catch (err) {
             throw new SiteError(`the page cannot be previewed: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
         }
+        if (Buffer.byteLength(rendered.html) > MAX_PREVIEW_BYTES) throw new SiteError(`the preview is larger than ${MAX_PREVIEW_BYTES / 1024 / 1024} MB (the pictures of the theme are inside the page)`, 413, undefined, 'preview_too_large');
+        return { ...rendered, scripts: hashes.size && rendered.sandbox.includes('allow-scripts') ? 'run' : record?.hasScripts && !this.themes.scriptsActive(record) ? 'off' : 'none', notes };
     }
 
     /**
@@ -3068,6 +3094,11 @@ export class SiteService {
             await this.store.deleteMedia(id);
             await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" unlinked`, { siteId: media.siteId });
         });
+    }
+
+    /** A script of an installed theme for the preview frame, by content hash (see `previewPage`); undefined when none matches or the server does not run the theme's scripts. */
+    previewScript(themeId: string, hash: string, file: string): Promise<Buffer | undefined> {
+        return this.themes.previewScript(themeId, hash, `js/${file}`);
     }
 
     /** The link of the public route: refreshed against the file now; undefined when the id is unknown or the file is missing. `read` streams a byte range of the file. */
