@@ -189,6 +189,51 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         for (const path of ['/themes/nope', '/themes/nope/download', '/themes/NOPE', '/themes/a%20b']) expect((await a.get(path)).status).toBe(404);
     });
 
+    it('the reserved prefixes are the server\'s own: the Console and the mounts of the plugins are read from the server (`server.mounts`), not written in the plugin', async () => {
+        const a = await start();
+        h!.cli.builder.pluginServices.set('server.mounts', { segments: () => ['api', 'console-x', 'shop-api'] });
+        const zip = packTheme('harbor', (files) => {
+            const f = files.find((x) => x.path === 'pages/contact.json')!;
+            const j = JSON.parse(Buffer.from(f.content as Uint8Array).toString('utf8'));
+            j.slug = 'console-x';
+            f.content = Buffer.from(JSON.stringify(j));
+            const g = files.find((x) => x.path === 'parts/footer-columns.json')!;
+            g.content = Buffer.from(Buffer.from(g.content as Uint8Array).toString('utf8').replace('https://example.com/harborstudio/instagram', '/shop-api/orders'));
+        });
+        const check = (await uploadTo(a, '/themes/check', zip)).body;
+        expect(check.errors.map((e: any) => [e.path, e.code]).sort()).toEqual([['pages/contact.json', 'reserved_address'], ['parts/footer-columns.json', 'reserved_address']]);
+    });
+
+    it('apply and add check the address again: a theme stored with a page under a reserved prefix is refused at use (409 reserved_address), and a site at / does not take the prefix of another site', async () => {
+        const a = await start();
+        // stored directly (the install check would have refused it): the second check is what protects apply
+        const bytes = packTheme('harbor', (files, manifest) => {
+            void manifest;
+            const f = files.find((x) => x.path === 'pages/contact.json')!;
+            const j = JSON.parse(Buffer.from(f.content as Uint8Array).toString('utf8'));
+            j.slug = 'api';
+            f.content = Buffer.from(JSON.stringify(j));
+        });
+        const service: any = (h!.plugin as any).service;
+        const archive = (await import('../../plugins/site/theme-archive')).readArchive(bytes);
+        const { createRequire } = await import('module');
+        const { readThemePackage } = createRequire(`${__dirname}/../../plugins/site/package.json`)('@qodalis/site-engine');
+        const read = readThemePackage(archive.files, { packedSize: archive.packedSize });
+        expect(read.errors).toEqual([]);
+        await service.themes.install(read.manifest, archive.files, bytes, { name: 'test', can: () => true }, { source: 'upload' });
+        const site = await a.site({ pathPrefix: '/demo' });
+        const added = await a.post(`/sites/${site.id}/theme/add`, { themeId: 'harbor', pages: ['contact'] });
+        expect([added.status, added.body.code]).toEqual([409, 'reserved_address']);
+        const created = await a.agent.post(`${ADMIN}/sites`).send({ name: 'X', pathPrefix: '/x', themeId: 'harbor', pages: ['contact'] });
+        expect([created.status, created.body.code]).toEqual([409, 'reserved_address']);
+        expect((await uploadTo(a, '/themes/upload?replace=1', packTheme('harbor'))).status).toBe(200);
+        // a site at the root: the pages added cannot be named like the prefix of another site
+        await a.agent.put(`${ADMIN}/sites/${site.id}`).send({ pathPrefix: '/contact' });
+        const root = await a.site({ name: 'Root', pathPrefix: '' });
+        const ok = await a.post(`/sites/${root.id}/theme/add`, { themeId: 'harbor', pages: ['contact'] });
+        expect([ok.status, ok.body.pages?.[0]?.slug]).toEqual([201, 'contact-2']);
+    });
+
     it('refuses a package whose page address or link target is under a reserved prefix of the server (reserved_address)', async () => {
         const a = await start();
         const mutate = (edit: (files: any[], m: any) => void) => packTheme('harbor', edit);

@@ -1607,6 +1607,13 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     const claimedMounts: Array<{ owner: MountablePlugin; path: string }> = [];
     // The public GET prefixes of CLI-route plugins, with their owners: checked against mounts that come later too, so the result does not depend on the mount order
     const claimedPublicPrefixes: Array<{ owner: MountablePlugin; prefix: string }> = [];
+    // The first path segments the server answers itself, for plugins that give the root of the host to content (the site plugin): API and Console prefixes, mounts, public prefixes
+    builder.pluginServices.set('server.mounts', {
+        segments: (): string[] => {
+            const all = [...qdRoutePrefixes, ...claimedMounts.map((c) => c.path), ...claimedPublicPrefixes.map((c) => c.prefix), ...publicPrefixes];
+            return [...new Set(all.map((p) => p.split('/').filter(Boolean)[0]?.toLowerCase()).filter((x): x is string => !!x))];
+        },
+    });
     // The CLI's own routes, which no plugin may open: the versioned API, the file system, the data explorer, MCP and the core routes
     const CORE_AREAS = ['fs', 'data-explorer', 'mcp', 'versions', 'version', 'capabilities', 'commands', 'execute', 'cli'];
     const reservedPublicPrefix = (prefix: string): boolean => {

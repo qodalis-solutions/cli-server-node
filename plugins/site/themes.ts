@@ -71,6 +71,8 @@ export interface SiteThemesOptions {
     scripts(): ThemeScriptsMode;
     /** The route prefix the cover and file addresses of an item start with. */
     prefix: string;
+    /** The first path segments this server answers itself besides the fixed ones: the mounts, Console and public prefixes of the other plugins (`server.mounts`). */
+    reservedSegments(): string[];
     /** Raises a server event (`site:theme-installed`, `site:theme-removed`); a failure is the host's to log. */
     emit(type: string, data: Record<string, unknown>): Promise<void>;
 }
@@ -182,6 +184,7 @@ export class SiteThemes {
     /** A page of a theme whose address, or a link in a page, part or section whose target, is under a prefix the server answers itself (`/api`, `/ws`, `/qd`, `/assets`) is an error of the package (`reserved_address`). */
     private reservedProblems(files: PackageFile[]): PackageIssue[] {
         const problems: PackageIssue[] = [];
+        const extra = this.o.reservedSegments();
         for (const f of files) {
             if (!/^(pages|parts|sections)\/[^/]+\.json$/.test(f.path)) continue;
             let json: any;
@@ -190,10 +193,10 @@ export class SiteThemes {
             } catch {
                 continue;
             }
-            if (f.path.startsWith('pages/') && typeof json?.slug === 'string' && isReservedAddress(`/${json.slug.replace(/^\//, '')}`)) {
-                problems.push({ path: f.path, code: 'reserved_address', field: 'slug', message: `The page address "${json.slug}" is under a prefix this server answers itself (/api, /ws, /qd, /assets).` } as PackageIssue);
+            if (f.path.startsWith('pages/') && typeof json?.slug === 'string' && isReservedAddress(`/${json.slug.replace(/^\//, '')}`, extra)) {
+                problems.push({ path: f.path, code: 'reserved_address', field: 'slug', message: `The page address "${json.slug}" is under a prefix this server answers itself (/api, /ws, /qd, /assets or a mount of another plugin).` } as PackageIssue);
             }
-            for (const url of reservedTargets(json)) problems.push({ path: f.path, code: 'reserved_address', message: `A link goes to "${url}", which is under a prefix this server answers itself (/api, /ws, /qd, /assets).` } as PackageIssue);
+            for (const url of reservedTargets(json, [], extra)) problems.push({ path: f.path, code: 'reserved_address', message: `A link goes to "${url}", which is under a prefix this server answers itself (/api, /ws, /qd, /assets).` } as PackageIssue);
         }
         return problems;
     }

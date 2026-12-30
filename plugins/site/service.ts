@@ -116,6 +116,8 @@ export interface SiteServiceOptions {
     /** The file service of the filesystem plugin (`filesystem.files`), looked up when needed: the media of a site are files of Files. */
     files: () => SiteFiles | undefined;
     version: string;
+    /** The first path segments the server answers itself (`server.mounts` of the core), looked up on use. */
+    serverSegments?: () => string[] | undefined;
     /** `server`: this server renders (`POST /publish`); `client`: the Console builds and uploads. */
     render?: 'server' | 'client';
     /** Setting `maxUploadMb` (default 10). */
@@ -385,6 +387,7 @@ export class SiteService {
             now: () => this.now(),
             scripts: () => this.options.themeScripts ?? 'allow',
             prefix: '/api/v1/qd/site',
+            reservedSegments: () => this.options.serverSegments?.() ?? [],
             emit: async (type, data) => {
                 try {
                     await this.options.publishEvent?.(type, data);
@@ -904,11 +907,15 @@ export class SiteService {
         // The pages: `/` is the home page; the ids are made first so that links between them resolve
         const ids = new Map<string, string>(from.pages.map((p) => [p.id, p.json.slug === '/' ? home.id : newId()]));
         let position = 1;
+        const roots = await this.reservedRoots(site);
         for (const p of from.pages) {
             const id = ids.get(p.id)!;
             const isHome = id === home.id;
             const slug = isHome ? '' : String(p.json.slug ?? p.id).replace(/^\//, '');
-            if (!isHome) this.checkSlug(slug, '', '');
+            if (!isHome) {
+                this.checkSlug(slug, '', '');
+                if (roots.has(slug)) throw new SiteError(`"${slug}" is the first part of an address this server answers itself or another site uses`, 400, 'slug', 'reserved_slug');
+            }
             const document = await this.checkDocument(site.id, remapDocument(p.json.document, media, ids, formId), { kind: 'page', itemCollection: '' }, undefined, catalogOfTheme, [...ids.values()]);
             const seo = { title: p.json.seo?.title ?? '', description: p.json.seo?.description ?? '', ogImageMediaId: null, canonicalUrl: '', noindex: false };
             const record: PageRecord = isHome
@@ -1025,12 +1032,13 @@ export class SiteService {
                 if (found) ids.set(id, found);
             }
             const taken = new Set(existing.filter((p) => p.parentId === '').map((p) => p.slug));
+            const roots = await this.reservedRoots(site);
             const made: PageRecord[] = [];
             const newSlugs: string[] = [];
             const now = this.iso();
             for (const p of pages) {
                 const wanted = String(p.json.slug ?? p.id).replace(/^\//, '') || 'home';
-                const slug = await uniqueSlug(slugify(wanted) || 'page', (s) => taken.has(s) || (RESERVED_ROOT_SLUGS as readonly string[]).includes(s));
+                const slug = await uniqueSlug(slugify(wanted) || 'page', (s) => taken.has(s) || roots.has(s));
                 taken.add(slug);
                 newSlugs.push(slug);
                 ids.set(p.id, newId());
@@ -1063,6 +1071,13 @@ export class SiteService {
             }
             return { pages: made.map((p) => ({ id: p.id, title: p.title, slug: p.slug })), parts: addedParts, warnings };
         })();
+    }
+
+    /** The first path segments a page at the root of this site cannot take: the fixed ones, the server's own (Console, other plugins' mounts and public prefixes) and, for a site at `/`, the prefixes of the other sites. */
+    async reservedRoots(site: SiteRecord): Promise<Set<string>> {
+        const out = new Set<string>([...(RESERVED_ROOT_SLUGS as readonly string[]), ...(this.options.serverSegments?.() ?? [])]);
+        if (site.pathPrefix === '') for (const other of await this.store.listSites()) if (other.id !== site.id && other.pathPrefix) out.add(other.pathPrefix.split('/')[1].toLowerCase());
+        return out;
     }
 
     /** Palette colour ids that a page, a published revision or a part of the site still uses. */

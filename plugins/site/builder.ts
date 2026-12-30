@@ -200,6 +200,7 @@ export class QdSiteBuilder {
         if (!this.filesGiven) this.filesLookup = () => services?.get<SiteFiles>('filesystem.files');
         this.serviceOptions.sources = sourcesOf(services);
         this.serviceOptions.explorer = explorerOf(services);
+        this.serviceOptions.serverSegments = () => services?.get<{ segments(): string[] }>('server.mounts')?.segments();
         this.serviceOptions.hostCheck = () => services?.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
         this.serviceOptions.rootCheck = () => services?.get<{ consoleRedirect?: () => boolean }>('server.root');
         this.serviceOptions.flows = () => services?.get<NonNullable<ReturnType<NonNullable<SiteServiceOptions['flows']>>>>('flows');
@@ -346,6 +347,7 @@ export class QdSiteBuilder {
                 if (!this.filesGiven) this.filesLookup = () => services.get<SiteFiles>('filesystem.files');
                 service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
                 service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');
+                service.options.serverSegments = () => services.get<{ segments(): string[] }>('server.mounts')?.segments();
                 // A live site at the root wins over the Console redirect of `/` (whatever the order the plugins are mounted in)
                 services.get<{ owners: Array<(req: Request) => Promise<boolean>> }>('server.root')?.owners.push((req) => service.servesRoot(req.hostname || String(req.headers.host ?? '')));
                 // Maintenance, and the root site's own 404 for what no route serves (the server runs its not-found owners after every route)

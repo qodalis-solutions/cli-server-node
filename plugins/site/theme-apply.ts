@@ -84,22 +84,23 @@ export function packagePathsOf(doc: PageDocument): Map<string, string> {
     return out;
 }
 
-/** The first path segments the server itself answers under (the API, the sockets, the Console, the plugin's assets): a site page or link cannot live there. */
+/** The first path segments the server always answers under (the API, the sockets, the Console, the plugin's assets); the server's own list of mounts is added to them (`server.mounts`). A site page or link cannot live there. */
 export const RESERVED_ADDRESS_SEGMENTS = ['api', 'ws', 'qd', 'assets'] as const;
 
 /** Whether a path of this server (`/api/...`) is under a reserved prefix. Query and fragment are ignored; only paths that start with a single `/` count. */
-export function isReservedAddress(path: string): boolean {
+export function isReservedAddress(path: string, extra: readonly string[] = []): boolean {
     const m = /^\/(?!\/)([^/?#]*)/.exec(path.trim());
-    return !!m && (RESERVED_ADDRESS_SEGMENTS as readonly string[]).includes(m[1].toLowerCase());
+    const first = m?.[1].toLowerCase();
+    return !!first && ((RESERVED_ADDRESS_SEGMENTS as readonly string[]).includes(first) || extra.includes(first));
 }
 
 /** The link targets (`{ type: 'url', url: '/api/x' }`) anywhere in a JSON value that point under a reserved prefix of the server. */
-export function reservedTargets(value: unknown, found: string[] = []): string[] {
-    if (Array.isArray(value)) for (const x of value) reservedTargets(x, found);
+export function reservedTargets(value: unknown, found: string[] = [], extra: readonly string[] = []): string[] {
+    if (Array.isArray(value)) for (const x of value) reservedTargets(x, found, extra);
     else if (value && typeof value === 'object') {
         const o = value as Record<string, unknown>;
-        if (o.type === 'url' && typeof o.url === 'string' && isReservedAddress(o.url)) found.push(o.url);
-        for (const x of Object.values(o)) reservedTargets(x, found);
+        if (o.type === 'url' && typeof o.url === 'string' && isReservedAddress(o.url, extra)) found.push(o.url);
+        for (const x of Object.values(o)) reservedTargets(x, found, extra);
     }
     return found;
 }
