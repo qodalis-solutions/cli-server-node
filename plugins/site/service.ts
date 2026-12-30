@@ -2180,7 +2180,8 @@ export class SiteService {
                 if (regions.error) throw bad(`the page ${f.path}: ${regions.error}`);
             }
             if (f.status !== undefined && (f.status !== 404 || f.path !== '/404')) throw bad(`status is only allowed as 404 on /404 (${f.path})`);
-            bytes += Buffer.byteLength(f.content, 'utf8');
+            // a binary file counts by its bytes, not by the length of its base64 text (a theme may hold up to 40 MB, a build at most 20)
+            bytes += f.encoding === 'base64' ? Math.floor((f.content.length * 3) / 4) : Buffer.byteLength(f.content, 'utf8');
         }
         if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
         // The one script form a page may have: `<script src="<built theme or pack script>" defer></script>`; anything else (an inline script, an event attribute, javascript:, ...) fails the build
