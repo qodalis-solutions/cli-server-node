@@ -16,11 +16,11 @@ Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodal
 - **Plugin store plugins from the assistant and MCP:** the admin plugin gets `plugins_search`, `plugins_info`, `plugins_installed`, `plugins_plan`, `plugins_install`, `plugins_update`, `plugins_remove`, `plugins_settings_get` and `plugins_settings_set` (a secret setting takes only a vault reference). Changes need `plugins:install` (and `config:write` for settings) and have a preview of the dependency plan.
 - **Previews** on `flows_save_draft`, `flows_publish`, `flows_action_save`, `reports_create`, `reports_update`, `jobs_definitions_save`, `messaging_send` and `config_set`; `data_query` and `data_saved_run` are classified per statement (read, change or destructive).
 - On a restart or a stop of the server, a running assistant turn gets 10 seconds to finish its tool calls before the conversation is set to `restarting`.
-- `shell_run`'s `timeoutSeconds` is a whole number from 1; it is capped by the shell's `maxDurationMs` and defaults to 60 seconds.
+- `shell_run`'s `timeoutSeconds` is a whole number from 1; 0 or less gives the default of 60 seconds, and it is capped by the shell's `maxDurationMs`.
 
 ### Changed
 
-- **Tools marked `alwaysAsk` always ask for approval.** The assistant's setting `alwaysAsk` defaults to `plugins_install` and `plugins_update`: they ask every time, even after "don't ask again for this conversation".
+- **Tools marked `alwaysAsk` always ask for approval.** The assistant's setting `alwaysAsk` defaults to `plugins_install` and `plugins_update`: they ask every time; "don't ask again for this conversation" does not apply to them.
 - **Read-only and destructive marks:** a tool that changes something no longer carries `readOnlyHint`, and one that deletes or cannot be undone carries `destructiveHint`. For example `fs_write` (it overwrites a file), `docker_stop` and `docker_restart` are now `destructiveHint`. The endpoint's `readOnly` option still lists only `readOnlyHint` tools.
 
 ## 3.5.0
