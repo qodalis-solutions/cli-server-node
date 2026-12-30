@@ -294,6 +294,22 @@ describe('plugin setup: grants', () => {
         expect(h.audit.find((a) => a.event === 'server.plugin.setup')?.properties).toMatchObject({ grants: ['probe:read->viewers'] });
     });
 
+    it('with groups managed by the host (readOnlyGroups): no permissions step, and a PUT with grants answers 501 before saving anything', async () => {
+        const h = await host();
+        (h.cli.builder.pluginServices.get('users') as { groupsReadOnly: boolean }).groupsReadOnly = true;
+        const view = (await request(h.cli.app).get(setupUrl).set(bearer(h.tokens.installer))).body;
+        expect(view.steps.map((s: { id: string }) => s.id)).toEqual(['connections', 'secrets', 'settings']);
+        expect(view.permissions).toBeUndefined();
+        expect(view.groups).toBeUndefined();
+        const res = await request(h.cli.app).put(setupUrl).set(bearer(h.tokens.installer)).send({ values: { region: 'eu' }, grants: { 'probe:read': ['viewers'] } });
+        expect(res.status).toBe(501);
+        expect(res.body).toEqual({ error: 'Groups are managed by the host application' });
+        expect(await groupPermissions(h, 'viewers')).toEqual(['admin:access']);
+        // nothing of the request was saved, and a PUT without grants still works
+        expect((await request(h.cli.app).get(setupUrl).set(bearer(h.tokens.installer))).body.entries.find((e: { key: string }) => e.key === 'region').value ?? null).toBeNull();
+        await request(h.cli.app).put(setupUrl).set(bearer(h.tokens.installer)).send({ values: { region: 'eu' }, grants: { 'probe:read': [] } }).expect(200);
+    });
+
     it('refuses a permission the plugin does not ask for, one the caller lacks, a missing groups:update and the admin group', async () => {
         const h = await host();
         const put = (token: string, grants: Record<string, string[]>) => request(h.cli.app).put(setupUrl).set(bearer(token)).send({ grants });

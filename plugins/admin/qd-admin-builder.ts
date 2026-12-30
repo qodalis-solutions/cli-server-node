@@ -478,6 +478,7 @@ export class QdAdminBuilder {
                 secrets: () => (builder as unknown as { secrets?: never }).secrets,
                 connections: () => (builder as unknown as { connections?: never }).connections,
                 directory: () => builder.pluginServices?.get<{ directory?: PluginSetupDirectory }>('users')?.directory,
+                groupsReadOnly: () => builder.pluginServices?.get<{ groupsReadOnly?: boolean }>('users')?.groupsReadOnly === true,
             });
             router.use('/server/marketplace', authMiddleware, createServerMarketplaceController(serverMarketplace, setupService));
         }
