@@ -7,9 +7,9 @@ The Node.js Qodalis server: Express, plugins, an HTTP and WebSocket API.
 [![Build & Test](https://github.com/qodalis-solutions/server-node/actions/workflows/build.yml/badge.svg)](https://github.com/qodalis-solutions/server-node/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Qodalis** is a platform for building and running the back office of an application or a site: a server you extend with plugins, a web Console to operate it, and a command line for everything the Console does.
+A **Qodalis server** runs commands and plugins behind your application. Two products by Qodalis Solutions work with it: **Qodalis Console**, the web interface to operate it, and **Qodalis CLI**, the terminal where every server feature is also a command.
 
-- **The server** (Node.js, .NET or Python, the same API on all three) runs inside your application or on its own. Plugins add what a back office needs: users and sign-in, jobs, flows (automation with a visual builder), content, reports, messaging, files, databases, Docker, a public API, and your own.
+- **The server** (Node.js, .NET or Python, the same API on all three) runs inside your application or on its own. Plugins add users and sign-in, jobs, flows (automation with a visual builder), content, reports, messaging, files, databases, Docker, a public API, and your own.
 - **Qodalis Console** is the web interface of a server: pages for every plugin, permissions per person and group, 11 languages, light and dark themes.
 - **Qodalis CLI** is the terminal: a web terminal you embed in Angular, React, Vue or plain TypeScript, where every server feature is also a command. It also works with no server at all, as a terminal with its own plugins.
 - **Where it runs:** on your own machines (on premise, your cloud account, a container next to your app). A hosted service with a private instance per organization is planned and is not available yet.
@@ -1168,6 +1168,8 @@ The PTY shell gives OS-level access, so it is off unless `enableShell: true`, an
 | `locked` | none of the above | connections are closed with 4401 |
 
 The users plugin wins when mounted; otherwise `token`, then `custom`, then `anonymous`. Every configured check among `token` and `authorize` must pass. Tokens are compared in constant time and never logged.
+
+**Qodalis CLI 3.0 and later:** the web terminal no longer copies the `Authorization` header into a WebSocket URL, so a browser cannot open the shell in `token` mode by itself (the socket connects without credentials and is closed with `4401`). Until the servers issue WebSocket tickets without the users plugin ([web-cli#275](https://github.com/qodalis-solutions/web-cli/issues/275)), either install the users plugin, or register an `ICliServerAuthTokenProvider` in the page that hosts the terminal whose `getWebSocketParams` returns `{ _header_Authorization: 'Bearer <token>' }`. That puts the token in the URL again, so serve over TLS (`wss://`). Clients that set headers themselves (scripts, non-browser clients) are not affected.
 
 ```typescript
 createQdServer({
