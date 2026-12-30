@@ -60,7 +60,7 @@ describe('permissions of the new routes (gate-1)', () => {
     const options = { registry: {}, qdPrefixes: ['/api/v1/qd'] } as never;
     const need = (method: string, op: string) => requiredServerPermissions(method, `/api/qd/fs/${op}`, undefined, options);
     it('gate-1: reading is files:read (roots, ls, cat, stat, download, search, zip, usage); everything that changes is files:write', () => {
-        for (const [method, op] of [['GET', 'roots'], ['GET', 'ls'], ['GET', 'cat'], ['GET', 'stat'], ['GET', 'download'], ['GET', 'search'], ['POST', 'zip'], ['POST', 'usage']]) {
+        for (const [method, op] of [['GET', 'roots'], ['GET', 'ls'], ['GET', 'cat'], ['GET', 'stat'], ['GET', 'download'], ['GET', 'search'], ['POST', 'zip'], ['POST', 'usage'], ['POST', 'ticket']]) {
             expect(need(method, op), `${method} ${op}`).toEqual(['files:read']);
         }
         for (const [method, op] of [['PUT', 'write'], ['POST', 'rename'], ['POST', 'move'], ['POST', 'copy'], ['POST', 'upload'], ['POST', 'mkdir'], ['DELETE', 'rm'], ['POST', 'rm']]) {

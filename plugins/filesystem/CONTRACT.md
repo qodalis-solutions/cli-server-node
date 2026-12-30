@@ -36,7 +36,7 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 Storage errors map: not found → `not_found`; access denied / read-only → `forbidden`; not a directory → `not_a_directory`; is a directory →
 `is_a_directory`; already exists → `exists`.
 
-Permissions (a protected server): `files:read` for `GET roots|ls|cat|stat|download|search` and `POST zip|usage`; `files:write` for everything
+Permissions (a protected server): `files:read` for `GET roots|ls|cat|stat|download|search` and `POST zip|usage|ticket`; `files:write` for everything
 else (`PUT write`, `POST rename|move|copy|upload|mkdir|rm`, `DELETE rm`). Audit and the `fs:changed` event (`{ action, path, newPath? }`,
 audience `files:read`; actions `upload mkdir delete write move copy`) are applied per storage call: a conditional write or an upload is a
 `write`/`upload`, a rename is `move`.
@@ -324,6 +324,25 @@ Always paged (`page` default 1, `size` default 20, max 100). `q` missing or blan
 storage's `search`, sorted by the lower-cased full path, then paged; `truncated: true` when the walk stopped at `maxVisited`,
 `searchTimeoutMs` or the hit cap (10 000).
 
+### `POST /ticket`  (`ticket-1` ... `ticket-9`)
+
+Needs `files:read`. 200 `{ "ticket": <64 hex characters: 256 random bits>, "expiresIn": 300 }`. The server keeps only a hash of the ticket (the
+shared cache when several copies run, so any copy accepts it) together with who it was issued to; the value is never logged or audited. A ticket is
+valid 300 s and **reusable** within that time.
+
+Accepted **only** by `GET /download?path&inline=1&ticket=<t>` (also `HEAD`), in place of the usual sign-in (a ticket in the header is not a thing).
+Any other route, another method, or the same route without `inline=1` ignores the ticket: the request is authenticated normally (401 when it
+carries no sign-in). On every request with a ticket:
+- the ticket is looked up; wrong, malformed, longer than 256 characters, expired, or its session ended / its user disabled
+  (the sign-in provider re-validates the identity, as for a shell socket): **401** `{ "error", "code": "invalid_ticket" }`;
+- the access to the server and `files:read` are checked afresh on the live identity (revoked after issue): **403**;
+- then the download runs as usual (path validation, 404, 400 `is_a_directory`, 304, `Range` / 206 / 416) with the inline sandbox headers and, because a
+  ticket was used, `Cache-Control: private, max-age=300` and `Referrer-Policy: no-referrer` (also on 206 and 304). A normal sign-in download carries neither.
+  Error answers carry neither header.
+
+On an unprotected server (no sign-in provider) the route exists: it answers a ticket and the download needs none (the headers above are still set when
+a `ticket` is given). An identity that the provider cannot re-validate later (a host auth adapter's callers without a session) gets 401 `invalid_ticket`.
+
 ### `POST /usage` `{ paths }`  (`usage-1`, `usage-2`)
 
 200 `{ "items": [ { "path", "usages": [ { "plugin", "label", "link"? } ] } ], "warning"? }`, one per requested path in order; a folder
@@ -455,6 +474,7 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | sym-1 | os | links in a folder | `symlink: true`; reading through an outside link 403 |
 | sym-2 | os | zip with links | links and what they point to left out; selecting a link 400 `invalid_target` |
 | sym-3 | os | search through a linked folder | not entered |
+| ticket-1 … ticket-9 | sign-in provider (fake) | `POST /ticket`, `GET /download?inline=1&ticket=` | issue (200, 64 hex, 300); open without sign-in with the sandbox headers + `Cache-Control: private, max-age=300` + `Referrer-Policy: no-referrer`, reuse x3; wrong / long / empty → 401 `invalid_ticket`; expiry at 300 s (fake clock); ignored on other routes, without `inline=1`, `inline=0`, on POST → 401 without code; permission revoked → 403; ended session → 401 `invalid_ticket`; `Range` → 206, missing 404, folder 400; unprotected server accepts |
 | usage-1 … usage-10 | W | §6 | see the test names: `POST /usage`, `usagesUnder`, delete guard (file, folder), batch delete, rename and move hooks, copy / write / upload `onChanged`, a failing provider, several providers |
 | min-1 … min-8 | in-memory behind a provider with only the original members | defaults | roots, etag rule, ranges, 304, cat, conditional write, lock, search + `maxVisited` + timeout, zip, rename, copy, move, upload, rm |
 | s3-1 … s3-4 | S3 (SDK mock) | native members | ETag without quotes in `etag`/`stat`/`list`; ranged GET `bytes=2-4`; `IfMatch: "<etag>"` / `IfNoneMatch: *`; 412 → `exists` / `conflict` with the current etag; missing key → `conflict` `null` |

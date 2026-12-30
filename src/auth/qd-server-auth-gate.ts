@@ -25,6 +25,13 @@ declare global {
     }
 }
 
+/** The ticket of a `GET .../fs/download?inline=1&ticket=` request, when the gate accepts tickets; otherwise undefined. */
+function downloadTicketOf(req: Request, method: string, path: string, options: Pick<ServerAuthGateOptions, 'downloadTickets'>): string | undefined {
+    if (!options.downloadTickets || (method !== 'GET' && method !== 'HEAD') || path !== '/api/qd/fs/download') return undefined;
+    const { ticket, inline } = req.query;
+    return typeof ticket === 'string' && ticket !== '' && inline === '1' ? ticket : undefined;
+}
+
 /** Normalizes a request path for classification: lower-case, single slashes, no trailing slash. */
 export function normalizePath(path: string): string {
     const p = path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
@@ -47,7 +54,7 @@ const PUBLIC_GET = new Set([
 
 // Reading: these GET operations, and the POSTs that only read (`zip` downloads, `usage` asks where files are used)
 const FS_READ = new Set(['roots', 'ls', 'cat', 'stat', 'download', 'search']);
-const FS_READ_POST = new Set(['zip', 'usage']);
+const FS_READ_POST = new Set(['zip', 'usage', 'ticket']);
 
 export interface ServerAuthGateOptions {
     registry: ICliCommandRegistry;
@@ -85,6 +92,12 @@ export interface ServerAuthGateOptions {
     routePermissions?: readonly QdRoutePermission[];
     /** Routes a signed-in account without the server access permission may still call (`addSelfServiceRoute`). */
     selfServiceRoutes?: QdSelfServiceRoutes;
+    /**
+     * Download tickets of the filesystem API: `GET /api/qd/fs/download?inline=1&ticket=<t>` is authenticated by the ticket instead of the
+     * usual sign-in (and by nothing else: any other route, or the same one without `inline=1`, ignores a ticket). `resolve` gives the
+     * live identity of a ticket, undefined when it is wrong, expired or ended.
+     */
+    downloadTickets?: { resolve(ticket: string): Promise<QdServerAuthContext | undefined> };
 }
 
 /** The permissions a protected server requires under a path (see `MountablePlugin.routePermissions`). */
@@ -279,7 +292,36 @@ export function createServerAuthGate(
             publicHandler(req, res, (err?: unknown) => (err ? next(err) : authenticate()));
             return;
         }
+        const ticket = downloadTicketOf(req, method, path, options);
+        if (ticket !== undefined) {
+            ticketAuthenticate(ticket);
+            return;
+        }
         authenticate();
+
+        function ticketAuthenticate(value: string): void {
+            const invalid = () => res.status(401).json({ error: 'invalid or expired ticket', code: 'invalid_ticket' });
+            options.downloadTickets!.resolve(value).then(
+                (ctx) => {
+                    if (!ctx) {
+                        invalid();
+                        return;
+                    }
+                    // The permission and the access to the server are checked afresh, as for a signed-in request
+                    if (!hasServerAccess(gateAuth, ctx)) {
+                        res.status(403).json({ error: SERVER_ACCESS_REFUSED, code: SERVER_ACCESS_CODE });
+                        return;
+                    }
+                    if (!authHasPermission(gateAuth, ctx, P.FilesRead)) {
+                        res.status(403).json({ error: `forbidden: missing permission ${P.FilesRead}` });
+                        return;
+                    }
+                    req.qdServerAuth = ctx;
+                    runAsQdCaller(ctx, next);
+                },
+                () => invalid(),
+            );
+        }
 
         function authenticate(): void {
             gateAuth.authenticateRequest(req).then(

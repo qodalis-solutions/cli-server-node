@@ -105,6 +105,7 @@ publishes `fs:changed` for changes. Errors are `{ error, code }` with a stable `
 | `POST /upload` | several `file` parts, `path` = folder, `conflict=fail\|replace\|rename`, `relativePath` per file for folder uploads; one file with no `conflict` is the old form |
 | `POST /zip` | `{ paths, name? }`, streams a zip (limits checked before the first byte; symbolic links are never followed) |
 | `GET /search?path&q&page&size` | recursive name search, `{ items, total, truncated }` (stops at `maxVisited` entries or 5 s) |
+| `POST /ticket` | `{ ticket, expiresIn: 300 }`: a 5 minute ticket that only `GET /download?path&inline=1&ticket=` accepts (a plain URL for `<img>`, `<video>`, PDF; ranges work); permission and session re-checked on every use |
 | `POST /usage` | `{ paths }` → where each file is used by other plugins |
 | `DELETE /rm?path`, `POST /rm` | delete; a used file is 409 `in_use` unless `force=1` |
 | `POST /mkdir` | create a folder (and parents) |

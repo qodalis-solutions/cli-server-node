@@ -7,6 +7,7 @@ import { DEFAULT_MAX_UPLOAD_BYTES, FileSystemApiOptions } from '../filesystem/fi
 import { FileService, ConflictPolicy, UploadFile, readListQuery } from '../filesystem/file-service';
 import { FsApiError, describeError } from '../filesystem/fs-errors';
 import { baseNameOf } from '../filesystem/paths';
+import type { DownloadTickets } from '../filesystem/download-tickets';
 import { INLINE_HEADERS, attachmentHeader, contentTypeOf, etagList, etagMatches, parseRange } from '../filesystem/http-helpers';
 
 const logger = createLogger('FileSystem');
@@ -21,7 +22,7 @@ function fail(op: string, err: unknown, res: Response): void {
     if (d.status >= 500) logger.error('Failed to %s: %s', op, d.message);
     else logger.warn('Failed to %s: %s', op, d.message);
     // headers set for a download (type, disposition, etag) do not belong to the error
-    for (const name of ['Content-Disposition', 'Content-Length', 'Content-Range', 'ETag', 'Last-Modified', 'X-Content-Type-Options', 'Content-Security-Policy']) res.removeHeader(name);
+    for (const name of ['Content-Disposition', 'Content-Length', 'Content-Range', 'ETag', 'Last-Modified', 'X-Content-Type-Options', 'Content-Security-Policy', 'Cache-Control', 'Referrer-Policy']) res.removeHeader(name);
     res.type('application/json');
     res.status(d.status).json({ error: d.message, code: d.code, ...d.extra });
 }
@@ -53,7 +54,7 @@ const flag = (value: unknown, fallback: boolean): boolean => {
  * Creates an Express router that exposes filesystem operations backed by a pluggable `IFileStorageProvider`. The logic is the
  * {@link FileService}'s (shared with the MCP tools and the server commands); `service` is that instance when the host made one.
  */
-export function createFilesystemRouter(provider: IFileStorageProvider, options: FileSystemApiOptions = {}, service?: FileService): Router {
+export function createFilesystemRouter(provider: IFileStorageProvider, options: FileSystemApiOptions = {}, service?: FileService, tickets?: DownloadTickets): Router {
     const router = Router();
     const files = service ?? new FileService(provider, options);
 
@@ -170,6 +171,11 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             res.setHeader('Content-Type', contentTypeOf(stat.mime ?? mimeOf(filename)));
             if (req.query.inline === '1') {
                 for (const [name, value] of Object.entries(INLINE_HEADERS)) res.setHeader(name, value);
+                // Loaded through a ticket URL (an <img>, <video>, PDF viewer): cacheable for the ticket's life, never leaks the URL
+                if (typeof req.query.ticket === 'string' && req.query.ticket !== '') {
+                    res.setHeader('Cache-Control', 'private, max-age=300');
+                    res.setHeader('Referrer-Policy', 'no-referrer');
+                }
             } else {
                 res.setHeader('Content-Disposition', attachmentHeader(filename));
             }
@@ -333,6 +339,14 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             res.json({ ...pageOf(found.items, paging), truncated: found.truncated });
         } catch (err) {
             fail('search', err, res);
+        }
+    });
+
+    router.post('/ticket', async (req: Request, res: Response) => {
+        try {
+            res.json(tickets ? await tickets.issue(req.qdServerAuth) : { ticket: '', expiresIn: 0 });
+        } catch (err) {
+            fail('ticket', err, res);
         }
     });
 

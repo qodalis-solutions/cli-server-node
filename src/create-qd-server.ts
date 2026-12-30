@@ -14,6 +14,7 @@ import { createQdEventsController } from './controllers/qd-events-controller';
 import { createQdCacheController } from './controllers/qd-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
 import { ConfigStoreSecretMountStore, JsonFileSecretMountStore, SecretMounts, QdSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, parseKnownEnvironments, resolveSecretEnvironment, settingsRenameRewriter, type QdSecretKeys, type QdSecretsApiOptions } from './secrets';
+import { DownloadTickets } from './filesystem/download-tickets';
 import { QdCache, QdCachePluginService } from './cache/qd-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -750,6 +751,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             qdRoutePrefixes,
             routePermissions,
             selfServiceRoutes: builder.selfServiceRoutes,
+            downloadTickets: { resolve: (t) => downloadTickets.resolve(t) },
         }),
     );
 
@@ -1152,6 +1154,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     // The manager of the stored data explorer sources (made once the connections service exists)
     let sourceManager: DataExplorerSourceManager | undefined;
     let sourcesRouter: Router | undefined;
+    // Tickets for plain download URLs (<img>, <video>, PDF): in the cache, so any copy of the server accepts them
+    const downloadTickets = new DownloadTickets(cache, () => serverAuth);
     const wireFilesystem = (late = false) => {
         let fsProvider = builder.fileStorageProvider;
         if (!fsProvider && builder.fileSystemOptions) {
@@ -1163,7 +1167,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             fsProvider = withFileStorageEvents(fsProvider, eventBus);
             // One service for the HTTP routes and the MCP tools; plugins (the site's media, ...) find it, and the usage registry, as services
             const fsService = new FileService(fsProvider, builder.fileSystemApiOptions);
-            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions, fsService);
+            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions, fsService, downloadTickets);
             mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider, fsService));
             if (!builder.pluginServices.has('filesystem.files')) builder.pluginServices.set('filesystem.files', fsService);
             if (!builder.pluginServices.has('filesystem.usage')) builder.pluginServices.set('filesystem.usage', getFileUsageRegistry());
