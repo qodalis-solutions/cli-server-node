@@ -101,6 +101,27 @@ describe('streamed uploads', () => {
         expect(leftovers()).toEqual([]);
     });
 
+    it('stream-4b: the total passes on the third file: 413 too_large, the two files before it are not stored either, the folder stays empty', async () => {
+        const s = spy();
+        await s.mem.mkdir('/d', true);
+        const app = appOf(s.provider, { maxUploadBytes: 100_000, maxUploadTotalBytes: 200_000 });
+        const res = await request(app)
+            .post('/fs/upload')
+            .field('path', '/d')
+            .field('conflict', 'replace')
+            .attach('file', big(80_000), 'a.bin')
+            .attach('file', big(80_000), 'b.bin')
+            .attach('file', big(80_000), 'c.bin');
+        expect(res.status).toBe(413);
+        expect(res.body).toMatchObject({ code: 'too_large', limit: 200_000 });
+        expect(await s.mem.list('/d')).toEqual([]);
+        expect(leftovers()).toEqual([]);
+        // exactly at the limit is accepted
+        const ok = await request(app).post('/fs/upload').field('path', '/d').attach('file', big(100_000), 'a.bin').attach('file', big(100_000), 'b.bin');
+        expect(ok.status).toBe(200);
+        expect((await s.mem.list('/d')).map((e) => e.name)).toEqual(['a.bin', 'b.bin']);
+    });
+
     it('stream-5: a client that aborts in the middle of an upload leaves no temp file', async () => {
         const s = spy();
         const server = http.createServer(appOf(s.provider)).listen(0);
