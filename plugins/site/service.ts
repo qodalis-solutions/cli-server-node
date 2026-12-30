@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
 import { SITE_DATA_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { SITE_FIELD_NAME_PATTERN } from '@qodalis/server-abstractions';
-import { DATASETS_SOURCE, FORMS_SOURCE, SiteData, SourceUnavailableError } from './data';
+import { DATASETS_SOURCE, FORMS_SOURCE, RESERVED_FORM_COLUMNS, SiteData, SourceUnavailableError } from './data';
 import {
     ENGINE,
     ENGINE_VERSION,
@@ -794,7 +794,7 @@ export class SiteService {
             await this.store.savePage(page, { ...options, keepRevisions: LIMITS.maxRevisions });
         } catch (err) {
             if (err instanceof RevisionConflictError) throw new SiteError('the page was changed by someone else; reload it', 409, 'revision', 'conflict');
-            if (err instanceof StoreConflictError) throw new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken');
+            if (err instanceof StoreConflictError) throw err.what === 'page slug' ? new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken') : new SiteError(`the page could not be saved: a ${err.what} exists already`, 409, undefined, 'conflict');
             throw err;
         }
     }
@@ -1193,7 +1193,10 @@ export class SiteService {
                 });
                 void pruned;
             } catch (err) {
-                if (err instanceof StoreConflictError) throw new SiteError('another publish was made at the same moment; try again', 409, undefined, 'conflict');
+                if (err instanceof StoreConflictError) {
+                    if (err.what === 'version number') throw new SiteError('another publish was made at the same moment; try again', 409, undefined, 'conflict');
+                    throw new SiteError(`the version could not be saved: a ${err.what} exists already`, 409, undefined, 'conflict');
+                }
                 throw err;
             }
             return { site, version };
@@ -1434,10 +1437,10 @@ export class SiteService {
     /** `publicFields`: names of fields of the form (at most 30, no repeats); absent: kept, and names of fields that no longer exist are dropped. */
     private readPublicFields(body: Json, fields: FormField[], current?: string[]): string[] {
         const names = new Set(fields.map((f) => f.name));
-        if (body.publicFields === undefined) return (current ?? []).filter((n) => names.has(n));
+        if (body.publicFields === undefined) return (current ?? []).filter((n) => names.has(n) && !RESERVED_FORM_COLUMNS.includes(n));
         const value = body.publicFields;
-        if (!Array.isArray(value) || value.length > LIMITS.maxPublicFields || value.some((n) => typeof n !== 'string' || !names.has(n))) {
-            throw new SiteError(`publicFields must be a list of at most ${LIMITS.maxPublicFields} field names of the form`, 400, 'publicFields');
+        if (!Array.isArray(value) || value.length > LIMITS.maxPublicFields || value.some((n) => typeof n !== 'string' || !names.has(n) || RESERVED_FORM_COLUMNS.includes(n))) {
+            throw new SiteError(`publicFields must be a list of at most ${LIMITS.maxPublicFields} field names of the form, other than id and createdAt`, 400, 'publicFields');
         }
         return [...new Set(value as string[])];
     }

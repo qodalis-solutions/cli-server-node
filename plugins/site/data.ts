@@ -36,6 +36,9 @@ export interface OfferedCollection {
 
 /** A source failed, is gone, or the collection is not one the site may use: what a region shows as "unavailable" and an item page as 503. */
 /** A key that may reach a source: `[A-Za-z0-9._~-]{1,200}`, and not made only of dots (`.` and `..` are path segments). */
+/** Columns of a form's collection that are the submission's own. */
+export const RESERVED_FORM_COLUMNS = ['id', 'createdAt'];
+
 export function isSiteKey(key: string): boolean {
     return SITE_KEY_PATTERN.test(key) && !/^\.+$/.test(key);
 }
@@ -192,19 +195,19 @@ export class SiteData {
 
     /** The collection of a form with public fields: those fields and `createdAt`; the key is the submission's `id`. */
     static formCollection(form: FormRecord): OfferedCollection | undefined {
-        const fields = form.publicFields.map((name) => form.fields.find((f) => f.name === name)).filter((f): f is FormField => !!f);
-        if (!form.publicFields.length || !fields.length) return undefined;
-        const taken = new Set(fields.map((f) => f.name));
-        const extra = ['id', 'createdAt'].filter((n) => !taken.has(n));
+        // `id` and `createdAt` are the submission's own and never public fields of the form (the save refuses them; one stored before the rule is ignored)
+        const fields = form.publicFields.filter((n) => !RESERVED_FORM_COLUMNS.includes(n)).map((name) => form.fields.find((f) => f.name === name)).filter((f): f is FormField => !!f);
+        if (!fields.length) return undefined;
         return {
             id: `${FORMS_SOURCE}/${form.id.toLowerCase()}`,
             source: FORMS_SOURCE,
             collection: form.id.toLowerCase(),
             label: form.name,
-            keyField: taken.has('id') ? null : 'id',
+            keyField: 'id',
             fields: [
                 ...fields.map((f) => ({ name: f.name, label: f.label, type: FORM_FIELD_TYPE[f.type] })),
-                ...extra.map((n) => ({ name: n, label: n === 'id' ? 'Id' : 'Created', type: (n === 'id' ? 'text' : 'date') as SiteFieldType })),
+                { name: 'id', label: 'Id', type: 'text' as SiteFieldType },
+                { name: 'createdAt', label: 'Created', type: 'date' as SiteFieldType },
             ],
             formId: form.id,
         };

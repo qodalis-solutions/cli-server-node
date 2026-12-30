@@ -36,6 +36,10 @@ export function siteErrorHandler(err: unknown, _req: Request, res: Response, nex
         res.status(400).json({ error: 'the body is not valid JSON', code: 'invalid' });
         return;
     }
+    if (type === 'parameters.too.many') {
+        res.status(413).json({ error: 'the body has too many fields', code: 'too_large' });
+        return;
+    }
     if (type === 'entity.too.large') {
         res.status(413).json({ error: 'the body is too large', code: 'too_large' });
         return;
@@ -248,7 +252,15 @@ export function createSiteController(service: SiteService): Router {
     router.get('/sites/:id/media', wrap(async (req, res) => {
         res.json(await service.listMedia(req.params.id, q(req)));
     }));
-    router.post('/sites/:id/media', upload.single('file'), wrap(async (req, res) => {
+    router.post('/sites/:id/media', (req, _res, next) => {
+        // The permission first: a caller without site:edit gets 403 and the multipart body is never read
+        try {
+            service.requirePermission(caller(req), SitePermissions.Edit);
+            next();
+        } catch (err) {
+            next(err);
+        }
+    }, upload.single('file'), wrap(async (req, res) => {
         res.status(201).json(await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req)));
     }));
     router.get('/media/:id/usage', wrap(async (req, res) => {

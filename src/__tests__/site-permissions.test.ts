@@ -319,4 +319,40 @@ describe('site permissions', () => {
             await new Promise((resolve) => server.close(resolve));
         }
     }, 30_000);
+
+    it('a media upload checks site:edit before its body is read: a reader gets 403 for a file far over the limit, an editor gets 413', async () => {
+        const { h, tokens, site } = await protectedServer();
+        const boundary = 'xBOUNDARYx';
+        const file = Buffer.alloc(11 * 1024 * 1024, 1);
+        const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`), file, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+        const server = http.createServer(h.cli.app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = (server.address() as { port: number }).port;
+        const post = (token: string) =>
+            new Promise<number>((resolve, reject) => {
+                const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `${ADMIN}/sites/${site.id}/media`, headers: { Authorization: `Bearer ${token}`, 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length } });
+                let settled = false;
+                const done = (status: number) => {
+                    if (!settled) {
+                        settled = true;
+                        resolve(status);
+                    }
+                };
+                req.on('response', (res) => {
+                    res.resume();
+                    done(res.statusCode ?? 0);
+                });
+                req.on('error', (err) => {
+                    if (!settled) setTimeout(() => !settled && reject(err), 200);
+                });
+                req.end(body);
+            });
+        try {
+            expect(await post(tokens.reader)).toBe(403);
+            expect(await post(tokens.editor)).toBe(413);
+        } finally {
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(resolve));
+        }
+    });
 });

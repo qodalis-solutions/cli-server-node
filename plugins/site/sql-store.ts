@@ -41,12 +41,12 @@ type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-type Kind = 'key' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
+type Kind = 'key' | 'ctype' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
 const TYPES: Record<QdSqlDialect, Record<Kind, string>> = {
-    postgres: { key: 'varchar(32)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
-    mysql: { key: 'varchar(32)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
-    mssql: { key: 'nvarchar(32)', short: 'nvarchar(200)', title: 'nvarchar(500)', path: 'nvarchar(400)', url: 'nvarchar(700)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
-    sqlite: { key: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+    postgres: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(200)', title: 'nvarchar(500)', path: 'nvarchar(400)', url: 'nvarchar(700)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { key: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
 /** Case-sensitive comparison where the database's default is not (MySQL, SQL Server): slugs and paths differing in case are different. */
@@ -59,7 +59,7 @@ type Col = [string, Kind, boolean?, boolean?];
 const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; indexes?: Array<{ name: string; cols: string[]; unique?: boolean }> }> = {
     SiteSites: {
         cols: [
-            ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'key'], ['Title', 'title'], ['Description', 'title'],
+            ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'ctype'], ['Title', 'title'], ['Description', 'title'],
             ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['Indexable', 'int'],
             ['Theme', 'long'], ['HomePageId', 'key'], ['ActiveVersionId', 'key', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
         ],
@@ -92,7 +92,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
     SiteMedia: {
         cols: [
-            ['Id', 'key'], ['SiteId', 'key'], ['FileName', 'short'], ['ContentType', 'key'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
+            ['Id', 'key'], ['SiteId', 'key'], ['FileName', 'short'], ['ContentType', 'ctype'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
             ['CreatedAt', 'time'], ['CreatedBy', 'short', true],
         ],
         pk: ['Id'],
@@ -104,7 +104,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
         indexes: [{ name: 'SiteId_Number', cols: ['SiteId', 'Number'], unique: true }],
     },
     SiteVersionFiles: {
-        cols: [['VersionId', 'key'], ['Path', 'path', false, true], ['ContentType', 'key'], ['Status', 'int'], ['Content', 'long'], ['ETag', 'key']],
+        cols: [['VersionId', 'key'], ['Path', 'path', false, true], ['ContentType', 'ctype'], ['Status', 'int'], ['Content', 'long'], ['ETag', 'ctype']],
         pk: ['VersionId', 'Path'],
     },
     SiteRedirects: {
@@ -461,6 +461,8 @@ export class SqlSiteStore implements SiteStore {
             });
         } catch (err) {
             if (isUniqueViolation(err)) throw new StoreConflictError('page slug');
+            // a create that failed on a unique index: the id taken ('page') or the slug ('page slug') — told apart by looking after the rollback
+            if (err instanceof StoreConflictError && err.what === 'page' && options.create && !(await this.getPage(page.id))) throw new StoreConflictError('page slug');
             throw err;
         }
     }
@@ -698,7 +700,10 @@ export class SqlSiteStore implements SiteStore {
                 return pruned;
             });
         } catch (err) {
-            if (isUniqueViolation(err)) throw new StoreConflictError('version number');
+            if (isUniqueViolation(err)) {
+                const taken = await this.one('SiteVersions', [['SiteId', commit.siteId], ['Number', commit.version.number]], (r) => r);
+                throw new StoreConflictError(taken ? 'version number' : 'version file');
+            }
             throw err;
         }
     }

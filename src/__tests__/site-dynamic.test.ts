@@ -676,4 +676,40 @@ describe.each(STORES)('site contract: dynamic data, review rules (%s)', (kind) =
             db.close();
         }
     });
+
+    it('13h data set queries run with origin site, no caller and a maxRows cap (dataMaxRows, 1000 by default); an item page of a form answers only approved submissions of its own form (new, read, spam, another form or site: 404)', async () => {
+        const a = await start({ cache: 0 });
+        await a.post('/datasets', dataset);
+        const site = await a.site();
+        await allow(a, site.id, ['datasets/people']);
+        await a.post(`/sites/${site.id}/data/rows`, { collection: 'datasets/people' });
+        expect(f.state.lastRequest).toMatchObject({ source: 'db', origin: 'site', maxRows: 1000 });
+        expect(f.state.lastRequest.caller).toBeUndefined();
+        const mk = async (name: string, who = 'who') => (await a.post(`/sites/${site.id}/forms`, { name, fields: [{ name: who, label: 'Who', type: 'text' }], publicFields: [who] })).body;
+        const guests = await mk('Guests');
+        const other = await mk('Other');
+        const guestsId = `forms/${guests.id.toLowerCase()}`;
+        const post = (form: any, who: string) => a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').send({ who });
+        for (const [form, who] of [[guests, 'ann'], [guests, 'bob'], [guests, 'cy'], [other, 'dee']] as Array<[any, string]>) await post(form, who);
+        const subsOf = async (form: any) => (await a.get(`/forms/${form.id}/submissions`)).body.items as any[];
+        const find = async (form: any, who: string) => (await subsOf(form)).find((s) => s.data.who === who);
+        const setStatus = (s: any, status: string) => a.agent.patch(`/api/v1/qd/site/submissions/${s.id}`).send({ status });
+        const ann = await find(guests, 'ann');
+        const bob = await find(guests, 'bob');
+        const cy = await find(guests, 'cy');
+        const dee = await find(other, 'dee');
+        await setStatus(ann, 'approved');
+        await setStatus(bob, 'read');
+        await setStatus(cy, 'spam');
+        await setStatus(dee, 'approved');
+        const parent = await a.page(site.id, { title: 'Guests', slug: 'guests' });
+        const item = await a.page(site.id, { title: 'Guest', slug: 'guest', parentId: parent.id, kind: 'item', itemCollection: guestsId, document: docOf({ id: 'r1', type: 'richText', settings: { body: 'Guest {{who}}' } }) });
+        await publish(a, site.id, [site.homePageId, parent.id, item.id]);
+        const status = async (id: string) => (await get(`/demo/guests/${id}`)).status;
+        expect([await status(ann.id), await status(bob.id), await status(cy.id), await status(dee.id), await status('nope')]).toEqual([200, 404, 404, 404, 404]);
+        expect((await get(`/demo/guests/${ann.id}`)).text).toContain('Guest ann');
+        // another site never sees it: the form's collection is not allowed there
+        const site2 = await a.site({ name: 'Two', pathPrefix: '/two' });
+        expect((await a.post(`/sites/${site2.id}/data/rows`, { collection: guestsId })).body.code).toBe('collection_not_allowed');
+    });
 });

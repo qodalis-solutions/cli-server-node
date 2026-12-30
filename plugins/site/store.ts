@@ -47,7 +47,7 @@ export interface SiteStore {
 
     // Pages
     getPage(id: string): Promise<PageRecord | undefined>;
-    /** Every page of the site (at most 2000), ordered by parent, position, slug. */
+    /** Every page of the site, ordered by parent, position, slug. Not limited by the query: creating a page is refused at `LIMITS.maxPagesPerSite` (2000), which bounds it. */
     listPages(siteId: string): Promise<PageRecord[]>;
     countPages(siteId?: string): Promise<number>;
     /**
@@ -56,7 +56,7 @@ export interface SiteStore {
      * A second page with the same (site, parent, slug) throws StoreConflictError.
      */
     savePage(page: PageRecord, options: { create: boolean; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }): Promise<void>;
-    /** Sets parent and position of several pages in one transaction (a move renumbers the siblings). */
+    /** Sets parent and position of several pages in one transaction (a move renumbers the siblings). Two pages of one parent with the same slug afterwards: StoreConflictError('page slug'), nothing moved. */
     movePages(moves: Array<{ id: string; parentId: string; position: number; touch: boolean }>, updatedAt: string, updatedBy: string | null): Promise<void>;
     deletePage(id: string): Promise<void>;
 

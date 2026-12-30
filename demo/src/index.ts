@@ -673,7 +673,25 @@ void sitePlugin.ready
             SITE_SYSTEM_CALLER,
         );
         await service.updatePage(blog.id, { revision: blog.revision, document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: { ...listSettings, itemPage: { type: 'page', pageId: article.id } } }] } }, SITE_SYSTEM_CALLER);
-        await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id, blog.id, article.id], note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
+        // A data set (a query on the demo's SQLite data) and a form with public fields and one approved submission: both show on the Data tab and on their pages
+        const pages = [site.homePageId, landing.id, about.id, blog.id, article.id];
+        try {
+            await service.createDataset(
+                { id: 'customers', name: 'Customers', source: 'demo-sqlite', query: 'SELECT id, name, country, plan FROM customers ORDER BY name', keyField: 'id', fields: [{ name: 'id', type: 'number' }, { name: 'name', type: 'text' }, { name: 'country', type: 'text' }, { name: 'plan', type: 'text' }] },
+                SITE_SYSTEM_CALLER,
+            );
+            const guestbook = await service.createForm(site.id, { name: 'Guestbook', fields: [{ name: 'who', label: 'Name', type: 'text', required: true }, { name: 'message', label: 'Message', type: 'textarea' }], publicFields: ['who', 'message'] }, SITE_SYSTEM_CALLER);
+            const sent = await service.submitForm(guestbook.id, { who: 'Ada', message: 'Hello from the demo guestbook' }, undefined);
+            const submission = (await sitePlugin.store.listSubmissions(sent.form.id, 'new', 0, 1)).items[0];
+            if (submission) await service.updateSubmission(submission.id, { status: 'approved' }, SITE_SYSTEM_CALLER);
+            await service.updateSite(site.id, { dataCollections: ['content/articles', 'datasets/customers'], revision: (await service.getSite(site.id)).revision }, SITE_SYSTEM_CALLER);
+            const customers = await service.createPage(site.id, { title: 'Customers', slug: 'customers', document: { version: 1, blocks: [{ id: 'customers-list', type: 'data-list', settings: { collection: 'datasets/customers', heading: 'Customers', layout: 'list', titleField: 'name', textField: 'country', sortField: 'name', sortDir: 'asc', size: 10, paged: true, emptyText: 'No customers.' } }] } }, SITE_SYSTEM_CALLER);
+            const guests = await service.createPage(site.id, { title: 'Guestbook', slug: 'guestbook', document: { version: 1, blocks: [{ id: 'guests-list', type: 'data-list', settings: { collection: `forms/${guestbook.id.toLowerCase()}`, heading: 'Guestbook', layout: 'list', titleField: 'who', textField: 'message', sortField: 'createdAt', sortDir: 'desc', size: 10, emptyText: 'No messages yet.' } }] } }, SITE_SYSTEM_CALLER);
+            pages.push(customers.id, guests.id);
+        } catch (err) {
+            console.warn(`demo: seeding the site's data set and form failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
+        }
+        await service.publish(site.id, { publish: pages, note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })
     .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? "")}`));
 

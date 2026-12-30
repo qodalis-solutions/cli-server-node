@@ -27,6 +27,17 @@ export interface SiteJobScheduler {
 
 export const PURGE_JOB_ID = 'site-purge-submissions';
 export const SITE_CHANGED_EVENT = 'site:changed';
+
+/**
+ * The kind and action of a `site:changed` event from the name of an audit entry: `site.<kind>.<action>` is kind `<kind>`, action `<action>` (`site.page.update` -> page, update);
+ * `site.<action>` (`site.publish`) is kind `site`, action `<action>` (site, publish). Anything else: kind `site`, the whole name as the action.
+ */
+export function changeOf(event: string): { kind: string; action: string } {
+    const parts = event.split('.');
+    if (parts[0] !== 'site' || parts.length < 2) return { kind: 'site', action: event };
+    if (parts.length === 2) return { kind: 'site', action: parts[1] };
+    return { kind: parts[1], action: parts.slice(2).join('.') };
+}
 export const SITE_PUBLISHED_EVENT = 'site:published';
 export const SITE_FORM_SUBMITTED_EVENT = 'site:form-submitted';
 
@@ -228,7 +239,7 @@ export class QdSiteBuilder {
             notifications: this.notificationsFn,
             // The routing table of this copy is dropped by the service before the change is reported done; the event tells the other copies
             changed: async (event, properties) => {
-                const [, kind = 'site', action = event] = event.split('.');
+                const { kind, action } = changeOf(event);
                 void bus?.publish(SITE_CHANGED_EVENT, { kind, action, siteId: String(properties?.siteId ?? '') })?.catch?.(() => undefined);
             },
             publishEvent: publish,

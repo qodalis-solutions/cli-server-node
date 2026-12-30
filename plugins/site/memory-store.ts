@@ -99,6 +99,16 @@ export class MemorySiteStore implements SiteStore {
         for (const r of mine.slice(keep)) if (r.revision !== page.publishedRevision) this.revisions.delete(`${r.pageId}:${r.revision}`);
     }
     async movePages(moves: Array<{ id: string; parentId: string; position: number; touch: boolean }>, updatedAt: string, updatedBy: string | null) {
+        // as the SQL store's unique index (site, parent, slug): the whole move or nothing, StoreConflictError('page slug')
+        const after = new Map<string, { siteId: string; parentId: string; slug: string }>();
+        for (const p of this.pages.values()) after.set(p.id, { siteId: p.siteId, parentId: p.parentId, slug: p.slug });
+        for (const m of moves) if (after.has(m.id)) after.get(m.id)!.parentId = m.parentId;
+        const seen = new Set<string>();
+        for (const q of after.values()) {
+            const key = JSON.stringify([q.siteId, q.parentId, q.slug]);
+            if (seen.has(key)) throw new StoreConflictError('page slug');
+            seen.add(key);
+        }
         for (const m of moves) {
             const p = this.pages.get(m.id);
             if (!p) continue;
@@ -281,6 +291,8 @@ export class MemorySiteStore implements SiteStore {
         const site = this.sites.get(c.siteId);
         if (!site) throw new StoreConflictError('site');
         if ([...this.versions.values()].some((v) => v.siteId === c.siteId && v.number === c.version.number)) throw new StoreConflictError('version number');
+        if (this.versions.has(c.version.id)) throw new StoreConflictError('version file');
+        if (new Set(c.files.map((f) => f.path)).size !== c.files.length) throw new StoreConflictError('version file');
         for (const p of c.publish) {
             const page = this.pages.get(p.pageId);
             if (page) Object.assign(page, { status: 'published', publishedRevision: p.revision, publishedAt: p.at });
