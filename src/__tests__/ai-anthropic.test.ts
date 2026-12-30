@@ -163,6 +163,34 @@ describe('vectors: errors', () => {
     });
 });
 
+describe('vectors: a rejected thinking history', () => {
+    for (const c of vectors.retryCases) {
+        it(c.name, async () => {
+            expect(c.source).toBe('documentation');
+            const answers: Response[] = [new Response(c.first.body, { status: c.first.status, headers: c.first.headers })];
+            if (c.second) answers.push(c.second.lines ? sseResponse(c.second.lines) : new Response(c.second.body, { status: c.second.status, headers: c.second.headers }));
+            const fetchImpl = fakeFetch(...answers);
+            const { events, error } = await collect(anthropicProvider({ fetch: fetchImpl }).chat(c.request, connection(), new AbortController().signal));
+            expect(fetchImpl.calls.length).toBe(c.second ? 2 : 1);
+            expect(fetchImpl.calls[0].body).toEqual(toAnthropicBody(c.request));
+            if (c.second) {
+                expect(fetchImpl.calls[1].body).toEqual(c.secondBody);
+                expect(JSON.stringify(fetchImpl.calls[1].body)).not.toMatch(/"(?:redacted_)?thinking"\s*:\s*"?[A-Za-z]/);
+            }
+            if (c.events) {
+                expect(error).toBeUndefined();
+                expect(events).toEqual(c.events);
+            } else {
+                expect(events).toEqual([]);
+                expect(error).toBeInstanceOf(AiProviderError);
+                expect((error as AiProviderError).code).toBe(c.code);
+                expect((error as AiProviderError).retryAfterMs).toBe(c.retryAfterMs);
+                expect((error as Error).message).not.toContain(KEY);
+            }
+        });
+    }
+});
+
 describe('chat over HTTP', () => {
     const lines = vectors.streamCases[0].lines as string[];
 

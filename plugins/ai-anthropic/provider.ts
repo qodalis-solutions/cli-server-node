@@ -97,7 +97,9 @@ function thinkingBlocks(message: Extract<AiMessage, { role: 'assistant' }>): Blo
     return blocks;
 }
 
-function assistantBlocks(message: Extract<AiMessage, { role: 'assistant' }>, ids: CallIds): Block[] {
+const isThinkingBlock = (block: Block): boolean => block.type === 'thinking' || block.type === 'redacted_thinking';
+
+function assistantBlocks(message: Extract<AiMessage, { role: 'assistant' }>, ids: CallIds, dropThinking: boolean): Block[] {
     const blocks: Block[] = [];
     for (const part of message.parts) {
         if (part.kind === 'text') {
@@ -107,13 +109,20 @@ function assistantBlocks(message: Extract<AiMessage, { role: 'assistant' }>, ids
         }
         // `reasoning` is for display: what the model needs back is the signed blocks of providerData
     }
-    // An answer with only thinking left would end the request on a thinking block, which the API refuses
-    if (blocks.length === 0) return [];
+    if (dropThinking) return blocks;
+    // An answer with only thinking (cut off by max_tokens, say) stays: leaving out part of a run of signed blocks is a 400. A request may not end on it:
+    // `toAnthropicBody` removes it when it is the last message.
     return [...thinkingBlocks(message), ...blocks];
 }
 
+/** What `toAnthropicBody` can be asked for besides the request. */
+export interface AnthropicBodyOptions {
+    /** Leave every `thinking` and `redacted_thinking` block out of the history (the recovery from a rejected thinking history). */
+    dropThinking?: boolean;
+}
+
 /** The body of `POST /v1/messages` for a request. Pure: the same request always gives the same body. */
-export function toAnthropicBody(request: AiChatRequest): Record<string, unknown> {
+export function toAnthropicBody(request: AiChatRequest, options: AnthropicBodyOptions = {}): Record<string, unknown> {
     const ids = new CallIds();
     const messages: WireMessage[] = [];
     /** Per message of the request: the block its content ended with, as [message, block] of the wire messages. */
@@ -136,11 +145,15 @@ export function toAnthropicBody(request: AiChatRequest): Record<string, unknown>
             lastBlock[index] = [messages.length - 1, toolGroup.content.length - 1];
             return;
         }
-        const content = message.role === 'user' ? userBlocks(message.parts) : assistantBlocks(message, ids);
+        const content = message.role === 'user' ? userBlocks(message.parts) : assistantBlocks(message, ids, options.dropThinking === true);
         if (content.length === 0) return;
         messages.push({ role: message.role, content });
-        lastBlock[index] = [messages.length - 1, content.length - 1];
+        // cache_control never goes on a thinking block (400): a message of thinking alone takes no mark
+        if (!isThinkingBlock(content[content.length - 1])) lastBlock[index] = [messages.length - 1, content.length - 1];
     });
+    // A request must not end on a thinking block (400)
+    const final = messages[messages.length - 1];
+    if (final?.role === 'assistant' && final.content.every(isThinkingBlock)) messages.pop();
 
     // cacheBreakpoints are indexes of request messages; the API takes at most four marks, the last ones win
     const marks = new Map<string, [number, number]>();
@@ -211,6 +224,22 @@ function retryAfterMs(value: string | null | undefined): number | undefined {
     if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
     const at = Date.parse(value);
     return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
+/**
+ * The message of the 400 for a thinking block that fails the preserved-thinking prefix check. The documentation (build-with-claude/preserved-thinking/
+ * fix-bound-to-a-different-conversation, "Handle the error in code") says to match this sentence only: the rest of the message can change.
+ */
+const BOUND_TO_OTHER_CONVERSATION = /The block is bound to a different conversation/;
+
+/** The `error.message` of an error body (empty when the body is not the API's JSON). */
+function errorMessageOf(text: string): string {
+    try {
+        const message = (JSON.parse(text) as { error?: { message?: unknown } })?.error?.message;
+        return typeof message === 'string' ? message : '';
+    } catch {
+        return '';
+    }
 }
 
 /** An error of the stream (`event: error`): the HTTP status is already 200, the kind is in the error's type. */
@@ -514,15 +543,29 @@ export function anthropicProvider(options: AnthropicProviderOptions = {}): IQdAi
         async *chat(request: AiChatRequest, connection: QdResolvedConnection, signal: AbortSignal): AsyncGenerator<AiChatEvent> {
             const key = keyOf(connection);
             const url = urlOf(connection, '/messages');
-            const body = JSON.stringify(toAnthropicBody(request));
+            let body = JSON.stringify(toAnthropicBody(request));
             let response: Response;
-            try {
-                response = await fetchImpl()(url, { method: 'POST', headers: headersOf(key, true), body, signal });
-            } catch (error) {
-                if (signal.aborted) return;
-                throw networkError(error, url, key);
+            // At most one retry, and only before anything was yielded: the rejection comes as the HTTP answer, ahead of the stream
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    response = await fetchImpl()(url, { method: 'POST', headers: headersOf(key, true), body, signal });
+                } catch (error) {
+                    if (signal.aborted) return;
+                    throw networkError(error, url, key);
+                }
+                if (response.ok) break;
+                const text = await response.text().catch(() => '');
+                if (attempt === 0 && response.status === 400 && BOUND_TO_OTHER_CONVERSATION.test(errorMessageOf(text))) {
+                    // The signed blocks no longer match what came before them (the core replaced the oldest turns by a summary, say) and every later turn would send
+                    // them again: send the history without them, as the documentation says, and let a second failure be mapped as usual
+                    const stripped = JSON.stringify(toAnthropicBody(request, { dropThinking: true }));
+                    if (stripped !== body) {
+                        body = stripped;
+                        continue;
+                    }
+                }
+                throw httpError(response.status, response.headers, text, key);
             }
-            if (!response.ok) throw httpError(response.status, response.headers, await response.text().catch(() => ''), key);
             try {
                 yield* fromAnthropicStream(readLines(response, signal));
             } catch (error) {
