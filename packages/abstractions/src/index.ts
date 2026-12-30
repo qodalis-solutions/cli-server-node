@@ -318,6 +318,20 @@ export {
     resolvePluginDependencies,
     pluginDependenciesAtLoad,
 } from './plugin-dependencies';
+export {
+    QD_PLUGIN_SETUP_MAX_INTRO,
+    QD_PLUGIN_SETUP_MAX_PERMISSIONS,
+    QdPluginSetupManifest,
+    QdPluginSetupPermission,
+    QdPluginSetupRecord,
+    QdPluginSetupState,
+    QdPluginSetupStepId,
+    QdPluginSetupStep,
+    QdPluginSetupPlan,
+    QdPluginSetupPlanOptions,
+    parsePluginSetupManifest,
+    pluginSetupPlan,
+} from './plugin-setup';
 export { PagingError, PageRequest, pagingOf, readPaging, pageOf, matchesText, sendPagingError } from './paging';
 export * from './secrets';
 export * from './secret-backends';

@@ -63,6 +63,7 @@ import type { IQdServerRestart } from './restart';
 import type { IQdNotifications } from './notifications';
 import type { QdPluginDependencyDeclaration, QdPluginDependencyState } from './plugin-dependencies';
 import type { AuditEntry } from './audit';
+import type { QdPluginSetupManifest, QdPluginSetupRecord } from './plugin-setup';
 
 /** The kind of a server plugin package (`qodalis.kind`). */
 export const QD_SERVER_PLUGIN_KIND = 'server';
@@ -101,6 +102,11 @@ export interface QdServerPluginManifest extends QdPluginDependencyDeclaration {
      * entry's own settings with {@link qdPluginConfigManifest}.
      */
     config?: QdPluginConfigManifest;
+    /**
+     * Optional setup wizard block (an intro and permissions to grant, on top of what the settings in `config` already
+     * ask for; see `pluginSetupPlan`). Only in the package manifest: the server reads it before the plugin ever loads.
+     */
+    setup?: QdPluginSetupManifest;
 }
 
 /** A setting of a server plugin's `qodalis.config` (package.json). */
@@ -463,6 +469,8 @@ export interface QdServerPluginRecord {
     provides?: string[];
     /** Installed as a dependency of another plugin. */
     auto?: true;
+    /** Where its setup wizard stands; written at install when the plugin has setup, absent otherwise (and on installs from before the wizard). */
+    setup?: QdPluginSetupRecord;
 }
 
 /**
