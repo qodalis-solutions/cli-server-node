@@ -675,7 +675,7 @@ async function seedDemoParts(siteId: string): Promise<boolean> {
                         type: 'container',
                         settings: { direction: 'row', justify: 'between', align: 'center' },
                         children: [
-                            { id: 'hd-logo', type: 'logo', settings: { text: 'Demo site', size: 'large' } },
+                            { id: 'hd-logo', type: 'logo', settings: { text: 'Harbor', size: 'large' } },
                             { id: 'hd-menu', type: 'menu', settings: { menu: menu.id, layout: 'bar', align: 'right' } },
                             ...(byslug.has('landing') ? [{ id: 'hd-cta', type: 'buttons', settings: { items: [{ label: 'Get started', link: link('landing'), style: 'primary' }], align: 'right' } }] : []),
                         ],
@@ -711,18 +711,29 @@ async function seedDemoParts(siteId: string): Promise<boolean> {
     return true;
 }
 
+/** The demo site: named after the product its pages are about (see demo-site.ts), at /site. */
+const DEMO_SITE = {
+    name: 'Harbor',
+    title: 'Harbor · Shared inbox for small teams',
+    description: 'Harbor puts your team’s email, chat and contact forms in one calm shared inbox, so everyone sees who is answering what and nobody replies twice.',
+} as const;
+
 void sitePlugin.ready
     .then(async () => {
         if ((await sitePlugin.store.countSites()) > 0) {
             // A demo database made before parts existed gets the header and footer once, and is published again
-            const existing = (await sitePlugin.store.listSites()).find((x) => x.pathPrefix === '/site' && x.name === 'Demo site');
+            const existing = (await sitePlugin.store.listSites()).find((x) => x.pathPrefix === '/site' && (x.name === 'Demo site' || x.name === DEMO_SITE.name));
+            // A demo database made when the site was still called "Demo site" gets the name, title and description of the product its pages are about
+            if (existing && existing.name === 'Demo site') {
+                await sitePlugin.service.updateSite(existing.id, { name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, revision: existing.revision }, SITE_SYSTEM_CALLER);
+            }
             if (existing && existing.activeVersionId && (await seedDemoParts(existing.id))) {
                 await sitePlugin.service.publish(existing.id, { note: 'Header and footer parts of the demo' }, SITE_SYSTEM_CALLER);
             }
             return;
         }
         const service = sitePlugin.service;
-        const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SITE_SYSTEM_CALLER);
+        const site = await service.createSite({ name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, pathPrefix: '/site' }, SITE_SYSTEM_CALLER);
         // The demo's pages are about a made-up product (see demo-site.ts); the home page is written once the Blog page exists, because it links to it
         const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', document: landingDocument({ home: site.homePageId, landing: '', about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
         const about = await service.createPage(site.id, { title: 'About', slug: 'about', document: aboutDocument({ home: site.homePageId, landing: landing.id, about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
