@@ -163,7 +163,7 @@ describe('plugin setup: answers before the plugin loads', () => {
         const { h } = await installed();
         const missing = await request(h.cli.app).put(setupUrl).set(bearer(h.token)).send({ values: { region: 'eu' }, finish: true });
         expect(missing.status).toBe(400);
-        expect(missing.body).toEqual({ error: 'setup-incomplete', missing: ['apiKey'] });
+        expect(missing.body).toEqual({ error: 'setup-incomplete', code: 'setup-incomplete', missing: ['apiKey'] });
         expect(installedJson(h.dataDir)[0].setup.state).toBe('pending');
         const done = await request(h.cli.app).put(setupUrl).set(bearer(h.token)).send({ values: { apiKey: 'k' }, finish: true });
         expect(done.status).toBe(200);
@@ -208,7 +208,14 @@ describe('plugin setup: a required connection', () => {
         expect(view.missing).toEqual(['db']);
         const fin = await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ finish: true });
         expect(fin.status).toBe(400);
-        expect(fin.body).toEqual({ error: 'setup-incomplete', missing: ['db'] });
+        expect(fin.body).toEqual({ error: 'setup-incomplete', code: 'setup-incomplete', missing: ['db'] });
+        // a default connection of the kind makes the empty value fine; 'none' on the optional one is fine too
+        await h.cli.builder.connections!.create({ name: 'main', type: 'postgres', settings: { host: 'h', database: 'd' } });
+        expect((await request(h.cli.app).get(`${SBASE}/installed/conn/setup`).set(bearer(h.token))).body.missing).toEqual([]);
+        await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ values: { cache: 'none' } }).expect(200);
+        const done = await request(h.cli.app).put(`${SBASE}/installed/conn/setup`).set(bearer(h.token)).send({ finish: true });
+        expect(done.status).toBe(200);
+        expect(done.body.state).toBe('done');
     });
 });
 
