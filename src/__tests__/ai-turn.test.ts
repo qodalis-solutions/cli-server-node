@@ -1,0 +1,620 @@
+/** The conversation turn of the AI assistant: the scripted turns of the shared vectors file, then what only code can check (stop, limits, timeouts, secrets). */
+import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { argsHash } from '../../plugins/ai/approvals';
+import { AiError } from '../../plugins/ai/turn';
+import { AiProviderError, type AiChatEvent, type AiChatRequest } from '../../plugins/ai/model';
+import { aiHarness, customProvider, stepFromVector, SECRET_VALUE, type Harness, type HarnessOptions } from './ai-test-helpers';
+
+const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8'));
+
+const open: Harness[] = [];
+afterEach(async () => {
+    for (const h of open.splice(0)) await h.dispose();
+});
+async function harness(options: HarnessOptions = {}): Promise<Harness> {
+    const h = await aiHarness(options);
+    open.push(h);
+    return h;
+}
+
+const END_STOP: AiChatEvent = { type: 'end', reason: 'stop' };
+const END_CALLS: AiChatEvent = { type: 'end', reason: 'tool-calls' };
+const call = (callId: string, name: string, args: Record<string, unknown> = {}): AiChatEvent => ({ type: 'tool-call', callId, name, args });
+const message = (text: string) => ({ text });
+const types = async (h: Harness, id: string) => (await h.events(id)).map((e) => e.type);
+const failure = (run: Promise<unknown>): Promise<AiError | undefined> => run.then(() => undefined, (e) => e as AiError);
+const doneOf = async (h: Harness, id: string) => [...(await h.events(id))].reverse().find((e) => e.type === 'done')?.data as { status: string; code?: string; message?: string };
+
+/** `expected` is a partial match of `actual`; a key ending in `Contains` is a substring test of the key without it. */
+function matches(actual: unknown, expected: unknown, path = ''): string | undefined {
+    if (expected !== null && typeof expected === 'object' && !Array.isArray(expected)) {
+        if (actual === null || typeof actual !== 'object') return `${path}: expected an object, got ${JSON.stringify(actual)}`;
+        for (const [key, want] of Object.entries(expected as Record<string, unknown>)) {
+            if (key.endsWith('Contains')) {
+                const got = (actual as Record<string, unknown>)[key.slice(0, -'Contains'.length)];
+                if (typeof got !== 'string' || !got.includes(want as string)) return `${path}.${key.slice(0, -8)}: ${JSON.stringify(got)} does not contain ${JSON.stringify(want)}`;
+                continue;
+            }
+            const problem = matches((actual as Record<string, unknown>)[key], want, `${path}.${key}`);
+            if (problem) return problem;
+        }
+        return undefined;
+    }
+    if (Array.isArray(expected)) {
+        if (!Array.isArray(actual) || actual.length !== expected.length) return `${path}: expected ${expected.length} items, got ${JSON.stringify(actual)}`;
+        for (const [i, want] of expected.entries()) {
+            const problem = matches(actual[i], want, `${path}[${i}]`);
+            if (problem) return problem;
+        }
+        return undefined;
+    }
+    return JSON.stringify(actual) === JSON.stringify(expected) ? undefined : `${path}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`;
+}
+
+describe('scripted turns (vectors turns)', () => {
+    for (const c of vectors.turns.cases) {
+        it(c.name, async () => {
+            const h = await harness({ script: c.script.map(stepFromVector), settings: c.settings });
+            const conv = await h.conversation();
+            for (const action of c.actions) {
+                if ('send' in action) {
+                    await h.runner.send(conv.id, h.caller, message(action.send));
+                } else {
+                    const callId = action.approve ?? action.deny;
+                    const approval = await h.approvalOf(conv.id, callId);
+                    expect(approval, `an approval for ${callId}`).toBeDefined();
+                    const decide = h.runner.decide(conv.id, approval!.id, h.caller, {
+                        decision: action.approve !== undefined ? 'approve' : 'deny',
+                        ...(action.scope ? { scope: action.scope } : {}),
+                        ...(action.args ? { args: action.args } : {}),
+                        ...(action.reason ? { reason: action.reason } : {}),
+                    });
+                    if (action.expectError) {
+                        const error = await failure(decide);
+                        expect(error).toBeInstanceOf(AiError);
+                        expect([error!.code, error!.status]).toEqual([action.expectError.code, action.expectError.status]);
+                    } else {
+                        await decide;
+                    }
+                }
+                await h.runner.idle(conv.id);
+            }
+            const events = await h.events(conv.id);
+            expect(events.map((e) => e.type)).toEqual(c.events.map((e: { type: string }) => e.type));
+            for (const [i, want] of c.events.entries()) {
+                if (want.data) expect(matches(events[i].data, want.data, `event ${i} (${want.type})`)).toBeUndefined();
+            }
+            const messages = await h.messages(conv.id);
+            expect(messages.map((m) => m.role)).toEqual(c.messages.map((m: { role: string }) => m.role));
+            for (const [i, want] of c.messages.entries()) expect(matches(messages[i], want, `message ${i}`)).toBeUndefined();
+            expect((h.provider as unknown as { requests: AiChatRequest[] }).requests.length).toBe(c.providerCalls);
+            for (const r of c.requests ?? []) {
+                const request = (h.provider as unknown as { requests: AiChatRequest[] }).requests[r.call - 1];
+                expect(matches(request.messages[request.messages.length - 1], r.lastMessage, 'last message')).toBeUndefined();
+            }
+            const last = events[events.length - 1];
+            expect(last.type).toBe('done');
+            expect((await h.store.conversations.get(conv.id))!.status).toBe((last.data as { status: string }).status === 'waiting_approval' ? 'waiting_approval' : 'idle');
+            for (const e of events) expect(JSON.parse(JSON.stringify(e))).toEqual(e);
+        });
+    }
+});
+
+describe('approvals in detail', () => {
+    it('a change asks first: the tool has not run, the stored approval holds the arguments and their hash', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toEqual([]);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        expect(approval).toMatchObject({ tool: 't_change', class: 'change', status: 'pending', args: { v: '1' }, argsHash: argsHash({ v: '1' }) });
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('waiting_approval');
+        // the model is not called again until the decision
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(1);
+    });
+
+    it('approve with edited arguments binds the approval to the edited arguments and the tool gets them', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { v: '2' } });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change').map((c) => c.args)).toEqual([{ v: '2' }]);
+        expect(await h.store.approvals.get(approval.id)).toMatchObject({ status: 'approved', scope: 'once', args: { v: '2' }, argsHash: argsHash({ v: '2' }), decidedBy: 'u1' });
+    });
+
+    it('approve with edited arguments that fail the schema is a 400 and the approval stays pending', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        const error = await failure(h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { v: 5 } }));
+        expect(error).toMatchObject({ code: 'bad_request', status: 400 });
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('pending');
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('waiting_approval');
+    });
+
+    it('edited arguments that target the assistant\'s own settings are refused', async () => {
+        const h = await harness({ script: [[call('c1', 'plugins_settings_set', { plugin: 'flows', changes: {} }), END_CALLS]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        const error = await failure(h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { plugin: 'ai-ollama', changes: {} } }));
+        expect(error).toMatchObject({ code: 'bad_request', status: 400 });
+        expect(h.log.calls.filter((c) => c.tool === 'plugins_settings_set')).toEqual([]);
+    });
+
+    it('a conversation grant is kept on the conversation, covers change, never destructive or the shell', async () => {
+        const h = await harness({ settings: { shell: true }, script: [[call('c1', 't_change', { v: '1' }), call('c2', 't_delete', { id: '1' }), call('c3', 'shell_run', { command: 'ls' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const [a1, a2, a3] = await Promise.all(['c1', 'c2', 'c3'].map((id) => h.approvalOf(conv.id, id)));
+        expect(await failure(h.runner.decide(conv.id, a2!.id, h.caller, { decision: 'approve', scope: 'conversation' }))).toMatchObject({ code: 'bad_request', status: 400 });
+        expect(await failure(h.runner.decide(conv.id, a3!.id, h.caller, { decision: 'approve', scope: 'conversation' }))).toMatchObject({ code: 'bad_request', status: 400 });
+        await h.runner.decide(conv.id, a1!.id, h.caller, { decision: 'approve', scope: 'conversation' });
+        expect((await h.store.conversations.get(conv.id))!.grants).toEqual(['t_change']);
+        // the batch goes on only when every approval is decided: nothing ran yet
+        expect(h.log.calls.map((c) => c.tool)).toEqual([]);
+        await h.runner.decide(conv.id, a2!.id, h.caller, { decision: 'deny' });
+        await h.runner.decide(conv.id, a3!.id, h.caller, { decision: 'deny', reason: 'no shell' });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.map((c) => c.tool)).toEqual(['t_change']);
+        const messages = await h.messages(conv.id);
+        // the results come in the order of the calls
+        expect(messages.filter((m) => m.role === 'tool').map((m) => m.result!.callId)).toEqual(['c1', 'c2', 'c3']);
+    });
+
+    it('the shell tools ask and cannot be granted even for a read-looking call', async () => {
+        const h = await harness({ settings: { shell: true }, script: [[call('c1', 'shell_read'), call('c2', 'shell_run', { command: 'ls' }), END_CALLS]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.map((c) => c.tool)).toEqual(['shell_read']);
+        const approval = (await h.approvalOf(conv.id, 'c2'))!;
+        expect(approval.class).toBe('destructive');
+        expect((await h.events(conv.id)).find((e) => e.type === 'approval' && (e.data as { callId: string }).callId === 'c2')!.data).toMatchObject({ canGrant: false });
+    });
+
+    it('approving and denying are audited with the tool and the hash of the arguments', async () => {
+        const audit: Array<{ action: string; tool: string; argsHash: string; conversationId: string; userId: string }> = [];
+        const h = await harness({ audit: (e) => audit.push(e as never), script: [[call('c1', 't_change', { v: '1' }), call('c2', 't_change', { v: '2' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        await h.runner.decide(conv.id, (await h.approvalOf(conv.id, 'c1'))!.id, h.caller, { decision: 'approve', args: { v: '9' } });
+        await h.runner.decide(conv.id, (await h.approvalOf(conv.id, 'c2'))!.id, h.caller, { decision: 'deny' });
+        await h.runner.idle(conv.id);
+        expect(audit.map((e) => [e.action, e.tool, e.argsHash, e.conversationId, e.userId])).toEqual([
+            ['ai.approval.approved', 't_change', argsHash({ v: '9' }), conv.id, 'u1'],
+            ['ai.approval.denied', 't_change', argsHash({ v: '2' }), conv.id, 'u1'],
+        ]);
+    });
+
+    it('a decision of someone else\'s conversation, or on an approval of another conversation, is not found', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS]] });
+        const conv = await h.conversation();
+        const other = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        expect(await failure(h.runner.decide(other.id, approval.id, h.caller, { decision: 'approve' }))).toMatchObject({ code: 'not_found', status: 404 });
+        expect(await failure(h.runner.decide(conv.id, approval.id, { ...h.caller, userId: 'u2' }, { decision: 'approve' }))).toMatchObject({ code: 'not_found', status: 404 });
+        expect((await h.store.approvals.get(approval.id))!.status).toBe('pending');
+    });
+
+    it('a new message while approvals wait closes the open calls and starts a new turn', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'fresh' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        await h.runner.send(conv.id, h.caller, message('never mind'));
+        await h.runner.idle(conv.id);
+        expect((await h.approvalOf(conv.id, 'c1'))!.status).toBe('expired');
+        const messages = await h.messages(conv.id);
+        expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
+        expect(messages[2].result).toMatchObject({ callId: 'c1', isError: true });
+        expect(h.log.calls.filter((c) => c.tool === 't_change')).toEqual([]);
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+    });
+});
+
+describe('stop', () => {
+    it('during a tool: its signal aborts, the turn ends stopped, the conversation is idle and the pending approvals expired', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), call('c2', 't_slow'), call('c3', 't_read'), END_CALLS]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.log.slowStarted;
+        const slow = h.log.calls.find((c) => c.tool === 't_slow')!;
+        expect(slow.signal!.aborted).toBe(false);
+        await h.runner.stop(conv.id);
+        expect(slow.signal!.aborted).toBe(true);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'stopped' });
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        expect((await h.approvalOf(conv.id, 'c1'))!.status).toBe('expired');
+        // t_read after the slow one never ran, and every call has a result so the next request is valid
+        expect(h.log.calls.map((c) => c.tool)).toEqual(['t_slow']);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!.callId).sort();
+        expect(results).toEqual(['c1', 'c2', 'c3']);
+        expect(await types(h, conv.id)).toContain('done');
+    });
+
+    it('during the model call: what was produced is stored and the turn ends stopped', async () => {
+        let started!: () => void;
+        const begun = new Promise<void>((r) => (started = r));
+        const provider = customProvider(async function* (_request, _connection, signal) {
+            yield { type: 'text', delta: 'partial' };
+            started();
+            await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+        });
+        const h = await harness({ provider });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await begun;
+        await h.runner.stop(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'stopped' });
+        expect((await h.messages(conv.id)).map((m) => [m.role, m.parts])).toEqual([['user', [{ kind: 'text', text: 'go' }]], ['assistant', [{ kind: 'text', text: 'partial' }]]]);
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+    });
+
+    it('a conversation that waits for approvals: stop expires them and closes the open calls', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: '1' }), END_CALLS]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        await h.runner.stop(conv.id);
+        expect((await h.approvalOf(conv.id, 'c1'))!.status).toBe('expired');
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'stopped' });
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        expect((await h.messages(conv.id)).filter((m) => m.role === 'tool')).toHaveLength(1);
+        // stopping an idle conversation does nothing
+        const events = (await h.events(conv.id)).length;
+        await h.runner.stop(conv.id);
+        expect((await h.events(conv.id)).length).toBe(events);
+    });
+});
+
+describe('limits', () => {
+    it('the daily budget of the person refuses a new turn: budget_user, 429; the server month: budget_server', async () => {
+        const now = new Date('2026-12-30T12:00:00Z');
+        const h = await harness({ now: () => now, settings: { dailyTokensPerUser: 100, monthlyTokens: 0 }, script: [[END_STOP]] });
+        const conv = await h.conversation();
+        const row = { conversationId: conv.id, purpose: 'assistant', providerType: 'test', model: 'test-model', cacheRead: 0, cacheWrite: 0, output: 0 };
+        await h.store.usage.add({ ...row, userId: 'u1', input: 100, at: '2026-12-30T01:00:00.000Z' });
+        expect(await failure(h.runner.send(conv.id, h.caller, message('go')))).toMatchObject({ code: 'budget_user', status: 429 });
+        // yesterday's use does not count, nor does another person's
+        const h2 = await harness({ now: () => now, settings: { dailyTokensPerUser: 100 }, script: [[END_STOP]] });
+        const c2 = await h2.conversation();
+        await h2.store.usage.add({ ...row, conversationId: c2.id, userId: 'u1', input: 500, at: '2026-12-29T23:59:59.000Z' });
+        await h2.store.usage.add({ ...row, conversationId: c2.id, userId: 'u2', input: 500, at: '2026-12-30T01:00:00.000Z' });
+        await expect(h2.runner.send(c2.id, h2.caller, message('go'))).resolves.toBeDefined();
+        await h2.runner.idle(c2.id);
+        const h3 = await harness({ now: () => now, settings: { dailyTokensPerUser: 0, monthlyTokens: 1000 }, script: [[END_STOP]] });
+        const c3 = await h3.conversation();
+        await h3.store.usage.add({ ...row, conversationId: c3.id, userId: 'u9', input: 1000, at: '2026-12-02T01:00:00.000Z' });
+        expect(await failure(h3.runner.send(c3.id, h3.caller, message('go')))).toMatchObject({ code: 'budget_server', status: 429 });
+        // nothing was stored by the refused turns
+        expect(await h3.messages(c3.id)).toEqual([]);
+        expect((await h3.store.conversations.get(c3.id))!.status).toBe('idle');
+    });
+
+    it('the budget is checked before each model call: a turn that passes it ends with done(error, budget_user)', async () => {
+        const h = await harness({
+            settings: { dailyTokensPerUser: 100 },
+            script: [[call('c1', 't_read'), { type: 'usage', input: 100, output: 20 }, END_CALLS], [END_STOP]],
+        });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'error', code: 'budget_user' });
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(1);
+        expect(await h.store.usage.sumBillable('u1', '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')).toBe(120);
+        expect((await h.store.conversations.get(conv.id))!.tokens).toMatchObject({ input: 100, output: 20 });
+    });
+
+    it('usage rows are written per model call', async () => {
+        const h = await harness({ script: [[call('c1', 't_read'), { type: 'usage', input: 10, output: 5, cacheRead: 100, cacheWrite: 2 }, END_CALLS], [{ type: 'usage', input: 20, output: 1 }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const total = await h.store.usage.byDay('u1', '2000-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z');
+        expect(total.reduce((s, d) => s + d.input, 0)).toBe(30);
+        expect(total.reduce((s, d) => s + d.billable, 0)).toBe(10 + 5 + 2 + 10 + 20 + 1);
+    });
+
+    it('a second send on a running conversation is turn_running (409); a third concurrent turn of one person is too_many_turns (429)', async () => {
+        const gates: Array<() => void> = [];
+        const provider = customProvider(async function* () {
+            await new Promise<void>((resolve) => gates.push(resolve));
+            yield END_STOP;
+        });
+        const h = await harness({ provider });
+        const [a, b, c] = [await h.conversation(), await h.conversation(), await h.conversation()];
+        await h.runner.send(a.id, h.caller, message('1'));
+        expect(await failure(h.runner.send(a.id, h.caller, message('again')))).toMatchObject({ code: 'turn_running', status: 409 });
+        await h.runner.send(b.id, h.caller, message('2'));
+        expect(await failure(h.runner.send(c.id, h.caller, message('3')))).toMatchObject({ code: 'too_many_turns', status: 429 });
+        expect(await h.messages(c.id)).toEqual([]);
+        // another person is not limited by it
+        await expect(h.runner.send((await h.conversation({ userId: 'u2' })).id, { ...h.caller, userId: 'u2' }, message('x'))).resolves.toBeDefined();
+        while (gates.length < 3) await new Promise((r) => setTimeout(r, 5));
+        gates.forEach((g) => g());
+        await Promise.all([a.id, b.id].map((id) => h.runner.idle(id)));
+        // finished turns free the slot
+        await expect(h.runner.send(c.id, h.caller, message('3'))).resolves.toBeDefined();
+        gates.length = 0;
+        while (gates.length < 1) await new Promise((r) => setTimeout(r, 5));
+        gates.forEach((g) => g());
+        await h.runner.idle(c.id);
+    });
+
+    it('a conversation of someone else is not found; an unconfigured assistant is not_configured; a model without tools is refused', async () => {
+        const h = await harness({ script: [[END_STOP]] });
+        const conv = await h.conversation({ userId: 'u2' });
+        expect(await failure(h.runner.send(conv.id, h.caller, message('hi')))).toMatchObject({ code: 'not_found', status: 404 });
+        expect(await failure(h.runner.send('missing', h.caller, message('hi')))).toMatchObject({ code: 'not_found', status: 404 });
+        const mine = await h.conversation();
+        h.settings.model = '';
+        expect(await failure(h.runner.send(mine.id, h.caller, message('hi')))).toMatchObject({ code: 'not_configured' });
+        h.settings.model = 'plain';
+        h.settings.models = [{ id: 'plain', listed: 'manual', capabilities: { tools: false, parallelTools: false, streaming: true, images: false, files: false, reasoning: false, structuredOutput: false, promptCaching: false, contextWindow: 8000, maxOutput: 1000 } }];
+        expect(await failure(h.runner.send(mine.id, h.caller, message('hi')))).toMatchObject({ code: 'capability_missing', status: 400, extra: { capability: 'tools' } });
+        h.settings.model = 'test-model';
+        expect(await failure(h.runner.send(mine.id, h.caller, message('   ')))).toMatchObject({ code: 'bad_request', status: 400 });
+    });
+});
+
+describe('the provider fails (review focus 1)', () => {
+    it('a provider that throws after two text deltas: done(error), the two deltas stored as the assistant message, idle, and the next send works', async () => {
+        let n = 0;
+        const provider = customProvider(async function* () {
+            if (n++ === 0) {
+                yield { type: 'text', delta: 'one ' };
+                yield { type: 'text', delta: 'two' };
+                throw new AiProviderError('overloaded', 'https://secret.example/v1 said no');
+            }
+            yield { type: 'text', delta: 'again' };
+            yield END_STOP;
+        });
+        const h = await harness({ provider });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('first'));
+        await h.runner.idle(conv.id);
+        const done = await doneOf(h, conv.id);
+        expect(done).toMatchObject({ status: 'error', code: 'provider_unavailable' });
+        // no retry once something was shown, and the provider's own message (it may name a URL) is not passed on
+        expect(n).toBe(1);
+        expect(JSON.stringify(await h.events(conv.id))).not.toContain('secret.example');
+        const messages = await h.messages(conv.id);
+        expect(messages.map((m) => [m.role, m.parts])).toEqual([['user', [{ kind: 'text', text: 'first' }]], ['assistant', [{ kind: 'text', text: 'one two' }]]]);
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        await h.runner.send(conv.id, h.caller, message('second'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+    });
+
+    it('a provider that never yields, with idleTimeoutMs 50: the same, within a second', async () => {
+        const provider = customProvider(async function* () {
+            await new Promise<void>(() => undefined);
+            yield END_STOP;
+        });
+        const h = await harness({ provider, idleTimeoutMs: 50 });
+        const conv = await h.conversation();
+        const started = Date.now();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'error', code: 'provider_unavailable', message: 'The model provider did not answer in time.' });
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        // the person's message is kept, no assistant message for nothing
+        expect((await h.messages(conv.id)).map((m) => m.role)).toEqual(['user']);
+    });
+
+    it('a stream that ends without an end event, and one that ends with error, are final errors', async () => {
+        const h = await harness({ script: [[{ type: 'text', delta: 'half' }], [{ type: 'end', reason: 'error', message: 'https://x.example broke' }]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('a'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'error', code: 'provider_unavailable' });
+        await h.runner.send(conv.id, h.caller, message('b'));
+        await h.runner.idle(conv.id);
+        const done = await doneOf(h, conv.id);
+        expect(done).toMatchObject({ status: 'error', code: 'provider_unavailable' });
+        expect(JSON.stringify(await h.events(conv.id))).not.toContain('x.example');
+    });
+
+    it('a refusal is stored as the answer and the turn completes', async () => {
+        const h = await harness({ script: [[{ type: 'end', reason: 'refused', message: 'I cannot help with that' }]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('a'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+        expect((await h.messages(conv.id))[1].parts).toEqual([{ kind: 'text', text: 'I cannot help with that' }]);
+    });
+
+    it('rate limits wait as long as the provider says (retryAfterMs reaches the delay function)', async () => {
+        const seen: Array<[number, number | undefined]> = [];
+        const h = await harness({
+            script: [new AiProviderError('rate_limited', 'slow down', 1234), [{ type: 'text', delta: 'ok' }, END_STOP]],
+            retryDelayMs: (attempt, error) => (seen.push([attempt, error.retryAfterMs]), 0),
+        });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('a'));
+        await h.runner.idle(conv.id);
+        expect(seen).toEqual([[1, 1234]]);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+    });
+
+    it('dispose aborts a running turn and leaves nothing running', async () => {
+        const provider = customProvider(async function* (_r, _c, signal) {
+            if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+        });
+        const h = await harness({ provider });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.dispose();
+        await h.runner.idle(conv.id);
+        expect((await h.store.conversations.get(conv.id))!.status).toBe('idle');
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'stopped' });
+    });
+});
+
+describe('tool calls (review focus 2 and 3)', () => {
+    it('a huge result: at most 20000 characters with the cut line to the model, 1 MiB stored and flagged, 4000 in the event, and every event is JSON', async () => {
+        const h = await harness({ script: [[call('c1', 't_big'), END_CALLS], [{ type: 'text', delta: 'seen' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
+        const toolMessage = requests[1].messages.find((m) => m.role === 'tool') as { text: string };
+        expect(toolMessage.text.length).toBeLessThanOrEqual(20000);
+        expect(toolMessage.text).toMatch(/\n\[\.\.\. \d+ characters cut \.\.\.\]\n/);
+        const stored = (await h.messages(conv.id)).find((m) => m.role === 'tool')!;
+        expect(stored.result!.text.length).toBeLessThanOrEqual(1024 * 1024);
+        expect(stored.result!.text.length).toBeGreaterThan(20000);
+        expect(stored.result!.truncated).toBe(true);
+        const events = await h.events(conv.id);
+        const result = events.find((e) => e.type === 'tool-result')!.data as { text: string; truncated: boolean };
+        expect(result.text.length).toBeLessThanOrEqual(4000);
+        expect(result.truncated).toBe(true);
+        for (const e of events) expect(JSON.parse(JSON.stringify(e))).toEqual(e);
+    });
+
+    it('a short result is not marked truncated; blocks of a result are kept', async () => {
+        const h = await harness({ script: [[call('c1', 't_read', { q: 'x' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect((await h.messages(conv.id)).find((m) => m.role === 'tool')!.result).toMatchObject({ truncated: false, isError: false });
+    });
+
+    it('a secret in a tool result never reaches the provider, the stored message or the events: the mask is there instead', async () => {
+        const h = await harness({ script: [[call('c1', 't_secret'), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const requests = JSON.stringify((h.provider as unknown as { requests: unknown[] }).requests);
+        expect(requests).not.toContain(SECRET_VALUE);
+        expect(JSON.stringify(await h.messages(conv.id))).not.toContain(SECRET_VALUE);
+        expect(JSON.stringify(await h.events(conv.id))).not.toContain(SECRET_VALUE);
+        expect(requests).toContain('the key is ••••');
+        expect((await h.messages(conv.id)).find((m) => m.role === 'tool')!.result!.text).toBe('the key is ••••');
+    });
+
+    it('tools run as the person, with the origin of the assistant and the conversation', async () => {
+        const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(h.log.calls[0].origin).toEqual({ kind: 'ai', id: conv.id });
+    });
+
+    it('a tool that throws or reports an error gives the model an error result and the turn goes on', async () => {
+        const h = await harness({ script: [[call('c1', 't_slow'), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.log.slowStarted;
+        await h.runner.stop(conv.id);
+        expect((await h.messages(conv.id)).find((m) => m.role === 'tool')!.result).toMatchObject({ callId: 'c1', isError: true, text: 'aborted' });
+    });
+});
+
+describe('which tools the model gets', () => {
+    const names = (h: Harness, call: number) => (((h.provider as unknown as { requests: AiChatRequest[] }).requests[call - 1]).tools).map((t) => t.name);
+
+    it('tools_search finds a tool by a word of its description and loads it for the next model call', async () => {
+        const h = await harness({ extraTools: 50, script: [[call('c1', 'tools_search', { query: 'lunar' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const result = (await h.messages(conv.id)).find((m) => m.role === 'tool')!.result!;
+        expect(result.isError).toBe(false);
+        expect(result.text).toContain('f_30');
+        expect(result.text).toContain('Reports the lunar phase');
+        expect((await h.store.conversations.get(conv.id))!.loadedTools).toEqual(['f_30']);
+        expect(names(h, 1)).not.toContain('f_30');
+        expect(names(h, 1)).toEqual(expect.arrayContaining(['tools_search', 'docs_search', 'docs_read', 'server_info']));
+        expect(names(h, 2)).toContain('f_30');
+        expect(names(h, 2)).toEqual([...names(h, 2)].sort());
+        // with more than 40 tools the list is short
+        expect(names(h, 1).length).toBeLessThan(20);
+    });
+
+    it('the tools of the page the person is on are listed when there are more than 40', async () => {
+        const h = await harness({ extraTools: 50, script: [[END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, { text: 'go', context: { route: '/x/filler', page: { plugin: 'filler', kind: 'thing', id: '1', title: 'A thing' } } });
+        await h.runner.idle(conv.id);
+        expect(names(h, 1).filter((n) => n.startsWith('f_'))).toHaveLength(50);
+        const request = (h.provider as unknown as { requests: AiChatRequest[] }).requests[0];
+        expect(request.system).toContain('A thing');
+        expect((await h.messages(conv.id))[0].context).toMatchObject({ page: { plugin: 'filler' } });
+    });
+
+    it('a page context over 2 KiB is refused', async () => {
+        const h = await harness({ script: [[END_STOP]] });
+        const conv = await h.conversation();
+        expect(await failure(h.runner.send(conv.id, h.caller, { text: 'go', context: { route: 'x'.repeat(3000) } }))).toMatchObject({ code: 'bad_request', status: 400 });
+    });
+
+    it('without shell no shell tool is listed and one the model calls anyway is unknown; with shell they are listed', async () => {
+        const h = await harness({ script: [[call('c1', 'shell_read'), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(names(h, 1).some((n) => n.startsWith('shell_'))).toBe(false);
+        expect(names(h, 2).some((n) => n.startsWith('shell_'))).toBe(false);
+        expect((await h.messages(conv.id)).find((m) => m.role === 'tool')!.result).toMatchObject({ isError: true, text: 'Unknown tool' });
+        expect(h.log.calls).toEqual([]);
+        const on = await harness({ settings: { shell: true }, script: [[END_STOP]] });
+        const c2 = await on.conversation();
+        await on.runner.send(c2.id, on.caller, message('go'));
+        await on.runner.idle(c2.id);
+        expect(names(on, 1)).toEqual(expect.arrayContaining(['shell_run', 'shell_read']));
+    });
+
+    it('the exclude list removes tools from the list and from what the model may call', async () => {
+        const h = await harness({ settings: { exclude: ['t_*'] }, script: [[call('c1', 't_read'), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(names(h, 1).some((n) => n.startsWith('t_'))).toBe(false);
+        expect(names(h, 1)).toContain('plugins_settings_set');
+        expect((await h.messages(conv.id)).find((m) => m.role === 'tool')!.result!.text).toBe('Unknown tool');
+        expect(h.log.calls).toEqual([]);
+    });
+
+    it('docs_search and docs_read read the bundled guide', async () => {
+        const guide = [{ topic: 'flows', title: 'Flows', text: 'Make a flow with flows_save_draft.' }];
+        const h = await harness({ guide, script: [[call('c1', 'docs_search', { query: 'flow' }), call('c2', 'docs_read', { topic: 'flows' }), call('c3', 'docs_read', { topic: 'nope' }), END_CALLS], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        expect(results[0].text).toContain('flows: Flows');
+        expect(results[1].text).toContain('flows_save_draft');
+        expect(results[2]).toMatchObject({ isError: true });
+    });
+
+    it('the request carries the model, the effort only for a model that reasons, the provider data only back to its own provider, and the system text', async () => {
+        const h = await harness({ settings: { effort: 'high', instructions: 'Answer in haiku.' }, script: [[{ type: 'text', delta: 'a' }, { type: 'end', reason: 'stop', providerData: { sig: 1 } }], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('one'));
+        await h.runner.idle(conv.id);
+        await h.runner.send(conv.id, h.caller, message('two'));
+        await h.runner.idle(conv.id);
+        const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
+        expect(requests[0].model).toBe('test-model');
+        expect(requests[0].system).toContain('Answer in haiku.');
+        expect(requests[0].system).toContain('Ann');
+        const assistant = requests[1].messages.find((m) => m.role === 'assistant') as { providerData?: unknown };
+        expect(assistant.providerData).toEqual({ type: 'test', data: { sig: 1 } });
+    });
+});

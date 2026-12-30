@@ -9,7 +9,7 @@ export interface AiToolInfo {
     description: string;
     inputSchema: object;
     requiredPermissions: string[];
-    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; [name: string]: unknown };
+    annotations?: object;
     /** The provider (plugin) that supplies the tool; the page context names one. */
     provider: string;
     hasPreview: boolean;

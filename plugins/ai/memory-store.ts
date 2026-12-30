@@ -104,6 +104,7 @@ export class MemoryAiStore implements AiStore {
             return true;
         },
         pending: async (conversationId) => [...this.apps.values()].filter((a) => a.conversationId === conversationId && a.status === 'pending').map(copy),
+        list: async (conversationId) => [...this.apps.values()].filter((a) => a.conversationId === conversationId).map(copy),
         expire: async (conversationId) => {
             let count = 0;
             for (const a of this.apps.values()) {
