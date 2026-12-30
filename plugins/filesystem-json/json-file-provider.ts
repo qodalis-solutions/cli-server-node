@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import { Readable } from 'stream';
+import { isUtf8 } from 'buffer';
 import {
     IFileStorageProvider,
     FileEntry,
@@ -22,7 +23,9 @@ export interface JsonFileProviderOptions {
 interface FileNode {
     name: string;
     type: 'file' | 'directory';
+    /** The text, or the bytes in base64 when `encoding` says so (content that is not UTF-8, e.g. a picture). */
     content?: string;
+    encoding?: 'base64';
     children?: FileNode[];
     createdAt: string;
     modifiedAt: string;
@@ -43,15 +46,26 @@ function createDirNode(name: string): FileNode {
     };
 }
 
-function createFileNode(name: string, content: string): FileNode {
+/** The content and encoding to store for these bytes: text as text, anything else as base64. */
+function encodeContent(bytes: Buffer): { content: string; encoding?: 'base64' } {
+    return isUtf8(bytes) ? { content: bytes.toString('utf-8') } : { content: bytes.toString('base64'), encoding: 'base64' };
+}
+
+/** The bytes of a file node. */
+function bytesOf(node: FileNode): Buffer {
+    const content = node.content ?? '';
+    return node.encoding === 'base64' ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf-8');
+}
+
+function createFileNode(name: string, content: Buffer): FileNode {
     const now = new Date().toISOString();
     return {
         name,
         type: 'file',
-        content,
+        ...encodeContent(content),
         createdAt: now,
         modifiedAt: now,
-        size: Buffer.byteLength(content, 'utf-8'),
+        size: content.length,
         permissions: '644',
     };
 }
@@ -169,6 +183,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
 
         if (node.type === 'file') {
             clone.content = node.content;
+            if (node.encoding) clone.encoding = node.encoding;
         } else if (node.children) {
             clone.children = node.children.map((c) => this.cloneNode(c));
         }
@@ -216,7 +231,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        return node.content ?? '';
+        return bytesOf(node).toString('utf-8');
     }
 
     async writeFile(path: string, content: string | Buffer): Promise<void> {
@@ -232,18 +247,21 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             throw new NotADirectoryError(parentPath);
         }
 
-        const contentStr = typeof content === 'string' ? content : content.toString('utf-8');
+        const bytes = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
         const existing = this.findChild(parent, name);
 
         if (existing) {
             if (existing.type === 'directory') {
                 throw new IsADirectoryError(normalized);
             }
-            existing.content = contentStr;
-            existing.size = Buffer.byteLength(contentStr, 'utf-8');
+            const stored = encodeContent(bytes);
+            existing.content = stored.content;
+            if (stored.encoding) existing.encoding = stored.encoding;
+            else delete existing.encoding;
+            existing.size = bytes.length;
             existing.modifiedAt = new Date().toISOString();
         } else {
-            this.addChild(parent, createFileNode(name, contentStr));
+            this.addChild(parent, createFileNode(name, bytes));
         }
 
         this.save();
@@ -383,9 +401,7 @@ export class JsonFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        const content = node.content ?? '';
-        const buffer = Buffer.from(content, 'utf-8');
-        return Readable.from(buffer);
+        return Readable.from(bytesOf(node));
     }
 
     async uploadFile(path: string, content: Buffer): Promise<void> {

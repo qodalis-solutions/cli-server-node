@@ -5,6 +5,9 @@ import {
     FileStat,
     FileNotFoundError,
     IsADirectoryError,
+    FileExistsError,
+    WriteConflictError,
+    WriteCondition,
 } from '@qodalis/server-plugin-filesystem';
 import {
     S3Client,
@@ -18,6 +21,9 @@ import {
 } from '@aws-sdk/client-s3';
 import { QD_INSTALLED_PLUGIN } from '@qodalis/server-plugin-filesystem';
 import { filesystemS3InstalledPlugin } from './package-info';
+
+/** An S3 ETag as the filesystem API's etag: without the quotes S3 puts around it. */
+const unquote = (etag: string | undefined): string => (etag ?? '').replace(/^"|"$/g, '');
 
 /** Configuration for the S3-backed file storage provider. */
 export interface S3ProviderOptions {
@@ -139,6 +145,7 @@ export class S3FileStorageProvider implements IFileStorageProvider {
                         type: 'file',
                         size: obj.Size ?? 0,
                         modified: obj.LastModified?.toISOString() ?? '',
+                        ...(obj.ETag ? { etag: unquote(obj.ETag) } : {}),
                     });
                 }
             }
@@ -203,6 +210,7 @@ export class S3FileStorageProvider implements IFileStorageProvider {
                 size: response.ContentLength ?? 0,
                 created: response.LastModified?.toISOString() ?? '',
                 modified: response.LastModified?.toISOString() ?? '',
+                ...(response.ETag ? { etag: unquote(response.ETag) } : {}),
             };
         } catch (err: any) {
             if (err.name !== 'NotFound' && err.$metadata?.httpStatusCode !== 404) {
@@ -254,6 +262,55 @@ export class S3FileStorageProvider implements IFileStorageProvider {
         }
 
         throw new FileNotFoundError(path);
+    }
+
+    /** The object's own ETag (not a hash this server computes). */
+    async etag(path: string): Promise<string> {
+        try {
+            const response = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: this.toKey(path) }));
+            return unquote(response.ETag);
+        } catch (err: any) {
+            if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) throw new FileNotFoundError(path);
+            throw err;
+        }
+    }
+
+    /** A ranged GET (`start` to `end`, both inclusive). */
+    async readRange(path: string, start: number, end: number): Promise<Readable> {
+        try {
+            const response = await this.client.send(
+                new GetObjectCommand({ Bucket: this.bucket, Key: this.toKey(path), Range: `bytes=${start}-${end}` }),
+            );
+            if (!response.Body) return Readable.from(Buffer.alloc(0));
+            return response.Body as Readable;
+        } catch (err: any) {
+            if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) throw new FileNotFoundError(path);
+            throw err;
+        }
+    }
+
+    /** The write with S3's own condition (`If-Match`, `If-None-Match: *`): no lock of this process involved. */
+    async writeFileIf(path: string, content: Buffer, condition: WriteCondition): Promise<{ etag: string }> {
+        try {
+            const response = await this.client.send(
+                new PutObjectCommand({
+                    Bucket: this.bucket,
+                    Key: this.toKey(path),
+                    Body: content,
+                    ...(condition.ifMatch !== undefined ? { IfMatch: `"${condition.ifMatch}"` } : {}),
+                    ...(condition.ifNoneMatch === '*' ? { IfNoneMatch: '*' } : {}),
+                }),
+            );
+            return { etag: unquote(response.ETag) };
+        } catch (err: any) {
+            const status = err.$metadata?.httpStatusCode;
+            if (status === 412 || status === 409 || err.name === 'PreconditionFailed' || err.name === 'ConditionalRequestConflict') {
+                if (condition.ifNoneMatch === '*') throw new FileExistsError(path);
+                throw new WriteConflictError(path, await this.etag(path).catch(() => null));
+            }
+            if (condition.ifMatch !== undefined && (err.name === 'NoSuchKey' || status === 404)) throw new WriteConflictError(path, null);
+            throw err;
+        }
     }
 
     async mkdir(path: string): Promise<void> {

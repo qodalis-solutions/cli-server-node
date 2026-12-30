@@ -1,6 +1,7 @@
 import * as nodePath from 'path';
 import * as fs from 'fs';
 import { Readable } from 'stream';
+import { isUtf8 } from 'buffer';
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
 import {
     IFileStorageProvider,
@@ -220,7 +221,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        return node.content ?? '';
+        return typeof node.content === 'string' ? node.content : (node.content ?? Buffer.alloc(0)).toString('utf-8');
     }
 
     async writeFile(path: string, content: string | Buffer): Promise<void> {
@@ -243,8 +244,10 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(normalized);
         }
 
-        const contentStr = typeof content === 'string' ? content : content.toString('utf-8');
-        const size = Buffer.byteLength(contentStr, 'utf-8');
+        // Text is stored as text; bytes that are not UTF-8 (a picture, an archive) as a BLOB, so they come back unchanged
+        const bytes = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
+        const contentStr: string | Buffer = typeof content === 'string' ? content : isUtf8(bytes) ? bytes.toString('utf-8') : bytes;
+        const size = bytes.length;
         const now = new Date().toISOString();
 
         if (existing) {
@@ -488,8 +491,7 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         }
 
         const content = node.content ?? '';
-        const buffer = Buffer.from(content, 'utf-8');
-        return Readable.from(buffer);
+        return Readable.from(typeof content === 'string' ? Buffer.from(content, 'utf-8') : content);
     }
 
     async uploadFile(path: string, content: Buffer): Promise<void> {
@@ -504,7 +506,7 @@ interface FileRow {
     path: string;
     name: string;
     type: string;
-    content: string | null;
+    content: string | Buffer | null;
     size: number;
     permissions: string;
     created_at: string;
