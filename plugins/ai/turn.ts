@@ -296,6 +296,10 @@ export class AiTurnRunner {
     /** A graceful shutdown began on this runner: no run starts. */
     private halting = false;
 
+    private shuttingDown(): boolean {
+        return this.halting || this.deps.lease?.closing === true;
+    }
+
     constructor(private readonly deps: AiTurnDeps) {
         this.now = deps.now ?? (() => new Date());
         this.idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -444,6 +448,8 @@ export class AiTurnRunner {
         d: { decision: 'approve' | 'deny'; scope?: 'once' | 'conversation'; args?: Record<string, unknown>; reason?: string },
     ): Promise<void> {
         await this.ownedConversation(conversationId, caller);
+        // Nothing is recorded that this copy could not go on with: the approval stays pending and the person decides again on the next copy
+        if (this.shuttingDown()) throw new AiError('shutting_down', 'The server is restarting. Try again in a moment.', 503);
         const approval = await this.deps.store.approvals.get(approvalId);
         if (!approval || approval.conversationId !== conversationId) throw new AiError('not_found', 'Approval not found.', 404);
         if (approval.status !== 'pending') throw new AiError('approval_stale', 'The approval was already decided.', 409);
@@ -603,7 +609,7 @@ export class AiTurnRunner {
      * two running turns. `limit: false` skips the second check (decide checks it itself before it records a decision).
      */
     private claim(conversationId: string, caller: QdCaller, limit = true): Run {
-        if (this.deps.lease?.closing || this.halting) throw new AiError('shutting_down', 'The server is restarting. Try again in a moment.', 503);
+        if (this.shuttingDown()) throw new AiError('shutting_down', 'The server is restarting. Try again in a moment.', 503);
         if (this.runs.has(conversationId)) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
         if (limit && this.activeTurnsOf(caller.userId) >= MAX_TURNS_PER_USER) throw new AiError('too_many_turns', 'You already have two turns running.', 429);
         const run: Run = {
