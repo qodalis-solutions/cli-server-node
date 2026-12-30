@@ -1,0 +1,231 @@
+/** The site plugin's terminal commands and MCP tools: output, paging, errors, read-only, the client-render server, permissions. */
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { ADMIN, api, doc, publish, startSite, upload, PNG, type Harness } from './site/site-test-helpers';
+import { protect, runCommand } from './command-test-helpers';
+
+const MCP = '/api/qd/mcp';
+const harnesses: Harness[] = [];
+const disposables: Array<() => void> = [];
+afterEach(async () => {
+    while (disposables.length) disposables.pop()!();
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+
+async function start(options: { mcp?: boolean; render?: 'client' } = {}) {
+    const h = await startSite('memory', { server: options.mcp ? { mcp: true } : {}, configure: options.render ? (b) => b.render('client') : undefined });
+    harnesses.push(h);
+    const a = api(h);
+    const site = await a.site({ name: 'Demo' });
+    const about = await a.page(site.id, { title: 'About', document: doc(['b1', 'About us']) });
+    return { h, a, site, about };
+}
+const json = (text: string) => JSON.parse(text.replace(/^[^{[]*/, ''));
+
+describe('site terminal commands', () => {
+    it('sites list: a table with the address and state, paging, --json, empty state', async () => {
+        const h = await startSite('memory');
+        harnesses.push(h);
+        expect((await runCommand(h.cli, 'site sites list')).plain).toContain('No sites');
+        const a = api(h);
+        const s1 = await a.site({ name: 'One', pathPrefix: '/one' });
+        await a.site({ name: 'Two', pathPrefix: '/two' });
+        await publish(a, s1.id, [s1.homePageId]);
+        const list = await runCommand(h.cli, 'site sites list', undefined, { outputVersion: 2 });
+        const table = list.body.outputs.find((o: any) => o.type === 'table');
+        expect(table.rows).toHaveLength(2);
+        expect(list.plain).toMatch(/One/);
+        expect(list.plain).toMatch(/live/);
+        const paged = json((await runCommand(h.cli, 'site sites list --json --take 1 --skip 1')).text);
+        expect([paged.items.length, paged.total]).toEqual([1, 2]);
+        // the bare command is the list
+        expect((await runCommand(h.cli, 'site sites')).plain).toMatch(/One/);
+    });
+
+    it('pages list, with --state, --json, errors for a missing argument or site', async () => {
+        const { h, site, about } = await start();
+        const list = await runCommand(h.cli, `site pages list ${site.id}`);
+        expect(list.plain).toMatch(/\/about/);
+        expect((await runCommand(h.cli, `site pages list ${site.id} --state published`)).plain).toContain('No pages');
+        expect(json((await runCommand(h.cli, `site pages list ${site.id} --json --take 1`)).text).items).toHaveLength(1);
+        expect((await runCommand(h.cli, 'site pages list')).plain).toMatch(/name the site/);
+        expect((await runCommand(h.cli, 'site pages list nope')).plain).toMatch(/Error: site not found/);
+        expect((await runCommand(h.cli, `site pages list ${site.id} --state bogus`)).exitCode).toBe(1);
+        expect(about.id).toBeDefined();
+    });
+
+    it('pages publish and unpublish take page ids (several, one publish per site); rm deletes drafts', async () => {
+        const { h, a, site, about } = await start();
+        const noHome = await runCommand(h.cli, `site pages publish ${about.id}`);
+        expect(noHome.exitCode).toBe(1);
+        expect(noHome.plain).toMatch(/home page must be published/);
+        const ok = await runCommand(h.cli, `site pages publish ${site.homePageId} ${about.id}`);
+        expect(ok.exitCode).toBe(0);
+        expect(ok.plain).toMatch(/Published 2 page\(s\): version 1 is live/);
+        expect((await a.agent.get('/demo/about')).status).toBe(200);
+        expect((await runCommand(h.cli, `site pages unpublish ${about.id}`)).plain).toMatch(/Unpublished 1 page\(s\): version 2/);
+        expect((await a.agent.get('/demo/about')).status).toBe(404);
+        expect((await runCommand(h.cli, `site pages rm ${about.id}`)).plain).toMatch(/Deleted 1 page/);
+        expect((await runCommand(h.cli, 'site pages rm nope')).plain).toMatch(/Error: page not found/);
+        expect((await runCommand(h.cli, 'site pages publish')).plain).toMatch(/name the pages/);
+    });
+
+    it('publish, versions list/activate', async () => {
+        const { h, a, site, about } = await start();
+        await publish(a, site.id, [site.homePageId, about.id]);
+        expect((await runCommand(h.cli, `site publish ${site.id}`)).plain).toMatch(/Version 2 is live/);
+        const versions = await runCommand(h.cli, `site versions list ${site.id}`);
+        expect(versions.plain).toMatch(/live/);
+        const first = (await a.get(`/sites/${site.id}/versions`)).body.items.find((v: any) => v.number === 1);
+        expect((await runCommand(h.cli, `site versions activate ${first.id}`)).plain).toMatch(/Version 1 is live/);
+        expect((await a.get(`/sites/${site.id}`)).body.activeVersionId).toBe(first.id);
+        expect((await runCommand(h.cli, 'site versions activate nope')).plain).toMatch(/Error: version not found/);
+        expect(json((await runCommand(h.cli, `site versions list ${site.id} --json`)).text).total).toBe(2);
+    });
+
+    it('redirects list, add and rm; forms list and submissions; media list and rm; export', async () => {
+        const { h, a, site, about } = await start();
+        expect((await runCommand(h.cli, `site redirects list ${site.id}`)).plain).toContain('No redirects');
+        expect((await runCommand(h.cli, `site redirects add ${site.id} /old /about`)).plain).toMatch(/Redirect \/old -> \/about added/);
+        const red = (await a.get(`/sites/${site.id}/redirects`)).body.items[0];
+        expect((await runCommand(h.cli, `site redirects list ${site.id}`)).plain).toMatch(/\/old/);
+        expect((await runCommand(h.cli, `site redirects add ${site.id} /x`)).plain).toMatch(/usage: site redirects add/);
+        expect((await runCommand(h.cli, `site redirects add ${site.id} /old /again`)).exitCode).toBe(1);
+        expect((await runCommand(h.cli, `site redirects rm ${red.id}`)).plain).toMatch(/Redirect deleted/);
+
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'Contact', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        expect((await runCommand(h.cli, `site forms list ${site.id}`)).plain).toMatch(/Contact/);
+        expect((await runCommand(h.cli, `site forms submissions ${form.id}`)).plain).toContain('No submissions');
+        await a.agent.post(`/api/qd/site/public/forms/${form.id}`).type('form').send({ a: 'hello there' });
+        expect((await runCommand(h.cli, `site forms submissions ${form.id}`)).plain).toMatch(/hello there/);
+        expect((await runCommand(h.cli, `site forms submissions ${form.id} --status spam`)).plain).toContain('No submissions');
+
+        const media = (await upload(a, site.id, PNG, 'pic.png')).body;
+        expect((await runCommand(h.cli, `site media list ${site.id}`)).plain).toMatch(/pic\.png/);
+        expect((await runCommand(h.cli, `site media list ${site.id} --q nothing`)).plain).toContain('No uploads');
+        expect((await runCommand(h.cli, `site media rm ${media.id}`)).plain).toMatch(/Deleted 1 upload/);
+
+        expect((await runCommand(h.cli, `site export ${site.id}`)).plain).toMatch(/has no live version/);
+        await publish(a, site.id, [site.homePageId, about.id]);
+        const active = (await a.get(`/sites/${site.id}`)).body.activeVersionId;
+        expect((await runCommand(h.cli, `site export ${site.id}`)).plain.trim()).toBe(`${ADMIN}/versions/${active}/export`);
+    });
+
+    it('on a server that cannot render, the publishing commands end with 1 and say where to publish', async () => {
+        const { h, site, about } = await start({ render: 'client' });
+        for (const line of [`site publish ${site.id}`, `site pages publish ${about.id}`, `site pages unpublish ${about.id}`]) {
+            const res = await runCommand(h.cli, line);
+            expect([line, res.exitCode]).toEqual([line, 1]);
+            expect(res.plain).toMatch(/publish from the Console or with `site-engine publish`/);
+        }
+    });
+});
+
+describe('site MCP tools', () => {
+    async function mcp(options: { readOnly?: boolean; render?: 'client' } = {}) {
+        const { h, a, site, about } = await start({ mcp: true, render: options.render });
+        let id = 1;
+        const rpc = (method: string, params?: unknown, token?: string) => {
+            const req = request(h.cli.app).post(MCP).set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream');
+            if (token) req.set('Authorization', `Bearer ${token}`);
+            return req.send({ jsonrpc: '2.0', id: id++, method, ...(params !== undefined ? { params } : {}) });
+        };
+        const own = new Set(h.plugin.mcpProviders[0].getTools().map((t) => t.name));
+        const tools = async (token?: string): Promise<any[]> => (await rpc('tools/list', {}, token)).body.result.tools.filter((t: any) => own.has(t.name));
+        const call = async (name: string, args: Record<string, unknown> = {}, token?: string) => {
+            const res = (await rpc('tools/call', { name, arguments: args }, token)).body;
+            // a protocol error (an unknown or hidden tool, arguments that do not match the schema) is an error result here too
+            return res.result ?? { isError: true, content: [{ text: res.error?.message ?? 'no result' }] };
+        };
+        return { h, a, site, about, tools, call };
+    }
+
+    it('lists the eight tools; the reading ones are read-only, the writing ones are not', async () => {
+        const { tools } = await mcp();
+        const list = await tools();
+        expect(list.map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_publish', 'site_sites_list']);
+        const hint = (name: string) => list.find((t) => t.name === name).annotations;
+        for (const name of ['site_sites_list', 'site_pages_list', 'site_page_get', 'site_blocks_catalog', 'site_form_submissions_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
+        for (const name of ['site_page_create', 'site_page_update', 'site_publish']) expect(hint(name)?.readOnlyHint).toBeUndefined();
+    });
+
+    it('lists sites and pages, reads a page and the catalogue', async () => {
+        const { call, site, about } = await mcp();
+        const sites = await call('site_sites_list', { size: 5 });
+        expect(sites.structuredContent).toMatchObject({ total: 1, items: [{ id: site.id }] });
+        const pages = await call('site_pages_list', { siteId: site.id, q: 'about' });
+        expect(pages.structuredContent.items.map((p: any) => p.id)).toEqual([about.id]);
+        expect(pages.content[0].text).toMatch(/\/about/);
+        expect((await call('site_page_get', { id: about.id })).structuredContent).toMatchObject({ id: about.id, revision: 1, document: { version: 1 } });
+        const catalog = await call('site_blocks_catalog');
+        expect(catalog.structuredContent.blocks.map((b: any) => b.type)).toContain('hero');
+        expect((await call('site_page_get', { id: 'nope' })).isError).toBe(true);
+        expect((await call('site_pages_list', {})).isError).toBe(true);
+    });
+
+    it('creates and updates a page and publishes the site', async () => {
+        const { call, site, h, a } = await mcp();
+        const created = await call('site_page_create', { siteId: site.id, title: 'From MCP', template: 'landing' });
+        expect(created.isError).toBe(false);
+        const page = created.structuredContent;
+        expect(page).toMatchObject({ title: 'From MCP', state: 'draft', revision: 1 });
+        const updated = await call('site_page_update', { id: page.id, revision: 1, title: 'Renamed', inSitemap: false });
+        expect(updated.structuredContent).toMatchObject({ title: 'Renamed', revision: 2, inSitemap: false });
+        const stale = await call('site_page_update', { id: page.id, revision: 1, title: 'Late' });
+        expect(stale.isError).toBe(true);
+        expect(stale.content[0].text).toMatch(/changed by someone else/);
+        const home = (await a.get(`/sites/${site.id}`)).body.homePageId;
+        const published = await call('site_publish', { siteId: site.id, publish: [home, page.id], note: 'by mcp' });
+        expect(published.isError).toBe(false);
+        expect(published.structuredContent).toMatchObject({ number: 1, active: true, note: 'by mcp' });
+        expect((await a.agent.get('/demo/from-mcp')).status).toBe(200);
+        expect(h.audit.map((e) => e.event)).toEqual(expect.arrayContaining(['site.page.create', 'site.publish']));
+        expect((await call('site_publish', { siteId: site.id, publish: ['nope'] })).isError).toBe(true);
+    });
+
+    it('site_publish is an error where the server cannot render', async () => {
+        const { call, site } = await mcp({ render: 'client' });
+        const res = await call('site_publish', { siteId: site.id });
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toMatch(/does not render sites/);
+    });
+
+    it('lists form submissions with a status filter', async () => {
+        const { call, a, site } = await mcp();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        await a.agent.post(`/api/qd/site/public/forms/${form.id}`).type('form').send({ a: 'via form' });
+        const res = await call('site_form_submissions_list', { formId: form.id, status: 'new' });
+        expect(res.structuredContent).toMatchObject({ total: 1, items: [{ data: { a: 'via form' } }] });
+        expect((await call('site_form_submissions_list', { formId: form.id, status: 'spam' })).structuredContent.total).toBe(0);
+        expect((await call('site_form_submissions_list', { formId: form.id, status: 'bogus' })).isError).toBe(true);
+    });
+
+    it('need the permissions on a protected server: hidden from the list and refused', async () => {
+        const { h, tools, call, site, about } = await mcp();
+        const { plugin, tokens } = await protect(h.cli, {
+            reader: ['commands:execute', 'site:read'],
+            editor: ['commands:execute', 'site:read', 'site:edit'],
+            publisher: ['commands:execute', 'site:read', 'site:publish'],
+            forms: ['commands:execute', 'site:forms'],
+        });
+        disposables.push(() => plugin.dispose());
+        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_page_get', 'site_pages_list', 'site_sites_list']);
+        expect((await tools(tokens.editor)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_sites_list']);
+        expect((await tools(tokens.publisher)).map((t) => t.name)).toContain('site_publish');
+        expect((await tools(tokens.forms)).map((t) => t.name)).toEqual(['site_form_submissions_list']);
+        const refused = await call('site_page_update', { id: about.id, revision: 1, title: 'x' }, tokens.reader);
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0].text).toMatch(/site:edit|unknown tool|not found|permission/i);
+        expect((await call('site_page_update', { id: about.id, revision: 1, title: 'x' }, tokens.editor)).isError).toBe(false);
+        expect((await call('site_publish', { siteId: site.id, publish: [site.homePageId] }, tokens.editor)).isError).toBe(true);
+        expect((await call('site_publish', { siteId: site.id, publish: [site.homePageId] }, tokens.publisher)).isError).toBe(false);
+    });
+
+    it('a read-only server leaves out the three writing tools', async () => {
+        const h = await startSite('memory', { server: { mcp: { readOnly: true } as any } });
+        harnesses.push(h);
+        const res = await request(h.cli.app).post(MCP).set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+        const names: string[] = res.body.result.tools.map((t: any) => t.name).filter((n: string) => n.startsWith('site_'));
+        expect(names.sort()).toEqual(['site_blocks_catalog', 'site_form_submissions_list', 'site_page_get', 'site_pages_list', 'site_sites_list']);
+    });
+});
