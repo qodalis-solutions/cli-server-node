@@ -1861,7 +1861,7 @@ The image runs the standalone server and accepts the same environment variables.
 
 ## Versioning
 
-Every package in this repository (`@qodalis/server-node`, `@qodalis/server-abstractions` and every `@qodalis/server-plugin-*`) has the same version, and so do the .NET and Python servers' packages: `3.2.0` today. The version line follows Qodalis CLI 3 and the Qodalis Console (one major version for the servers, the Console and the CLI). A release bumps all of them together, even packages that did not change, so one version number describes a whole server release. Install the same version of every `@qodalis/server-*` package you use.
+Every package in this repository (`@qodalis/server-node`, `@qodalis/server-abstractions` and every `@qodalis/server-plugin-*`) has the same version, and so do the .NET and Python servers' packages: `3.3.0` today. The version line follows Qodalis CLI 3 and the Qodalis Console (one major version for the servers, the Console and the CLI). A release bumps all of them together, even packages that did not change, so one version number describes a whole server release. Install the same version of every `@qodalis/server-*` package you use.
 
 ## Development
 

@@ -3,6 +3,17 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.3.0
+
+### Added
+
+- **Logs on Seq** (`@qodalis/server-plugin-logs-seq`, plugin id `logs-seq`; until now only the .NET server had it): the server's console output is shipped to [Seq](https://datalust.co/seq) as CLEF events (`@t`, `@m`, `@l`, `@x` for a stack, `SourceContext`) tagged with a `Service` property, and the Console's Logs page reads its history from Seq, so the history survives restarts and several services share one log. Messages and stacks are redacted like the admin plugin's log buffer. Logging never waits for Seq: entries go from a queue in a background loop, a failed batch is retried with a growing delay, problems are written to the original standard error at most once a minute, and the queued entries are sent on a graceful stop (at most 5 seconds). Settings: `serverUrl` (required), `apiKey` (a secret), `serviceName` (empty: the application's name), `minimumLevel` (`INFO` by default) and `readHistory` (`true` by default). It works without the admin plugin (`startSeqLogs` needs no server).
+- **The log history comes from the log store a plugin publishes** as the plugin service `logs.store`, else from the memory buffer as before. Abstractions: `LOGS_STORE_SERVICE`, `QdLogStore`, `QdLogRecord`, `QdLogFilter`, `QdLogQueryOptions`, `QdLogPage`, `QdLogHistogram`, `QdLogHistogramOptions`, `QdLogLevelCounts`, `QD_LOG_LEVELS`, `QD_LOG_MAX_LIMIT`, `normalizeLogLevel`, `countLogHistogram` and `redactSecrets`. With a store, `GET /api/v1/qd/logs` answers `store`, `persistent`, `total: null` with `hasMore`, and `services`; a store that fails answers 502. `admin logs` reads the same way.
+
+### Fixed
+
+- Docker plugin: a folder under `composeRoots` whose compose file already runs as a project of another name (`name:` in the file, or `-p`) is no longer listed a second time as a `down` stack, and `GET /stacks/<folder>` and its logs answer 404.
+
 ## 3.2.0
 
 ### Added
