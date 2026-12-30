@@ -546,6 +546,66 @@ export class MessagingService implements IQdMessaging {
 
     // ---------------------------------------------------------------- send
 
+    /** The subject, text and html of a message: a template rendered with its data, or the given parts, under the rules every message follows. */
+    private async contentOf(input: SendInput, channel: Channel, language: string): Promise<{ subject: string | null; text: string | null; html: string | null }> {
+        let { subject, text, html } = { subject: input.subject ?? null, text: input.text ?? null, html: input.html ?? null };
+        for (const [field, value] of [['subject', subject], ['text', text], ['html', html]] as const) {
+            if (value !== null && typeof value !== 'string') throw new MessagingError(`${field} must be a text`, 400, field);
+        }
+        if (input.data !== undefined && !isObject(input.data)) throw new MessagingError('data must be an object', 400, 'data');
+        if (input.template) {
+            const t = await this.findTemplate(String(input.template), channel, language);
+            if (!t) throw new MessagingError(`unknown template: ${input.template} (${channel}, ${language})`, 400, 'template');
+            ({ subject, text, html } = this.renderParts(t, input.data ?? {}));
+        }
+        if (!text && !html) throw new MessagingError('text or html is required (or a template)', 400, 'text');
+        // A line break in a header would let the subject inject other headers
+        if (subject) subject = subject.replace(/[\r\n]+/g, ' ');
+        if (channel === 'email' && !subject) throw new MessagingError('subject is required for email', 400, 'subject');
+        if ((subject?.length ?? 0) > 500) throw new MessagingError('subject is too long (500 characters)', 400, 'subject');
+        if ((text?.length ?? 0) + (html?.length ?? 0) > 1_000_000) throw new MessagingError('the message is too large', 400, 'text');
+        return { subject, text, html };
+    }
+
+    /**
+     * What `send` would do with `input`, without doing it: the same permission and checks of the content and the recipients, the template rendered with
+     * its data, and per recipient whether the message would be kept or dropped (suppressed, rate limited). Nothing is queued, no provider is called and no
+     * recipient is looked up: only the addresses given are shown, and the templates run no code.
+     */
+    async checkSend(input: SendInput, caller: MessagingCaller = SYSTEM_CALLER): Promise<{ channel: Channel; to: string[]; dropped: string[]; subject: string | null; text: string | null; html: string | null; template: string | null; priority: string; sendAt: string | null }> {
+        this.require(caller, MessagingPermissions.Send);
+        const raw = input as unknown;
+        if (!isObject(raw)) throw new MessagingError('the message must be an object', 400);
+        const channel = this.checkChannel(input.channel);
+        const category = input.category === undefined ? 'transactional' : input.category;
+        if (!(CATEGORIES as readonly string[]).includes(category)) throw new MessagingError(`category must be one of: ${CATEGORIES.join(', ')}`, 400, 'category');
+        const priority = input.priority === undefined ? 'normal' : input.priority;
+        if (!(PRIORITIES as readonly string[]).includes(priority)) throw new MessagingError(`priority must be one of: ${PRIORITIES.join(', ')}`, 400, 'priority');
+        const language = this.checkLanguage(input.language);
+        let sendAt: string | null = null;
+        if (input.sendAt !== undefined && input.sendAt !== null && input.sendAt !== '') {
+            const d = input.sendAt instanceof Date ? input.sendAt : new Date(String(input.sendAt));
+            if (Number.isNaN(d.getTime())) throw new MessagingError('sendAt must be a date and time (ISO 8601)', 400, 'sendAt');
+            sendAt = this.iso(d);
+        }
+        if (input.to !== undefined && !Array.isArray(input.to)) throw new MessagingError('to must be a list', 400, 'to');
+        const recipients: unknown[] = Array.isArray(input.to) ? input.to : [];
+        if (recipients.length === 0) throw new MessagingError('to: at least one recipient is required', 400, 'to');
+        if (recipients.length > 50) throw new MessagingError('to: at most 50 recipients', 400, 'to');
+        const to = [...new Set(recipients.map((a) => this.normalizeAddress(channel, a)))];
+        const content = await this.contentOf(input, channel, language);
+        const now = this.now();
+        const dropped: string[] = [];
+        const limit = this.options.perRecipientPerHour ?? 20;
+        const exempt = priority === 'high' && category === 'transactional';
+        for (const address of to) {
+            const s = await this.store.getSuppression(channel, address);
+            if (s && (s.reason !== 'unsubscribe' || category === 'marketing')) dropped.push(`${maskAddress(address)} suppressed (${s.reason})`);
+            else if (!exempt && limit > 0 && (await this.store.countRecent(channel, address, this.iso(new Date(now.getTime() - 3_600_000)))) >= limit) dropped.push(`${maskAddress(address)} rate limited`);
+        }
+        return { channel, to, dropped, ...content, template: input.template ? String(input.template) : null, priority, sendAt };
+    }
+
     private normalizeAddress(channel: Channel, address: unknown): string {
         if (typeof address !== 'string' || !address.trim()) throw new MessagingError('every recipient must be a non-empty string', 400, 'to');
         const a = address.trim();
@@ -663,22 +723,7 @@ export class MessagingService implements IQdMessaging {
         const all = [...new Set(recipients.map((a) => this.normalizeAddress(channel, a)))];
 
         // Content: a template rendered now (the log keeps what was sent), or the given parts
-        let { subject, text, html } = { subject: input.subject ?? null, text: input.text ?? null, html: input.html ?? null };
-        for (const [field, value] of [['subject', subject], ['text', text], ['html', html]] as const) {
-            if (value !== null && typeof value !== 'string') throw new MessagingError(`${field} must be a text`, 400, field);
-        }
-        if (input.data !== undefined && !isObject(input.data)) throw new MessagingError('data must be an object', 400, 'data');
-        if (input.template) {
-            const t = await this.findTemplate(String(input.template), channel, language);
-            if (!t) throw new MessagingError(`unknown template: ${input.template} (${channel}, ${language})`, 400, 'template');
-            ({ subject, text, html } = this.renderParts(t, input.data ?? {}));
-        }
-        if (!text && !html) throw new MessagingError('text or html is required (or a template)', 400, 'text');
-        // A line break in a header would let the subject inject other headers
-        if (subject) subject = subject.replace(/[\r\n]+/g, ' ');
-        if (channel === 'email' && !subject) throw new MessagingError('subject is required for email', 400, 'subject');
-        if ((subject?.length ?? 0) > 500) throw new MessagingError('subject is too long (500 characters)', 400, 'subject');
-        if ((text?.length ?? 0) + (html?.length ?? 0) > 1_000_000) throw new MessagingError('the message is too large', 400, 'text');
+        const { subject, text, html } = await this.contentOf(input, channel, language);
         const attachments = this.normalizeAttachments(input.attachments);
         // Providers exist for the channel but none sends files: the caller decides what to do (the reports plugin sends links)
         if (attachments.length > 0 && !this.supportsAttachments(channel, input.provider) && this.providersFor(channel, input.provider).length > 0) {

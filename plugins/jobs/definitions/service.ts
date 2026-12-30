@@ -542,6 +542,32 @@ export class JobDefinitionsService {
         return this.viewOf(saved);
     }
 
+    /**
+     * What a save of `raw` checks before it writes, as `create` (a new name) or `update` (an existing runtime job; `expectedRevision` is checked when
+     * given): the permission, the definition, the permissions the saver must hold, a free name. The canonical definition, the warnings and the job as
+     * it is saved now (none for a new one). Writes nothing.
+     */
+    async checkSave(caller: JobsCaller, raw: unknown, expectedRevision?: number): Promise<{ definition: JobDefinition; warnings: JobIssue[]; current?: JobDefinition }> {
+        this.require(caller, JobsPermissions.edit);
+        const definition = this.definitionOf(raw);
+        let found: { view: JobDefinitionView; record?: JobDefinitionRecord } | undefined;
+        try {
+            found = await this.find(definition.name);
+        } catch (err) {
+            if (!(err instanceof JobDefinitionError && err.code === 'not_found')) throw err;
+        }
+        if (!found) {
+            const warnings = this.check(definition);
+            await this.checkEscalation(caller, definition);
+            return { definition, warnings };
+        }
+        if (!found.record) throw JobDefinitionError.codeJob();
+        if (expectedRevision !== undefined && found.record.revision !== expectedRevision) throw JobDefinitionError.conflict(found.record.revision);
+        const warnings = this.check(definition);
+        await this.checkEscalation(caller, definition, found.record.definition);
+        return { definition, warnings, current: found.record.definition };
+    }
+
     async remove(caller: JobsCaller, idOrName: string): Promise<void> {
         this.require(caller, JobsPermissions.edit);
         const { view, record } = await this.find(idOrName);

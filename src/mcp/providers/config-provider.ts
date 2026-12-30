@@ -1,5 +1,8 @@
 import {
+    QD_CONFIG_SECRET_MASK,
     QdConfigPermissions,
+    type CliOutputBlock,
+    type QdConfigEntryView,
     qdConfigContext,
     isQdConfigError,
     type QdConfigContext,
@@ -50,6 +53,51 @@ export class ConfigMcpToolProvider implements McpToolProvider {
                 return { text: JSON.stringify(body, null, 2), structured: body as Record<string, unknown>, isError: true };
             }
             throw err;
+        }
+    }
+
+    /**
+     * The dry run of `config_set`: for each key the value now and the one it would get, a secret (or any sensitive setting) as the mask on both sides
+     * (never a value, not even the old one), and whether a restart is needed. It runs the same refusals as the call (permission, anonymous callers, an
+     * unknown or fixed setting, a stale version) as an error callout. Nothing is saved.
+     */
+    private async previewSet(args: Record<string, unknown>, auth: QdServerAuthContext | undefined): Promise<CliOutputBlock[]> {
+        const danger = (value: string): CliOutputBlock[] => [{ type: 'callout', tone: 'danger', value } as CliOutputBlock];
+        try {
+            const refusal = this.getAuth()?.protectServer && auth ? undefined : this.refuse?.([QdConfigPermissions.Write]);
+            if (refusal) return danger(refusal);
+            const provider = await this.service.get(String(args.provider), this.context(auth));
+            const section = provider.sections.find((s) => s.id === args.section);
+            if (!section) return danger(`unknown config section: ${provider.id}.${String(args.section)}`);
+            if (section.mutable === false) return danger(`the section ${provider.id}.${section.id} cannot be changed`);
+            if (typeof args.version === 'string' && section.version !== null && section.version !== args.version) return danger(`the section was changed since version ${args.version}; read it again with config_get`);
+            const changes = (args.changes ?? {}) as Record<string, QdConfigValue>;
+            const rows: unknown[][] = [];
+            const problems: string[] = [];
+            let restart = false;
+            const text = (value: unknown): string => (value === null || value === undefined ? '(not set)' : typeof value === 'string' ? value : JSON.stringify(value));
+            for (const [key, next] of Object.entries(changes)) {
+                const entry: QdConfigEntryView | undefined = section.entries.find((e) => e.key === key);
+                if (!entry) {
+                    if (!section.allowCustomKeys) problems.push(`unknown setting: ${provider.id}.${section.id}.${key}`);
+                    else rows.push([key, '(not set)', text(next)]);
+                    continue;
+                }
+                if (entry.mutable === false) {
+                    problems.push(`${key} cannot be changed`);
+                    continue;
+                }
+                restart ||= entry.requiresRestart === true;
+                if (entry.type === 'secret' || entry.sensitive) rows.push([key, entry.isSet ? QD_CONFIG_SECRET_MASK : '(not set)', next === null || next === undefined || next === '' ? '(cleared)' : QD_CONFIG_SECRET_MASK]);
+                else rows.push([key, text(entry.value), next === null ? `${text(entry.default)} (default)` : text(next)]);
+            }
+            if (problems.length) return danger(problems.join('\n'));
+            const blocks: CliOutputBlock[] = [{ type: 'table', headers: ['Setting', 'Now', 'New'], rows } as CliOutputBlock];
+            if (restart) blocks.push({ type: 'callout', tone: 'warning', title: 'Restart required', value: 'At least one of these settings takes effect after the server restarts.' } as CliOutputBlock);
+            return blocks;
+        } catch (err) {
+            // A preview never throws: whatever refused is shown as the reason
+            return danger(err instanceof Error ? err.message : String(err));
         }
     }
 
@@ -118,6 +166,7 @@ export class ConfigMcpToolProvider implements McpToolProvider {
                 ),
                 requiredPermissions: [QdConfigPermissions.Write],
                 annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+                preview: async (args, ctx) => ({ blocks: await this.previewSet(args, ctx.auth) }),
                 call: (args, ctx) =>
                     this.run(async () => {
                         const refusal = this.getAuth()?.protectServer && ctx.auth ? undefined : this.refuse?.([QdConfigPermissions.Write]);

@@ -71,6 +71,7 @@ export {
     canExport,
     readOnlyError,
     outsideAccessError,
+    queryParseError,
     queryTextFunctionError,
     queryObjects,
     sqlObjects,

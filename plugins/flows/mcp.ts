@@ -1,7 +1,9 @@
+import { diffBlock, type CliOutputBlock } from '@qodalis/server-abstractions';
 import { callerFromAuth } from './controller';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { FlowsError } from './errors';
+import type { FlowIssue } from './model';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
 import type { FlowActionsService } from './actions/service';
 import type { FlowTasksService } from './tasks/service';
@@ -21,6 +23,8 @@ export interface FlowsMcpTool {
     /** The class of a call when the annotations do not say it */
     classify?(args: Record<string, unknown>): 'read' | 'change' | 'destructive';
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+    /** A dry run that saves nothing, as output blocks (a refusal is a callout, never a throw) */
+    preview?(args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }>;
 }
 
 /** The longest `flows_run` waits for the run to finish (an MCP call should not hang). */
@@ -32,6 +36,26 @@ const json = (value: unknown, text?: string): ToolResult => {
     return { text: text ?? JSON.stringify(value, null, 2), structured, isError: false };
 };
 const paging = { page: { type: 'integer', description: 'Page, from 1', default: 1 }, size: { type: 'integer', description: 'Rows per page (1-100)', default: 20 } } as const;
+
+const callout = (tone: 'danger' | 'warning' | 'success' | 'info', value: string, title?: string): CliOutputBlock => ({ type: 'callout', tone, value, ...(title ? { title } : {}) }) as CliOutputBlock;
+const issueLine = (i: FlowIssue): string => `${i.nodeId ? `${i.nodeId}: ` : ''}${i.field ? `${i.field}: ` : ''}${i.message} (${i.code})`;
+/** The check of a definition as one callout: its errors, else its warnings, else that it is valid */
+function checkCallout(issues: FlowIssue[], subject: string): CliOutputBlock {
+    const errors = issues.filter((i) => i.severity === 'error');
+    const warnings = issues.filter((i) => i.severity !== 'error');
+    if (errors.length) return callout('danger', errors.map(issueLine).join('\n'), `${subject} has ${errors.length} problem(s)`);
+    if (warnings.length) return callout('warning', warnings.map(issueLine).join('\n'), `${subject} is valid, with warnings`);
+    return callout('success', `${subject} is valid`);
+}
+/** The message of a failed service call as an error callout */
+function failure(err: unknown): { blocks: CliOutputBlock[] } {
+    if (err instanceof FlowsError) {
+        const errors = (err.toBody() as { errors?: Array<{ line?: number; column?: number; code?: string; message?: string }> }).errors;
+        const detail = errors?.length ? `\n${errors.map((e) => `${e.line ?? '?'}:${e.column ?? '?'} ${e.message ?? e.code ?? ''}`).join('\n')}` : '';
+        return { blocks: [callout('danger', `${err.message}${detail}`)] };
+    }
+    return { blocks: [callout('danger', err instanceof Error ? err.message : String(err))] };
+}
 
 /**
  * The flows tools, with the permissions of the API: the reads need `flows:read`, `flows_save_draft` `flows:edit`,
@@ -60,6 +84,38 @@ export class FlowsMcpToolProvider {
                     return { text: err instanceof Error ? err.message : String(err), isError: true };
                 }
             };
+        const previewed =
+            (fn: (args: Record<string, unknown>, caller: FlowsCaller) => Promise<CliOutputBlock[]>) =>
+            async (args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }> => {
+                try {
+                    return { blocks: await fn(args, callerFromAuth(context.auth)) };
+                } catch (err) {
+                    return failure(err);
+                }
+            };
+        /** A flow as the YAML the diffs compare: the same rendering on both sides, so only real changes show */
+        const yamlOf = async (caller: FlowsCaller, flow: { name: string; title?: string; description?: string; enabled?: boolean; definition: unknown }) =>
+            (await s.toYaml(caller, { name: flow.name, title: flow.title, description: flow.description, enabled: flow.enabled, definition: flow.definition })).yaml;
+        const exists = async (caller: FlowsCaller, flowName: string) => s.get(caller, flowName).then((view) => view, (err) => (err instanceof FlowsError && err.code === 'not_found' ? undefined : Promise.reject(err)));
+        // The same reading of the arguments as the call: the definition (from YAML or given), its title and description
+        const readDraft = async (caller: FlowsCaller, args: Record<string, unknown>) => {
+            const flowName = String(args.name ?? '');
+            let title = args.title;
+            let description = args.description;
+            let definition = args.definition;
+            if (args.yaml !== undefined) {
+                if (definition !== undefined) throw FlowsError.invalidField('yaml', 'give either yaml or definition');
+                const read = await s.yamlCheck(caller, { yaml: args.yaml, defaults: { name: flowName, title: typeof args.title === 'string' ? args.title : undefined } });
+                if (read.errors.length > 0) throw FlowsError.invalidYaml(read.errors);
+                if (read.flows.length !== 1) throw FlowsError.invalidField('yaml', 'the YAML must hold exactly one flow');
+                const [flow] = read.flows;
+                if (flow.name !== flowName) throw FlowsError.invalidField('yaml', `the YAML names the flow ${flow.name}, not ${flowName}`);
+                definition = flow.definition;
+                title = title ?? flow.title;
+                description = description ?? flow.description;
+            } else if (definition === undefined) throw FlowsError.invalidField('definition', 'give a definition or yaml');
+            return { flowName, title: title as string | undefined, description: description as string | undefined, definition };
+        };
         const name = { type: 'string', description: 'The flow name (or id)' } as const;
         const tools: FlowsMcpTool[] = [
             {
@@ -161,6 +217,25 @@ export class FlowsMcpToolProvider {
                     ['name'],
                 ),
                 requiredPermissions: [FlowsPermissions.edit],
+                preview: previewed(async (args, caller) => {
+                    if (!caller.can(FlowsPermissions.edit)) throw FlowsError.forbidden(FlowsPermissions.edit);
+                    const next = await readDraft(caller, args);
+                    const current = await exists(caller, next.flowName);
+                    if (current) {
+                        if (current.origin === 'code') throw FlowsError.codeFlow();
+                        if (typeof args.expectedRevision !== 'number' || !Number.isInteger(args.expectedRevision) || args.expectedRevision < 1) throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the draftRevision you loaded');
+                        if (args.expectedRevision !== current.draftRevision) throw FlowsError.conflict(current.draftRevision);
+                    }
+                    const title = next.title ?? current?.title ?? next.flowName;
+                    const description = next.description ?? current?.description;
+                    // The YAML of the new draft is read back, so its check is the one the YAML check gives (and renders like the current draft)
+                    const written = await yamlOf(caller, { name: next.flowName, title, description, enabled: current?.enabled, definition: next.definition });
+                    const check = await s.yamlCheck(caller, { yaml: written });
+                    if (check.errors.length > 0) throw FlowsError.invalidYaml(check.errors);
+                    const issues = (check.flows[0]?.issues ?? []) as FlowIssue[];
+                    const before = current ? await yamlOf(caller, { name: current.name, title: current.title, description: current.description, enabled: current.enabled, definition: current.definition }) : '';
+                    return [checkCallout(issues, 'The draft'), diffBlock(before, written, 'yaml')];
+                }),
                 call: guarded(async (args, caller) => {
                     const flowName = String(args.name ?? '');
                     let title = args.title;
@@ -193,6 +268,21 @@ export class FlowsMcpToolProvider {
                 description: 'Publishes the draft as a new version (it must be valid; the publisher must hold every permission the definition lists); a published flow can be run and enabled',
                 inputSchema: schema({ name, note: { type: 'string', description: 'A note kept with the version' } }, ['name']),
                 requiredPermissions: [FlowsPermissions.publish],
+                preview: previewed(async (args, caller) => {
+                    if (!caller.can(FlowsPermissions.publish)) throw FlowsError.forbidden(FlowsPermissions.publish);
+                    const flow = await s.get(caller, String(args.name ?? ''));
+                    if (flow.origin === 'code') throw FlowsError.codeFlow();
+                    const checked = await s.validate(caller, flow.name);
+                    const lacking = (flow.definition.permissions ?? []).filter((p) => !caller.can(p));
+                    const blocks: CliOutputBlock[] = [checkCallout(checked.issues, 'The draft')];
+                    if (lacking.length) blocks.push(callout('danger', `The flow lists permissions you do not hold: ${lacking.join(', ')}`, 'Publishing is refused'));
+                    const published = flow.publishedVersion === null || flow.publishedVersion === undefined ? undefined : await s.version(caller, flow.name, flow.publishedVersion);
+                    const before = published ? await yamlOf(caller, { name: flow.name, title: flow.title, description: flow.description, enabled: flow.enabled, definition: published.definition }) : '';
+                    const after = await yamlOf(caller, { name: flow.name, title: flow.title, description: flow.description, enabled: flow.enabled, definition: flow.definition });
+                    if (published && before === after) blocks.push(callout('warning', 'The draft is the published version: there is nothing to publish.'));
+                    blocks.push(diffBlock(before, after, 'yaml'));
+                    return blocks;
+                }),
                 call: guarded(async (args, caller) => json(await s.publish(caller, String(args.name ?? ''), { note: args.note }))),
             },
             {
@@ -294,6 +384,22 @@ export class FlowsMcpToolProvider {
                     description: 'Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, permissions, run, output } (permissions: what the action may do, default none; the saver must hold each) or YAML/JSON text in `yaml`; nothing is saved when it has problems',
                     inputSchema: schema({ definition: { type: 'object', description: 'The action definition' }, yaml: { type: 'string', description: 'The action as YAML or JSON text (instead of definition)' } }),
                     requiredPermissions: [FlowsPermissions.edit],
+                    preview: previewed(async (args, caller) => {
+                        if (!caller.can(FlowsPermissions.edit)) throw FlowsError.forbidden(FlowsPermissions.edit);
+                        const definition = (typeof args.yaml === 'string' ? parseActionText(args.yaml) : args.definition) as { name?: string } | undefined;
+                        const name = String(definition?.name ?? '');
+                        let current: { definition: unknown; origin?: string } | undefined;
+                        try {
+                            current = await a.get(caller, name);
+                        } catch (err) {
+                            if (!(err instanceof FlowsError && err.code === 'not_found')) throw err;
+                        }
+                        if (current?.origin === 'code') throw FlowsError.codeAction();
+                        // The same check as the save: the issues of the definition (the save refuses one with errors)
+                        const { issues } = await a.validate(caller, { definition });
+                        const render = (value: unknown) => JSON.stringify(value ?? null, null, 2);
+                        return [checkCallout(issues, 'The action'), diffBlock(current ? render(current.definition) : '', render(definition), 'json')];
+                    }),
                     call: guarded(async (args, caller) => {
                         const definition = (typeof args.yaml === 'string' ? parseActionText(args.yaml) : args.definition) as { name?: string } | undefined;
                         const name = String(definition?.name ?? '');

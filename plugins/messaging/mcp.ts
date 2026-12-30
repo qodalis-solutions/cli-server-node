@@ -1,4 +1,4 @@
-import { hasQdPermission } from '@qodalis/server-abstractions';
+import { hasQdPermission, redactSecretValues, type CliOutputBlock } from '@qodalis/server-abstractions';
 import { MESSAGE_STATUSES, MessagingError, MessagingPermissions } from './model';
 import { SYSTEM_CALLER, type MessagingCaller, type MessagingService } from './service';
 
@@ -14,6 +14,8 @@ export interface MessagingMcpTool {
     requiredPermissions: string[];
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
     call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+    /** A dry run that sends nothing, as output blocks (a refusal is a callout, never a throw) */
+    preview?(args: Record<string, unknown>, context: ToolContext): Promise<{ blocks: CliOutputBlock[] }>;
 }
 
 const schema = (properties: Record<string, PropertySchema>, required: string[] = []): MessagingMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
@@ -66,6 +68,30 @@ export class MessagingMcpToolProvider {
                 ),
                 requiredPermissions: [MessagingPermissions.Send],
                 annotations: { destructiveHint: true }, // a sent message cannot be taken back
+                preview: async (args, context) => {
+                    try {
+                        // The checks of the send and the message as it would go out; nothing is queued, no provider is called
+                        const m = await s.checkSend(args as never, callerOf(context));
+                        const shown = (text: string | null) => (text === null ? '' : redactSecretValues(text));
+                        const blocks: CliOutputBlock[] = [
+                            { type: 'key-value', entries: [
+                                { key: 'Channel', value: m.channel },
+                                { key: 'To', value: m.to.join(', ') },
+                                ...(m.subject !== null ? [{ key: 'Subject', value: shown(m.subject) }] : []),
+                                ...(m.template ? [{ key: 'Template', value: m.template }] : []),
+                                { key: 'Priority', value: m.priority },
+                                ...(m.sendAt ? [{ key: 'Send at', value: m.sendAt }] : []),
+                            ] } as unknown as CliOutputBlock,
+                        ];
+                        if (m.text) blocks.push({ type: 'code', value: shown(m.text), language: 'text', title: 'Text' } as unknown as CliOutputBlock);
+                        if (m.html) blocks.push({ type: 'code', value: shown(m.html), language: 'html', title: 'HTML' } as unknown as CliOutputBlock);
+                        if (m.dropped.length) blocks.push({ type: 'callout', tone: 'warning', title: 'Would not be sent to', value: m.dropped.join('\n') } as CliOutputBlock);
+                        blocks.push({ type: 'callout', tone: 'info', value: 'Nothing is sent until the message is approved: a sent message cannot be taken back.' } as CliOutputBlock);
+                        return { blocks };
+                    } catch (err) {
+                        return { blocks: [{ type: 'callout', tone: 'danger', value: err instanceof Error ? err.message : String(err) } as CliOutputBlock] };
+                    }
+                },
                 call: guarded(async (args, caller) => {
                     const result = await s.send(args as never, caller);
                     return json({ ...result }, `Message ${result.id}: ${result.status}`);

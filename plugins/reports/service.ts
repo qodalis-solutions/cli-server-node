@@ -498,18 +498,25 @@ export class ReportsService implements IQdReports {
         return { ...def, origin: 'ui', version, createdAt: createdAt ?? now, updatedAt: now, ...(caller.name ? { updatedBy: caller.name } : {}) };
     }
 
-    async createReport(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+    /** What `createReport` checks before it writes: the permission, the definition, the sources the caller may use and a free id. Writes nothing. */
+    async checkCreate(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
         this.require(caller, P.Write);
         const def = withoutOrigin(validateDefinition(body));
         await this.assertCanUseSources(def, caller);
         if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        return def;
+    }
+
+    async createReport(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+        const def = await this.checkCreate(body, caller);
         const saved = this.stamp(def, caller, 1);
         if (!(await this.store.saveDefinition(saved))) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         await this.audit('reports.report.create', caller, `reports:report/${def.id}`, `Report created: ${def.title}`, { id: def.id });
         return saved;
     }
 
-    async updateReport(id: string, body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+    /** What `updateReport` checks before it writes (a code report, a missing one, the definition, a stale version, the sources); the definition and the saved one. Writes nothing. */
+    async checkUpdate(id: string, body: unknown, caller: ReportsCaller): Promise<{ def: ReportDefinition; current: ReportDefinition }> {
         this.require(caller, P.Write);
         if (this.isCodeReport(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be changed here`);
         const current = await this.store.getDefinition(id);
@@ -518,6 +525,11 @@ export class ReportsService implements IQdReports {
         const def = validateDefinition({ ...withoutOrigin(body as object), id });
         if (typeof input?.version !== 'number' || input.version !== current.version) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again', { version: current.version });
         await this.assertCanUseSources(def, caller);
+        return { def, current };
+    }
+
+    async updateReport(id: string, body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+        const { def, current } = await this.checkUpdate(id, body, caller);
         const saved = { ...this.stamp(def, caller, current.version + 1, current.createdAt), ...(current.originSource ? { originSource: current.originSource } : {}), ...(current.originTitle ? { originTitle: current.originTitle } : {}), ...(current.originDetail ? { originDetail: current.originDetail } : {}) };
         if (!(await this.store.saveDefinition(saved, current.version))) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again');
         await this.audit('reports.report.update', caller, `reports:report/${id}`, `Report updated: ${def.title}`, { id, version: saved.version });
