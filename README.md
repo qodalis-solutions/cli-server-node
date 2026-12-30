@@ -1359,6 +1359,28 @@ const { mcp } = createQdServer({
 read-only`. The allow-list, deny-list, instructions and `readOnly` can change at runtime through the `mcp` config
 provider.
 
+### Tool classes, previews and blocks
+
+Every tool has a **class**: `read` (changes nothing), `change` or `destructive` (deletes or cannot be undone). The class comes from the tool's own
+`classify(args, context)` function when it has one, else from the annotations: `destructiveHint` is `destructive`, `readOnlyHint` is `read`, anything
+else is `change`. A command is `change` unless its processor sets `readOnly` (lists, gets, searches, status) or `destructive` (a processor cannot set
+both; a sub-command inherits its parent's mark unless it sets its own). The commands tool provider turns the marks into `readOnlyHint` and
+`destructiveHint`. The MCP endpoint does not use the class itself (it keeps the annotations and `readOnly` above); the AI assistant uses it to decide what
+asks for the person's approval. A tool whose class depends on its arguments sets `classify`: `data_query` answers per statement (a read for a `SELECT` or
+a read-only source, `change` for a write, `destructive` for a `DROP`, a `DELETE` without a `WHERE` or several statements at once).
+
+A tool may also set `preview(args, context)`: a dry run that changes nothing and answers `{ blocks }`, output v2 blocks (text, table, key-value, code,
+diff, callout). It is shown to the person in an approval card (the flows, reports, jobs, messaging, config and plugin tools have one). **A preview is for
+the person only: it is never sent to the model.**
+
+`McpToolResult` carries an optional `blocks`, the output v2 blocks behind `text`. The commands provider fills it; the MCP endpoint ignores it, so what a
+client receives is unchanged.
+
+The shell has tools too (`shell_run`, `shell_start`, `shell_read`, `shell_stop`, permission `shell:execute`; `shell_run` takes an optional
+`timeoutSeconds`, default 60 seconds, capped by the shell's `maxDurationMs`). They exist when `enableShell` is on in the `users` or `anonymous` access
+mode, and the MCP endpoint hides them unless `mcp.shell` is `true` (default `false`). The tool service the AI assistant uses has them whenever the shell
+allows them.
+
 Command tools run through the same executor as `/execute`; outputs are rendered as text, `isError` is `exitCode != 0`. Add your own tools with `mcp.addProvider(provider)`, `builder.addMcpToolProvider(provider)` or a plugin's `mcpProviders` (use `mcpObjectSchema` to build the input schema). An `Origin` header, when present, must be allowed or same-origin.
 
 Connect Claude Code (with the users plugin, create a token with `token create claude` in the web CLI or `POST /api/v1/qd/tokens`):
