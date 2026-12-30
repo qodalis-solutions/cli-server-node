@@ -83,21 +83,49 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
     const CALLBACK = 'request-a-callback';
     let callbackFlowId: string | undefined;
     try {
+        // A recipe that makes tasks adds its flow to the project's members, and a project needs an admin to be edited: DEMO was made by the system without one
+        const demoProject = await tasksPlugin.store.getProject({ key: 'DEMO' });
+        if (demoProject) {
+            const members = await tasksPlugin.store.getMembers(demoProject.id);
+            if (!members.some((m: { kind: string; role: string }) => m.kind !== 'flow' && m.role === 'admin')) {
+                await tasksPlugin.store.replaceMembers(demoProject.id, [...members, { projectId: demoProject.id, kind: 'group', subjectId: 'admins', role: 'admin' }], new Date().toISOString());
+            }
+        }
         if (!(await service.actions.list(site.id, { size: 100 }, siteCaller)).items.some((a: { id: string }) => a.id === CALLBACK)) {
             const made = await service.actions.fromRecipe(site.id, { recipe: 'create-task', params: { project: 'DEMO', title: 'Call back a visitor of {{ trigger.data.pagePath }}' }, target: { kind: 'button', pageId: site.homePageId, blockId: 'callback', field: 'primaryLink' }, name: 'Request a callback', success: { type: 'message', text: 'Thank you: we will call you back.' }, failure: 'We could not take your request. Please write to us instead.' }, siteCaller);
             callbackFlowId = made.flow.id;
         } else {
             callbackFlowId = (await service.actions.list(site.id, { size: 100 }, siteCaller)).items.find((a: { id: string }) => a.id === CALLBACK)?.flowId;
         }
-        const project = await tasksPlugin.store.getProject({ key: 'DEMO' });
-        if (callbackFlowId && project) {
-            const members = await tasksPlugin.store.getMembers(project.id);
-            if (!members.some((m: { kind: string; subjectId: string }) => m.kind === 'flow' && m.subjectId === callbackFlowId)) {
-                await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: callbackFlowId, role: 'member' }], new Date().toISOString());
-            }
-        }
     } catch (err) {
         console.warn(`demo: the callback action was not made: ${(err as { message?: string }).message ?? String(err)}`);
+    }
+
+    // The callback button also on the hero of the landing page (its second button), and a button on every row of the blog list that starts a notification with the row's title
+    try {
+        const allPages = await sitePlugin.store.listPages(site.id);
+        const bySlug = (slug: string) => allPages.find((p: { slug: string; parentId: string }) => p.slug === slug && p.parentId === '');
+        const toPublish: string[] = [];
+        const landing = bySlug('landing');
+        if (landing && JSON.stringify(landing.document).includes('"id":"landing-hero"') && !JSON.stringify(landing.document).includes('"actionId"') && callbackFlowId) {
+            await service.editBlocks({ pageId: landing.id }, { 'landing-hero': { secondaryLabel: 'Request a callback', secondaryLink: { type: 'action', actionId: CALLBACK } } }, siteCaller);
+            toPublish.push(landing.id);
+        }
+        const blog = bySlug('blog');
+        const NOTIFY_NAME = 'Notify me about posts like this';
+        if (blog && JSON.stringify(blog.document).includes('"id":"blog-list"') && !JSON.stringify(blog.document).includes('"rowAction"')) {
+            let notify = ((await service.actions.list(site.id, { size: 100 }, siteCaller)).items as Array<{ id: string; name: string }>).find((a) => a.name === NOTIFY_NAME);
+            if (!notify) {
+                const made = await service.actions.fromRecipe(site.id, { recipe: 'notify-me', params: { message: 'A visitor wants to hear about posts like "{{ trigger.data.fields.post }}".' }, target: { kind: 'button', pageId: blog.id, blockId: 'blog-list', field: 'rowAction' }, name: NOTIFY_NAME, success: { type: 'message', text: 'Noted: we will tell you.' } }, siteCaller);
+                notify = made.action;
+                await service.actions.put(site.id, made.action.id, { ...made.action, fields: [{ name: 'post', type: 'text', maxLength: 200 }] }, siteCaller);
+            }
+            await service.editBlocks({ pageId: blog.id }, { 'blog-list': { rowActionLabel: NOTIFY_NAME, rowAction: { type: 'action', actionId: notify!.id, values: { post: { from: 'row', field: 'title' } } } } }, siteCaller);
+            toPublish.push(blog.id);
+        }
+        if (toPublish.length) await service.publish(site.id, { publish: toPublish, note: 'Callback and notify buttons' }, siteCaller);
+    } catch (err) {
+        console.warn(`demo: the landing and blog buttons were not made: ${(err as { message?: string }).message ?? String(err)}`);
     }
 
     // The pages, in the main menu

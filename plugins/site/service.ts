@@ -167,6 +167,8 @@ export interface SiteServiceOptions {
     /** The server's `server.errorPages` service: maintenance (503) and the server's pages. */
     /** The flows plugin's service, when it is mounted: flows scoped to a site are disabled when the site is deleted. */
     flows?: () => (Partial<FlowsPort> & { disableScope(scope: { plugin: string; id: string }, by: string): Promise<number> }) | undefined;
+    /** The tasks plugin's service, when it is mounted: a recipe that makes tasks adds its flow to the project's members. */
+    tasks?: () => import('./actions').TasksPort | undefined;
     errorPages?: () => { maintenance?: () => boolean; render(req: import('express').Request, res: import('express').Response, status: 403 | 404 | 500 | 503): Promise<void> } | undefined;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -426,6 +428,10 @@ export class SiteService {
         flows: () => {
             const f = this.options.flows?.();
             return f && typeof f.get === 'function' && typeof f.create === 'function' ? (f as FlowsPort) : undefined;
+        },
+        tasks: () => {
+            const t = this.options.tasks?.();
+            return t && typeof t.getMembers === 'function' && typeof t.setMembers === 'function' ? t : undefined;
         },
         now: () => this.now(),
         require: (caller, permission) => this.require(caller, permission),

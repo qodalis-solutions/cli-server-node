@@ -2,7 +2,7 @@ import { validateSiteActions, type SiteAction } from '@qodalis/site-engine';
 import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormRecord, type PageRecord, type PartRecord, type SiteRecord, SITE_PUBLIC_PREFIX } from './model';
 import type { SiteCaller } from './service';
 import type { SiteStore } from './store';
-import { buildRecipeFlow, checkParams, eventRecipe, isEventRecipe, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
+import { buildRecipeFlow, checkParams, eventLabel, eventRecipe, humanSchedule, isEventRecipe, plainText, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
 import { hostnameOf } from './serve';
 
 type Json = Record<string, unknown>;
@@ -24,6 +24,7 @@ export const PRESS_KEEP_DAYS = 90;
 /** What the actions need of the flows plugin (the service answers more; this is what is used). */
 export interface FlowsPort {
     list(caller: FlowsCaller, query?: Json): Promise<{ items: any[]; total: number }>;
+    runs?(caller: FlowsCaller, query?: Json): Promise<{ items: any[]; total: number }>;
     get(caller: FlowsCaller, idOrName: string): Promise<any>;
     create(caller: FlowsCaller, body: Json, options?: { audit?: boolean }): Promise<any>;
     saveDraft(caller: FlowsCaller, idOrName: string, body: Json): Promise<any>;
@@ -34,6 +35,12 @@ export interface FlowsPort {
     run(caller: FlowsCaller, id: string): Promise<any>;
     scopeOf?(idOrName: string): Promise<{ plugin: string; id: string } | null>;
     stepKind?(type: string): { available: boolean } | undefined;
+}
+
+/** What the actions use of the tasks plugin: a recipe that makes tasks adds its flow to the project's members. */
+export interface TasksPort {
+    getMembers(caller: any, ref: string): Promise<{ items: Array<{ kind: string; subjectId: string; role: string }> }>;
+    setMembers(caller: any, ref: string, input: unknown): Promise<unknown>;
 }
 
 export interface FlowsCaller {
@@ -48,6 +55,7 @@ const flowsCaller = (c: SiteCaller): FlowsCaller => ({ userId: c.userId, userNam
 export interface ActionsHost {
     store: SiteStore;
     flows: () => FlowsPort | undefined;
+    tasks?: () => TasksPort | undefined;
     now: () => Date;
     require(caller: SiteCaller, permission: string): void;
     lockSite<T>(siteId: string, fn: () => Promise<T>): Promise<T>;
@@ -177,6 +185,12 @@ export class SiteActions {
         const made = buildRecipeFlow(recipeId, checked.values, recipeTarget);
         const fc = flowsCaller(caller);
         const flow = await this.makeFlow(flows, fc, made, recipeId, checked.values, recipeTarget);
+        try {
+            await this.grantProject(flow.id, this.projectOf(recipeId, checked.values), caller);
+        } catch (err) {
+            await flows.remove(SYSTEM_FLOWS, flow.id, { force: true }).catch(() => undefined);
+            throw err;
+        }
         if (recipeTarget.kind !== 'action') return { flow: { id: flow.id, name: flow.name } };
         try {
             const action: SiteAction = { id: recipeTarget.actionId, name: recipeTarget.actionName, enabled: true, flowId: flow.id, ...(confirm ? { confirm } : {}), ...(success ? { success } : {}), ...(failure ? { failure } : {}) };
@@ -185,6 +199,31 @@ export class SiteActions {
         } catch (err) {
             await flows.remove(SYSTEM_FLOWS, flow.id, { force: true }).catch(() => undefined);
             throw err;
+        }
+    }
+
+    /** The tasks project a recipe's flow writes to, if it makes tasks. */
+    private projectOf(recipeId: string, values: Record<string, string>): string | undefined {
+        return recipeId === 'create-task' || (isEventRecipe(recipeId) && values.do === 'create-task') ? values.project : undefined;
+    }
+
+    /**
+     * A flow that makes tasks must be a member of the project: the recipe adds it, as the person (so only someone who may manage that project's members can),
+     * and says so in `recipe_needs` when they may not. Nothing to do without the tasks plugin or without a project.
+     */
+    private async grantProject(flowId: string, project: string | undefined, caller: SiteCaller): Promise<void> {
+        const tasks = this.host.tasks?.();
+        if (!tasks || !project) return;
+        const tc = { userId: caller.userId, userName: caller.name, can: (p: string) => caller.can(p) };
+        try {
+            const current = (await tasks.getMembers(tc, project)).items;
+            if (current.some((m) => m.kind === 'flow' && m.subjectId === flowId)) return;
+            await tasks.setMembers(tc, project, { members: [...current.map((m) => ({ kind: m.kind, subjectId: m.subjectId, role: m.role })), { kind: 'flow', subjectId: flowId, role: 'member' }] });
+        } catch (err) {
+            const e = err as { status?: number; message?: string };
+            if (e.status === 404) throw new SiteError(`there is no project "${project}" you can use`, 400, 'project', 'invalid_params', { errors: [{ field: 'project', message: `There is no project "${project}"` }] });
+            const need = { plugin: 'tasks', installed: true, permission: `admin of the project ${project}`, allowed: false, hint: e.status === 403 ? `Only an admin of the project ${project} can let a flow add tasks to it: ask one to make this, or to make you an admin.` : `The flow could not be added to the project ${project}: ${e.message ?? 'the project refused it'}.` };
+            throw new SiteError(need.hint, 409, undefined, 'recipe_needs', { needs: [need] });
         }
     }
 
@@ -421,6 +460,7 @@ export class SiteActions {
         } catch (err) {
             throw this.flowError(err);
         }
+        await this.grantProject(flow.id, this.projectOf(flow.recipe.recipe, checked.values), caller);
         await this.host.audit('site.action.recipe', caller, `site:${siteId}`, `Recipe of action "${action.name}" changed`, { siteId, actionId, flowId: flow.id });
         return this.view(site, action, flows);
     }
@@ -494,7 +534,7 @@ export class SiteActions {
                 flow: flow ? { id: flow.id, name: flow.name, title: flow.title } : { id: a.flowId ?? null, name: null, title: null },
                 recipe,
                 when: { kind: 'action', label: a.name, actionId: a.id, ...(used[0]?.pageId ? { pageId: used[0].pageId, pageTitle: used[0].pageTitle } : {}) },
-                then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : flow?.title ?? 'a flow that is not there any more' },
+                then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : plainText(flow?.title ?? 'a flow that is not there any more') },
                 usedBy: used.map((u) => ({ pageId: u.pageId, pageTitle: u.pageTitle, blockId: u.blockId, ...(u.partId ? { partId: u.partId, partName: u.partName } : {}) })),
                 stats: { last7Days: stats.last7Days, lastAt: stats.lastAt, lastRun: await lastRun(flow) },
                 editable: recipe ? 'recipe' : 'flow',
@@ -510,16 +550,17 @@ export class SiteActions {
                 const form = forms.find((f) => f.id === formId);
                 const kind = formId && event === 'site:form-submitted' ? 'form' : String(row.trigger?.type ?? '').endsWith('schedule') ? 'schedule' : 'event';
                 const recipe = row.recipe ? { id: row.recipe.recipe as string, params: row.recipe.params as Json } : null;
-                const page = event === 'site:page-published' ? undefined : undefined;
-                void page;
+                const pressed = event === 'site:action-pressed' ? (site.actions ?? []).find((x) => filter.includes(`'${x.id}'`)) : undefined;
+                const label = recipe && eventRecipe(recipe.id) ? eventRecipe(recipe.id)!.label : event ? eventLabel(event) + (pressed ? `: ${pressed.name}` : '') : 'An event';
+                const runs = flows.runs ? await flows.runs(SYSTEM_FLOWS, { flow: row.id, from: week, size: 1 }).catch(() => undefined) : undefined;
                 rows.push({
                     id: `flow:${row.id}`, kind, enabled: row.enabled === true,
                     flow: { id: row.id, name: row.name, title: row.title },
                     recipe,
-                    when: kind === 'form' ? { kind, label: `${form?.name ?? 'A form'} is submitted`, formId, formName: form?.name } : kind === 'schedule' ? { kind, label: `On a schedule (${row.trigger?.cron ?? ''})`, schedule: row.trigger?.cron } : { kind, label: (recipe && eventRecipe(recipe.id)?.label) ?? event ?? 'An event', event, ...(formId ? { formId, formName: form?.name } : {}) },
-                    then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : row.title },
+                    when: kind === 'form' ? { kind, label: `${form?.name ?? 'A form'} is submitted`, formId, formName: form?.name } : kind === 'schedule' ? { kind, label: humanSchedule(String(row.trigger?.cron ?? '')), schedule: row.trigger?.cron } : { kind, label, event, ...(formId ? { formId, formName: form?.name } : {}), ...(pressed ? { actionId: pressed.id } : {}) },
+                    then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : plainText(row.title) },
                     usedBy: [],
-                    stats: { last7Days: 0, lastAt: row.lastRun?.startedAt ?? null, lastRun: await lastRun(row) },
+                    stats: { last7Days: runs?.total ?? 0, lastAt: row.lastRun?.startedAt ?? null, lastRun: await lastRun(row) },
                     editable: recipe ? 'recipe' : 'flow',
                 });
             }
@@ -568,7 +609,20 @@ export class SiteActions {
         const text = this.messages(action);
         const ipHash = this.host.hashIp(req.ip);
         const one = (name: string) => (typeof body[name] === 'string' ? (body[name] as string) : undefined);
-        const page = one('_page') ?? '';
+        let page = one('_page') ?? '';
+        // the engine's action form has no hidden `_page`: the page is the one the request came from (Referer, then Origin has no path), taken from the site's own addresses only
+        if (!page && req.referer) {
+            try {
+                const url = new URL(req.referer);
+                const prefix = site.pathPrefix;
+                const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
+                if (!prefix) page = path;
+                else if (path === prefix) page = '/';
+                else if (path.startsWith(`${prefix}/`)) page = path.slice(prefix.length);
+            } catch {
+                page = '';
+            }
+        }
         const pagePath = page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && /^\/[A-Za-z0-9._~\-/%]*$/.test(page) ? page : '';
         const now = this.host.now().getTime();
         const refuse = async (code: string, status: number, message: string, outcome: 'refused' | 'failed' = 'refused'): Promise<PressOutcome> => {
@@ -614,9 +668,11 @@ export class SiteActions {
             return 'ok';
         });
         if (outcome !== 'ok') return refuse(`limit_${outcome}`, 429, text.failure);
-        const pageId = pagePath && site.activeVersionId ? (await this.host.store.getVersion(site.activeVersionId))?.routes.find((r) => r.path === pagePath)?.pageId ?? null : null;
+        const route = pagePath && site.activeVersionId ? (await this.host.store.getVersion(site.activeVersionId))?.routes.find((r) => r.path === pagePath) : undefined;
+        const pageId = route?.pageId ?? null;
+        const pageTitle = pageId ? (await this.host.store.getPage(pageId))?.title ?? '' : '';
         await this.host.emit(SITE_ACTION_PRESSED_EVENT, site, {
-            actionId, actionName: action.name, pageId, pagePath, input: action.input ?? {}, fields,
+            actionId, actionName: action.name, pageId, pagePath: route ? pagePath : '', pageTitle, input: action.input ?? {}, fields,
             visitor: { addressHash: ipHash, userAgent: (req.userAgent ?? '').slice(0, 200), language: (req.language ?? '').split(',')[0].slice(0, 35) },
         });
         return { ok: true, status: 200, code: 'ok', message: text.ok, redirect: await this.redirectOf(site, action, pagePath), site, pagePath };

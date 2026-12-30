@@ -232,10 +232,60 @@ export function checkParams(recipeId: string, params: unknown): { values: Record
     return { values, problems };
 }
 
+const WORDS: Record<string, string> = { pagePath: 'the page', pageTitle: 'the page', actionName: 'the button', path: 'the address', error: 'the error', formName: 'the form', submissionId: 'the entry', siteName: 'the site', status: 'the status', referrer: 'the referring page' };
+
+/** A text with its `{{ … }}` placeholders written as words ("the page", "the visitor's name"): what a person reads in a sentence. */
+export function plainText(text: string): string {
+    return text.replace(/\{\{\s*([^}]*?)\s*\}\}/g, (_m, expr: string) => {
+        const field = /^trigger\.data\.fields\.([A-Za-z0-9_]+)/.exec(expr) ?? /^trigger\.data\.data\.([A-Za-z0-9_]+)/.exec(expr);
+        if (field) return `the ${field[1].replace(/_/g, ' ')}`;
+        const last = /([A-Za-z0-9_]+)\s*$/.exec(expr)?.[1] ?? '';
+        return WORDS[last] ?? 'something';
+    });
+}
+
+const EVENT_LABELS: Record<string, string> = {
+    'site:published': 'The site is published',
+    'site:page-published': 'A page is published',
+    'site:page-saved': 'A page is saved',
+    'site:page-unpublished': 'A page is taken offline',
+    'site:publish-failed': 'Publishing fails',
+    'site:page-not-found': 'A page is not found',
+    'site:media-added': 'A file is added',
+    'site:form-submitted': 'A form is submitted',
+    'site:submission-status-changed': 'An entry changes status',
+    'site:action-pressed': 'A button is pressed',
+    'site:theme-applied': 'A theme is applied',
+    'site:theme-installed': 'A theme is installed',
+    'site:theme-removed': 'A theme is removed',
+    'site:address-changed': 'The address of the site changes',
+};
+
+/** The words for an event of the site (other events: the event's own name). */
+export const eventLabel = (event: string): string => EVENT_LABELS[event] ?? event;
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** A cron expression in words for the usual shapes ("Every Monday at 03:00"); anything else: "On a schedule (…)". */
+export function humanSchedule(cron: string): string {
+    const f = cron.trim().split(/\s+/);
+    const two = (n: string) => n.padStart(2, '0');
+    if (f.length === 5) {
+        const [m, h, dom, mon, dow] = f;
+        if (/^\d{1,2}$/.test(m) && /^\d{1,2}$/.test(h) && dom === '*' && mon === '*') {
+            if (dow === '*') return `Every day at ${two(h)}:${two(m)}`;
+            if (/^[0-7]$/.test(dow)) return `Every ${DAYS[Number(dow) % 7]} at ${two(h)}:${two(m)}`;
+        }
+        if (/^\*\/\d+$/.test(m) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `Every ${m.slice(2)} minutes`;
+        if (/^\d{1,2}$/.test(m) && h === '*' && dom === '*' && mon === '*' && dow === '*') return m === '0' ? 'Every hour' : `Every hour at minute ${m}`;
+    }
+    return `On a schedule (${cron})`;
+}
+
 /** The sentence the Flows tab shows for what the recipe does. */
 export function recipeSentence(recipeId: string, params: Record<string, unknown>): string {
     if (isEventRecipe(recipeId)) return recipeSentence(String(params.do ?? 'notify-me'), params);
-    const p = (name: string) => String(params[name] ?? '');
+    const p = (name: string) => plainText(String(params[name] ?? ''));
     switch (recipeId) {
         case 'email-me': return `email ${p('to')}`;
         case 'notify-me': return 'notify me in the Console';

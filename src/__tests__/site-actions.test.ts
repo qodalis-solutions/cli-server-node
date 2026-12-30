@@ -3,17 +3,19 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { QdMessagingBuilder } from '../../plugins/messaging/index';
+import { QdTasksBuilder, SYSTEM_CALLER as TASKS_CALLER } from '../../plugins/tasks/index';
 import { api, publish, startSite, type Harness } from './site/site-test-helpers';
 import { runCommand } from './command-test-helpers';
 
 let h: Harness | undefined;
 let flows: ReturnType<QdFlowsBuilder['build']> | undefined;
 let messaging: ReturnType<QdMessagingBuilder['build']> | undefined;
+let tasks: ReturnType<QdTasksBuilder['build']> | undefined;
 afterEach(async () => {
     await flows?.dispose();
     await messaging?.dispose?.();
     await h?.dispose();
-    h = flows = messaging = undefined;
+    h = flows = messaging = tasks = undefined;
 });
 
 const settle = async <T>(read: () => Promise<T | undefined>, ms = 6000): Promise<T | undefined> => {
@@ -36,9 +38,14 @@ async function world(kind: 'memory' | 'sqlite' = 'memory') {
     flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).setNotifications(() => notes as any).setEventCatalog(() => ({ find: (type: string) => { const e = (h!.plugin as any).events.find((x: any) => x.type === type); return e ? { ...e, source: 'site' } : undefined; } }) as any).setScheduler({ register: () => 'job', unregister: () => true, updateOptionsAsync: async () => undefined } as any).build();
     messaging = new QdMessagingBuilder().useMemory().setConsoleDir(false).build();
     messaging.service.addBuiltinProvider('capture');
+    tasks = new QdTasksBuilder().useMemory().build();
     h.cli.mountPlugin(messaging);
+    h.cli.mountPlugin(tasks);
     h.cli.mountPlugin(flows);
-    await Promise.all([messaging.ready, flows.ready]);
+    await Promise.all([messaging.ready, tasks.ready, flows.ready]);
+    await tasks.service.createProject(TASKS_CALLER, { key: 'DEMO', name: 'Demo project' });
+    const demo = await tasks.store.getProject({ key: 'DEMO' });
+    await tasks.store.replaceMembers(demo.id, [{ projectId: demo.id, kind: 'user', subjectId: 'owner', role: 'admin' }], new Date().toISOString());
     const site = await a.site({ name: 'Shop', pathPrefix: '/shop' });
     const page = await a.page(site.id, { title: 'Pricing', slug: 'pricing' });
     await h.cli.startEvents();
@@ -255,6 +262,76 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'notify-me' }, target: { kind: 'event', event: 'site:publish-failed', formId: form.id } })).body.code).toBe('invalid_target');
         const bad = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'email-me' }, target: { kind: 'event', event: 'site:publish-failed' } });
         expect([bad.status, bad.body.code]).toEqual([400, 'invalid_params']);
-        expect((await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'create-task', project: 'DEMO', title: 'x' }, target: { kind: 'event', event: 'site:publish-failed' } })).body.code).toBe('recipe_needs');
+    });
+
+    it('the page of a press comes from the Referer when the form has no _page; the event carries pageId, pagePath and pageTitle', async () => {
+        const w = await world(kind);
+        const made = (await w.notifyRecipe()).body;
+        await w.setBlocks([{ id: 'cta', type: 'hero', settings: { title: 'T', primaryLabel: 'Go', primaryLink: { type: 'action', actionId: made.action.id } } }]);
+        await publish(w.a, w.site.id, [w.site.homePageId, w.page.id]);
+        const res = await w.press(made.action.id, { _t: '4000' }, { Referer: `https://${HOST}/shop/pricing` });
+        expect(res.status).toBe(200);
+        const run = await settle(async () => (await w.runsOf(made.flow.id)).find((r) => r.status === 'completed'));
+        const detail = (await request(h!.cli.app).get(`/api/v1/qd/flows/runs/${run.id}`)).body;
+        expect(detail.trigger.data).toMatchObject({ pageId: w.page.id, pagePath: '/pricing', pageTitle: 'Pricing' });
+        // a page the site does not have, or another site's path, is left out
+        const other = await w.press(made.action.id, { _t: '4000' }, { Referer: `https://${HOST}/elsewhere/x` });
+        expect(other.status).toBe(200);
+        const second = await settle(async () => ((await w.runsOf(made.flow.id)).length >= 2 ? await w.runsOf(made.flow.id) : undefined));
+        const runs = await Promise.all(second.map(async (r: any) => (await request(h!.cli.app).get(`/api/v1/qd/flows/runs/${r.id}`)).body.trigger.data.pagePath));
+        expect(runs.sort()).toEqual(['', '/pricing']);
+    });
+
+    it('sentences and labels are plain: no {{ }}, events and schedules in words, runs of the last 7 days counted for event rows', async () => {
+        const w = await world(kind);
+        const made = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'create-task', params: { project: 'DEMO', title: 'Call back a visitor of {{ trigger.data.pagePath }}' }, target: { kind: 'button', pageId: w.page.id, blockId: 'b', field: 'primaryLink' }, name: 'Call me' });
+        expect([made.status, made.body.error]).toEqual([201, undefined]);
+        const defn = (cron: string, event?: string) => ({ schema: 1, permissions: ['site:read', 'site:edit'], scope: { plugin: 'site', id: w.site.id }, nodes: [{ id: 'trigger', type: event ? 'trigger.event' : 'trigger.schedule', config: event ? { event, filter: `data.siteId == '${w.site.id}'` } : { cron } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e', from: 'trigger', to: 'done', port: 'out' }] });
+        for (const [name, d] of [['own-monday', defn('0 3 * * 1')], ['own-published', defn('', 'site:page-published')], ['own-pressed', defn('', 'site:action-pressed')]] as const) {
+            const f = await flows!.service.create({ userId: 'system', userName: 'system', can: () => true }, { name, definition: d });
+            await flows!.service.publish({ userId: 'system', userName: 'system', can: () => true }, f.id, {});
+            await flows!.service.setEnabled({ userId: 'system', userName: 'system', can: () => true }, f.id, true);
+        }
+        const rows = (await w.a.get(`/sites/${w.site.id}/automations`)).body.items;
+        const label = (name: string) => rows.find((r: any) => r.flow.name === name).when;
+        expect(label('own-monday')).toMatchObject({ kind: 'schedule', label: 'Every Monday at 03:00', schedule: '0 3 * * 1' });
+        expect(label('own-published')).toMatchObject({ kind: 'event', label: 'A page is published', event: 'site:page-published' });
+        expect(label('own-pressed').label).toBe('A button is pressed');
+        expect(JSON.stringify(rows.map((r: any) => [r.when, r.then, r.flow.title]))).not.toContain('{{');
+        expect(rows.find((r: any) => r.kind === 'action').then.text).toBe('create a task "Call back a visitor of the page" in DEMO');
+        // a run of an event flow in the last 7 days is counted
+        const id = rows.find((r: any) => r.flow.name === 'own-monday').flow.id;
+        await flows!.service.startRun(id, {}, { userId: 'system', userName: 'system', can: () => true });
+        const after = (await w.a.get(`/sites/${w.site.id}/automations`)).body.items.find((r: any) => r.flow.name === 'own-monday');
+        expect(after.stats.last7Days).toBe(1);
+    });
+
+    it('a create-task recipe adds its flow to the project\'s members itself; a person who may not manage the project is told who can; deleting the flow takes the membership away', async () => {
+        const w = await world(kind);
+        const target = { kind: 'button', pageId: w.page.id, blockId: 'b', field: 'primaryLink' };
+        const made = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'create-task', params: { project: 'DEMO', title: 'Follow up' }, target, name: 'Task me' });
+        expect(made.status).toBe(201);
+        const members = async () => ((await tasks!.service.getMembers(TASKS_CALLER, 'DEMO')) as any).items as Array<{ kind: string; subjectId: string }>;
+        expect((await members()).some((m) => m.kind === 'flow' && m.subjectId === made.body.flow.id)).toBe(true);
+        // an event recipe whose effect is create-task does the same
+        const ev = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'create-task', project: 'DEMO', title: 'Fix publishing' }, target: { kind: 'event', event: 'site:publish-failed' } });
+        expect(ev.status).toBe(201);
+        expect((await members()).filter((m) => m.kind === 'flow')).toHaveLength(2);
+        // unknown project
+        const nope = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'create-task', params: { project: 'NOPE', title: 'x' }, target, name: 'Nope' });
+        expect([nope.status, nope.body.code]).toEqual([400, 'invalid_params']);
+        // a person who may not manage the members: refused with the need, and nothing is left behind
+        const service = (h!.plugin as any).service;
+        const real = service.options.tasks;
+        service.options.tasks = () => ({ getMembers: async () => ({ items: [] }), setMembers: async () => { throw Object.assign(new Error('forbidden'), { status: 403 }); } });
+        const before = ((await request(h!.cli.app).get(`/api/v1/qd/flows?scope=site:${w.site.id}&size=50`)).body.total) as number;
+        const refused = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'create-task', params: { project: 'DEMO', title: 'y' }, target, name: 'Refused' });
+        expect([refused.status, refused.body.code, refused.body.needs[0].plugin]).toEqual([409, 'recipe_needs', 'tasks']);
+        expect(((await request(h!.cli.app).get(`/api/v1/qd/flows?scope=site:${w.site.id}&size=50`)).body.total)).toBe(before);
+        service.options.tasks = real;
+        // removing the recipe-made flow removes the membership
+        expect((await w.a.del(`/sites/${w.site.id}/actions/${made.body.action.id}?flow=1`)).status).toBe(204);
+        await settle(async () => ((await members()).filter((m) => m.kind === 'flow').length === 1 ? true : undefined));
+        expect((await members()).some((m) => m.subjectId === made.body.flow.id)).toBe(false);
     });
 });
