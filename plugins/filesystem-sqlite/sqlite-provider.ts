@@ -1,4 +1,10 @@
 import * as nodePath from 'path';
+
+/**
+ * The rows strictly below a folder: an exact, case-sensitive prefix test (`LIKE` ignores case and treats `%` and `_` as patterns).
+ * Takes the folder path twice.
+ */
+const SUBTREE = "substr(path, 1, length(?) + 1) = ? || '/'";
 import * as fs from 'fs';
 import { Readable } from 'stream';
 import { isUtf8 } from 'buffer';
@@ -392,8 +398,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         if (recursive) {
             // Delete the path itself and all children
             this.db.prepare(
-                `DELETE FROM ${this.table} WHERE path = ? OR path LIKE ? || '/%'`
-            ).run(normalized, normalized);
+                `DELETE FROM ${this.table} WHERE path = ? OR ${SUBTREE}`
+            ).run(normalized, normalized, normalized);
         } else {
             this.db.prepare(`DELETE FROM ${this.table} WHERE path = ?`).run(normalized);
         }
@@ -427,8 +433,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         const copyTransaction = this.db.transaction(() => {
             // Remove existing destination if any
             this.db.prepare(
-                `DELETE FROM ${this.table} WHERE path = ? OR path LIKE ? || '/%'`
-            ).run(normalizedDest, normalizedDest);
+                `DELETE FROM ${this.table} WHERE path = ? OR ${SUBTREE}`
+            ).run(normalizedDest, normalizedDest, normalizedDest);
 
             // Copy the source node
             this.db.prepare(
@@ -439,8 +445,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             // If it's a directory, copy all children
             if (srcNode.type === 'directory') {
                 const children = this.db.prepare(
-                    `SELECT ${ROW_COLUMNS_OF(this.c)} FROM ${this.table} WHERE path LIKE ? || '/%'`
-                ).all(normalizedSrc) as FileRow[];
+                    `SELECT ${ROW_COLUMNS_OF(this.c)} FROM ${this.table} WHERE ${SUBTREE}`
+                ).all(normalizedSrc, normalizedSrc) as FileRow[];
 
                 for (const child of children) {
                     const relativePath = child.path.substring(normalizedSrc.length);
@@ -484,8 +490,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
         const moveTransaction = this.db.transaction(() => {
             // Remove existing destination if any
             this.db.prepare(
-                `DELETE FROM ${this.table} WHERE path = ? OR path LIKE ? || '/%'`
-            ).run(normalizedDest, normalizedDest);
+                `DELETE FROM ${this.table} WHERE path = ? OR ${SUBTREE}`
+            ).run(normalizedDest, normalizedDest, normalizedDest);
 
             // Update the source node path
             this.db.prepare(
@@ -495,8 +501,8 @@ export class SqliteFileStorageProvider implements IFileStorageProvider {
             // Update all children paths
             if (srcNode.type === 'directory') {
                 const children = this.db.prepare(
-                    `SELECT path AS path FROM ${this.table} WHERE path LIKE ? || '/%'`
-                ).all(normalizedSrc) as { path: string }[];
+                    `SELECT path AS path FROM ${this.table} WHERE ${SUBTREE}`
+                ).all(normalizedSrc, normalizedSrc) as { path: string }[];
 
                 for (const child of children) {
                     const relativePath = child.path.substring(normalizedSrc.length);
