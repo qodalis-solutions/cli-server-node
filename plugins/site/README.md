@@ -169,9 +169,11 @@ GET|POST /sites/{id}/forms           GET|PUT|DELETE /forms/{id}
 GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
 GET|POST /sites/{id}/media (multipart: file, alt, width?, height?)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
 GET|POST /sites/{id}/redirects       DELETE /redirects/{id}
+GET    /sites/{id}/data/collections  POST /sites/{id}/data/rows       (dynamic data)
+GET|POST /datasets   POST /datasets/test   GET|PUT|DELETE /datasets/{id}   (site:admin, need the data explorer)
 ```
 
-Events: `site:changed` (internal), `site:published` (`{ siteId, versionId, number }`), `site:form-submitted` (`{ siteId, formId,
+Events: `site:changed` and `site:data-changed` (internal; `{ source, collection? }`, other plugins may publish it), `site:published` (`{ siteId, versionId, number }`), `site:form-submitted` (`{ siteId, formId,
 submissionId }`), the last two usable as flow triggers. Audit events: `site.site.*`, `site.page.*`, `site.publish`,
 `site.version.*`, `site.menu.*`, `site.form.*`, `site.submission.delete`, `site.media.*`, `site.redirect.*`.
 
@@ -180,23 +182,40 @@ submissionId }`), the last two usable as flow triggers. Audit events: `site.site
 `site sites list`, `site pages list <site> [--state]`, `site pages publish|unpublish <page>...`, `site pages rm <page>...`,
 `site publish <site>`, `site versions list <site>`, `site versions activate <version>`, `site redirects list <site>` /
 `add <site> <from> <to>` / `rm <id>`, `site forms list <site>`, `site forms submissions <form> [--status]`,
-`site media list <site> [--q]`, `site media rm <id>...`, `site export <site>` (prints the export address). Lists take
+`site media list <site> [--q]`, `site media rm <id>...`, `site data collections <site>`, `site data sets`, `site export <site>` (prints the export address). Lists take
 `--json` and the paging parameters. On a server that does not render, the publishing commands end with 1 and say to publish
 from the Console or with `site-engine publish`.
 
 ## MCP tools
 
 `site_sites_list`, `site_pages_list`, `site_page_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
+`site_data_collections`, `site_datasets_list` (read-only) and
 `site_page_create`, `site_page_update`, `site_publish` (not on a read-only server; `site_publish` is an error where the
 server does not render).
 
 ## Data
 
-Tables `QdSiteSites`, `QdSitePages`, `QdSiteRevisions`, `QdSiteMenus`, `QdSiteForms`, `QdSiteSubmissions`, `QdSiteMedia`,
+Tables (step 2 of the migration adds `SiteDatasets`) `QdSiteSites`, `QdSitePages`, `QdSiteRevisions`, `QdSiteMenus`, `QdSiteForms`, `QdSiteSubmissions`, `QdSiteMedia`,
 `QdSiteVersions`, `QdSiteVersionFiles`, `QdSiteRedirects` (the `tablePrefix` option applies), migration source `qd-site`,
 created when the plugin starts; SQLite, PostgreSQL, MySQL and SQL Server through the databases plugin. Ids are uppercase
 ULIDs, times UTC ISO text. A page's `ParentId` is `''` at the root in the table and `null` in the API. Slug and path columns
 are case-sensitive.
+
+## Dynamic data
+
+A page can show rows of **collections**: articles of the content plugin, data sets (a query of the data explorer, made in
+`POST /datasets`), the approved submissions of the site's own forms, or anything another plugin shares as a service named
+`site.sources:<id>` (`SiteDataSource` in `@qodalis/server-abstractions`). The site names the collections it may use in
+`dataCollections` (`site:admin`), blocks `data-list`, `data-text` and `data-image` show them, and an **item page**
+(`kind: "item"`, one collection with a key field) serves `<path>/<key>`, for example `/blog/<slug>`. The build writes
+regions into the files; the server fills them on every request, with the rows cached for `dataCacheSeconds` per process
+and dropped on `site:data-changed`. A source that is down shows "unavailable" in a list and 503 (`Retry-After: 30`) on an
+item page. Settings `dataMaxRows` (1000) and `dataCacheSeconds` (30). Every rule is in `CHOICES.md`, "Dynamic data".
+
+```ts
+builder.useServices(services); // the plugin entry does this; sources are looked up on every use
+services.set('site.sources:inventory', { id: 'inventory', label: 'Inventory', collections: () => [...], rows: async (collection, { limit }) => [...] });
+```
 
 ## Console
 
