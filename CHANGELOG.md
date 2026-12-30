@@ -3,7 +3,7 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
-## Unreleased
+## 3.2.0
 
 ### Added
 

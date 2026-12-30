@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-filesystem-json",
-    "version": "3.1.1",
+    "version": "3.2.0",
     "description": "JSON file-backed storage provider for Qodalis server filesystem plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

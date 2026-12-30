@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-data-explorer-redis",
-    "version": "3.1.1",
+    "version": "3.2.0",
     "description": "Redis data explorer provider plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
