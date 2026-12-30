@@ -86,6 +86,28 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
         expect(got[0].n ?? got[0].Name).toBe(`Old${EMOJI}`);
     });
 
+    it('step 4: down drops the parts table and the header, footer and warning columns, up brings them back (twice); a site and a page of step 3 keep their rows and read header and footer as null', async () => {
+        const r = await open();
+        const list = await steps(r);
+        for (const step of list.slice(0, 3)) await r.connection.session((s: any) => step.up(s));
+        const t = (base: string) => quote(kind, `${r.prefix}${base}`);
+        const q = (n: string) => quote(kind, n);
+        await run(r, kind, `INSERT INTO ${t('SiteSites')} (${['Id', 'Name', 'PathPrefix', 'Hosts', 'BaseUrl', 'Language', 'Title', 'Description', 'FooterText', 'Indexable', 'Theme', 'HomePageId', 'Revision', 'CreatedAt', 'UpdatedAt'].map(q).join(', ')}) VALUES ('s1', 'Old', '/old', '[]', '', 'en', 'T', 'D', '', 1, '{}', 'p1', 1, 'x', 'x')`);
+        const before = await columns(r, kind);
+        for (let i = 0; i < 2; i++) await r.connection.session((s: any) => list[3].up(s));
+        const after = await columns(r, kind);
+        const added = Object.keys(after).filter((k) => !(k in before)).map((k) => k.replace(r.prefix, '')).sort();
+        expect(added).toEqual(['SiteParts.CreatedAt', 'SiteParts.CreatedBy', 'SiteParts.Document', 'SiteParts.Id', 'SiteParts.Kind', 'SiteParts.Name', 'SiteParts.Revision', 'SiteParts.SiteId', 'SiteParts.UpdatedAt', 'SiteParts.UpdatedBy', 'SitePages.Footer', 'SitePages.Header', 'SiteSites.Footer', 'SiteSites.Header', 'SiteVersions.Warnings'].sort());
+        const got = await rows(r, kind, `SELECT ${q('Header')} AS h, ${q('Footer')} AS f FROM ${t('SiteSites')}`);
+        expect(Object.values(got[0])).toEqual([null, null]);
+        await r.connection.session((s: any) => list[3].down!(s));
+        await r.connection.session((s: any) => list[3].down!(s));
+        expect(Object.keys(await columns(r, kind)).sort()).toEqual(Object.keys(before).sort());
+        expect((await rows(r, kind, `SELECT COUNT(*) AS n FROM ${t('SiteSites')}`))[0].n ?? 1).toBeTruthy();
+        await r.connection.session((s: any) => list[3].up(s));
+        expect(Object.keys(await columns(r, kind)).sort()).toEqual(Object.keys(after).sort());
+    });
+
     it('the store works from an empty database: a site, pages, a publish, forms, submissions, redirects and paging round-trip', async () => {
         const h = await startSite(kind);
         try {

@@ -64,6 +64,8 @@ export interface SiteStore {
     // Revisions
     listRevisions(pageId: string, skip: number, take: number): Promise<{ items: Array<Pick<RevisionRecord, 'revision' | 'createdAt' | 'createdBy'>>; total: number }>;
     getRevision(pageId: string, revision: number): Promise<RevisionRecord | undefined>;
+    /** Several revisions at once (one query per chunk of at most 200 keys on SQL): the ones that exist, in no set order. */
+    getRevisions(keys: Array<{ pageId: string; revision: number }>): Promise<RevisionRecord[]>;
 
     // Menus
     listMenus(siteId: string): Promise<MenuRecord[]>;

@@ -141,6 +141,15 @@ export class MemorySiteStore implements SiteStore {
         return r ? copy(r) : undefined;
     }
 
+    async getRevisions(keys: Array<{ pageId: string; revision: number }>) {
+        const out: RevisionRecord[] = [];
+        for (const k of keys) {
+            const r = this.revisions.get(`${k.pageId}:${k.revision}`);
+            if (r) out.push(copy(r));
+        }
+        return out;
+    }
+
     // Menus
     async listMenus(siteId: string) {
         return [...this.menus.values()].filter((m) => m.siteId === siteId).sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map(copy);

@@ -562,8 +562,21 @@ export class SqlSiteStore implements SiteStore {
         }));
         return { items, total };
     }
+    private revisionFrom = (r: Row): RevisionRecord => ({ pageId: String(r.PageId), revision: num(r.Revision), snapshot: json(r.Snapshot, {} as RevisionRecord['snapshot']), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy) });
     getRevision(pageId: string, revision: number) {
-        return this.one('SiteRevisions', [['PageId', pageId], ['Revision', revision]], (r): RevisionRecord => ({ pageId: String(r.PageId), revision: num(r.Revision), snapshot: json(r.Snapshot, {} as RevisionRecord['snapshot']), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy) }));
+        return this.one('SiteRevisions', [['PageId', pageId], ['Revision', revision]], this.revisionFrom);
+    }
+    async getRevisions(keys: Array<{ pageId: string; revision: number }>) {
+        const out: RevisionRecord[] = [];
+        await this.session(async ({ db, t, q }) => {
+            for (let i = 0; i < keys.length; i += CHUNK / 2) {
+                const part = keys.slice(i, i + CHUNK / 2);
+                const where = part.map(() => `(${q('PageId')} = ? AND ${q('Revision')} = ?)`).join(' OR ');
+                const rows = await db.query<Row>(`SELECT * FROM ${t('SiteRevisions')} WHERE ${where}`, part.flatMap((k) => [k.pageId, k.revision]));
+                for (const r of rows) out.push(this.revisionFrom(r));
+            }
+        });
+        return out;
     }
 
     // ------------------------------------------------------------ menus

@@ -286,6 +286,32 @@ const FIELD_TYPES = ['text', 'email', 'tel', 'url', 'number', 'date', 'textarea'
 const MAX_ACTOR_LENGTH = 200;
 const actorName = (caller: SiteCaller): string | null => (caller.name ? caller.name.slice(0, MAX_ACTOR_LENGTH) : null);
 
+/** `<base><suffix>` within `max` code points: the base is cut by code points (never inside a surrogate pair), the suffix is kept whole. */
+export function withSuffix(base: string, suffix: string, max: number): string {
+    const room = max - [...suffix].length;
+    const points = [...base];
+    return (points.length > room ? points.slice(0, Math.max(0, room)).join('') : base) + suffix;
+}
+
+/** What two names are compared by: trimmed, NFC, the Unicode default lower-casing of JavaScript (no case folding: `Straße` and `STRASSE` differ). */
+export const nameKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
+
+/** Control characters (C0, C1 and DEL, NUL included) are removed from a text of a build log. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** The warnings of a build as they are stored: no control characters, each at most 500 code points, at most 100 lines (more: the first 99 and `… and N more`). */
+export function cleanWarnings(list: string[]): string[] {
+    const cut = list.map((w) => {
+        const clean = w.replace(CONTROL_CHARACTERS, '');
+        const points = [...clean];
+        return points.length > 500 ? points.slice(0, 500).join('') : clean;
+    });
+    if (cut.length <= LIMITS.maxWarnings) return cut;
+    return [...cut.slice(0, LIMITS.maxWarnings - 1), `… and ${cut.length - (LIMITS.maxWarnings - 1)} more`];
+}
+
+const isChromeKind = (kind: string): boolean => kind === 'header' || kind === 'footer';
+
 export class SiteService {
     readonly store: SiteStore;
     readonly files: MediaFiles;
@@ -326,6 +352,11 @@ export class SiteService {
         } catch (err) {
             this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
         }
+    }
+
+    /** The lock of every write that can break a reference of the site's documents (pages, parts, the theme, header and footer, menus, media, forms). */
+    private lockSite<T>(siteId: string, fn: () => Promise<T>): Promise<T> {
+        return this.locked(`pages:${siteId}`, fn);
     }
 
     private iso(): string {
@@ -534,67 +565,82 @@ export class SiteService {
 
     async updateSite(id: string, body: unknown, caller: SiteCaller) {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
-        const site = await this.requireSite(id);
-        const next: SiteRecord = { ...site, hosts: [...site.hosts] };
-        const touched = new Set<string>();
-        const set = <K extends keyof SiteRecord>(key: K, value: SiteRecord[K] | undefined) => {
-            if (value === undefined) return;
-            if (canonicalJson(value) !== canonicalJson(site[key])) touched.add(key);
-            next[key] = value;
-        };
-        set('name', v.text(body, 'name', 200, { required: body.name !== undefined }) ?? undefined);
-        set('pathPrefix', this.readPrefix(body));
-        set('hosts', this.readHosts(body));
-        set('baseUrl', this.readBaseUrl(body));
-        set('language', v.language(v.text(body, 'language', 35)));
-        set('title', v.text(body, 'title', 200, { required: body.title !== undefined }) ?? undefined);
-        set('description', v.text(body, 'description', 500) ?? undefined);
-        set('footerText', v.text(body, 'footerText', 2000, { keepWhitespace: true }) ?? undefined);
-        set('indexable', v.boolean(body, 'indexable'));
-        set('theme', await this.readTheme(body, site.id));
-        set('header', this.readSiteChrome(body, 'header'));
-        set('footer', this.readSiteChrome(body, 'footer'));
-        set('dataCollections', this.readDataCollections(body));
-        for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
-            if (body[key] === undefined) continue;
-            if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
-            set(key, (body[key] as string | null) || null);
+        const first = await this.requireSite(id);
+        // The permission of every field the request changes comes first, before anything is parsed or looked up (403 before 400)
+        const nullable = new Set<string>(['header', 'footer', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId']);
+        for (const key of [...ADMIN_FIELDS, ...DESIGN_FIELDS] as Array<keyof SiteRecord & string>) {
+            let raw = body[key];
+            if (raw === undefined || (raw === null && !nullable.has(key))) continue;
+            if (raw === '' && nullable.has(key)) raw = null;
+            if (canonicalJson(raw) === canonicalJson(first[key])) continue;
+            this.requireField(caller, (ADMIN_FIELDS as readonly string[]).includes(key) ? SitePermissions.Admin : SitePermissions.Design, key);
         }
-        // The permission is checked per changed field: the address and indexing need site:admin, everything else site:design
-        for (const key of touched) {
-            if ((ADMIN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Admin, key);
-            else if ((DESIGN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Design, key);
-        }
-        if (touched.has('logoMediaId') || touched.has('faviconMediaId')) {
-            const media = new Map((await this.store.allMedia(site.id)).map((m) => [m.id, m]));
-            for (const key of ['logoMediaId', 'faviconMediaId'] as const) {
-                const mediaId = next[key];
-                if (mediaId && !media.get(mediaId)?.contentType.startsWith('image/')) throw new SiteError(`${key} must be an image of this site`, 400, key, 'unknown_media');
+        const { site, next, touched } = await this.lockSite(id, async () => {
+            const site = await this.requireSite(id);
+            const next: SiteRecord = { ...site, hosts: [...site.hosts] };
+            const touched = new Set<string>();
+            const set = <K extends keyof SiteRecord>(key: K, value: SiteRecord[K] | undefined) => {
+                if (value === undefined) return;
+                if (canonicalJson(value) !== canonicalJson(site[key])) touched.add(key);
+                next[key] = value;
+            };
+            set('name', v.text(body, 'name', 200, { required: body.name !== undefined }) ?? undefined);
+            set('pathPrefix', this.readPrefix(body));
+            set('hosts', this.readHosts(body));
+            set('baseUrl', this.readBaseUrl(body));
+            set('language', v.language(v.text(body, 'language', 35)));
+            set('title', v.text(body, 'title', 200, { required: body.title !== undefined }) ?? undefined);
+            set('description', v.text(body, 'description', 500) ?? undefined);
+            set('footerText', v.text(body, 'footerText', 2000, { keepWhitespace: true }) ?? undefined);
+            set('indexable', v.boolean(body, 'indexable'));
+            set('theme', await this.readTheme(body, site.id));
+            set('header', this.readSiteChrome(body, 'header'));
+            set('footer', this.readSiteChrome(body, 'footer'));
+            set('dataCollections', this.readDataCollections(body));
+            for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
+                if (body[key] === undefined) continue;
+                if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
+                set(key, (body[key] as string | null) || null);
             }
-        }
-        for (const key of ['header', 'footer'] as const) {
-            if (!touched.has(key) || !next[key]) continue;
-            const errors = validateChrome({ [key]: next[key] }, await this.partsMap(site.id), { site: true });
-            if (errors.length) throw new SiteError(errors[0].message, 400, key, errors[0].code);
-        }
-        if (touched.has('theme')) await this.checkPaletteRemoval(site, next.theme);
-        for (const key of ['headerMenuId', 'footerMenuId'] as const) {
-            if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
-        }
-        const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
-        if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
-        if (touched.size === 0) return this.siteJson(site);
-        next.revision = site.revision + 1;
-        next.updatedAt = this.iso();
-        await this.locked('addresses', async () => {
-            if (touched.has('pathPrefix') || touched.has('hosts')) await this.checkAddress({ id: site.id, pathPrefix: next.pathPrefix, hosts: next.hosts });
-            try {
-                await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
-            } catch (err) {
-                if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
-                throw err;
+            // The permission again for what the parsed values changed (a value that parses to something else than it looked like)
+            for (const key of touched) {
+                if ((ADMIN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Admin, key);
+                else if ((DESIGN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Design, key);
             }
+            if (touched.has('logoMediaId') || touched.has('faviconMediaId')) {
+                const media = new Map((await this.store.allMedia(site.id)).map((m) => [m.id, m]));
+                for (const key of ['logoMediaId', 'faviconMediaId'] as const) {
+                    const mediaId = next[key];
+                    if (mediaId && !media.get(mediaId)?.contentType.startsWith('image/')) throw new SiteError(`${key} must be an image of this site`, 400, key, 'unknown_media');
+                }
+            }
+            for (const key of ['header', 'footer'] as const) {
+                if (!touched.has(key) || !next[key]) continue;
+                const errors = validateChrome({ [key]: next[key] }, await this.partsMap(site.id), { site: true });
+                if (errors.length) throw new SiteError(errors[0].message, 400, key, errors[0].code);
+            }
+            for (const key of ['headerMenuId', 'footerMenuId'] as const) {
+                if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
+            }
+            // The revision is checked before the palette: a stale request is a conflict first
+            const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
+            if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+            if (touched.has('theme')) await this.checkPaletteRemoval(site, next.theme);
+            if (touched.size === 0) return { site, next: site, touched };
+            next.revision = site.revision + 1;
+            next.updatedAt = this.iso();
+            await this.locked('addresses', async () => {
+                if (touched.has('pathPrefix') || touched.has('hosts')) await this.checkAddress({ id: site.id, pathPrefix: next.pathPrefix, hosts: next.hosts });
+                try {
+                    await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+                } catch (err) {
+                    if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+                    throw err;
+                }
+            });
+            return { site, next, touched };
         });
+        if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
         return this.siteJson(next);
     }
@@ -933,13 +979,16 @@ export class SiteService {
 
     async deletePage(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
-        const { page, site } = await this.requirePage(id);
-        if (page.id === site.homePageId) throw new SiteError('the home page cannot be deleted', 409, undefined, 'home_page');
-        const pages = await this.store.listPages(site.id);
-        if (pages.some((p) => p.parentId === id)) throw new SiteError('the page has child pages; move or delete them first', 409, undefined, 'has_children');
-        if (page.status === 'published') throw new SiteError('the page is published; unpublish it first', 409, undefined, 'published');
-        await this.store.deletePage(id);
-        await this.audit('site.page.delete', caller, `page:${id}`, `Page "${page.title}" deleted`, { siteId: site.id, pageId: id });
+        const first = await this.requirePage(id);
+        await this.lockSite(first.site.id, async () => {
+            const { page, site } = await this.requirePage(id);
+            if (page.id === site.homePageId) throw new SiteError('the home page cannot be deleted', 409, undefined, 'home_page');
+            const pages = await this.store.listPages(site.id);
+            if (pages.some((p) => p.parentId === id)) throw new SiteError('the page has child pages; move or delete them first', 409, undefined, 'has_children');
+            if (page.status === 'published') throw new SiteError('the page is published; unpublish it first', 409, undefined, 'published');
+            await this.store.deletePage(id);
+            await this.audit('site.page.delete', caller, `page:${id}`, `Page "${page.title}" deleted`, { siteId: site.id, pageId: id });
+        });
     }
 
     async movePage(id: string, body: unknown, caller: SiteCaller) {
@@ -1008,7 +1057,7 @@ export class SiteService {
         const slug = await uniqueSlug(page.slug, (s) => siblings.some((p) => p.slug === s));
         const now = this.iso();
         const copy: PageRecord = {
-            ...structuredClone(page), id: newId(), slug, title: `${page.title} (copy)`.slice(0, 200), position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), status: 'draft',
+            ...structuredClone(page), id: newId(), slug, title: withSuffix(page.title, ' (copy)', 200), position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), status: 'draft',
             publishedRevision: null, publishedAt: null, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
         };
         const paths = this.pathsOf(pages);
@@ -1028,7 +1077,8 @@ export class SiteService {
         await this.requirePage(id);
         const r = await this.store.getRevision(id, revision);
         if (!r) throw new SiteError('revision not found', 404);
-        return { revision: r.revision, createdAt: r.createdAt, createdBy: r.createdBy, snapshot: r.snapshot };
+        // An old snapshot has no header and footer (`default`) and may hold a document of before normalization: both are answered in today's shape
+        return { revision: r.revision, createdAt: r.createdAt, createdBy: r.createdBy, snapshot: { ...r.snapshot, document: normalizeDocument(r.snapshot.document, catalog), header: r.snapshot.header ?? 'default', footer: r.snapshot.footer ?? 'default' } };
     }
 
     /** A restore is an update from the snapshot (a new revision). */
@@ -1071,11 +1121,12 @@ export class SiteService {
         const publishSet = new Set(input.publish);
         const unpublishSet = new Set(input.unpublish);
         const chosen = new Map<string, { page: PageRecord; snapshot: PageSnapshot; updatedAt: string; revision: number }>();
+        const isCurrent = (p: PageRecord) => input.draft || publishSet.has(p.id) || p.publishedRevision === null || p.publishedRevision === p.revision;
+        const included = (p: PageRecord) => input.draft || publishSet.has(p.id) || (p.status === 'published' && !unpublishSet.has(p.id));
+        const olds = await this.publishedRevisions(pages.filter((p) => included(p) && !isCurrent(p)));
         for (const p of pages) {
-            const include = input.draft || publishSet.has(p.id) || (p.status === 'published' && !unpublishSet.has(p.id));
-            if (!include) continue;
-            const current = input.draft || publishSet.has(p.id) || p.publishedRevision === null || p.publishedRevision === p.revision;
-            const revision = current ? undefined : await this.store.getRevision(p.id, p.publishedRevision!);
+            if (!included(p)) continue;
+            const revision = isCurrent(p) ? undefined : olds.get(p.id);
             chosen.set(p.id, revision ? { page: p, snapshot: revision.snapshot, updatedAt: revision.createdAt, revision: p.publishedRevision! } : { page: p, snapshot: snapshotOf(p), updatedAt: p.updatedAt, revision: p.revision });
         }
         if (!input.draft && !chosen.has(site.homePageId)) throw new SiteError('the home page must be published', 409, undefined, 'home_not_published');
@@ -1222,10 +1273,8 @@ export class SiteService {
     /** The warnings of the client's build (`buildSite(...).warnings`): kept on the version; absent or null: none. */
     private readUploadedWarnings(value: unknown): string[] {
         if (value === undefined || value === null) return [];
-        if (!Array.isArray(value) || value.length > LIMITS.maxWarnings || value.some((w) => typeof w !== 'string' || v.codePoints(w) > 500)) {
-            throw new SiteError(`warnings must be a list of at most ${LIMITS.maxWarnings} texts of at most 500 characters`, 400, 'warnings');
-        }
-        return value as string[];
+        if (!Array.isArray(value) || value.some((w) => typeof w !== 'string')) throw new SiteError('warnings must be a list of texts', 400, 'warnings', 'invalid_warnings');
+        return cleanWarnings(value as string[]);
     }
 
     private readUploadedRoutes(value: unknown): Array<{ pageId: string; path: string }> {
@@ -1314,7 +1363,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: warnings.slice(0, LIMITS.maxWarnings).map((w) => (v.codePoints(w) > 500 ? [...w].slice(0, 500).join('') : w)) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings) };
             const byPage = bundledPages;
             try {
                 const pruned = await this.store.commitPublish({
@@ -1470,42 +1519,59 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         await this.requireSite(siteId);
-        const menu: MenuRecord = { id: newId(), siteId, name: v.text(body, 'name', 100, { required: true })!, items: await this.readMenuItems(body.items ?? [], siteId), updatedAt: this.iso() };
-        await this.store.saveMenu(menu, { create: true });
-        await this.audit('site.menu.create', caller, `menu:${menu.id}`, `Menu "${menu.name}" created`, { siteId });
-        return this.menuJson(menu);
+        return this.lockSite(siteId, async () => {
+            const menu: MenuRecord = { id: newId(), siteId, name: v.text(body, 'name', 100, { required: true })!, items: await this.readMenuItems(body.items ?? [], siteId), updatedAt: this.iso() };
+            await this.store.saveMenu(menu, { create: true });
+            await this.audit('site.menu.create', caller, `menu:${menu.id}`, `Menu "${menu.name}" created`, { siteId });
+            return this.menuJson(menu);
+        });
+    }
+
+    /** A menu is part of the site's design when the site uses it as its header or footer menu or a `menu` block of a header or footer part shows it (any such part, active or not). */
+    private async menuIsDesign(site: SiteRecord, menuId: string): Promise<boolean> {
+        if (site.headerMenuId === menuId || site.footerMenuId === menuId) return true;
+        return (await this.store.listParts(site.id)).some((p) => isChromeKind(p.kind) && collectRefs(p.document).menus.has(menuId));
     }
 
     async updateMenu(id: string, body: unknown, caller: SiteCaller) {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
-        const current = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
-        if (!current) throw new SiteError('menu not found', 404);
-        const site = await this.requireSite(current.siteId);
-        // A menu in use is part of the site's design
-        if (site.headerMenuId === id || site.footerMenuId === id) this.require(caller, SitePermissions.Design);
-        const menu: MenuRecord = {
-            ...current,
-            name: v.text(body, 'name', 100, { required: body.name !== undefined }) || current.name,
-            items: body.items === undefined ? current.items : await this.readMenuItems(body.items, current.siteId),
-            updatedAt: this.iso(),
-        };
-        await this.store.saveMenu(menu, { create: false });
-        await this.audit('site.menu.update', caller, `menu:${id}`, `Menu "${menu.name}" changed`, { siteId: site.id });
-        return this.menuJson(menu);
+        const first = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
+        if (!first) throw new SiteError('menu not found', 404);
+        const site0 = await this.requireSite(first.siteId);
+        if (await this.menuIsDesign(site0, id)) this.require(caller, SitePermissions.Design);
+        return this.lockSite(site0.id, async () => {
+            const current = await this.store.getMenu(id);
+            if (!current) throw new SiteError('menu not found', 404);
+            const menu: MenuRecord = {
+                ...current,
+                name: v.text(body, 'name', 100, { required: body.name !== undefined }) || current.name,
+                items: body.items === undefined ? current.items : await this.readMenuItems(body.items, current.siteId),
+                updatedAt: this.iso(),
+            };
+            await this.store.saveMenu(menu, { create: false });
+            await this.audit('site.menu.update', caller, `menu:${id}`, `Menu "${menu.name}" changed`, { siteId: site0.id });
+            return this.menuJson(menu);
+        });
     }
 
     async deleteMenu(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
-        const menu = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
-        if (!menu) throw new SiteError('menu not found', 404);
-        const site = await this.requireSite(menu.siteId);
-        const fields = (['headerMenuId', 'footerMenuId'] as const).filter((f) => site[f] === id);
-        // A `menu` block of a page or a part names its menu too
-        const usage = await this.usageOf(site.id, (refs) => refs.menus.has(id), { fields: fields.map((f): [string, string | null] => [f, id]) });
-        if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the menu is in use', 409, undefined, 'in_use', { usage });
-        await this.store.deleteMenu(id);
-        await this.audit('site.menu.delete', caller, `menu:${id}`, `Menu "${menu.name}" deleted`, { siteId: site.id });
+        const first = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
+        if (!first) throw new SiteError('menu not found', 404);
+        const site0 = await this.requireSite(first.siteId);
+        if (await this.menuIsDesign(site0, id)) this.require(caller, SitePermissions.Design);
+        await this.lockSite(site0.id, async () => {
+            const menu = await this.store.getMenu(id);
+            if (!menu) throw new SiteError('menu not found', 404);
+            const site = await this.requireSite(menu.siteId);
+            const fields = (['headerMenuId', 'footerMenuId'] as const).filter((f) => site[f] === id);
+            // A `menu` block of a page or a part names its menu too
+            const usage = await this.usageOf(site.id, (refs) => refs.menus.has(id), { fields: fields.map((f): [string, string | null] => [f, id]) });
+            if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the menu is in use', 409, undefined, 'in_use', { usage });
+            await this.store.deleteMenu(id);
+            await this.audit('site.menu.delete', caller, `menu:${id}`, `Menu "${menu.name}" deleted`, { siteId: site.id });
+        });
     }
 
     // ---------------------------------------------------------------- parts (Phase 4)
@@ -1557,24 +1623,38 @@ export class SiteService {
         return { part, site: await this.requireSite(part.siteId) };
     }
 
+    /** The published revisions of pages whose published revision is not the current one: one batched read (chunks of the store), a map by page id. */
+    private async publishedRevisions(pages: PageRecord[]): Promise<Map<string, import('./model').RevisionRecord>> {
+        const wanted = pages.filter((p) => p.publishedRevision !== null && p.publishedRevision !== p.revision);
+        const found = await this.store.getRevisions(wanted.map((p) => ({ pageId: p.id, revision: p.publishedRevision! })));
+        const byKey = new Map(found.map((r) => [`${r.pageId}:${r.revision}`, r]));
+        const out = new Map<string, import('./model').RevisionRecord>();
+        for (const p of wanted) {
+            const r = byKey.get(`${p.id}:${p.publishedRevision}`);
+            if (r) out.set(p.id, r);
+        }
+        return out;
+    }
+
     /** The documents of a site and where each is used: pages (the draft and, when it differs, the published revision) and parts. */
     private async documentsOf(siteId: string) {
         const pages = await this.store.listPages(siteId);
         const paths = this.pathsOf(pages);
-        const out: Array<{ page?: { id: string; title: string; path: string }; part?: PartRecord; documents: PageDocument[]; chrome: Array<['header' | 'footer', string]> }> = [];
+        const olds = await this.publishedRevisions(pages);
+        const out: Array<{ page?: { id: string; title: string; path: string }; part?: PartRecord; documents: PageDocument[]; chrome: Array<['header' | 'footer', string]>; og: Array<string | null> }> = [];
         for (const p of pages) {
             const documents = [p.document];
+            const og: Array<string | null> = [p.seoOgImageMediaId];
             const chrome: Array<['header' | 'footer', string]> = [['header', p.header], ['footer', p.footer]];
-            if (p.publishedRevision !== null && p.publishedRevision !== p.revision) {
-                const r = await this.store.getRevision(p.id, p.publishedRevision);
-                if (r) {
-                    documents.push(r.snapshot.document);
-                    chrome.push(['header', r.snapshot.header ?? 'default'], ['footer', r.snapshot.footer ?? 'default']);
-                }
+            const r = olds.get(p.id);
+            if (r) {
+                documents.push(r.snapshot.document);
+                og.push(r.snapshot.seo.ogImageMediaId);
+                chrome.push(['header', r.snapshot.header ?? 'default'], ['footer', r.snapshot.footer ?? 'default']);
             }
-            out.push({ page: { id: p.id, title: p.title, path: paths.get(p.id) ?? '/' }, documents, chrome });
+            out.push({ page: { id: p.id, title: p.title, path: paths.get(p.id) ?? '/' }, documents, chrome, og });
         }
-        for (const part of await this.store.listParts(siteId)) out.push({ part, documents: [part.document], chrome: [] });
+        for (const part of await this.store.listParts(siteId)) out.push({ part, documents: [part.document], chrome: [], og: [] });
         return out;
     }
 
@@ -1622,9 +1702,13 @@ export class SiteService {
     async listParts(siteId: string, query: Json) {
         await this.requireSite(siteId);
         const kind = v.queryString(query, 'kind');
-        if (kind !== undefined && !(PART_KINDS as readonly string[]).includes(kind)) throw new SiteError(`kind must be one of: ${PART_KINDS.join(', ')}`, 400, 'kind');
-        const q = v.queryString(query, 'q')?.toLowerCase();
-        const all = (await this.store.listParts(siteId)).filter((p) => (kind === undefined || p.kind === kind) && (!q || p.name.toLowerCase().includes(q)));
+        if (kind !== undefined && !(PART_KINDS as readonly string[]).includes(kind)) throw new SiteError(`kind must be one of: ${PART_KINDS.join(', ')}`, 400, 'kind', 'invalid_kind');
+        const qText = v.queryString(query, 'q');
+        const q = qText === undefined ? undefined : nameKey(qText);
+        // The order is the same on every store: the stored name in code unit order, then the id
+        const all = (await this.store.listParts(siteId))
+            .filter((p) => (kind === undefined || p.kind === kind) && (!q || nameKey(p.name).includes(q)))
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const { items, total } = this.paged(all, query);
         return { items: items.map((p) => this.partSummary(p)), total };
     }
@@ -1638,10 +1722,19 @@ export class SiteService {
         return this.checkDocument(siteId, value, undefined, (BUNDLE_PART_KINDS as readonly string[]).includes(kind) ? (kind as 'header' | 'footer' | 'shared') : undefined);
     }
 
-    /** Names are unique per site and kind, compared as trimmed text without regard to case (and the same on the three servers). */
+    /** A part's name: trimmed, NFC, at most 100 code points (`name` is required on create; on update absent means unchanged, null and '' are 400). */
+    private readPartName(body: Json, create: boolean): string | undefined {
+        const name = v.text(body, 'name', 100, { required: create || body.name !== undefined });
+        if (!name) return undefined;
+        const nfc = name.normalize('NFC');
+        if (v.codePoints(nfc) > 100) throw new SiteError('name is longer than 100 characters', 400, 'name');
+        return nfc;
+    }
+
+    /** Names are unique per site and kind, compared with `nameKey` (trimmed, NFC, lower-cased; the same on the three servers). */
     private checkPartName(all: PartRecord[], kind: PartKind, name: string, exceptId: string): void {
-        const key = name.trim().toLowerCase();
-        if (all.some((p) => p.id !== exceptId && p.kind === kind && p.name.trim().toLowerCase() === key)) throw new SiteError(`a ${kind} part named "${name}" exists already`, 409, 'name', 'name_taken');
+        const key = nameKey(name);
+        if (all.some((p) => p.id !== exceptId && p.kind === kind && nameKey(p.name) === key)) throw new SiteError(`a ${kind} part named "${name}" exists already`, 409, 'name', 'name_taken');
     }
 
     private async writePart(part: PartRecord, options: { create: boolean; expectedRevision?: number }): Promise<void> {
@@ -1657,15 +1750,17 @@ export class SiteService {
     async createPart(siteId: string, body: unknown, caller: SiteCaller) {
         this.require(caller, SitePermissions.Edit);
         await this.requireSite(siteId);
-        return this.locked(`pages:${siteId}`, async () => {
+        return this.lockSite(siteId, async () => {
             if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
-            const kind = v.oneOf(body, 'kind', PART_KINDS);
-            if (!kind) throw new SiteError(`kind is required: one of ${PART_KINDS.join(', ')}`, 400, 'kind');
-            const name = v.text(body, 'name', 100, { required: true })!;
+            if (typeof body.kind !== 'string' || !(PART_KINDS as readonly string[]).includes(body.kind)) throw new SiteError(`kind is required: one of ${PART_KINDS.join(', ')}`, 400, 'kind', 'invalid_kind');
+            const kind = body.kind as PartKind;
+            // A header or footer is the site's design; the other kinds are content
+            if (isChromeKind(kind)) this.require(caller, SitePermissions.Design);
+            const name = this.readPartName(body, true)!;
             const all = await this.store.listParts(siteId);
             if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
             this.checkPartName(all, kind, name, '');
-            const document = await this.checkPartDocument(siteId, kind, body.document ?? { version: 1, blocks: [] });
+            const document = await this.checkPartDocument(siteId, kind, body.document === undefined ? { version: 1, blocks: [] } : body.document);
             const now = this.iso();
             const part: PartRecord = { id: newId(), siteId, kind, name, document, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller) };
             await this.writePart(part, { create: true });
@@ -1678,16 +1773,16 @@ export class SiteService {
         // The permission first, before anything about the part is looked up
         this.require(caller, SitePermissions.Edit);
         const first = await this.requirePart(id);
-        // A header or footer the site uses is part of its design
-        if (first.site.header === id || first.site.footer === id) this.require(caller, SitePermissions.Design);
-        return this.locked(`pages:${first.site.id}`, async () => {
+        // A header or footer is the site's design (the kind of a part never changes, so this needs no second look inside the lock)
+        if (isChromeKind(first.part.kind)) this.require(caller, SitePermissions.Design);
+        return this.lockSite(first.site.id, async () => {
             if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
             const { part, site } = await this.requirePart(id);
             const expected = v.integer(body, 'revision', 1, 2_000_000_000);
-            if (expected === undefined) throw new SiteError('revision is required', 400, 'revision');
+            if (expected === undefined) throw new SiteError('revision is required', 400, 'revision', 'revision_required');
             if (body.kind !== undefined && body.kind !== part.kind) throw new SiteError('the kind of a part cannot be changed', 400, 'kind', 'immutable');
             const next: PartRecord = { ...part };
-            const name = v.text(body, 'name', 100, { required: body.name !== undefined });
+            const name = this.readPartName(body, false);
             if (name) {
                 this.checkPartName(await this.store.listParts(site.id), part.kind, name, part.id);
                 next.name = name;
@@ -1697,7 +1792,7 @@ export class SiteService {
             next.updatedAt = this.iso();
             next.updatedBy = actorName(caller);
             await this.writePart(next, { create: false, expectedRevision: expected });
-            await this.audit('site.part.update', caller, `part:${id}`, `Part "${next.name}" saved (revision ${next.revision})`, { siteId: site.id, partId: id, revision: next.revision });
+            await this.audit('site.part.update', caller, `part:${id}`, `Part "${next.name}" saved (revision ${next.revision})`, { siteId: site.id, partId: id, kind: part.kind, revision: next.revision });
             return this.partJson(next);
         });
     }
@@ -1705,12 +1800,15 @@ export class SiteService {
     async duplicatePart(id: string, caller: SiteCaller) {
         this.require(caller, SitePermissions.Edit);
         const first = await this.requirePart(id);
-        return this.locked(`pages:${first.site.id}`, async () => {
+        if (isChromeKind(first.part.kind)) this.require(caller, SitePermissions.Design);
+        return this.lockSite(first.site.id, async () => {
             const { part, site } = await this.requirePart(id);
             const all = await this.store.listParts(site.id);
             if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
-            let name = `${part.name} (copy)`.slice(0, 100);
-            for (let n = 2; all.some((p) => p.kind === part.kind && p.name.trim().toLowerCase() === name.toLowerCase()); n++) name = `${part.name.slice(0, 100 - ` (copy ${n})`.length)} (copy ${n})`;
+            // `<name> (copy)`, then `<name> (copy 2)`, ...: the name is cut by code points, the suffix never
+            const taken = new Set(all.filter((p) => p.kind === part.kind).map((p) => nameKey(p.name)));
+            let name = withSuffix(part.name, ' (copy)', 100);
+            for (let n = 2; taken.has(nameKey(name)); n++) name = withSuffix(part.name, ` (copy ${n})`, 100);
             const now = this.iso();
             const copy: PartRecord = { ...structuredClone(part), id: newId(), name, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller) };
             await this.writePart(copy, { create: true });
@@ -1722,7 +1820,8 @@ export class SiteService {
     async deletePart(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
         const first = await this.requirePart(id);
-        await this.locked(`pages:${first.site.id}`, async () => {
+        if (isChromeKind(first.part.kind)) this.require(caller, SitePermissions.Design);
+        await this.lockSite(first.site.id, async () => {
             const { part, site } = await this.requirePart(id);
             const usage = await this.partUsageOf(site, id);
             if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the part is in use', 409, undefined, 'in_use', { usage });
@@ -1837,12 +1936,15 @@ export class SiteService {
 
     async deleteForm(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
-        const form = await this.requireForm(id);
-        const usage = await this.usageOf(form.siteId, (refs) => refs.forms.has(id));
-        if (usage.pages.length || usage.parts.length) throw new SiteError('the form is used by a page or a part', 409, undefined, 'in_use', { usage });
-        await this.store.deleteForm(id);
-        if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
-        await this.audit('site.form.delete', caller, `form:${id}`, `Form "${form.name}" deleted`, { siteId: form.siteId });
+        const first = await this.requireForm(id);
+        await this.lockSite(first.siteId, async () => {
+            const form = await this.requireForm(id);
+            const usage = await this.usageOf(form.siteId, (refs) => refs.forms.has(id));
+            if (usage.pages.length || usage.parts.length) throw new SiteError('the form is used by a page or a part', 409, undefined, 'in_use', { usage });
+            await this.store.deleteForm(id);
+            if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
+            await this.audit('site.form.delete', caller, `form:${id}`, `Form "${form.name}" deleted`, { siteId: form.siteId });
+        });
     }
 
     // ---------------------------------------------------------------- dynamic data
@@ -2012,22 +2114,13 @@ export class SiteService {
 
     /** The pages whose current or published revision matches, and (`siteFields`) where the site itself points. */
     private async usageOf(siteId: string, matches: (refs: ReturnType<typeof collectRefs>, ogImageMediaId: string | null) => boolean, site?: { fields: Array<[string, string | null]> }) {
-        const pages = await this.store.listPages(siteId);
-        const paths = this.pathsOf(pages);
         const used: Array<{ id: string; title: string; path: string }> = [];
         const usedParts: Array<{ id: string; name: string; kind: PartKind }> = [];
-        for (const part of await this.store.listParts(siteId)) {
-            if (matches(collectRefs(part.document), null)) usedParts.push({ id: part.id, name: part.name, kind: part.kind });
-        }
-        for (const p of pages) {
-            const docs: Array<{ document: PageDocument; og: string | null }> = [{ document: p.document, og: p.seoOgImageMediaId }];
-            if (p.publishedRevision !== null && p.publishedRevision !== p.revision) {
-                const r = await this.store.getRevision(p.id, p.publishedRevision);
-                if (r) docs.push({ document: r.snapshot.document, og: r.snapshot.seo.ogImageMediaId });
-            }
-            if (docs.some((d) => matches(collectRefs(d.document), d.og))) {
-                used.push({ id: p.id, title: p.title, path: paths.get(p.id) ?? '/' });
-            }
+        for (const d of await this.documentsOf(siteId)) {
+            const hit = d.documents.some((doc, i) => matches(collectRefs(doc), d.og[i] ?? null));
+            if (!hit) continue;
+            if (d.page) used.push(d.page);
+            else if (d.part) usedParts.push({ id: d.part.id, name: d.part.name, kind: d.part.kind });
         }
         return { pages: used, parts: usedParts, siteFields: (site?.fields ?? []).filter(([, id]) => id !== null).map(([name]) => name) };
     }
@@ -2170,12 +2263,15 @@ export class SiteService {
 
     async deleteMedia(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Edit);
-        const media = await this.requireMedia(id);
-        const usage = await this.mediaUsage(id);
-        if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
-        await this.store.deleteMedia(id);
-        await this.files.delete(id).catch(() => undefined);
-        await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" deleted`, { siteId: media.siteId });
+        const first = await this.requireMedia(id);
+        await this.lockSite(first.siteId, async () => {
+            const media = await this.requireMedia(id);
+            const usage = await this.mediaUsage(id);
+            if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
+            await this.store.deleteMedia(id);
+            await this.files.delete(id).catch(() => undefined);
+            await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" deleted`, { siteId: media.siteId });
+        });
     }
 
     /** The record and bytes of an upload for the public route. */

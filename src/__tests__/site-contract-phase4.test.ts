@@ -43,16 +43,16 @@ describe.each(STORES)('site contract, phase 4 (%s)', (kind) => {
         expect(snippet.document).toEqual({ version: 1, blocks: [] });
         const list = (await a.get(`/sites/${site.id}/parts`)).body;
         expect([list.total, list.items.length]).toEqual([5, 5]);
-        expect(list.items.map((p: any) => p.kind)).toEqual(['footer', 'header', 'shared', 'snippet', 'template']);
+        expect(list.items.map((p: any) => p.name)).toEqual(['Callout', 'Footer', 'Landing', 'Main header', 'Newsletter']);
         expect(Object.keys(list.items[0]).includes('document')).toBe(false);
         expect((await a.get(`/sites/${site.id}/parts?kind=header`)).body.items.map((p: any) => p.name)).toEqual(['Main header']);
         expect((await a.get(`/sites/${site.id}/parts?q=NEWS`)).body.items.map((p: any) => p.name)).toEqual(['Newsletter']);
         const paged = (await a.get(`/sites/${site.id}/parts?page=2&size=2`)).body;
         expect([paged.total, paged.items.length]).toEqual([5, 2]);
-        expect((await a.get(`/sites/${site.id}/parts?kind=nope`)).body).toMatchObject({ code: 'invalid', field: 'kind' });
+        expect((await a.get(`/sites/${site.id}/parts?kind=nope`)).body).toMatchObject({ code: 'invalid_kind', field: 'kind' });
         expect((await a.get(`/parts/${header.id}`)).body.document.blocks[0].id).toBe('h1');
         // update: the revision is required, a stale one is 409, the kind cannot change
-        expect((await a.put(`/parts/${header.id}`, { name: 'X' })).body).toMatchObject({ code: 'invalid', field: 'revision' });
+        expect((await a.put(`/parts/${header.id}`, { name: 'X' })).body).toMatchObject({ code: 'revision_required', field: 'revision' });
         const saved = await a.put(`/parts/${header.id}`, { revision: 1, name: 'Top', document: docOf(text('h1', 'Hi')) });
         expect([saved.status, saved.body.revision, saved.body.name]).toEqual([200, 2, 'Top']);
         const stale = await a.put(`/parts/${header.id}`, { revision: 1, name: 'Late' });
@@ -68,7 +68,7 @@ describe.each(STORES)('site contract, phase 4 (%s)', (kind) => {
         expect([copy.status, copy.body.name, copy.body.revision, copy.body.kind]).toEqual([201, 'FOOTER (copy)', 1, 'header']);
         expect((await a.post(`/parts/${header.id}/duplicate`)).body.name).toBe('FOOTER (copy 2)');
         // bad input
-        expect((await a.post(`/sites/${site.id}/parts`, { name: 'x' })).body).toMatchObject({ code: 'invalid', field: 'kind' });
+        expect((await a.post(`/sites/${site.id}/parts`, { name: 'x' })).body).toMatchObject({ code: 'invalid_kind', field: 'kind' });
         expect((await a.post(`/sites/${site.id}/parts`, { kind: 'header' })).body).toMatchObject({ code: 'invalid', field: 'name' });
         expect((await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'n'.repeat(101) })).body).toMatchObject({ field: 'name' });
         expect((await a.get('/parts/builtin-header')).status).toBe(404);
@@ -277,16 +277,302 @@ describe.each(STORES)('site contract, phase 4 (%s)', (kind) => {
         expect([sent.status, sent.body.warnings]).toEqual([201, built.warnings]);
         expect((await a.get(`/versions/${sent.body.id}`)).body.warnings).toEqual(built.warnings);
         expect((await a.get(`/sites/${site.id}/versions`)).body.items.map((v: any) => v.warnings.length)).toEqual([built.warnings.length, 0]);
-        const bad = await a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, files: built.files, routes: built.routes, warnings: ['x'.repeat(501)] });
-        expect([bad.status, bad.body.field]).toEqual([400, 'warnings']);
+        const send = (warnings: unknown) => a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, files: built.files, routes: built.routes, warnings });
+        // Control characters (NUL and the C1 ones too) are removed, a text is cut at 500 code points, markup stays plain text
+        const cleaned = await send(['a\u0000b\u0085c\u001f<b>x</b>', '😀'.repeat(501)]);
+        expect([cleaned.status, cleaned.body.warnings[0], [...cleaned.body.warnings[1]].length]).toEqual([201, 'abc<b>x</b>', 500]);
+        // More than 100: the first 99 and one line with the rest
+        const many = await send(Array.from({ length: 103 }, (_, i) => `w${i}`));
+        expect([many.status, many.body.warnings.length, many.body.warnings[98], many.body.warnings[99]]).toEqual([201, 100, 'w98', '… and 4 more']);
+        expect((await send(Array.from({ length: 100 }, (_, i) => `w${i}`))).body.warnings.length).toBe(100);
+        const bad = await send(['ok', 5]);
+        expect([bad.status, bad.body.code, bad.body.field]).toEqual([400, 'invalid_warnings', 'warnings']);
+        expect((await send('x')).body.code).toBe('invalid_warnings');
+        expect((await send(null)).body.warnings).toEqual([]);
     });
 
-    it('P4-12 order of checks: the permission is checked before the part or site is looked up (403 for a missing id too); in one process part writes take the site lock: five creates of one name give one 201 and four 409 name_taken', async () => {
+    it('P4-12 in one process part writes take the site lock: five creates of one name give one 201 and four 409 name_taken', async () => {
         const { a, site } = await start();
         const results = await Promise.all(Array.from({ length: 5 }, () => a.agent.post(`/api/v1/qd/site/sites/${site.id}/parts`).send({ kind: 'snippet', name: 'Same' })));
         expect(results.map((r) => r.status).sort()).toEqual([201, 409, 409, 409, 409]);
         expect(results.filter((r) => r.status === 409).every((r) => r.body.code === 'name_taken')).toBe(true);
     });
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+describe.each(STORES)('site contract, phase 4: references, races and names (%s)', (kind) => {
+    const start = async () => {
+        const h = await startSite(kind);
+        harnesses.push(h);
+        const a = api(h);
+        const site = await a.site();
+        const service: any = (h.plugin as any).service;
+        const part = async (body: Record<string, unknown>) => {
+            const res = await a.post(`/sites/${site.id}/parts`, body);
+            if (res.status !== 201) throw new Error(`part: ${res.status} ${JSON.stringify(res.body)}`);
+            return res.body;
+        };
+        /** Runs `fn` while one call of `method` of the service is held back after it did its reading: the window of a race, widened. */
+        const holdAfter = async (method: string, fn: () => Promise<void>) => {
+            const original = service[method].bind(service);
+            let reached!: () => void;
+            const gate = new Promise<void>((r) => (reached = r));
+            let used = false;
+            service[method] = async (...args: unknown[]) => {
+                const result = await original(...args);
+                if (!used) {
+                    used = true;
+                    reached();
+                    await sleep(120);
+                }
+                return result;
+            };
+            try {
+                await fn.call(null);
+            } finally {
+                service[method] = original;
+            }
+            void gate;
+        };
+        const raced = async (method: string, first: () => Promise<any>, second: () => Promise<any>) => {
+            const original = service[method].bind(service);
+            let reached!: () => void;
+            const gate = new Promise<void>((r) => (reached = r));
+            let used = false;
+            service[method] = async (...args: unknown[]) => {
+                const result = await original(...args);
+                if (!used) {
+                    used = true;
+                    reached();
+                    await sleep(120);
+                }
+                return result;
+            };
+            try {
+                const one = first().then((x: any) => x);
+                await gate;
+                service[method] = original;
+                const two = await second();
+                return [await one, two] as const;
+            } finally {
+                service[method] = original;
+            }
+        };
+        void holdAfter;
+        return { h, a, site, service, part, raced };
+    };
+
+    it('P4-15 the site header and footer, the theme, menus, media and forms are written under the site lock: a site that names a part cannot lose it at the same moment (a 409 in_use, never a dangling choice)', async () => {
+        const { a, site, part, raced } = await start();
+        const header = await part({ kind: 'header', name: 'H' });
+        const [update, del] = await raced('partsMap', () => a.put(`/sites/${site.id}`, { header: header.id }), () => a.del(`/parts/${header.id}`));
+        expect([update.status, del.status, del.body.code]).toEqual([200, 409, 'in_use']);
+        expect((await a.get(`/sites/${site.id}`)).body.header).toBe(header.id);
+        expect((await a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] })).status).toBe(201);
+    });
+
+    it('P4-16 removing a palette colour and saving a page or part that uses it at the same moment: the one that comes second sees the other (theme 200 and the save 400 invalid_style)', async () => {
+        const { a, site, raced } = await start();
+        const theme = (await a.get(`/sites/${site.id}`)).body.theme;
+        expect((await a.put(`/sites/${site.id}`, { theme: { ...theme, palette: [{ id: 'brand', name: 'Brand', light: '#aa2200', dark: '#ff8866' }] } })).status).toBe(200);
+        const page = await a.page(site.id, { title: 'P', slug: 'p' });
+        const styled = docOf(block('d', 'divider', {}, { style: { base: { background: 'palette:brand' } } }));
+        const [t, pg] = await raced('checkPaletteRemoval', () => a.put(`/sites/${site.id}`, { theme: { ...theme, palette: [] } }), () => a.put(`/pages/${page.id}`, { revision: 1, document: styled }));
+        expect([t.status, pg.status, pg.body.errors?.[0]?.code]).toEqual([200, 400, 'invalid_style']);
+        expect((await a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId, page.id] })).status).toBe(201);
+    });
+
+    it('P4-17 deleting a menu and saving a part with a block of that menu at the same moment: the part save comes second and is 400 unknown_menu (and the other way round the delete is 409)', async () => {
+        const { a, site, part, raced } = await start();
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'Main', items: [] })).body;
+        const [del, save] = await raced('usageOf', () => a.del(`/menus/${menu.id}`), () => a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'M', document: docOf(block('m1', 'menu', { menu: menu.id })) }));
+        expect([del.status, save.status, save.body.errors?.[0]?.code]).toEqual([204, 400, 'unknown_menu']);
+        const menu2 = (await a.post(`/sites/${site.id}/menus`, { name: 'Second', items: [] })).body;
+        await part({ kind: 'snippet', name: 'M2', document: docOf(block('m1', 'menu', { menu: menu2.id })) });
+        const refused = await a.del(`/menus/${menu2.id}`);
+        expect([refused.status, refused.body.code]).toEqual([409, 'in_use']);
+    });
+
+    it('P4-18 deleting a font and naming it in the theme at the same moment: the theme comes second and is 400 invalid_theme (the file is gone), never a theme with a missing font', async () => {
+        const { a, site, raced } = await start();
+        const font = (await upload(a, site.id, WOFF2, 'brand.woff2', {})).body;
+        const theme = (await a.get(`/sites/${site.id}`)).body.theme;
+        const withFont = { ...theme, fonts: { ...(theme.fonts ?? {}), custom: [{ id: 'brand', family: 'Brand Sans', media: font.id }] } };
+        const [del, put] = await raced('mediaUsage', () => a.del(`/media/${font.id}`), () => a.put(`/sites/${site.id}`, { theme: withFont }));
+        expect([del.status, put.status, put.body.code]).toEqual([204, 400, 'invalid_theme']);
+    });
+
+    it('P4-19 deleting a form and saving a part with a block of that form at the same moment: the part save comes second and is 400', async () => {
+        const { a, site, raced } = await start();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const [del, save] = await raced('usageOf', () => a.del(`/forms/${form.id}`), () => a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'F', document: docOf(formBlock('f1', form.id)) }));
+        expect([del.status, save.status]).toEqual([204, 400]);
+        expect(save.body.errors[0].code).toBe('unknown_form');
+    });
+
+    it('P4-20 a copy is named <name> (copy), then (copy 2) ...: the name is cut by code points so that the whole is at most 100, the suffix is never cut, never a lone surrogate', async () => {
+        const { a, site, part } = await start();
+        const emoji = await part({ kind: 'snippet', name: `${'a'.repeat(99)}😀` });
+        expect([...emoji.name].length).toBe(100);
+        const first = (await a.post(`/parts/${emoji.id}/duplicate`)).body;
+        const second = (await a.post(`/parts/${emoji.id}/duplicate`)).body;
+        expect(first.name).toBe(`${'a'.repeat(93)} (copy)`);
+        expect(second.name).toBe(`${'a'.repeat(91)} (copy 2)`);
+        const names = [`${'😀'.repeat(100)}`, 'x'.repeat(100)];
+        for (const base of names) {
+            const p = await part({ kind: 'footer', name: base });
+            const c1 = (await a.post(`/parts/${p.id}/duplicate`)).body.name;
+            const c2 = (await a.post(`/parts/${p.id}/duplicate`)).body.name;
+            for (const n of [c1, c2]) {
+                expect([...n].length).toBe(100);
+                expect(LONE_SURROGATE.test(n)).toBe(false);
+            }
+            expect(c1.endsWith(' (copy)')).toBe(true);
+            expect(c2.endsWith(' (copy 2)')).toBe(true);
+        }
+        // a short name: plain suffixes, and the copy of a copy
+        const short = await part({ kind: 'shared', name: 'Box' });
+        expect((await a.post(`/parts/${short.id}/duplicate`)).body.name).toBe('Box (copy)');
+        const again = (await a.post(`/parts/${short.id}/duplicate`)).body;
+        expect(again.name).toBe('Box (copy 2)');
+        expect((await a.post(`/parts/${again.id}/duplicate`)).body.name).toBe('Box (copy 2) (copy)');
+        // a page keeps the same rule for its title (200 code points)
+        const page = await a.page(site.id, { title: '😀'.repeat(200), slug: 'emoji' });
+        const copy = (await a.post(`/pages/${page.id}/duplicate`)).body;
+        expect([[...copy.title].length, copy.title.endsWith(' (copy)'), LONE_SURROGATE.test(copy.title)]).toEqual([200, true, false]);
+    });
+
+    it('P4-21 names: trimmed and stored NFC; the same after NFC and lower-casing (NFC and NFD forms are one name), no case folding (Straße and STRASSE are two names); q follows the same rule; the 101st code point is too long', async () => {
+        const { a, site, part } = await start();
+        const nfc = await part({ kind: 'header', name: '  Café  ' });
+        expect(nfc.name).toBe('Café'.normalize('NFC'));
+        const dup = await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'CAFE\u0301' });
+        expect([dup.status, dup.body.code]).toEqual([409, 'name_taken']);
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'cafe\u0301' })).status).toBe(409);
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'footer', name: 'cafe\u0301' })).status).toBe(201);
+        expect((await part({ kind: 'snippet', name: 'Straße' })).name).toBe('Straße');
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'STRASSE' })).status).toBe(201);
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'STRAßE' })).status).toBe(409);
+        const found = (await a.get(`/sites/${site.id}/parts?q=${encodeURIComponent('CAFE\u0301')}`)).body;
+        expect(found.items.map((p: any) => p.kind).sort()).toEqual(['footer', 'header']);
+        expect((await a.get(`/sites/${site.id}/parts?q=strasse`)).body.items.map((p: any) => p.name)).toEqual(['STRASSE']);
+        // 100 code points are fine (an astral character is one), 101 are not
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'template', name: '😀'.repeat(100) })).status).toBe(201);
+        expect((await a.post(`/sites/${site.id}/parts`, { kind: 'template', name: '😀'.repeat(101) })).body).toMatchObject({ field: 'name' });
+    });
+
+    it('P4-22 the list is ordered by the stored name in code unit order, then by id: the same on every store', async () => {
+        const { a, site, part } = await start();
+        for (const name of ['b', 'a', 'Z', 'é', 'e', 'Ab', '_x', '10', '9']) await part({ kind: 'snippet', name });
+        await part({ kind: 'shared', name: 'B' });
+        const same1 = await part({ kind: 'footer', name: 'same' });
+        const same2 = await part({ kind: 'header', name: 'same' });
+        const names = (await a.get(`/sites/${site.id}/parts?size=100`)).body.items.map((p: any) => p.name);
+        expect(names.slice(0, 11)).toEqual(['10', '9', 'Ab', 'B', 'Z', '_x', 'a', 'b', 'e', 'same', 'same']);
+        expect(names[11]).toBe('é');
+        const ids = (await a.get(`/sites/${site.id}/parts?size=100&q=same`)).body.items.map((p: any) => p.id);
+        expect(ids).toEqual([same1.id, same2.id].sort());
+    });
+
+    it('P4-23 audit and change events of parts: site.part.create / update / delete with siteId, partId and kind (update also revision, a duplicate also from)', async () => {
+        const { h, a, site, part } = await start();
+        const created = await part({ kind: 'shared', name: 'S' });
+        await a.put(`/parts/${created.id}`, { revision: 1, name: 'S2' });
+        const copy = (await a.post(`/parts/${created.id}/duplicate`)).body;
+        await a.del(`/parts/${copy.id}`);
+        const events = h.audit.filter((e) => String(e.event).startsWith('site.part.')).map((e) => [e.event, e.properties]);
+        expect(events).toEqual([
+            ['site.part.create', { siteId: site.id, partId: created.id, kind: 'shared' }],
+            ['site.part.update', { siteId: site.id, partId: created.id, kind: 'shared', revision: 2 }],
+            ['site.part.create', { siteId: site.id, partId: copy.id, from: created.id, kind: 'shared' }],
+            ['site.part.delete', { siteId: site.id, partId: copy.id, kind: 'shared' }],
+        ]);
+    });
+
+    it('P4-24 a copy counts toward the 100 parts: the 101st part, copied or created, is 409 too_many_parts', async () => {
+        const { a, site } = await start();
+        for (let i = 0; i < 100; i++) expect((await a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: `S${i}` })).status).toBe(201);
+        const first = (await a.get(`/sites/${site.id}/parts?size=1`)).body.items[0];
+        const copy = await a.post(`/parts/${first.id}/duplicate`);
+        expect([copy.status, copy.body.code]).toEqual([409, 'too_many_parts']);
+    }, 60000);
+
+    it('P4-25 a background image of a style used inside a part counts as a media use: the usage of the media lists the part and the delete is 409', async () => {
+        const { a, site, part } = await start();
+        const image = (await upload(a, site.id, PNG, 'bg.png')).body;
+        const sn = await part({ kind: 'snippet', name: 'Bg', document: docOf(block('d', 'divider', {}, { style: { base: { backgroundImage: image.id } } })) });
+        const usage = (await a.get(`/media/${image.id}/usage`)).body;
+        expect(usage.parts).toEqual([{ id: sn.id, name: 'Bg', kind: 'snippet' }]);
+        const del = await a.del(`/media/${image.id}`);
+        expect([del.status, del.body.code]).toEqual([409, 'in_use']);
+    });
+
+    it('P4-26 nulls: document null is 400 invalid_document on create and update; absent document on create is the empty one; name null or empty on update is 400; kind null on update is 400 immutable; a body that is not an object is 400', async () => {
+        const { a, site, part } = await start();
+        const bad = await a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'N', document: null });
+        expect([bad.status, bad.body.code]).toEqual([400, 'invalid_document']);
+        const made = await part({ kind: 'snippet', name: 'N' });
+        expect(made.document).toEqual({ version: 1, blocks: [] });
+        expect((await a.put(`/parts/${made.id}`, { revision: 1, document: null })).body.code).toBe('invalid_document');
+        expect((await a.put(`/parts/${made.id}`, { revision: 1, name: null })).body).toMatchObject({ field: 'name' });
+        expect((await a.put(`/parts/${made.id}`, { revision: 1, name: '  ' })).body).toMatchObject({ field: 'name' });
+        expect((await a.put(`/parts/${made.id}`, { revision: 1, kind: null })).body.code).toBe('immutable');
+        expect((await a.put(`/parts/${made.id}`, [])).status).toBe(400);
+        expect((await a.put(`/parts/${made.id}`, { revision: 1 })).status).toBe(200);
+    });
+
+    it('P4-27 revisions read in today\'s shape: a snapshot without header and footer answers default, its document is normalized', async () => {
+        const { a, site, service } = await start();
+        const page = await a.page(site.id, { title: 'Old', slug: 'old', document: docOf(text('t', 'x')) });
+        // an old snapshot: no header and footer, a hero with the former layout and hideOn
+        const store = service.store;
+        const old = await store.getRevision(page.id, 1);
+        delete old.snapshot.header;
+        delete old.snapshot.footer;
+        old.snapshot.document = docOf(block('h1', 'hero', { title: 'T', layout: 'split' }, { hideOn: ['mobile'] }));
+        if (kind === 'memory') store.revisions.set(`${page.id}:1`, old);
+        else await store.session(async ({ db, t, q }: any) => db.query(`UPDATE ${t('SiteRevisions')} SET ${q('Snapshot')} = ? WHERE ${q('PageId')} = ? AND ${q('Revision')} = ?`, [JSON.stringify(old.snapshot), page.id, 1]));
+        const rev = (await a.get(`/pages/${page.id}/revisions/1`)).body;
+        expect([rev.snapshot.header, rev.snapshot.footer]).toEqual(['default', 'default']);
+        const b = rev.snapshot.document.blocks[0];
+        expect([b.hideOn, b.style, b.settings.variant, b.settings.layout]).toEqual([undefined, { mobile: { hidden: true } }, 'image-right', undefined]);
+    });
+
+    it('P4-29 a font of exactly 2 MiB is accepted and one byte more is 413; a chrome choice that no longer names a part is refused at publish with the page and the path (header or footer)', async () => {
+        const { a, site, part, service } = await start();
+        const exact = Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(2 * 1024 * 1024 - 4)]);
+        expect((await upload(a, site.id, exact, 'exact.woff2', {})).status).toBe(201);
+        expect((await upload(a, site.id, Buffer.concat([exact, Buffer.from([0])]), 'over.woff2', {})).status).toBe(413);
+        const header = await part({ kind: 'header', name: 'H' });
+        const page = await a.page(site.id, { title: 'P', slug: 'p', header: header.id });
+        await service.store.deletePart(header.id);
+        const res = await a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId, page.id] });
+        expect([res.status, res.body.code]).toEqual([400, 'invalid_document']);
+        expect(res.body.errors.map((e: any) => [e.pageId, e.path, e.code])).toEqual([[page.id, 'header', 'unknown_part']]);
+    });
+
+    it('P4-28 the usage reads published revisions in batches: for 50 published pages that were edited since, a part usage is one batched read and no read per page', async () => {
+        const { a, site, service, part } = await start();
+        const shared = await part({ kind: 'shared', name: 'S' });
+        const ids: string[] = [site.homePageId];
+        for (let i = 0; i < 50; i++) ids.push((await a.page(site.id, { title: `P${i}`, slug: `p${i}`, document: docOf(block('s', 'shared', { part: shared.id })) })).id);
+        expect((await a.post(`/sites/${site.id}/publish`, { publish: ids })).status).toBe(201);
+        for (const id of ids.slice(1)) expect((await a.put(`/pages/${id}`, { revision: 1, title: 'Edited' })).status).toBe(200);
+        const store = service.store;
+        const calls = { getRevision: 0, getRevisions: 0, keys: 0 };
+        const one = store.getRevision.bind(store);
+        const many = store.getRevisions.bind(store);
+        store.getRevision = (...x: unknown[]) => (calls.getRevision++, one(...x));
+        store.getRevisions = (keys: unknown[]) => (calls.getRevisions++, (calls.keys += keys.length), many(keys));
+        const usage = (await a.get(`/parts/${shared.id}/usage`)).body;
+        expect(usage.pages.length).toBe(50);
+        expect(calls).toEqual({ getRevision: 0, getRevisions: 1, keys: 50 });
+        const del = await a.del(`/parts/${shared.id}`);
+        expect(del.status).toBe(409);
+        expect([calls.getRevision, calls.getRevisions]).toEqual([0, 2]);
+    }, 60000);
 });
 
 describe('site contract, phase 4: migration and vectors', () => {
