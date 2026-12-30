@@ -8,6 +8,7 @@ import { PagingError, hasQdPermission, pageOf, pagingOf, type PageRequest } from
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { AiCapabilityError, type AiConversation, type AiPart, type AiStoredMessage } from './model';
 import { AiError } from './errors';
+import { approvalView, canGrantApproval } from './approvals';
 import type { AiCompletion } from './completion';
 import { UNKNOWN_CAPABILITIES } from './completion';
 import type { AiStreams } from './events';
@@ -271,7 +272,7 @@ export function createAiController(deps: AiApiDeps): Router {
         '/conversations/:id',
         wrap(async (req, res) => {
             const { conversation } = await find(req, { audit: true });
-            res.json({ ...viewOf(conversation, can(asContext(req, deps), 'ai:admin')), approvals: await store.approvals.pending(conversation.id) });
+            res.json({ ...viewOf(conversation, can(asContext(req, deps), 'ai:admin')), approvals: (await store.approvals.pending(conversation.id)).map((a) => approvalView(a, canGrantApproval(a.tool, a.class, deps.settings().alwaysAsk))) });
         }),
     );
 

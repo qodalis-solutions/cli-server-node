@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
-import { argsHash, decideApproval } from './approvals';
+import { approvalView, argsHash, canGrantApproval, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
 import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
@@ -430,7 +430,7 @@ export class AiTurnRunner {
             edited = { args: d.args, argsHash: argsHash(d.args), class: cls };
         }
         const approvedClass = edited?.class ?? approval.class;
-        if (approving && d.scope === 'conversation' && !decideApproval({ tool: approval.tool, cls: approvedClass, alwaysAsk: settings.alwaysAsk, grants: [] }).canGrant) {
+        if (approving && d.scope === 'conversation' && !canGrantApproval(approval.tool, approvedClass, settings.alwaysAsk)) {
             throw new AiError('bad_request', 'This call cannot be approved for the whole conversation.', 400);
         }
         await this.locked(conversationId, async () => {
@@ -849,16 +849,7 @@ export class AiTurnRunner {
             status: 'pending',
         };
         await this.deps.store.approvals.create(approval);
-        await this.emit(run.conversationId, 'approval', {
-            id: approval.id,
-            callId: approval.callId,
-            tool: approval.tool,
-            args: redactDeep(args),
-            class: cls,
-            ...(approval.preview ? { preview: approval.preview } : {}),
-            canGrant,
-            status: 'pending',
-        });
+        await this.emit(run.conversationId, 'approval', approvalView(approval, canGrant));
     }
 
     /** Runs a tool: a built-in in process, a server tool through the tool service as the person, marked with the origin of the assistant. */
