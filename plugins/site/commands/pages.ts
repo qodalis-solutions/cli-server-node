@@ -153,7 +153,6 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
             parameters: [new CliCommandParameterDescriptor('note', 'A note kept with the new version', false, 'string'), ...(name === 'unpublish' ? [yesParam] : [])],
             async run(c) {
                 if (!c.plain.length) throw new SiteError(`usage: site pages ${name} <page>...`, 400, undefined, 'usage');
-                if (service.render !== 'server') throw new SiteError(CLIENT_RENDER);
                 const bySite = new Map<string, string[]>();
                 const paths: string[] = [];
                 for (const ref of c.plain) {
@@ -162,6 +161,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
                     paths.push(page.path);
                 }
                 if (name === 'unpublish' && !confirmed(c, `take ${paths.join(', ')} off the live site`)) return 1;
+                if (service.render !== 'server') throw new SiteError(CLIENT_RENDER);
                 const note = arg(c, 'note');
                 for (const [siteId, ids] of bySite) {
                     const version = (await service.publish(siteId, { ...(name === 'publish' ? { publish: ids } : { unpublish: ids }), ...(note ? { note } : {}) }, c.caller)) as Json;

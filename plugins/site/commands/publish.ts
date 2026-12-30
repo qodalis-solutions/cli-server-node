@@ -24,7 +24,6 @@ export function publishCommand(service: SiteService): ICliCommandProcessor {
         ],
         async run(c) {
             const site = await resolveSite(c, need(c, 0, 'site publish <site>'));
-            if (service.render !== 'server') throw new SiteError(CLIENT_RENDER);
             const ids = async (value: string | undefined) => {
                 const out: string[] = [];
                 for (const ref of list_(value)) out.push((await resolvePage(c, ref.includes(':') || /^[0-9A-Z]{26}$/.test(ref) ? ref : `${site.id}:${ref}`)).id);
@@ -34,6 +33,7 @@ export function publishCommand(service: SiteService): ICliCommandProcessor {
             const unpublish = await ids(arg(c, 'unpublish'));
             if (c.command.args?.all === true || c.command.args?.all === 'true') publish.push(...(await service.pagesToPublish(site.id)).filter((id) => !publish.includes(id)));
             if (unpublish.length && !confirmed(c, `take ${unpublish.length} page(s) off the live site`)) return 1;
+            if (service.render !== 'server') throw new SiteError(CLIENT_RENDER);
             const note = arg(c, 'note');
             const version = (await service.publish(site.id, { publish, unpublish, ...(note ? { note } : {}) }, c.caller)) as Json;
             c.out.success(`Version ${version.number} is live (${version.fileCount} files).`);

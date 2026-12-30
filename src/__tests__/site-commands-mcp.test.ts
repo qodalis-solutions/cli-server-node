@@ -38,6 +38,10 @@ describe('site terminal commands', () => {
         expect(list.plain).toMatch(/live/);
         const paged = json((await runCommand(h.cli, 'site sites list --json --take 1 --skip 1')).text);
         expect([paged.items.length, paged.total]).toEqual([1, 2]);
+        // a take above 100 is refused, not clamped
+        const big = await runCommand(h.cli, 'site sites list --json --take 101');
+        expect([big.exitCode, big.plain]).toEqual([1, expect.stringMatching(/from 1 to 100/)]);
+        expect((await runCommand(h.cli, 'site sites list --json --take 100')).exitCode).toBe(0);
         // the bare command is the list
         expect((await runCommand(h.cli, 'site sites')).plain).toMatch(/One/);
     });
@@ -136,6 +140,10 @@ describe('site terminal commands', () => {
             expect([line, res.exitCode]).toEqual([line, 1]);
             expect(res.plain).toMatch(/publish from the Console or with `site-engine publish`/);
         }
+        // without --yes the question comes first: "Would ...", nothing about rendering
+        const would = await runCommand(h.cli, `site pages unpublish ${about.id}`);
+        expect([would.exitCode, would.plain]).toEqual([1, expect.stringMatching(/Would .*run it again with --yes/)]);
+        expect(would.plain).not.toMatch(/site-engine publish/);
     });
 });
 

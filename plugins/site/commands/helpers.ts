@@ -108,7 +108,8 @@ export function paging(c: Ctx): { page: { skip: number; take: number }; query: {
         return { page: { skip: (n - 1) * take, take }, query: { page: n, size: take } };
     }
     const page = QdPaging.from(c.command, 20);
-    const take = Math.min(page.take, 100);
+    if (page.take > 100) throw new SiteError('take must be a whole number from 1 to 100', 400, 'take');
+    const take = page.take;
     return { page: { skip: page.skip, take }, query: { page: Math.floor(page.skip / take) + 1, size: take } };
 }
 
