@@ -1,0 +1,193 @@
+import { col, CliCommandParameterDescriptor, type ICliCommandProcessor } from '@qodalis/server-abstractions';
+import { isNotFound } from '../media-files';
+import { SiteError, SitePermissions } from '../model';
+import type { SiteService } from '../service';
+import { MAX_THEME_UPLOAD_BYTES } from '../themes';
+import { arg, command, confirmed, group, jsonOutParam, need, pagingParams, paging, printJson, printList, qParam, resolveSite, yesParam, type Ctx, type Json } from './helpers';
+
+const PREFIX = '/api/v1/qd/site';
+const flag = (c: Ctx, name: string): boolean => {
+    const v = c.command.args?.[name];
+    return v !== undefined && v !== false && v !== 'false';
+};
+
+/** A package of Files, read with the caller's `files:read` (503 when the file service is absent). */
+async function readPackage(c: Ctx, path: string): Promise<Buffer> {
+    const files = c.service.options.files();
+    if (!files) throw new SiteError('the filesystem plugin is not loaded: install reads the package from a file of Files', 503, undefined, 'files_unavailable');
+    if (!c.caller.can('files:read')) throw new SiteError('forbidden: missing permission files:read', 403);
+    try {
+        const stat = await files.stat(path);
+        if (stat.type !== 'file') throw new SiteError(`${path} is a folder`, 400, 'file');
+        if (stat.size > MAX_THEME_UPLOAD_BYTES) throw new SiteError(`${path} is larger than ${MAX_THEME_UPLOAD_BYTES / 1024 / 1024} MB`, 400, 'file', 'too_large');
+        return await files.readBytes(path, stat.size);
+    } catch (err) {
+        if (err instanceof SiteError) throw err;
+        if (isNotFound(err)) throw new SiteError(`file not found: ${path}`, 404, 'file');
+        if (err instanceof Error && err.name === 'PermissionDeniedError') throw new SiteError(`forbidden: ${path} is outside the folders of Files`, 403, 'file');
+        throw err;
+    }
+}
+
+const noteWarnings = (c: Ctx, warnings: unknown): void => {
+    for (const w of Array.isArray(warnings) ? warnings : []) c.out.warning(typeof w === 'string' ? w : String((w as Json).message ?? w));
+};
+
+export function themesCommands(service: SiteService): ICliCommandProcessor[] {
+    const list = command(service, {
+        command: 'list',
+        description: 'Lists the installed themes (the looks a site can have): id, name, version, source, and the sites that use each',
+        usage: 'site themes list [--q text] [--page n --size n] [--json]',
+        example: 'site themes list',
+        permission: SitePermissions.Read,
+        parameters: [jsonOutParam, qParam('the id, name, author or description'), ...pagingParams],
+        async run(c) {
+            const q = arg(c, 'q');
+            const result = await service.themes.list({ ...paging(c).query, ...(q ? { q } : {}) });
+            printList(c, result as { items: Json[]; total: number }, 'No themes installed.', [col.code('Id'), col.text('Name'), col.text('Version'), col.text('Source'), col.text('Scripts'), col.text('Used by')], (t: Json) => [t.id, t.name, t.version, t.source, t.hasScripts ? (t.scriptsActive ? 'yes' : 'off') : '-', t.usedBy], (t: Json) => `site themes show ${t.id}`);
+        },
+    });
+    const show = command(service, {
+        command: 'show',
+        description: 'Shows a theme: its version, author, what it brings (pages, sections, parts, blocks, colour schemes) and the sites that use it',
+        usage: 'site themes show <theme> [--json]',
+        example: 'site themes show harbor',
+        permission: SitePermissions.Read,
+        parameters: [jsonOutParam],
+        async run(c) {
+            const t = (await service.themes.get(need(c, 0, 'site themes show <theme>'))) as Json;
+            if (c.wantsJson) return void printJson(c, t);
+            c.out.keyValue({ Id: t.id, Name: t.name, Version: t.version, Author: t.author, Description: t.description, Source: t.source, License: t.license ?? '-', Scripts: t.hasScripts ? (t.scriptsActive ? 'yes' : 'yes, not run on this server') : 'no', Size: `${t.size} bytes`, 'Used by': (t.sites as Json[]).map((s) => s.name).join(', ') || '-' });
+            const k = t.contents as Json;
+            c.out.text(`Brings ${k.pages} page(s), ${k.sections} section(s), ${k.parts} part(s), ${k.blocks} block(s) and ${(k.schemes as Json[]).length} colour scheme(s)${(k.schemes as Json[]).length ? `: ${(k.schemes as Json[]).map((s) => s.id).join(', ')}` : ''}.`);
+        },
+    });
+    const install = command(service, {
+        command: 'install',
+        description: 'Installs a theme package (a zip of Files, needs files:read; needs site:themes). A bad package is refused with the reasons',
+        usage: 'site themes install <file> [--replace] [--downgrade]',
+        example: 'site themes install /data/themes/harbor-3.1.1.zip',
+        permission: SitePermissions.Themes,
+        parameters: [new CliCommandParameterDescriptor('replace', 'Replace the theme when its id is installed', false, 'boolean'), new CliCommandParameterDescriptor('downgrade', 'With --replace: allow an older version', false, 'boolean')],
+        async run(c) {
+            const path = need(c, 0, 'site themes install <file>');
+            const buffer = await readPackage(c, path);
+            const { theme, created } = await service.themes.upload({ buffer }, c.caller, { ...(flag(c, 'replace') ? { replace: true } : {}), ...(flag(c, 'downgrade') ? { downgrade: true } : {}) });
+            c.out.success(`Theme "${theme.name}" ${theme.version} ${created ? 'installed' : `updated from ${String(theme.previousVersion)}`}.`);
+            noteWarnings(c, theme.warnings);
+            for (const n of (theme.notes as string[] | undefined) ?? []) c.out.info(n);
+        },
+    });
+    const download = command(service, {
+        command: 'download',
+        description: 'Prints the address that downloads the package of a theme as a zip (needs site:themes)',
+        usage: 'site themes download <theme>',
+        example: 'site themes download harbor',
+        permission: SitePermissions.Themes,
+        async run(c) {
+            const id = need(c, 0, 'site themes download <theme>');
+            await service.themes.download(id, c.caller);
+            c.out.text(`${PREFIX}/themes/${id}/download`);
+        },
+    });
+    const rm = command(service, {
+        command: 'rm',
+        description: 'Removes an installed theme (needs site:themes; refused for a bundled theme and while a site uses it)',
+        usage: 'site themes rm <theme> --yes',
+        example: 'site themes rm my-look --yes',
+        permission: SitePermissions.Themes,
+        parameters: [yesParam],
+        async run(c) {
+            const id = need(c, 0, 'site themes rm <theme> --yes');
+            if (!confirmed(c, `remove the theme ${id}`)) return 1;
+            await service.themes.remove(id, c.caller);
+            c.out.success(`Theme ${id} removed.`);
+        },
+    });
+    const apply = command(service, {
+        command: 'apply',
+        description: 'Puts an installed theme on a site (needs site:design): its colours and fonts and its header and footer; nothing is published. `base` is the built-in look',
+        usage: 'site themes apply <site> <theme> [--scheme id] [--keep-tokens] [--keep-chrome]',
+        example: 'site themes apply shop harbor --scheme pine',
+        permission: SitePermissions.Read,
+        parameters: [
+            new CliCommandParameterDescriptor('scheme', 'A colour scheme of the theme', false, 'string'),
+            new CliCommandParameterDescriptor('keep-tokens', "Keep the site's own colours and fonts", false, 'boolean'),
+            new CliCommandParameterDescriptor('keep-chrome', "Keep the site's own header and footer", false, 'boolean'),
+        ],
+        async run(c) {
+            const usage = 'site themes apply <site> <theme>';
+            const site = await resolveSite(c, need(c, 0, usage));
+            const themeId = need(c, 1, usage);
+            const scheme = arg(c, 'scheme');
+            const done = (await service.applyTheme(site.id, { themeId, ...(scheme ? { scheme } : {}), tokens: flag(c, 'keep-tokens') ? 'keep' : 'theme', chrome: flag(c, 'keep-chrome') ? 'keep' : 'theme' }, c.caller)) as Json;
+            c.out.success(`Theme ${done.site.themeId} is on "${done.site.name}" (revision ${done.site.revision}); publish to put it live.`);
+            noteWarnings(c, done.warnings);
+        },
+    });
+    const preview = command(service, {
+        command: 'preview',
+        description: 'Renders a page as it would look with a theme, without changing the site; prints the HTML (or the size with no --json)',
+        usage: 'site themes preview <site> <page> [<theme>] [--scheme id] [--json] (a page is its id or a path such as /about)',
+        example: 'site themes preview shop /about harbor',
+        permission: SitePermissions.Read,
+        parameters: [jsonOutParam, new CliCommandParameterDescriptor('scheme', 'A colour scheme of the theme', false, 'string')],
+        async run(c) {
+            const usage = 'site themes preview <site> <page> [<theme>]';
+            const site = await resolveSite(c, need(c, 0, usage));
+            const ref = need(c, 1, usage);
+            const page = await service.findPage(site.id, ref);
+            if (!page) throw new SiteError(`page not found: ${ref}`, 404);
+            const themeId = c.plain[2];
+            const scheme = arg(c, 'scheme');
+            const result = (await service.previewPage(site.id, { pageId: page.id, ...(themeId ? { themeId } : {}), ...(scheme ? { scheme } : {}) }, c.caller)) as Json;
+            if (c.wantsJson) return void printJson(c, result);
+            c.out.text(String(result.html));
+        },
+    });
+    const exportCmd = command(service, {
+        command: 'export',
+        description: 'Saves a site as a theme package: its colours and fonts, header and footer, and the pages and shared sections you choose (needs site:design and site:themes)',
+        usage: 'site themes export <site> <id> --name <text> [--version 1.0.0] [--author <text>] [--description <text>] [--pages /,/about] [--sections a,b] [--replace]',
+        example: 'site themes export shop my-look --name "My look" --pages /,/about',
+        permission: SitePermissions.Read,
+        parameters: [
+            new CliCommandParameterDescriptor('name', 'The name of the theme', false, 'string'),
+            new CliCommandParameterDescriptor('version', 'Its version (default 1.0.0)', false, 'string'),
+            new CliCommandParameterDescriptor('author', 'The author (default: you)', false, 'string'),
+            new CliCommandParameterDescriptor('description', 'A short description', false, 'string'),
+            new CliCommandParameterDescriptor('pages', 'Pages to include (ids or paths such as /about), separated by commas', false, 'string'),
+            new CliCommandParameterDescriptor('sections', 'Shared parts to include as sections (ids or names), separated by commas', false, 'string'),
+            new CliCommandParameterDescriptor('replace', 'Replace an installed theme with this id', false, 'boolean'),
+        ],
+        async run(c) {
+            const usage = 'site themes export <site> <id> --name <text>';
+            const site = await resolveSite(c, need(c, 0, usage));
+            const id = need(c, 1, usage);
+            const name = arg(c, 'name');
+            if (!name) throw new SiteError(`usage: ${usage}`, 400, undefined, 'usage');
+            const list = (key: string) => (arg(c, key) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+            const pages: string[] = [];
+            for (const ref of list('pages')) {
+                const page = await service.findPage(site.id, ref);
+                if (!page) throw new SiteError(`page not found: ${ref}`, 404);
+                pages.push(page.id);
+            }
+            const sections: string[] = [];
+            for (const ref of list('sections')) {
+                const part = (await service.listParts(site.id, { kind: 'shared', size: 100 } as never)).items.find((p: Json) => p.id === ref || p.name === ref);
+                if (!part) throw new SiteError(`shared part not found: ${ref}`, 404);
+                sections.push(part.id);
+            }
+            const { theme, created } = await service.exportTheme(site.id, { id, name, version: arg(c, 'version') ?? '1.0.0', author: arg(c, 'author') ?? c.caller.name ?? 'Unknown', ...(arg(c, 'description') ? { description: arg(c, 'description') } : {}), pages, sections, ...(flag(c, 'replace') ? { replace: true } : {}) }, c.caller);
+            c.out.success(`Site "${site.name}" saved as the theme "${theme.name}" ${theme.version} (${created ? 'installed' : 'replaced'}); download it from ${PREFIX}/themes/${id}/download.`);
+            noteWarnings(c, theme.warnings);
+        },
+    });
+    return [list, show, install, download, rm, apply, preview, exportCmd];
+}
+
+export const themesGroup = (service: SiteService): ICliCommandProcessor => {
+    const subs = themesCommands(service);
+    return group('themes', 'Installed themes (the looks of sites): list, show, install, download, rm, apply, preview, export', subs, { fallback: subs[0], example: 'site themes list' });
+};

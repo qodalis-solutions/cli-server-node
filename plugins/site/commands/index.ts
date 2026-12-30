@@ -9,12 +9,13 @@ import { partsGroup } from './parts';
 import { exportCommand, flowsGroup, publishCommand, redirectsGroup, versionsGroup } from './publish';
 import { infoCommands, sitesGroup } from './sites';
 import { themeGroup } from './theme';
+import { themesGroup } from './themes';
 
 export { terminalCaller } from './helpers';
 
 /**
  * `site`: everything the Console does to a site, from the terminal (the commands call the service as the routes do, with the calling user):
- * `info`, `stats`, `sites`, `pages`, `parts`, `menus`, `media`, `forms`, `data`, `theme`, `publish`, `versions`, `redirects`, `export`, `flows`.
+ * `info`, `stats`, `sites`, `pages`, `parts`, `menus`, `media`, `forms`, `data`, `theme`, `themes`, `publish`, `versions`, `redirects`, `export`, `flows`.
  * Every list is paged (`--page`/`--size`, or `--skip`/`--take`) and prints JSON with `--json`; a target is an id, or a site's name or address, or `<site>:<path>` for a page.
  */
 export class CliSiteCommandProcessor extends CliCommandProcessor {
@@ -37,6 +38,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
             formsGroup(service),
             dataGroup(service),
             themeGroup(service),
+            themesGroup(service),
             publishCommand(service),
             versionsGroup(service),
             redirectsGroup(service),

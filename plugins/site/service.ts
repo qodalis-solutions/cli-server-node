@@ -1146,7 +1146,7 @@ export class SiteService {
      * `POST /sites/{id}/theme/export` `{ id, name, version, author, description?, pages?: [pageId], sections?: [partId], replace? }`: the site as a theme package, installed with source
      * `export` (download it like any theme). Needs `site:design` and `site:themes` (403 first). The answer is the installed theme with the `warnings` of the export.
      */
-    async exportTheme(siteId: string, body: unknown, caller: SiteCaller) {
+    async exportTheme(siteId: string, body: unknown, caller: SiteCaller): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Design);
         this.require(caller, SitePermissions.Themes);
