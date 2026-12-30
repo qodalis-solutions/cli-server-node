@@ -66,7 +66,7 @@ import { addPublicApi } from './public-api';
 // File storage providers — uncomment the one you want to use:
 import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 // import { OsFileStorageProvider } from '@qodalis/server-plugin-filesystem';
-// import { JsonFileStorageProvider } from '@qodalis/server-plugin-filesystem-json';
+import { JsonFileStorageProvider } from '@qodalis/server-plugin-filesystem-json';
 // import { SqliteFileStorageProvider } from '@qodalis/server-plugin-filesystem-sqlite';
 // import { S3FileStorageProvider } from '@qodalis/server-plugin-filesystem-s3';
 
@@ -401,8 +401,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // By default, InMemoryFileStorageProvider is used. You can
         // switch to a different provider using setFileStorageProvider().
         //
-        // Option 1: In-memory (default — files are lost on restart)
-        builder.setFileStorageProvider(new InMemoryFileStorageProvider());
+        // Option 1: In-memory (default — files are lost on restart); with QD_DEMO_FILES=<path> the JSON file storage keeps them at that path
+        builder.setFileStorageProvider(process.env.QD_DEMO_FILES ? new JsonFileStorageProvider({ filePath: process.env.QD_DEMO_FILES }) : new InMemoryFileStorageProvider());
 
         // Option 2: OS filesystem (reads/writes real files on disk)
         // builder.setFileStorageProvider(
@@ -639,7 +639,7 @@ mountPlugin(contentPlugin);
 // Site: a site builder in the demo SQLite database (tables QdSite*, migration source qd-site); the Console's Site page,
 // `site` commands and MCP tools; published sites are served by the server itself. One site is seeded and published at
 // /site (the engine renders it in this process); the media of a site are files of Files (the demo's file storage, found through the
-// `filesystem.files` service), uploaded into /site-media/<site> by default. QD_DEMO_SITE_MEDIA (the uploads folder of earlier builds) is ignored.
+// `filesystem.files` service), uploaded into /site-media/<site> by default. QD_DEMO_SITE_MEDIA (the uploads folder of earlier builds) is ignored: set QD_DEMO_FILES=<path> to keep the files (and so the media) across restarts.
 // -----------------------------------------------------------
 const sitePlugin = new QdSiteBuilder()
     .useDatabase(databasesPlugin, 'demo')
