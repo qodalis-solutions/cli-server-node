@@ -26,6 +26,7 @@ import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-
 import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
 import { QdContentBuilder } from '@qodalis/server-plugin-content';
+import { aboutDocument, homeDocument, landingDocument } from './demo-site';
 import { QdSiteBuilder, SYSTEM_CALLER as SITE_SYSTEM_CALLER } from '@qodalis/server-plugin-site';
 import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
 import { QdReportsBuilder } from '@qodalis/server-plugin-reports';
@@ -722,8 +723,9 @@ void sitePlugin.ready
         }
         const service = sitePlugin.service;
         const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SITE_SYSTEM_CALLER);
-        const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SITE_SYSTEM_CALLER);
-        const about = await service.createPage(site.id, { title: 'About', template: 'about' }, SITE_SYSTEM_CALLER);
+        // The demo's pages are about a made-up product (see demo-site.ts); the home page is written once the Blog page exists, because it links to it
+        const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', document: landingDocument({ home: site.homePageId, landing: '', about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
+        const about = await service.createPage(site.id, { title: 'About', slug: 'about', document: aboutDocument({ home: site.homePageId, landing: landing.id, about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
         // Dynamic data: the articles of the content plugin. The Blog page is the paged list at /site/blog; its child item page serves the articles at /site/blog/<slug> (an item page is addressed under its parent)
         await service.updateSite(site.id, { dataCollections: ['content/articles'], revision: site.revision }, SITE_SYSTEM_CALLER);
         const listSettings = { collection: 'content/articles', heading: 'Latest articles', layout: 'cards', titleField: 'title', textField: 'excerpt', imageField: 'coverUrl', dateField: 'publishedAt', sortField: 'publishedAt', sortDir: 'desc', size: 6, paged: true, linkTo: 'item', emptyText: 'No articles yet.' };
@@ -742,6 +744,8 @@ void sitePlugin.ready
             SITE_SYSTEM_CALLER,
         );
         await service.updatePage(blog.id, { revision: blog.revision, document: { version: 1, blocks: [{ id: 'blog-list', type: 'data-list', settings: { ...listSettings, itemPage: { type: 'page', pageId: article.id } } }] } }, SITE_SYSTEM_CALLER);
+        const home = await service.getPage(site.homePageId);
+        await service.updatePage(home.id, { revision: home.revision, document: homeDocument({ home: home.id, landing: landing.id, about: about.id, blog: blog.id }) }, SITE_SYSTEM_CALLER);
         // A data set (a query on the demo's SQLite data) and a form with public fields and one approved submission: both show on the Data tab and on their pages
         const pages = [site.homePageId, landing.id, about.id, blog.id, article.id];
         try {
