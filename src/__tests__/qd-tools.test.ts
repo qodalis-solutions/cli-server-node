@@ -1,6 +1,8 @@
 /** The tool service: the tools a caller may use, called in process (permissions, order, arguments, classes, previews, the audit origin). */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { getQdCaller, type AuditEntry, type QdCaller } from '@qodalis/server-abstractions';
+import request from 'supertest';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { mcpObjectSchema, type McpTool, type McpToolProvider } from '../mcp';
 import { QD_TOOLS_SERVICE, QdToolNotFoundError, type QdTools } from '../tools/qd-tools';
@@ -134,5 +136,17 @@ describe('the tool service', () => {
         const outside = entries.find((e) => e.event === 'x.outside')!;
         expect(outside.metadata?.via).toBeUndefined();
         expect(outside.metadata?.viaId).toBeUndefined();
+    });
+
+    it('serves the built-in tools while the MCP endpoint is off, and the endpoint stays off', async () => {
+        const cli = createQdServer({ allowAnonymousAdmin: true, configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
+        running.push(cli);
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        const names = (await tools.list(caller([]))).map((t) => t.name);
+        expect(names).toContain('server_info');
+        expect(names.some((n) => n.startsWith('config_'))).toBe(true);
+        expect(names.some((n) => n.startsWith('fs_'))).toBe(true);
+        const res = await request(cli.app).post('/api/qd/mcp').send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+        expect(res.status).toBe(404);
     });
 });

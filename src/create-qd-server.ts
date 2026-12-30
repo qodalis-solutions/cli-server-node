@@ -1206,26 +1206,27 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         const person = caller ? { kind: 'person' as const, ...(caller.caller?.userId ? { userId: caller.caller.userId } : {}), ...(caller.caller?.userName ? { userName: caller.caller.userName } : {}), ...(caller.caller?.groups ? { groups: caller.caller.groups } : {}), ...(caller.caller?.tokenId ? { tokenId: caller.caller.tokenId } : {}), admin: caller.hasPermission('secrets:admin') } : { kind: 'person' as const, admin: true };
         return (await secrets.forCaller(person).list({ owner: null, managed: false })).items.map((s) => ({ value: s.name, ...(s.description ? { description: s.description } : {}), ...(s.readable ? {} : { disabled: true, badge: 'unreadable' }) }));
     });
-    if (mcpOptions && qdRoutes) {
+    // The built-in tool providers are served by the tool service whether or not the MCP endpoint is on; only the endpoint itself is behind `mcp`
+    if (qdRoutes) {
         mcpFeatureProviders.push(new NotificationsMcpToolProvider(notifications, notificationViewer));
         mcpFeatures.add('notifications');
     }
+    mcpFeatureProviders.push(
+        new ServerMcpToolProvider({
+            registry,
+            serverName: MCP_SERVER_NAME,
+            version: MCP_SERVER_VERSION,
+            capabilities: () => ({ ...shellCapabilities() }),
+            features: () => {
+                const features = [...mcpFeatures];
+                if (eventSocketManager.shellAuthMode) features.push('shell');
+                if (serverAuth?.protectServer) features.push('users');
+                return features;
+            },
+        }),
+    );
     if (mcpOptions) {
         mcpFeatures.add('mcp');
-        mcpFeatureProviders.push(
-            new ServerMcpToolProvider({
-                registry,
-                serverName: MCP_SERVER_NAME,
-                version: MCP_SERVER_VERSION,
-                capabilities: () => ({ ...shellCapabilities() }),
-                features: () => {
-                    const features = [...mcpFeatures];
-                    if (eventSocketManager.shellAuthMode) features.push('shell');
-                    if (serverAuth?.protectServer) features.push('users');
-                    return features;
-                },
-            }),
-        );
         app.use(
             mcpPath,
             createMcpController({
@@ -1598,10 +1599,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);
     syncRestartNotification(notifications, restart.pending());
     eventBus.subscribe(QD_SERVER_RESTART_REQUIRED_EVENT, () => syncRestartNotification(notifications, restart.pending()), { title: 'Shows or clears the restart notice', system: true });
-    if (mcpOptions) {
-        mcpFeatureProviders.push(new ConfigMcpToolProvider(builder.config, () => serverAuth, anonymousRefusal));
-        mcpFeatures.add('config');
-    }
+    mcpFeatureProviders.push(new ConfigMcpToolProvider(builder.config, () => serverAuth, anonymousRefusal));
+    mcpFeatures.add('config');
 
     logger.info('CLI server created with %d processors', registry.processors.length);
 
