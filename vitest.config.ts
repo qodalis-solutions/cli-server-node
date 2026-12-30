@@ -36,6 +36,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/ai/index.ts',
             ),
+            '@qodalis/server-plugin-ai-anthropic': path.resolve(
+                __dirname,
+                'plugins/ai-anthropic/index.ts',
+            ),
             '@qodalis/server-plugin-content': path.resolve(
                 __dirname,
                 'plugins/content/index.ts',
