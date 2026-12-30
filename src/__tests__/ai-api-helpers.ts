@@ -1,6 +1,6 @@
 /**
  * A real server for the tests of the API of the AI assistant: the users plugin (accounts ann, bob, cleo, dan and root), the ai plugin from its entry, a scripted
- * model provider and the fake tools of `ai-test-helpers`. Accounts: ann `ai:use`; bob `ai:use`, `ai:admin`, `ai:audit`; cleo none; dan `ai:use`.
+ * model provider and the fake tools of `ai-test-helpers`. Accounts: ann `ai:use`; bob `ai:use`, `ai:admin`, `ai:audit`; cleo none; dan `ai:use`; eve `ai:use`, `ai:audit`.
  */
 import request from 'supertest';
 import { mkdirSync, mkdtempSync, rmSync } from 'fs';
@@ -97,7 +97,7 @@ export async function apiServer(options: ApiOptions = {}) {
     if (!options.open) {
         const login = async (username: string, password: string) => (await request(cli.app).post(`${V1}/sessions`).send({ username, password })).body.token as string;
         tokens.root = await login('root', PASS);
-        const accounts: Record<string, string[]> = { ann: ['ai:use'], bob: ['ai:use', 'ai:admin', 'ai:audit'], cleo: [], dan: ['ai:use'] };
+        const accounts: Record<string, string[]> = { ann: ['ai:use'], bob: ['ai:use', 'ai:admin', 'ai:audit'], cleo: [], dan: ['ai:use'], eve: ['ai:use', 'ai:audit'] };
         for (const [name, permissions] of Object.entries(accounts)) {
             await request(cli.app).post(`${V1}/groups`).set('Authorization', `Bearer ${tokens.root}`).send({ name: `${name}s`, permissions }).expect(201);
             await request(cli.app).post(`${V1}/users`).set('Authorization', `Bearer ${tokens.root}`).send({ name, email: `${name}@x.io`, password: `${name}pass`, groups: [`${name}s`] }).expect(201);
