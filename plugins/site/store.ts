@@ -1,0 +1,122 @@
+import type {
+    FormRecord,
+    MediaRecord,
+    MenuRecord,
+    PageRecord,
+    RedirectRecord,
+    RevisionRecord,
+    RoutingEntry,
+    SiteRecord,
+    SubmissionRecord,
+    SubmissionStatus,
+    VersionFileRecord,
+    VersionRecord,
+} from './model';
+
+/** What the publish transaction writes together (see "Publishing" in the spec). */
+export interface PublishCommit {
+    siteId: string;
+    version: VersionRecord;
+    files: VersionFileRecord[];
+    /** The pages whose state changes: published at their current revision (`published`) or back to drafts. */
+    publish: Array<{ pageId: string; revision: number; at: string }>;
+    unpublish: string[];
+    /** Redirects saved (an existing row of the same `fromPath` is replaced) and removed in the same transaction. */
+    redirectsToSave: RedirectRecord[];
+    redirectIdsToDelete: string[];
+    /** Versions beyond this count (newest first) are deleted, never the active one. */
+    keepVersions: number;
+}
+
+/** The site plugin's storage: an in-memory one (tests, the demo) or a database's tables. */
+export interface SiteStore {
+    readonly kind: 'memory' | 'database';
+    readonly ready: Promise<void>;
+
+    // Sites
+    getSite(id: string): Promise<SiteRecord | undefined>;
+    listSites(): Promise<SiteRecord[]>;
+    /** Inserts (`create`) or updates; an update with `expectedRevision` only applies when the stored revision is that one, else throws RevisionConflictError. */
+    saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }): Promise<void>;
+    /** Removes the site and every row it owns. */
+    deleteSite(id: string): Promise<void>;
+    /** The sites that have an active version, for the serving handler. */
+    routingTable(): Promise<RoutingEntry[]>;
+    countSites(): Promise<number>;
+
+    // Pages
+    getPage(id: string): Promise<PageRecord | undefined>;
+    /** Every page of the site (at most 2000), ordered by parent, position, slug. */
+    listPages(siteId: string): Promise<PageRecord[]>;
+    countPages(siteId?: string): Promise<number>;
+    /**
+     * Writes the page and, with `revision`, its revision (older ones beyond `keepRevisions` are dropped, the published one stays).
+     * With `expectedRevision` the update only applies when the stored revision is that one (else RevisionConflictError).
+     * A second page with the same (site, parent, slug) throws StoreConflictError.
+     */
+    savePage(page: PageRecord, options: { create: boolean; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }): Promise<void>;
+    /** Sets parent and position of several pages in one transaction (a move renumbers the siblings). */
+    movePages(moves: Array<{ id: string; parentId: string; position: number; touch: boolean }>, updatedAt: string, updatedBy: string | null): Promise<void>;
+    deletePage(id: string): Promise<void>;
+
+    // Revisions
+    listRevisions(pageId: string, skip: number, take: number): Promise<{ items: Array<Pick<RevisionRecord, 'revision' | 'createdAt' | 'createdBy'>>; total: number }>;
+    getRevision(pageId: string, revision: number): Promise<RevisionRecord | undefined>;
+
+    // Menus
+    listMenus(siteId: string): Promise<MenuRecord[]>;
+    getMenu(id: string): Promise<MenuRecord | undefined>;
+    saveMenu(menu: MenuRecord, options: { create: boolean }): Promise<void>;
+    deleteMenu(id: string): Promise<void>;
+
+    // Forms and submissions
+    listForms(siteId: string): Promise<FormRecord[]>;
+    getForm(id: string): Promise<FormRecord | undefined>;
+    saveForm(form: FormRecord, options: { create: boolean }): Promise<void>;
+    /** Removes the form and its submissions. */
+    deleteForm(id: string): Promise<void>;
+    /** Submissions per form: all and `new`. */
+    submissionCounts(formIds: string[]): Promise<Record<string, { total: number; new: number }>>;
+    newSubmissionCount(): Promise<number>;
+    getSubmission(id: string): Promise<SubmissionRecord | undefined>;
+    saveSubmission(submission: SubmissionRecord): Promise<void>;
+    setSubmissionStatus(id: string, status: SubmissionStatus): Promise<void>;
+    deleteSubmission(id: string): Promise<void>;
+    listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number): Promise<{ items: SubmissionRecord[]; total: number }>;
+    /** Every submission of the form, oldest first (CSV export). */
+    allSubmissions(formId: string): Promise<SubmissionRecord[]>;
+    /** Submissions of the form from this hashed address since `since` (any status). */
+    countSubmissionsByIp(formId: string, ipHash: string, since: string): Promise<number>;
+    /** Removes the form's submissions created before `before`; returns how many. */
+    purgeSubmissions(formId: string, before: string): Promise<number>;
+
+    // Media (the bytes are kept by the service's MediaFiles)
+    getMedia(id: string): Promise<MediaRecord | undefined>;
+    listMedia(siteId: string, q: string | undefined, skip: number, take: number): Promise<{ items: MediaRecord[]; total: number }>;
+    /** Every media of the site (for the bundle and the usage checks; at most a few thousand). */
+    allMedia(siteId: string): Promise<MediaRecord[]>;
+    saveMedia(media: MediaRecord, options: { create: boolean }): Promise<void>;
+    deleteMedia(id: string): Promise<void>;
+
+    // Versions
+    getVersion(id: string): Promise<VersionRecord | undefined>;
+    listVersions(siteId: string, skip: number, take: number): Promise<{ items: VersionRecord[]; total: number }>;
+    /** The highest version number of the site (0 when none). */
+    lastVersionNumber(siteId: string): Promise<number>;
+    getVersionFile(versionId: string, path: string): Promise<VersionFileRecord | undefined>;
+    listVersionFiles(versionId: string): Promise<VersionFileRecord[]>;
+    /** Deletes the version and its files (the service refuses the active one). */
+    deleteVersion(id: string): Promise<void>;
+    setActiveVersion(siteId: string, versionId: string | null, updatedAt: string): Promise<void>;
+    /** The publish transaction. A version number taken meanwhile throws StoreConflictError. Returns the ids of the versions it pruned. */
+    commitPublish(commit: PublishCommit): Promise<string[]>;
+
+    // Redirects
+    listRedirects(siteId: string, skip: number, take: number): Promise<{ items: RedirectRecord[]; total: number }>;
+    allRedirects(siteId: string): Promise<RedirectRecord[]>;
+    getRedirect(id: string): Promise<RedirectRecord | undefined>;
+    findRedirect(siteId: string, fromPath: string): Promise<RedirectRecord | undefined>;
+    /** Inserts; a redirect from the same path already there throws StoreConflictError. */
+    saveRedirect(redirect: RedirectRecord): Promise<void>;
+    deleteRedirect(id: string): Promise<void>;
+}

@@ -36,6 +36,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/content/index.ts',
             ),
+            '@qodalis/server-plugin-site': path.resolve(
+                __dirname,
+                'plugins/site/index.ts',
+            ),
             '@qodalis/server-plugin-reports': path.resolve(
                 __dirname,
                 'plugins/reports/index.ts',

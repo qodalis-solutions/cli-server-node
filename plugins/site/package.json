@@ -1,0 +1,138 @@
+{
+    "name": "@qodalis/server-plugin-site",
+    "version": "3.1.0",
+    "description": "Site builder for the Qodalis server: several sites, a page tree of blocks, drafts and publishing, revisions, site versions with rollback, redirects, menus, forms, uploads, sitemap and robots, zip export, managed from the Console, the terminal and MCP, and served by host name or path",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "console",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "site",
+        "website",
+        "builder",
+        "pages",
+        "forms",
+        "server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/server-node",
+        "directory": "plugins/site"
+    },
+    "dependencies": {
+        "@qodalis/server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/server-plugin-databases": "^3.1.0",
+        "@qodalis/site-engine": "file:../../../site-engine",
+        "multer": "^2.5.0"
+    },
+    "peerDependencies": {
+        "express": "^4.18.0"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "@types/multer": "^2.0.0",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "site",
+        "entry": "./dist/plugin.js",
+        "order": 60,
+        "title": "Site",
+        "icon": "🌐",
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The database that keeps the sites; empty: the default SQL connection; None: in memory (lost on a restart)",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "optional": true,
+                        "noneLabel": "None (in memory)",
+                        "legacy": {
+                            "emptyMeans": "none"
+                        }
+                    }
+                },
+                {
+                    "key": "mediaDir",
+                    "label": "Uploads directory",
+                    "description": "Where uploaded files are kept; empty: <dataDir>/site/media",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "maxUploadMb",
+                    "label": "Largest upload",
+                    "description": "The largest file a site accepts as an upload",
+                    "type": "number",
+                    "default": 10,
+                    "validation": {
+                        "min": 1,
+                        "max": 1024
+                    },
+                    "requiresRestart": true,
+                    "unit": "MB"
+                },
+                {
+                    "key": "cacheSeconds",
+                    "label": "Cache seconds",
+                    "description": "Cache-Control max-age of the served pages",
+                    "type": "number",
+                    "default": 60,
+                    "validation": {
+                        "min": 0,
+                        "max": 86400
+                    },
+                    "unit": "seconds"
+                },
+                {
+                    "key": "submissionsPerHour",
+                    "label": "Submissions per hour",
+                    "description": "The most form posts per hour from one address to one form",
+                    "type": "number",
+                    "default": 10,
+                    "validation": {
+                        "min": 1,
+                        "max": 10000
+                    },
+                    "unit": "per hour"
+                },
+                {
+                    "key": "keepVersions",
+                    "label": "Versions kept",
+                    "description": "The versions kept per site, newest first (the live one is never deleted)",
+                    "type": "number",
+                    "default": 20,
+                    "validation": {
+                        "min": 1,
+                        "max": 1000
+                    }
+                }
+            ]
+        }
+    }
+}

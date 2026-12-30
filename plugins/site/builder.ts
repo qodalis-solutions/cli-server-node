@@ -1,0 +1,280 @@
+import { join } from 'path';
+import type { Router, RequestHandler } from 'express';
+import type { AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
+import { eventFields } from '@qodalis/server-abstractions';
+import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
+import { CliSiteCommandProcessor } from './commands';
+import { SITE_PERMISSION_ENTRIES, SITE_PREFIX, createSiteController } from './controller';
+import { siteConsolePage } from './console-page';
+import { DiskMediaFiles, MemoryMediaFiles, type MediaFiles } from './media-files';
+import { SiteMcpToolProvider } from './mcp';
+import { MemorySiteStore } from './memory-store';
+import { SITE_PUBLIC_PREFIX, SitePermissions } from './model';
+import { siteInstalledPlugin } from './package-info';
+import { createPublicSiteController } from './public-controller';
+import { createSiteHandler } from './serve';
+import { SiteService, type SiteServiceOptions } from './service';
+import { SqlSiteStore, type SiteTableOptions } from './sql-store';
+import type { SiteStore } from './store';
+
+export { SITE_PREFIX, SITE_PUBLIC_PREFIX, SITE_PERMISSION_ENTRIES };
+
+/** The job scheduler the plugin registers its job on (the jobs plugin's `QdJobScheduler`, structurally). */
+export interface SiteJobScheduler {
+    register(job: IQdJob, options: QdJobOptions): string;
+}
+
+export const PURGE_JOB_ID = 'site-purge-submissions';
+export const SITE_CHANGED_EVENT = 'site:changed';
+export const SITE_PUBLISHED_EVENT = 'site:published';
+export const SITE_FORM_SUBMITTED_EVENT = 'site:form-submitted';
+
+export interface QdSitePluginResult {
+    /** The admin API (`/api/v1/qd/site`). */
+    prefix: typeof SITE_PREFIX;
+    router: Router;
+    /** Every route needs `site:read` on a protected server; the service checks the finer permission of each action. */
+    routePermissions: Array<{ path: string; read: string; write: string }>;
+    /** The public routes (`/api/qd/site/public`: uploads and form posts), served without sign-in. */
+    assetRoutes: Array<{ prefix: string; handler: Router }>;
+    /** `GET /api/qd/site/public/*` is open on a protected server (the form post is open as any method under an asset route). */
+    publicRoutes: string[];
+    /** The handler at the server's root that serves the published sites (by host name and path). */
+    rootHandler: RequestHandler;
+    /** The `site` terminal commands. */
+    module: ICliModule;
+    permissions: Array<{ name: string; description: string; group: string }>;
+    installedPlugin: QdInstalledPlugin;
+    /** The Site page of the Qodalis Console (`/qd/modules/site`), when its build is there. */
+    consolePages: QdConsoleModulePage[];
+    /** The `site_*` MCP tools. */
+    mcpProviders: SiteMcpToolProvider[];
+    /** Shared with other plugins as the plugin service `site`. */
+    shared: Array<{ name: string; value: unknown }>;
+    service: SiteService;
+    store: SiteStore;
+    /** Resolves once the store is ready; rejects when the schema fails. */
+    ready: Promise<void>;
+    setEventBus(eventBus: IQdEventBus): void;
+    /** `site:changed` (internal), `site:published` and `site:form-submitted` (flow triggers). */
+    events: QdEventDeclaration[];
+    /** Stops the timer (the purge fallback). */
+    dispose(): void;
+}
+
+/**
+ * The site plugin: several sites, a page tree of blocks, drafts and publishing, revisions, site versions with rollback, redirects, menus, forms, uploads, sitemap and
+ * robots, zip export; the Console's Site page, the `site` terminal commands and MCP tools; and the published sites, served at the server's root by host name or path.
+ * Rendering is done by `@qodalis/site-engine`. In memory by default; `useDatabase` keeps it in the tables of a database of the databases plugin.
+ *
+ * @example
+ * ```ts
+ * mountPlugin(new QdSiteBuilder().useDatabase(databases, 'main').mediaDir('/data/site-media').build());
+ * ```
+ */
+export class QdSiteBuilder {
+    private store?: SiteStore;
+    private serviceOptions: Partial<SiteServiceOptions> = {};
+    private scheduler?: SiteJobScheduler;
+    private consoleDir?: string | false;
+    private media?: string;
+    private backgroundWork = true;
+    private notificationsFn?: () => IQdNotifications | undefined;
+
+    /** Keeps the sites in an in-memory store (the default; lost on a restart, uploads included). */
+    useMemory(): this {
+        this.store = new MemorySiteStore();
+        return this;
+    }
+
+    /** Keeps the sites in the tables of a database of the databases plugin (`QdSite*`, migration source `qd-site`, created when the plugin starts). */
+    useDatabase(databases: QdDatabases | { databases: QdDatabases }, name = 'main', options: SiteTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: QdDatabases }).databases : (databases as QdDatabases);
+        const runner = set.database(name);
+        if (!runner) throw new Error(`unknown database: ${name}`);
+        const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
+        const store = new SqlSiteStore({ connection: runner.connection, ...history, ...options, history });
+        try {
+            (runner as unknown as { addSource(source: QdMigrationSource): void }).addSource(store.migrationSource);
+        } catch {
+            // already added (the plugin built twice)
+        }
+        this.store = store;
+        return this;
+    }
+
+    /** Keeps the sites in a database connection directly (`postgresConnection(pool)`, `sqliteConnection(db)`, ...). */
+    useConnection(connection: QdSqlConnection, options: SiteTableOptions = {}): this {
+        this.store = new SqlSiteStore({ connection, ...options });
+        return this;
+    }
+
+    /** Uses a store of your own. */
+    useStore(store: SiteStore): this {
+        this.store = store;
+        return this;
+    }
+
+    /** Where uploads are kept on local disk, one file per media id (default `<dataDir>/site/media`; the in-memory store keeps them in memory). */
+    mediaDir(dir: string): this {
+        this.media = dir;
+        return this;
+    }
+
+    /** The largest upload in megabytes (default 10). */
+    maxUploadMb(mb: number): this {
+        this.serviceOptions.maxUploadMb = mb;
+        return this;
+    }
+
+    /** `Cache-Control: public, max-age=` of the served pages (default 60 seconds). */
+    cacheSeconds(seconds: number): this {
+        this.serviceOptions.cacheSeconds = seconds;
+        return this;
+    }
+
+    /** The most form posts per hour from one address to one form (default 10). */
+    submissionsPerHour(count: number): this {
+        this.serviceOptions.submissionsPerHour = count;
+        return this;
+    }
+
+    /** The versions kept per site, newest first (default 20; the active one is never deleted). */
+    keepVersions(count: number): this {
+        this.serviceOptions.keepVersions = count;
+        return this;
+    }
+
+    /** `server` (default): this server renders, `POST /publish` works. `client`: the Console builds and uploads (`/bundle` and `/versions`), `/publish` answers 409 `render_on_client`. */
+    render(mode: 'server' | 'client'): this {
+        this.serviceOptions.render = mode;
+        return this;
+    }
+
+    /** The job scheduler (the jobs plugin's `plugin.scheduler`): the job `site-purge-submissions`. */
+    useJobs(scheduler: SiteJobScheduler | undefined): this {
+        this.scheduler = scheduler;
+        return this;
+    }
+
+    /** Whether this process runs the purge of old submissions (default true). */
+    background(enabled = true): this {
+        this.backgroundWork = enabled;
+        return this;
+    }
+
+    /** Writes the changes to the audit log (`site.site.*`, `site.page.*`, `site.publish`, ...). */
+    setAudit(audit: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>): this {
+        this.serviceOptions.audit = audit;
+        return this;
+    }
+
+    /** The server's notifications: a stored submission of a form with `notify` notifies the holders of `site:forms`. */
+    setNotifications(notifications: IQdNotifications | (() => IQdNotifications | undefined) | undefined): this {
+        this.notificationsFn = typeof notifications === 'function' ? notifications : () => notifications;
+        return this;
+    }
+
+    setLogger(logger: SiteServiceOptions['logger']): this {
+        this.serviceOptions.logger = logger;
+        return this;
+    }
+
+    /** The clock (tests). */
+    setClock(now: () => Date): this {
+        this.serviceOptions.now = now;
+        return this;
+    }
+
+    /** Where the Console's site page is; by default the copy next to the plugin, else the installed package. `false` leaves it out. */
+    setConsoleDir(dir: string | false): this {
+        this.consoleDir = dir;
+        return this;
+    }
+
+    build(): QdSitePluginResult {
+        const store = this.store ?? new MemorySiteStore();
+        const files: MediaFiles = store.kind === 'memory' && !this.media ? new MemoryMediaFiles() : new DiskMediaFiles(this.media ?? join(process.cwd(), 'qd-data', 'site', 'media'));
+        let bus: IQdEventBus | undefined;
+        const warn = (what: string, err: unknown) => this.serviceOptions.logger?.warn(`site: ${what} failed: ${String(err)}`);
+        const publish = async (type: string, data: Record<string, unknown>) => {
+            await bus?.publish(type, data);
+        };
+        const service = new SiteService({
+            version: siteInstalledPlugin.version ?? '1.0.0',
+            ...this.serviceOptions,
+            store,
+            files,
+            notifications: this.notificationsFn,
+            // The routing table of this copy is dropped by the service before the change is reported done; the event tells the other copies
+            changed: async (event, properties) => {
+                const [, kind = 'site', action = event] = event.split('.');
+                void bus?.publish(SITE_CHANGED_EVENT, { kind, action, siteId: String(properties?.siteId ?? '') })?.catch?.(() => undefined);
+            },
+            publishEvent: publish,
+        });
+
+        const scheduler = this.backgroundWork ? this.scheduler : undefined;
+        let timer: NodeJS.Timeout | undefined;
+        if (scheduler) {
+            try {
+                scheduler.register(
+                    {
+                        async executeAsync(context) {
+                            const removed = await service.purgeSubmissions();
+                            context.properties.removed = removed;
+                            if (removed === 0) context.discard();
+                        },
+                    },
+                    { id: PURGE_JOB_ID, name: 'Site: purge old submissions', description: 'Removes the form submissions older than the retention of their form', group: 'site', tags: ['site'], interval: '1h', maxRetries: 0 },
+                );
+            } catch (err) {
+                warn(`registering job ${PURGE_JOB_ID}`, err);
+            }
+        } else if (this.backgroundWork) {
+            timer = setInterval(() => service.purgeSubmissions().catch((err) => warn('purging submissions', err)), 3_600_000);
+            timer.unref();
+        }
+
+        const ready = store.ready;
+        ready.catch((err) => warn('startup', err));
+        const page = siteConsolePage(this.consoleDir);
+        return {
+            prefix: SITE_PREFIX,
+            router: createSiteController(service),
+            routePermissions: [{ path: SITE_PREFIX, read: SitePermissions.Read, write: SitePermissions.Read }],
+            assetRoutes: [{ prefix: SITE_PUBLIC_PREFIX, handler: createPublicSiteController(service) }],
+            publicRoutes: [`GET ${SITE_PUBLIC_PREFIX}/*`],
+            rootHandler: createSiteHandler(service),
+            module: {
+                name: 'site',
+                version: siteInstalledPlugin.version ?? '1.0.0',
+                description: 'Site builder: sites, pages, publishing, versions, redirects, forms and uploads',
+                author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
+                icon: '🌐',
+                processors: [new CliSiteCommandProcessor(service)],
+            },
+            permissions: SITE_PERMISSION_ENTRIES,
+            installedPlugin: siteInstalledPlugin,
+            consolePages: page ? [page] : [],
+            mcpProviders: [new SiteMcpToolProvider(service)],
+            shared: [{ name: 'site', value: service }],
+            service,
+            store,
+            ready,
+            setEventBus: (eventBus) => {
+                bus = eventBus;
+                // Another copy of the server changed something: the routing table is read again
+                eventBus.subscribe(SITE_CHANGED_EVENT, () => service.invalidateRouting());
+            },
+            events: [
+                { type: SITE_CHANGED_EVENT, description: 'A site changed (a page, a menu, a publish, ...): every copy of the server reads its routing table again', group: 'Site', audience: 'internal', triggers: false, sample: { kind: 'page', action: 'update', siteId: '01H...' }, schema: eventFields({ kind: 'string', action: 'string', siteId: 'string' }) },
+                { type: SITE_PUBLISHED_EVENT, description: 'A site was published: a new version is live', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', versionId: '01H...', number: 3 }, schema: eventFields({ siteId: 'string', versionId: 'string', number: 'integer' }) },
+                { type: SITE_FORM_SUBMITTED_EVENT, description: 'A visitor submitted a form of a site (spam is not reported)', group: 'Site', audience: { permission: SitePermissions.Forms }, sample: { siteId: '01H...', formId: '01H...', submissionId: '01H...' }, schema: eventFields({ siteId: 'string', formId: 'string', submissionId: 'string' }) },
+            ],
+            dispose: () => {
+                if (timer) clearInterval(timer);
+            },
+        };
+    }
+}

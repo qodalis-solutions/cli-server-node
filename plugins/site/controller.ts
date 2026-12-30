@@ -1,0 +1,260 @@
+import { hasQdPermission } from '@qodalis/server-abstractions';
+import multer from 'multer';
+import { Router, json, type NextFunction, type Request, type Response } from 'express';
+import { isDeadlock, isUniqueViolation } from './db-errors';
+import { SiteError, SitePermissions } from './model';
+import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+
+export const SITE_PREFIX = '/api/v1/qd/site';
+
+type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
+
+/** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) one who may do everything. */
+export function callerOf(req: Request): SiteCaller {
+    const auth = (req as Request & { qdServerAuth?: AuthLike }).qdServerAuth;
+    const ip = req.ip || req.socket?.remoteAddress || undefined;
+    if (!auth) return { ...SYSTEM_CALLER, ip };
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (permission) => hasQdPermission(auth.permissions, permission), ip };
+}
+
+/** Answers a {@link SiteError} as `{ error, code, field?, ...extra }`; a bad body as 400 or 413. */
+export function siteErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
+    if (err instanceof SiteError) {
+        res.status(err.status).json({ error: err.message, code: err.code, ...(err.field ? { field: err.field } : {}), ...(err.extra ?? {}) });
+        return;
+    }
+    if (isDeadlock(err)) {
+        res.status(409).json({ error: 'the database was busy with another change; nothing was saved, try again', code: 'conflict' });
+        return;
+    }
+    if (isUniqueViolation(err)) {
+        res.status(409).json({ error: 'the same record was created at the same moment; try again', code: 'conflict' });
+        return;
+    }
+    const type = err && typeof err === 'object' ? (err as { type?: string }).type : undefined;
+    if (type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'the body is not valid JSON', code: 'invalid' });
+        return;
+    }
+    if (type === 'entity.too.large') {
+        res.status(413).json({ error: 'the body is too large', code: 'too_large' });
+        return;
+    }
+    if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') res.status(413).json({ error: 'the file is too large', code: 'too_large', field: 'file' });
+        else res.status(400).json({ error: `the upload is not valid: ${err.message}`, code: 'invalid', field: err.field });
+        return;
+    }
+    next(err);
+}
+
+export const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res).catch(next);
+};
+
+const revisionNumber = (value: string): number => {
+    if (!/^\d+$/.test(value)) throw new SiteError('revision must be a whole number', 400, 'revision');
+    return Number(value);
+};
+
+/**
+ * The admin API (`/api/v1/qd/site`). A protected server's route permissions need `site:read` for every route (reads and writes alike);
+ * the service then checks the finer permission of each action (`site:edit`, `site:publish`, `site:design`, `site:forms`, `site:admin`).
+ */
+export function createSiteController(service: SiteService): Router {
+    const router = Router();
+    const caller = callerOf;
+    const q = (req: Request) => req.query as Record<string, unknown>;
+
+    // A build upload is larger than any other body
+    router.post('/sites/:id/versions', json({ limit: '26mb' }), wrap(async (req, res) => {
+        res.status(201).json(await service.createVersion(req.params.id, req.body, caller(req)));
+    }));
+    router.use(json({ limit: '2mb' }));
+    const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: service.maxUploadBytes, files: 1, fields: 10, parts: 12 } });
+
+    router.get('/info', (_req, res) => {
+        res.json(service.info());
+    });
+    router.get('/catalog', (_req, res) => {
+        res.json(service.catalog());
+    });
+    router.get('/stats', wrap(async (_req, res) => {
+        res.json(await service.stats());
+    }));
+
+    // Sites
+    router.get('/sites', wrap(async (req, res) => {
+        res.json(await service.listSites(q(req)));
+    }));
+    router.post('/sites', wrap(async (req, res) => {
+        res.status(201).json(await service.createSite(req.body, caller(req)));
+    }));
+    router.get('/sites/:id', wrap(async (req, res) => {
+        res.json(await service.getSite(req.params.id));
+    }));
+    router.put('/sites/:id', wrap(async (req, res) => {
+        res.json(await service.updateSite(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/sites/:id', wrap(async (req, res) => {
+        await service.deleteSite(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
+    // Pages and revisions
+    router.get('/sites/:id/pages', wrap(async (req, res) => {
+        res.json(await service.listPages(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/pages', wrap(async (req, res) => {
+        res.status(201).json(await service.createPage(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/pages/:id', wrap(async (req, res) => {
+        res.json(await service.getPage(req.params.id));
+    }));
+    router.put('/pages/:id', wrap(async (req, res) => {
+        res.json(await service.updatePage(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/pages/:id', wrap(async (req, res) => {
+        await service.deletePage(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+    router.post('/pages/:id/move', wrap(async (req, res) => {
+        res.json(await service.movePage(req.params.id, req.body, caller(req)));
+    }));
+    router.post('/pages/:id/duplicate', wrap(async (req, res) => {
+        res.status(201).json(await service.duplicatePage(req.params.id, caller(req)));
+    }));
+    router.get('/pages/:id/revisions', wrap(async (req, res) => {
+        res.json(await service.listRevisions(req.params.id, q(req)));
+    }));
+    router.get('/pages/:id/revisions/:rev', wrap(async (req, res) => {
+        res.json(await service.getRevision(req.params.id, revisionNumber(req.params.rev)));
+    }));
+    router.post('/pages/:id/revisions/:rev/restore', wrap(async (req, res) => {
+        res.json(await service.restoreRevision(req.params.id, revisionNumber(req.params.rev), caller(req)));
+    }));
+
+    // Publishing and versions
+    router.post('/sites/:id/bundle', wrap(async (req, res) => {
+        res.json(await service.bundle(req.params.id, req.body, caller(req)));
+    }));
+    router.post('/sites/:id/publish', wrap(async (req, res) => {
+        res.status(201).json(await service.publish(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/sites/:id/versions', wrap(async (req, res) => {
+        res.json(await service.listVersions(req.params.id, q(req)));
+    }));
+    router.get('/versions/:id', wrap(async (req, res) => {
+        res.json(await service.getVersion(req.params.id));
+    }));
+    router.delete('/versions/:id', wrap(async (req, res) => {
+        await service.deleteVersion(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+    router.post('/versions/:id/activate', wrap(async (req, res) => {
+        res.json(await service.activateVersion(req.params.id, caller(req)));
+    }));
+    router.get('/versions/:id/export', wrap(async (req, res) => {
+        const { fileName, bytes } = await service.exportVersion(req.params.id, caller(req));
+        res.status(200).set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${fileName}"`, 'Content-Length': String(bytes.length) }).end(bytes);
+    }));
+
+    // Menus
+    router.get('/sites/:id/menus', wrap(async (req, res) => {
+        res.json(await service.listMenus(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/menus', wrap(async (req, res) => {
+        res.status(201).json(await service.createMenu(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/menus/:id', wrap(async (req, res) => {
+        res.json(await service.getMenu(req.params.id));
+    }));
+    router.put('/menus/:id', wrap(async (req, res) => {
+        res.json(await service.updateMenu(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/menus/:id', wrap(async (req, res) => {
+        await service.deleteMenu(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
+    // Forms and submissions
+    router.get('/sites/:id/forms', wrap(async (req, res) => {
+        res.json(await service.listForms(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/forms', wrap(async (req, res) => {
+        res.status(201).json(await service.createForm(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/forms/:id', wrap(async (req, res) => {
+        res.json(await service.getForm(req.params.id));
+    }));
+    router.put('/forms/:id', wrap(async (req, res) => {
+        res.json(await service.updateForm(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/forms/:id', wrap(async (req, res) => {
+        await service.deleteForm(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+    router.get('/forms/:id/submissions/export', wrap(async (req, res) => {
+        const csv = await service.exportSubmissions(req.params.id, caller(req));
+        res.status(200).set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="submissions-${req.params.id}.csv"` }).send(csv);
+    }));
+    router.get('/forms/:id/submissions', wrap(async (req, res) => {
+        res.json(await service.listSubmissions(req.params.id, q(req), caller(req)));
+    }));
+    router.patch('/submissions/:id', wrap(async (req, res) => {
+        res.json(await service.updateSubmission(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/submissions/:id', wrap(async (req, res) => {
+        await service.deleteSubmission(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
+    // Media
+    router.get('/sites/:id/media', wrap(async (req, res) => {
+        res.json(await service.listMedia(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/media', upload.single('file'), wrap(async (req, res) => {
+        res.status(201).json(await service.uploadMedia(req.params.id, req.file, req.body ?? {}, caller(req)));
+    }));
+    router.get('/media/:id/usage', wrap(async (req, res) => {
+        res.json(await service.mediaUsage(req.params.id));
+    }));
+    router.get('/media/:id', wrap(async (req, res) => {
+        res.json(await service.getMedia(req.params.id));
+    }));
+    router.put('/media/:id', wrap(async (req, res) => {
+        res.json(await service.updateMedia(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/media/:id', wrap(async (req, res) => {
+        await service.deleteMedia(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
+    // Redirects
+    router.get('/sites/:id/redirects', wrap(async (req, res) => {
+        res.json(await service.listRedirects(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/redirects', wrap(async (req, res) => {
+        res.status(201).json(await service.createRedirect(req.params.id, req.body, caller(req)));
+    }));
+    router.delete('/redirects/:id', wrap(async (req, res) => {
+        await service.deleteRedirect(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
+    router.use((_req, res) => {
+        res.status(404).json({ error: 'not found', code: 'not_found' });
+    });
+    router.use(siteErrorHandler);
+    return router;
+}
+
+/** The permissions the plugin adds to the server's catalog. */
+export const SITE_PERMISSION_ENTRIES = [
+    { name: SitePermissions.Read, description: 'See sites, pages, menus, forms, media, versions and redirects (not submissions); open the Site page of the Console', group: 'Site' },
+    { name: SitePermissions.Edit, description: 'Create, edit, move and delete pages, restore revisions; edit menus and form definitions; upload and delete media', group: 'Site' },
+    { name: SitePermissions.Publish, description: 'Publish and unpublish pages, activate versions, manage redirects', group: 'Site' },
+    { name: SitePermissions.Design, description: 'Change a site\'s name, texts, logo, favicon, header and footer menus and theme', group: 'Site' },
+    { name: SitePermissions.Forms, description: 'Read, mark, delete and export form submissions', group: 'Site' },
+    { name: SitePermissions.Admin, description: 'Create and delete sites, set their address, delete versions, export a version', group: 'Site' },
+];

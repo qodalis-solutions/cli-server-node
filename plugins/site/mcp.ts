@@ -1,0 +1,173 @@
+import { hasQdPermission } from '@qodalis/server-abstractions';
+import { SiteError, SitePermissions } from './model';
+import { SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/server-node
+// (mountPlugin registers `mcpProviders` with the server's MCP endpoint).
+type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
+type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
+type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
+
+/** An MCP tool of the site plugin (structurally the server's `McpTool`). */
+export interface SiteMcpTool {
+    name: string;
+    description: string;
+    inputSchema: { type: 'object'; properties: Record<string, PropertySchema>; required: string[]; additionalProperties: false };
+    requiredPermissions: string[];
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+const schema = (properties: Record<string, PropertySchema>, required: string[] = []): SiteMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
+const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ text: text ?? JSON.stringify(value, null, 2), structured: value, isError: false });
+
+function callerOf(context: ToolContext): SiteCaller {
+    const auth = context.auth;
+    if (!auth) return SYSTEM_CALLER;
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasQdPermission(auth.permissions, p) };
+}
+
+const PAGING = { page: { type: 'integer', description: 'Page, from 1', default: 1 }, size: { type: 'integer', description: 'Items per page (1-100)', default: 20 } } as const;
+const paging = (args: Record<string, unknown>) => ({ ...(args.page !== undefined ? { page: args.page } : {}), ...(args.size !== undefined ? { size: args.size } : {}) });
+
+/**
+ * Site tools: `site_sites_list`, `site_pages_list`, `site_page_get`, `site_blocks_catalog` (`site:read`) and `site_form_submissions_list` (`site:forms`) are
+ * read-only; `site_page_create` and `site_page_update` (`site:edit`) and `site_publish` (`site:publish`, an error where the server cannot render) change
+ * data and are left out of a read-only server.
+ */
+export class SiteMcpToolProvider {
+    readonly name = 'site';
+
+    constructor(private readonly service: SiteService) {}
+
+    getTools(): SiteMcpTool[] {
+        const s = this.service;
+        const guarded =
+            (fn: (args: Record<string, unknown>, caller: SiteCaller) => Promise<ToolResult>) =>
+            async (args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
+                try {
+                    return await fn(args, callerOf(context));
+                } catch (err) {
+                    return { text: err instanceof SiteError || err instanceof Error ? err.message : String(err), isError: true };
+                }
+            };
+        const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((i): i is string => typeof i === 'string') : []);
+        return [
+            {
+                name: 'site_sites_list',
+                description: 'Lists the sites: id, name, address, hosts, page count and whether a version is live',
+                inputSchema: schema({ ...PAGING }),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const result = await s.listSites(paging(args));
+                    return json({ ...result }, result.items.map((x) => `${x.id} ${x.name} ${x.url}`).join('\n') || 'No sites');
+                }),
+            },
+            {
+                name: 'site_pages_list',
+                description: 'Lists the pages of a site in tree order: id, path, title, state (draft, published, changed) and layout. Filter by state or a text in the title or path',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' }, state: { type: 'string', description: 'draft, published or changed' }, q: { type: 'string', description: 'Text to search' }, ...PAGING }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const query = { ...paging(args), ...(typeof args.state === 'string' && args.state ? { state: args.state } : {}), ...(typeof args.q === 'string' && args.q ? { q: args.q } : {}) };
+                    const result = await s.listPages(String(args.siteId ?? ''), query);
+                    return json({ ...result }, result.items.map((p) => `${p.id} ${p.state.padEnd(9)} ${p.path}: ${p.title}`).join('\n') || 'No pages');
+                }),
+            },
+            {
+                name: 'site_page_get',
+                description: 'One page with its block document, SEO fields, state and revision (send the revision back to update it)',
+                inputSchema: schema({ id: { type: 'string', description: 'The page id' } }, ['id']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => json({ ...(await s.getPage(String(args.id ?? ''))) })),
+            },
+            {
+                name: 'site_blocks_catalog',
+                description: 'The block catalogue: every block type with its category, whether it holds other blocks, and its settings (name, type, required, limits, options). A page document is `{ version: 1, blocks: [{ id, type, settings, children? }] }`',
+                inputSchema: schema({}),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async () => json({ ...s.catalog() })),
+            },
+            {
+                name: 'site_page_create',
+                description: 'Creates a draft page: a title, optionally a parent page id, a slug, a layout (default, narrow, landing), a template (blank, landing, about, pricing, contact, faq) or a document',
+                inputSchema: schema(
+                    {
+                        siteId: { type: 'string', description: 'The site id' },
+                        title: { type: 'string' },
+                        parentId: { type: 'string', description: 'The parent page id; empty for the root' },
+                        slug: { type: 'string' },
+                        layout: { type: 'string', enum: ['default', 'narrow', 'landing'] },
+                        template: { type: 'string', description: 'blank, landing, about, pricing, contact or faq' },
+                        document: { type: 'object', description: 'A page document (see site_blocks_catalog); overrides the template' },
+                    },
+                    ['siteId', 'title'],
+                ),
+                requiredPermissions: [SitePermissions.Edit],
+                call: guarded(async (args, caller) => {
+                    const { siteId, ...body } = args;
+                    const page = await s.createPage(String(siteId ?? ''), body, caller);
+                    return json({ ...page }, `Created page ${page.id} (${page.path})`);
+                }),
+            },
+            {
+                name: 'site_page_update',
+                description: 'Saves a page: the revision you read is required (a newer one is a conflict); send the fields to change: title, slug, layout, document, seo, inSitemap',
+                inputSchema: schema(
+                    {
+                        id: { type: 'string', description: 'The page id' },
+                        revision: { type: 'integer', description: 'The revision you read' },
+                        title: { type: 'string' },
+                        slug: { type: 'string' },
+                        layout: { type: 'string', enum: ['default', 'narrow', 'landing'] },
+                        document: { type: 'object', description: 'The whole page document' },
+                        seo: { type: 'object', description: '{ title, description, ogImageMediaId, canonicalUrl, noindex }' },
+                        inSitemap: { type: 'boolean' },
+                    },
+                    ['id', 'revision'],
+                ),
+                requiredPermissions: [SitePermissions.Edit],
+                call: guarded(async (args, caller) => {
+                    const { id, ...body } = args;
+                    const page = await s.updatePage(String(id ?? ''), body, caller);
+                    return json({ ...page }, `Saved page ${page.id}: revision ${page.revision}`);
+                }),
+            },
+            {
+                name: 'site_publish',
+                description: 'Publishes a site: builds the whole site and makes it the live version. Name the pages to publish and to unpublish (both may be empty to publish the site again). Not available where the server cannot render',
+                inputSchema: schema(
+                    {
+                        siteId: { type: 'string', description: 'The site id' },
+                        publish: { type: 'array', items: { type: 'string' }, description: 'Page ids to publish at their current revision' },
+                        unpublish: { type: 'array', items: { type: 'string' }, description: 'Page ids to take off the site' },
+                        note: { type: 'string', description: 'A note kept with the version' },
+                    },
+                    ['siteId'],
+                ),
+                requiredPermissions: [SitePermissions.Publish],
+                call: guarded(async (args, caller) => {
+                    const version = await s.publish(String(args.siteId ?? ''), { publish: ids(args.publish), unpublish: ids(args.unpublish), ...(typeof args.note === 'string' ? { note: args.note } : {}) }, caller);
+                    return json({ ...version }, `Version ${version.number} is live (${version.fileCount} files)`);
+                }),
+            },
+            {
+                name: 'site_form_submissions_list',
+                description: 'The submissions of a form, newest first: time, status (new, read, spam), page and the data. Filter by status',
+                inputSchema: schema({ formId: { type: 'string', description: 'The form id' }, status: { type: 'string', description: 'new, read or spam' }, ...PAGING }, ['formId']),
+                requiredPermissions: [SitePermissions.Forms],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const query = { ...paging(args), ...(typeof args.status === 'string' && args.status ? { status: args.status } : {}) };
+                    const result = await s.listSubmissions(String(args.formId ?? ''), query, caller);
+                    return json({ ...result }, result.items.map((x) => `${x.id} ${x.status} ${x.createdAt} ${JSON.stringify(x.data)}`).join('\n') || 'No submissions');
+                }),
+            },
+        ];
+    }
+}
+

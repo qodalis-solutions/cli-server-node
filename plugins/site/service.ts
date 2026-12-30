@@ -1,0 +1,1557 @@
+import { createHash } from 'crypto';
+import type { AuditEntry, IQdNotifications } from '@qodalis/server-abstractions';
+import {
+    ENGINE,
+    ENGINE_VERSION,
+    buildSite,
+    catalog,
+    defaultTheme,
+    normalizeDocument,
+    templates,
+    validateDocument,
+    validateTheme,
+    type BundleForm,
+    type FormField,
+    type MenuItem,
+    type PageDocument,
+    type SiteBundle,
+    type SiteFile,
+    type ThemeTokens,
+    type ValidationError,
+} from '@qodalis/site-engine';
+import { canonicalJson, collectRefs, sha256, stampOf } from './bundle';
+import { MEDIA_TYPES, safeFileName, sniffMediaType } from './media-type';
+import type { MediaFiles } from './media-files';
+import {
+    LIMITS,
+    PAGE_LAYOUTS,
+    RESERVED_PREFIX_SEGMENTS,
+    RESERVED_ROOT_SLUGS,
+    RevisionConflictError,
+    SITE_PUBLIC_PREFIX,
+    SUBMISSION_STATUSES,
+    SiteError,
+    SitePermissions,
+    StoreConflictError,
+    isoNow,
+    joinPath,
+    newId,
+    snapshotOf,
+    stateOf,
+    type FormRecord,
+    type MediaRecord,
+    type MenuRecord,
+    type PageLayout,
+    type PageRecord,
+    type PageSnapshot,
+    type RedirectRecord,
+    type RoutingEntry,
+    type SiteRecord,
+    type SubmissionRecord,
+    type SubmissionStatus,
+    type VersionFileRecord,
+    type VersionRecord,
+} from './model';
+import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
+import type { SiteStore } from './store';
+import { zip } from './zip';
+import * as v from './validation';
+
+/** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
+export interface SiteCaller {
+    name?: string;
+    userId?: string;
+    signedIn: boolean;
+    can(permission: string): boolean;
+    /** The client's address, for the form rate limit (hashed before it is stored). */
+    ip?: string;
+}
+
+/** The caller of code (jobs, startup): may do everything. */
+export const SYSTEM_CALLER: SiteCaller = { signedIn: false, can: () => true };
+
+export interface SiteServiceOptions {
+    store: SiteStore;
+    files: MediaFiles;
+    version: string;
+    /** `server`: this server renders (`POST /publish`); `client`: the Console builds and uploads. */
+    render?: 'server' | 'client';
+    /** Setting `maxUploadMb` (default 10). */
+    maxUploadMb?: number;
+    /** Setting `cacheSeconds` (default 60). */
+    cacheSeconds?: number;
+    /** Setting `submissionsPerHour` (default 10). */
+    submissionsPerHour?: number;
+    /** Setting `keepVersions` (default 20). */
+    keepVersions?: number;
+    audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
+    /** Called after every change (an audited action): the plugin drops its routing table's copies and publishes `site:changed` from it. */
+    changed?: (event: string, properties?: Record<string, unknown>) => void | Promise<void>;
+    /** Publishes `site:published` and `site:form-submitted`. */
+    publishEvent?: (type: string, data: Record<string, unknown>) => void | Promise<void>;
+    notifications?: () => IQdNotifications | undefined;
+    now?: () => Date;
+    logger?: { warn(message: string, ...args: unknown[]): void };
+}
+
+type Json = Record<string, unknown>;
+const ROUTING_TTL_MS = 5000;
+const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable'] as const;
+const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'theme'] as const;
+/** FROZEN (never rename): the prefix of the hash that identifies a visitor's address in stored submissions; a changed byte makes every stored hash unmatched. */
+const SITE_IP_HASH_PREFIX = 'qd-site:';
+const PREFIX_PATTERN = /^(\/[a-z0-9][a-z0-9-]{0,62}){1,3}$/;
+const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain'];
+const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const FIELD_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+const RESERVED_FIELD_NAMES = ['website', '_page', '_block', '_consent'];
+const FIELD_TYPES = ['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'checkbox'] as const;
+const MAX_ACTOR_LENGTH = 200;
+const actorName = (caller: SiteCaller): string | null => (caller.name ? caller.name.slice(0, MAX_ACTOR_LENGTH) : null);
+
+export class SiteService {
+    readonly store: SiteStore;
+    readonly files: MediaFiles;
+    private readonly now: () => Date;
+    private routing?: { at: number; table: RoutingEntry[] };
+    private readonly locks = new Map<string, Promise<unknown>>();
+
+    constructor(readonly options: SiteServiceOptions) {
+        this.store = options.store;
+        this.files = options.files;
+        this.now = options.now ?? (() => new Date());
+    }
+
+    private iso(): string {
+        return this.now().toISOString();
+    }
+
+    get render(): 'server' | 'client' {
+        return this.options.render ?? 'server';
+    }
+    get maxUploadBytes(): number {
+        return Math.round((this.options.maxUploadMb ?? 10) * 1024 * 1024);
+    }
+    get cacheSeconds(): number {
+        return this.options.cacheSeconds ?? 60;
+    }
+
+    // ---------------------------------------------------------------- plumbing
+
+    /** One at a time per key (publishing and address changes of a site), in this process. */
+    private async locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
+        const previous = this.locks.get(key) ?? Promise.resolve();
+        const run = previous.then(fn, fn);
+        const tail = run.catch(() => undefined);
+        this.locks.set(key, tail);
+        try {
+            return await run;
+        } finally {
+            if (this.locks.get(key) === tail) this.locks.delete(key);
+        }
+    }
+
+    /** Forgets the routing table (every write, and the event of another copy). */
+    invalidateRouting(): void {
+        this.routing = undefined;
+    }
+
+    /** The sites that have an active version, at most 5 seconds old. */
+    async routingTable(): Promise<RoutingEntry[]> {
+        const cached = this.routing;
+        if (cached && Date.now() - cached.at < ROUTING_TTL_MS) return cached.table;
+        const table = await this.store.routingTable();
+        this.routing = { at: Date.now(), table };
+        return table;
+    }
+
+    private async audit(event: string, caller: SiteCaller, target: string, details: string, properties: Record<string, unknown> & { siteId?: string } = {}): Promise<void> {
+        this.invalidateRouting();
+        try {
+            await this.options.changed?.(event, properties);
+        } catch (err) {
+            this.options.logger?.warn(`site: change hook failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!this.options.audit) return;
+        try {
+            const username = caller.name ?? 'system';
+            await this.options.audit({ event, username, actor: username, target, details, properties });
+        } catch (err) {
+            this.options.logger?.warn(`site: audit failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    private require(caller: SiteCaller, permission: string): void {
+        if (!caller.can(permission)) throw new SiteError(`forbidden: missing permission ${permission}`, 403);
+    }
+
+    private async requireSite(id: string): Promise<SiteRecord> {
+        const site = ID_PATTERN.test(id) ? await this.store.getSite(id) : undefined;
+        if (!site) throw new SiteError('site not found', 404);
+        return site;
+    }
+
+    private async requirePage(id: string): Promise<{ page: PageRecord; site: SiteRecord }> {
+        const page = ID_PATTERN.test(id) ? await this.store.getPage(id) : undefined;
+        if (!page) throw new SiteError('page not found', 404);
+        return { page, site: await this.requireSite(page.siteId) };
+    }
+
+    private paged<T>(items: T[], query: Json): { items: T[]; total: number } {
+        const { skip, size } = v.pageParams(query);
+        return { items: items.slice(skip, skip + size), total: items.length };
+    }
+
+    // ---------------------------------------------------------------- info
+
+    info() {
+        return { engine: ENGINE, engineVersion: ENGINE_VERSION, render: this.render, maxUploadBytes: this.maxUploadBytes, mediaTypes: MEDIA_TYPES };
+    }
+
+    catalog() {
+        return catalog;
+    }
+
+    async stats() {
+        const [sites, pages, newSubmissions] = await Promise.all([this.store.countSites(), this.store.countPages(), this.store.newSubmissionCount()]);
+        return { sites, pages, newSubmissions };
+    }
+
+    // ---------------------------------------------------------------- sites
+
+    private async siteJson(s: SiteRecord) {
+        return {
+            id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
+            logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, indexable: s.indexable,
+            theme: s.theme, homePageId: s.homePageId, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
+        };
+    }
+
+    async listSites(query: Json) {
+        const { skip, size } = v.pageParams(query);
+        const all = await this.store.listSites();
+        return { items: await Promise.all(all.slice(skip, skip + size).map((s) => this.siteJson(s))), total: all.length };
+    }
+
+    async getSite(id: string) {
+        return this.siteJson(await this.requireSite(id));
+    }
+
+    private readPrefix(body: Json): string | undefined {
+        const value = v.text(body, 'pathPrefix', 200);
+        if (value === undefined || value === null) return undefined;
+        if (value === '') return '';
+        if (!PREFIX_PATTERN.test(value)) throw new SiteError('pathPrefix must be empty or 1 to 3 segments like /blog (lowercase letters, digits and hyphens)', 400, 'pathPrefix');
+        if ((RESERVED_PREFIX_SEGMENTS as readonly string[]).includes(value.split('/')[1])) throw new SiteError(`pathPrefix cannot start with /${value.split('/')[1]}`, 400, 'pathPrefix', 'reserved_prefix');
+        return value;
+    }
+
+    private readHosts(body: Json): string[] | undefined {
+        const value = body.hosts;
+        if (value === undefined) return undefined;
+        if (value === null) return [];
+        if (!Array.isArray(value)) throw new SiteError('hosts must be a list of host names', 400, 'hosts');
+        const out: string[] = [];
+        for (const item of value) {
+            if (typeof item !== 'string') throw new SiteError('hosts must be a list of host names', 400, 'hosts');
+            const host = item.trim().toLowerCase();
+            if (!host || host.length > 253 || !HOST_PATTERN.test(host)) throw new SiteError(`"${item}" is not a host name (lowercase, without port)`, 400, 'hosts');
+            if (!out.includes(host)) out.push(host);
+        }
+        if (out.length > LIMITS.maxHosts) throw new SiteError(`at most ${LIMITS.maxHosts} hosts`, 400, 'hosts');
+        return out;
+    }
+
+    private readBaseUrl(body: Json): string | undefined {
+        const value = v.text(body, 'baseUrl', 500);
+        if (value === undefined || value === null || value === '') return value === undefined ? undefined : '';
+        if (!v.isAbsoluteHttpUrl(value) || value.endsWith('/')) throw new SiteError('baseUrl must be an absolute http or https URL without a trailing slash', 400, 'baseUrl');
+        return value;
+    }
+
+    /** Two sites conflict when their prefixes are equal and either has no hosts or they share a host. */
+    private async checkAddress(candidate: { id?: string; pathPrefix: string; hosts: string[] }): Promise<void> {
+        for (const other of await this.store.listSites()) {
+            if (other.id === candidate.id || other.pathPrefix !== candidate.pathPrefix) continue;
+            if (other.hosts.length === 0 || candidate.hosts.length === 0 || other.hosts.some((h) => candidate.hosts.includes(h))) {
+                throw new SiteError('another site already has this address (path prefix and hosts)', 409, 'pathPrefix', 'address_taken');
+            }
+        }
+    }
+
+    private readTheme(body: Json): ThemeTokens | undefined {
+        if (body.theme === undefined || body.theme === null) return undefined;
+        const errors = validateTheme(body.theme);
+        if (errors.length) throw new SiteError('the theme is not valid', 400, 'theme', 'invalid_theme', { errors });
+        return body.theme as ThemeTokens;
+    }
+
+    async createSite(body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Admin);
+        const name = v.text(body, 'name', 200, { required: true })!;
+        const pathPrefix = this.readPrefix(body) ?? '';
+        const hosts = this.readHosts(body) ?? [];
+        const baseUrl = this.readBaseUrl(body) ?? '';
+        const language = v.language(v.text(body, 'language', 35)) ?? 'en';
+        const title = v.text(body, 'title', 200) || name;
+        const description = v.text(body, 'description', 500) ?? '';
+        const indexable = v.boolean(body, 'indexable') ?? true;
+        const theme = this.readTheme(body) ?? structuredClone(defaultTheme);
+        const now = this.iso();
+        const site = await this.locked('addresses', async () => {
+            await this.checkAddress({ pathPrefix, hosts });
+            const home: PageRecord = {
+                id: newId(), siteId: newId(), parentId: '', slug: '', title: name, position: 0, layout: 'default', document: structuredClone(templates.find((t) => t.id === 'blank')!.document),
+                seoTitle: '', seoDescription: '', seoOgImageMediaId: null, seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, status: 'draft', publishedRevision: null, publishedAt: null,
+                revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
+            };
+            const record: SiteRecord = {
+                id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '',
+                indexable, theme, homePageId: home.id, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+            };
+            await this.store.saveSite(record, { create: true });
+            await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
+            return record;
+        });
+        await this.audit('site.site.create', caller, `site:${site.id}`, `Site "${name}" created`, { siteId: site.id });
+        return this.siteJson(site);
+    }
+
+    async updateSite(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const site = await this.requireSite(id);
+        const next: SiteRecord = { ...site, hosts: [...site.hosts] };
+        const touched = new Set<string>();
+        const set = <K extends keyof SiteRecord>(key: K, value: SiteRecord[K] | undefined) => {
+            if (value === undefined) return;
+            if (canonicalJson(value) !== canonicalJson(site[key])) touched.add(key);
+            next[key] = value;
+        };
+        set('name', v.text(body, 'name', 200, { required: body.name !== undefined }) ?? undefined);
+        set('pathPrefix', this.readPrefix(body));
+        set('hosts', this.readHosts(body));
+        set('baseUrl', this.readBaseUrl(body));
+        set('language', v.language(v.text(body, 'language', 35)));
+        set('title', v.text(body, 'title', 200, { required: body.title !== undefined }) ?? undefined);
+        set('description', v.text(body, 'description', 500) ?? undefined);
+        set('footerText', v.text(body, 'footerText', 2000, { keepWhitespace: true }) ?? undefined);
+        set('indexable', v.boolean(body, 'indexable'));
+        set('theme', this.readTheme(body));
+        for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
+            if (body[key] === undefined) continue;
+            if (body[key] !== null && typeof body[key] !== 'string') throw new SiteError(`${key} must be an id or null`, 400, key);
+            set(key, (body[key] as string | null) || null);
+        }
+        // The permission is checked per changed field: the address and indexing need site:admin, everything else site:design
+        for (const key of touched) {
+            if ((ADMIN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Admin, key);
+            else if ((DESIGN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Design, key);
+        }
+        if (touched.has('logoMediaId') || touched.has('faviconMediaId')) {
+            const media = new Map((await this.store.allMedia(site.id)).map((m) => [m.id, m]));
+            for (const key of ['logoMediaId', 'faviconMediaId'] as const) {
+                const mediaId = next[key];
+                if (mediaId && !media.get(mediaId)?.contentType.startsWith('image/')) throw new SiteError(`${key} must be an image of this site`, 400, key, 'unknown_media');
+            }
+        }
+        for (const key of ['headerMenuId', 'footerMenuId'] as const) {
+            if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
+        }
+        const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
+        if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+        if (touched.size === 0) return this.siteJson(site);
+        next.revision = site.revision + 1;
+        next.updatedAt = this.iso();
+        await this.locked('addresses', async () => {
+            if (touched.has('pathPrefix') || touched.has('hosts')) await this.checkAddress({ id: site.id, pathPrefix: next.pathPrefix, hosts: next.hosts });
+            try {
+                await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+            } catch (err) {
+                if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
+                throw err;
+            }
+        });
+        await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
+        return this.siteJson(next);
+    }
+
+    private requireField(caller: SiteCaller, permission: string, field: string): void {
+        if (!caller.can(permission)) throw new SiteError(`forbidden: changing ${field} needs permission ${permission}`, 403, field);
+    }
+
+    async deleteSite(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Admin);
+        const site = await this.requireSite(id);
+        const media = await this.store.allMedia(id);
+        await this.store.deleteSite(id);
+        for (const m of media) await this.files.delete(m.id).catch(() => undefined);
+        await this.audit('site.site.delete', caller, `site:${id}`, `Site "${site.name}" deleted`, { siteId: id });
+    }
+
+    // ---------------------------------------------------------------- pages
+
+    /** Paths of every page of a site, from the slugs given by `slugOf` (the current ones by default). */
+    private pathsOf(pages: PageRecord[], slugOf: (p: PageRecord) => string = (p) => p.slug): Map<string, string> {
+        const byId = new Map(pages.map((p) => [p.id, p]));
+        const paths = new Map<string, string>();
+        const resolve = (p: PageRecord, depth = 0): string => {
+            const known = paths.get(p.id);
+            if (known !== undefined) return known;
+            const parent = p.parentId ? byId.get(p.parentId) : undefined;
+            const path = p.parentId === '' || !parent || depth > LIMITS.maxDepth + 2 ? joinPath('/', slugOf(p)) : joinPath(resolve(parent, depth + 1), slugOf(p));
+            paths.set(p.id, path);
+            return path;
+        };
+        for (const p of pages) resolve(p);
+        return paths;
+    }
+
+    /** The pages in tree order (a parent, then its children by position). */
+    private treeOrder(pages: PageRecord[]): PageRecord[] {
+        const children = new Map<string, PageRecord[]>();
+        for (const p of pages) (children.get(p.parentId) ?? children.set(p.parentId, []).get(p.parentId)!).push(p);
+        for (const list of children.values()) list.sort((a, b) => a.position - b.position || (a.slug < b.slug ? -1 : 1));
+        const out: PageRecord[] = [];
+        const walk = (parent: string) => {
+            for (const p of children.get(parent) ?? []) {
+                out.push(p);
+                walk(p.id);
+            }
+        };
+        walk('');
+        return out;
+    }
+
+    private depthOf(pages: Map<string, PageRecord>, page: PageRecord): number {
+        let depth = 1;
+        for (let p = page; p.parentId && depth < 20; depth++) {
+            const parent = pages.get(p.parentId);
+            if (!parent) break;
+            p = parent;
+        }
+        return depth;
+    }
+
+    private summary(p: PageRecord, path: string, childCount: number) {
+        return {
+            id: p.id, siteId: p.siteId, parentId: p.parentId || null, slug: p.slug, path, title: p.title, position: p.position, layout: p.layout, state: stateOf(p), publishedAt: p.publishedAt,
+            updatedAt: p.updatedAt, updatedBy: p.updatedBy, childCount,
+        };
+    }
+
+    private pageJson(p: PageRecord, path: string, childCount: number) {
+        return {
+            ...this.summary(p, path, childCount),
+            document: p.document,
+            seo: { title: p.seoTitle, description: p.seoDescription, ogImageMediaId: p.seoOgImageMediaId, canonicalUrl: p.seoCanonicalUrl, noindex: p.seoNoindex },
+            inSitemap: p.inSitemap, revision: p.revision, publishedRevision: p.publishedRevision, createdAt: p.createdAt, createdBy: p.createdBy,
+        };
+    }
+
+    private async pageView(page: PageRecord) {
+        const pages = await this.store.listPages(page.siteId);
+        const paths = this.pathsOf(pages);
+        const fresh = pages.find((p) => p.id === page.id) ?? page;
+        return this.pageJson(fresh, paths.get(page.id) ?? joinPath('/', page.slug), pages.filter((p) => p.parentId === page.id).length);
+    }
+
+    async listPages(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const parent = v.queryString(query, 'parent');
+        const state = v.queryString(query, 'state');
+        if (state !== undefined && !['draft', 'published', 'changed'].includes(state)) throw new SiteError('state must be one of: draft, published, changed', 400, 'state');
+        const q = v.queryString(query, 'q')?.toLowerCase();
+        const { skip, size } = v.pageParams(query);
+        const pages = await this.store.listPages(siteId);
+        const paths = this.pathsOf(pages);
+        const counts = new Map<string, number>();
+        for (const p of pages) counts.set(p.parentId, (counts.get(p.parentId) ?? 0) + 1);
+        const filtered = this.treeOrder(pages).filter(
+            (p) =>
+                (parent === undefined || (parent === 'root' ? p.parentId === '' : p.parentId === parent)) &&
+                (state === undefined || stateOf(p) === state) &&
+                (!q || p.title.toLowerCase().includes(q) || (paths.get(p.id) ?? '').toLowerCase().includes(q)),
+        );
+        return { items: filtered.slice(skip, skip + size).map((p) => this.summary(p, paths.get(p.id) ?? '/', counts.get(p.id) ?? 0)), total: filtered.length };
+    }
+
+    async getPage(id: string) {
+        return this.pageView((await this.requirePage(id)).page);
+    }
+
+    private readLayout(body: Json): PageLayout | undefined {
+        return v.oneOf(body, 'layout', PAGE_LAYOUTS);
+    }
+
+    /** The slug is checked against the reserved names at the root, the pattern, and the path length. */
+    private checkSlug(slug: string, parentId: string, parentPath: string): void {
+        if (!SLUG_PATTERN.test(slug)) throw new SiteError('slug must be 1 to 100 characters from a-z, 0-9 and hyphens', 400, 'slug');
+        if (parentId === '' && (RESERVED_ROOT_SLUGS as readonly string[]).includes(slug)) throw new SiteError(`"${slug}" is reserved at the root of a site`, 400, 'slug', 'reserved_slug');
+        if (joinPath(parentPath, slug).length > LIMITS.maxPathLength) throw new SiteError(`the page path is longer than ${LIMITS.maxPathLength} characters`, 400, 'slug', 'path_too_long');
+    }
+
+    private async refsOf(siteId: string) {
+        const [media, forms, pages] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId)]);
+        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), media };
+    }
+
+    /** Normalizes a document and checks it against the catalogue and the site's own references (400 `invalid_document` with `errors`). */
+    private async checkDocument(siteId: string, value: unknown): Promise<PageDocument> {
+        if (!v.isObject(value)) throw new SiteError('document must be an object', 400, 'document', 'invalid_document', { errors: [{ path: '', code: 'invalid_document', message: 'document must be an object' }] });
+        const doc = normalizeDocument(value as unknown as PageDocument, catalog);
+        const refs = await this.refsOf(siteId);
+        const errors = validateDocument(doc, catalog, refs);
+        if (errors.length) throw new SiteError('the document is not valid', 400, 'document', 'invalid_document', { errors });
+        return doc;
+    }
+
+    private async readSeo(siteId: string, body: Json, current: { title: string; description: string; ogImageMediaId: string | null; canonicalUrl: string; noindex: boolean }) {
+        if (body.seo === undefined) return current;
+        if (!v.isObject(body.seo)) throw new SiteError('seo must be an object', 400, 'seo');
+        const s = body.seo;
+        const seo = { ...current };
+        const title = v.text(s, 'title', 200);
+        if (title !== undefined) seo.title = title ?? '';
+        const description = v.text(s, 'description', 500);
+        if (description !== undefined) seo.description = description ?? '';
+        const canonical = v.text(s, 'canonicalUrl', 700);
+        if (canonical !== undefined) {
+            if (canonical && !v.isAbsoluteHttpUrl(canonical)) throw new SiteError('canonicalUrl must be an absolute http or https URL', 400, 'seo.canonicalUrl');
+            seo.canonicalUrl = canonical ?? '';
+        }
+        const noindex = v.boolean(s, 'noindex');
+        if (noindex !== undefined) seo.noindex = noindex;
+        if (s.ogImageMediaId !== undefined) {
+            if (s.ogImageMediaId !== null && typeof s.ogImageMediaId !== 'string') throw new SiteError('seo.ogImageMediaId must be an id or null', 400, 'seo.ogImageMediaId');
+            const id = (s.ogImageMediaId as string | null) || null;
+            if (id && !(await this.store.getMedia(id).then((m) => m && m.siteId === siteId && m.contentType.startsWith('image/')))) throw new SiteError('seo.ogImageMediaId must be an image of this site', 400, 'seo.ogImageMediaId', 'unknown_media');
+            seo.ogImageMediaId = id;
+        }
+        return seo;
+    }
+
+    async createPage(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const site = await this.requireSite(siteId);
+        const title = v.text(body, 'title', 200, { required: true })!;
+        const pages = await this.store.listPages(siteId);
+        if (pages.length >= LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
+        const byId = new Map(pages.map((p) => [p.id, p]));
+        const parentRaw = body.parentId;
+        if (parentRaw !== undefined && parentRaw !== null && typeof parentRaw !== 'string') throw new SiteError('parentId must be a page id or null', 400, 'parentId');
+        const parentId = (parentRaw as string | null | undefined) || '';
+        const parent = parentId ? byId.get(parentId) : undefined;
+        if (parentId && !parent) throw new SiteError('the parent page does not exist in this site', 400, 'parentId', 'unknown_page');
+        if (parent && parent.id === site.homePageId) throw new SiteError('the home page cannot have child pages', 400, 'parentId', 'home_page');
+        if (parent && this.depthOf(byId, parent) + 1 > LIMITS.maxDepth) throw new SiteError(`pages are at most ${LIMITS.maxDepth} levels deep`, 400, 'parentId', 'too_deep');
+        const paths = this.pathsOf(pages);
+        const parentPath = parent ? paths.get(parent.id)! : '/';
+        const siblings = pages.filter((p) => p.parentId === parentId);
+        let slug: string;
+        if (body.slug !== undefined && body.slug !== null && body.slug !== '') {
+            slug = v.text(body, 'slug', 100, { required: true })!;
+            this.checkSlug(slug, parentId, parentPath);
+            if (siblings.some((p) => p.slug === slug)) throw new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken');
+        } else {
+            slug = await uniqueSlug(slugify(title), (s) => siblings.some((p) => p.slug === s) || (parentId === '' && (RESERVED_ROOT_SLUGS as readonly string[]).includes(s)));
+            this.checkSlug(slug, parentId, parentPath);
+        }
+        const layout = this.readLayout(body) ?? 'default';
+        let document: PageDocument;
+        if (body.document !== undefined) document = await this.checkDocument(siteId, body.document);
+        else {
+            const templateId = v.text(body, 'template', 50) ?? 'blank';
+            const template = templates.find((t) => t.id === (templateId || 'blank'));
+            if (!template) throw new SiteError(`template must be one of: ${templates.map((t) => t.id).join(', ')}`, 400, 'template');
+            document = await this.checkDocument(siteId, structuredClone(template.document));
+        }
+        const seo = await this.readSeo(siteId, body, { title: '', description: '', ogImageMediaId: null, canonicalUrl: '', noindex: false });
+        const inSitemap = v.boolean(body, 'inSitemap') ?? true;
+        const now = this.iso();
+        const page: PageRecord = {
+            id: newId(), siteId, parentId, slug, title, position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), layout, document, seoTitle: seo.title, seoDescription: seo.description,
+            seoOgImageMediaId: seo.ogImageMediaId, seoCanonicalUrl: seo.canonicalUrl, seoNoindex: seo.noindex, inSitemap, status: 'draft', publishedRevision: null, publishedAt: null, revision: 1,
+            createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
+        };
+        await this.writePage(page, { create: true, revision: { pageId: page.id, revision: 1, snapshot: snapshotOf(page), createdAt: now, createdBy: actorName(caller) } });
+        await this.audit('site.page.create', caller, `page:${page.id}`, `Page "${title}" created`, { siteId, pageId: page.id });
+        return this.pageView(page);
+    }
+
+    private async writePage(page: PageRecord, options: { create: boolean; revision?: import('./model').RevisionRecord; expectedRevision?: number }): Promise<void> {
+        try {
+            await this.store.savePage(page, { ...options, keepRevisions: LIMITS.maxRevisions });
+        } catch (err) {
+            if (err instanceof RevisionConflictError) throw new SiteError('the page was changed by someone else; reload it', 409, 'revision', 'conflict');
+            if (err instanceof StoreConflictError) throw new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken');
+            throw err;
+        }
+    }
+
+    async updatePage(id: string, body: unknown, caller: SiteCaller, action: 'update' | 'restore' = 'update') {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const { page, site } = await this.requirePage(id);
+        const expected = v.integer(body, 'revision', 1, 2_000_000_000);
+        if (expected === undefined) throw new SiteError('revision is required', 400, 'revision');
+        if (expected !== page.revision) throw new SiteError('the page was changed by someone else; reload it', 409, 'revision', 'conflict');
+        const next: PageRecord = { ...page };
+        const title = v.text(body, 'title', 200, { required: body.title !== undefined });
+        if (title) next.title = title;
+        if (body.slug !== undefined && body.slug !== null) {
+            const slug = v.text(body, 'slug', 100)!;
+            if (page.id === site.homePageId) {
+                if (slug !== '') throw new SiteError('the slug of the home page cannot be changed', 400, 'slug', 'home_page');
+            } else if (slug !== page.slug) {
+                const pages = await this.store.listPages(site.id);
+                const paths = this.pathsOf(pages);
+                const parentPath = page.parentId ? (paths.get(page.parentId) ?? '/') : '/';
+                this.checkSlug(slug, page.parentId, parentPath);
+                if (pages.some((p) => p.id !== page.id && p.parentId === page.parentId && p.slug === slug)) throw new SiteError('another page in this place has this slug', 409, 'slug', 'slug_taken');
+                next.slug = slug;
+            }
+        }
+        const layout = this.readLayout(body);
+        if (layout) next.layout = layout;
+        if (body.document !== undefined) next.document = await this.checkDocument(site.id, body.document);
+        const seo = await this.readSeo(site.id, body, { title: page.seoTitle, description: page.seoDescription, ogImageMediaId: page.seoOgImageMediaId, canonicalUrl: page.seoCanonicalUrl, noindex: page.seoNoindex });
+        next.seoTitle = seo.title;
+        next.seoDescription = seo.description;
+        next.seoOgImageMediaId = seo.ogImageMediaId;
+        next.seoCanonicalUrl = seo.canonicalUrl;
+        next.seoNoindex = seo.noindex;
+        const inSitemap = v.boolean(body, 'inSitemap');
+        if (inSitemap !== undefined) next.inSitemap = inSitemap;
+        const now = this.iso();
+        next.revision = page.revision + 1;
+        next.updatedAt = now;
+        next.updatedBy = actorName(caller);
+        await this.writePage(next, { create: false, expectedRevision: page.revision, revision: { pageId: id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: actorName(caller) } });
+        await this.audit(`site.page.${action}`, caller, `page:${id}`, `Page "${next.title}" ${action === 'restore' ? 'restored' : 'saved'} (revision ${next.revision})`, { siteId: site.id, pageId: id, revision: next.revision });
+        return this.pageView(next);
+    }
+
+    async deletePage(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        const { page, site } = await this.requirePage(id);
+        if (page.id === site.homePageId) throw new SiteError('the home page cannot be deleted', 409, undefined, 'home_page');
+        const pages = await this.store.listPages(site.id);
+        if (pages.some((p) => p.parentId === id)) throw new SiteError('the page has child pages; move or delete them first', 409, undefined, 'has_children');
+        if (page.status === 'published') throw new SiteError('the page is published; unpublish it first', 409, undefined, 'published');
+        await this.store.deletePage(id);
+        await this.audit('site.page.delete', caller, `page:${id}`, `Page "${page.title}" deleted`, { siteId: site.id, pageId: id });
+    }
+
+    async movePage(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const { page, site } = await this.requirePage(id);
+        if (page.id === site.homePageId) throw new SiteError('the home page cannot be moved', 400, undefined, 'home_page');
+        if (body.parentId !== undefined && body.parentId !== null && typeof body.parentId !== 'string') throw new SiteError('parentId must be a page id or null', 400, 'parentId');
+        const parentId = (body.parentId as string | null | undefined) || '';
+        const position = v.integer(body, 'position', 0, 100_000) ?? Number.MAX_SAFE_INTEGER;
+        const pages = await this.store.listPages(site.id);
+        const byId = new Map(pages.map((p) => [p.id, p]));
+        const parent = parentId ? byId.get(parentId) : undefined;
+        if (parentId && !parent) throw new SiteError('the parent page does not exist in this site', 400, 'parentId', 'unknown_page');
+        if (parent && parent.id === site.homePageId) throw new SiteError('the home page cannot have child pages', 400, 'parentId', 'home_page');
+        for (let p = parent; p; p = p.parentId ? byId.get(p.parentId) : undefined) {
+            if (p.id === page.id) throw new SiteError('a page cannot be moved into itself or its own descendants', 400, 'parentId', 'invalid_parent');
+        }
+        const height = (p: PageRecord, depth = 1): number => pages.filter((c) => c.parentId === p.id).reduce((m, c) => Math.max(m, height(c, depth + 1)), depth);
+        if ((parent ? this.depthOf(byId, parent) : 0) + height(page) > LIMITS.maxDepth) throw new SiteError(`pages are at most ${LIMITS.maxDepth} levels deep`, 400, 'parentId', 'too_deep');
+        const paths = this.pathsOf(pages);
+        const parentPath = parent ? paths.get(parent.id)! : '/';
+        this.checkSlug(page.slug, parentId, parentPath);
+        if (pages.some((p) => p.id !== page.id && p.parentId === parentId && p.slug === page.slug)) throw new SiteError('another page in the new place has this slug', 409, 'slug', 'slug_taken');
+        const order = (list: PageRecord[]) => [...list].sort((a, b) => a.position - b.position || (a.slug < b.slug ? -1 : 1));
+        const target = order(pages.filter((p) => p.parentId === parentId && p.id !== page.id));
+        target.splice(Math.min(position, target.length), 0, page);
+        const moves = target.map((p, i) => ({ id: p.id, parentId, position: i, touch: p.id === page.id && page.parentId !== parentId }));
+        if (page.parentId !== parentId) {
+            order(pages.filter((p) => p.parentId === page.parentId && p.id !== page.id)).forEach((p, i) => moves.push({ id: p.id, parentId: page.parentId, position: i, touch: false }));
+        }
+        try {
+            await this.store.movePages(moves, this.iso(), actorName(caller));
+        } catch (err) {
+            if (err instanceof StoreConflictError) throw new SiteError('another page in the new place has this slug', 409, 'slug', 'slug_taken');
+            throw err;
+        }
+        await this.audit('site.page.move', caller, `page:${id}`, `Page "${page.title}" moved`, { siteId: site.id, pageId: id, parentId: parentId || null, position: Math.min(position, target.length - 1) });
+        return this.pageView(page);
+    }
+
+    async duplicatePage(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        const { page, site } = await this.requirePage(id);
+        if (page.id === site.homePageId) throw new SiteError('the home page cannot be duplicated', 400, undefined, 'home_page');
+        const pages = await this.store.listPages(site.id);
+        if (pages.length >= LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
+        const siblings = pages.filter((p) => p.parentId === page.parentId);
+        const slug = await uniqueSlug(page.slug, (s) => siblings.some((p) => p.slug === s));
+        const now = this.iso();
+        const copy: PageRecord = {
+            ...structuredClone(page), id: newId(), slug, title: `${page.title} (copy)`.slice(0, 200), position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), status: 'draft',
+            publishedRevision: null, publishedAt: null, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
+        };
+        const paths = this.pathsOf(pages);
+        this.checkSlug(slug, page.parentId, page.parentId ? (paths.get(page.parentId) ?? '/') : '/');
+        await this.writePage(copy, { create: true, revision: { pageId: copy.id, revision: 1, snapshot: snapshotOf(copy), createdAt: now, createdBy: actorName(caller) } });
+        await this.audit('site.page.create', caller, `page:${copy.id}`, `Page "${copy.title}" created by duplicating "${page.title}"`, { siteId: site.id, pageId: copy.id, from: id });
+        return this.pageView(copy);
+    }
+
+    async listRevisions(id: string, query: Json) {
+        await this.requirePage(id);
+        const { skip, size } = v.pageParams(query);
+        return this.store.listRevisions(id, skip, size);
+    }
+
+    async getRevision(id: string, revision: number) {
+        await this.requirePage(id);
+        const r = await this.store.getRevision(id, revision);
+        if (!r) throw new SiteError('revision not found', 404);
+        return { revision: r.revision, createdAt: r.createdAt, createdBy: r.createdBy, snapshot: r.snapshot };
+    }
+
+    /** A restore is an update from the snapshot (a new revision). */
+    async restoreRevision(id: string, revision: number, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        const { page } = await this.requirePage(id);
+        const r = await this.store.getRevision(id, revision);
+        if (!r) throw new SiteError('revision not found', 404);
+        const s = r.snapshot;
+        return this.updatePage(id, { revision: page.revision, title: s.title, slug: s.slug, layout: s.layout, document: s.document, seo: s.seo, inSitemap: s.inSitemap }, caller, 'restore');
+    }
+
+    // ---------------------------------------------------------------- bundle and publishing
+
+    private readIdList(body: Json, field: 'publish' | 'unpublish'): string[] {
+        const value = body[field];
+        if (value === undefined || value === null) return [];
+        if (!Array.isArray(value) || value.some((x) => typeof x !== 'string')) throw new SiteError(`${field} must be a list of page ids`, 400, field);
+        if (value.length > LIMITS.maxPagesPerSite) throw new SiteError(`${field} has too many pages`, 400, field);
+        return [...new Set(value as string[])];
+    }
+
+    private mediaUrl(m: { id: string; fileName: string }): string {
+        return `${SITE_PUBLIC_PREFIX}/media/${m.id}/${m.fileName}`;
+    }
+
+    /**
+     * The bundle of a site (the engine's input) for a publish: the pages published after the change (the ones in `publish` at their current
+     * revision, the other published ones at their published revision), or with `draft` every page at its current revision. Menus, forms, the
+     * theme and uploads are taken as they are. The one place both publishing paths (server and client render) make the bundle.
+     */
+    private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean }): Promise<{ bundle: SiteBundle; pageIds: Set<string> }> {
+        const pages = await this.store.listPages(site.id);
+        const known = new Set(pages.map((p) => p.id));
+        for (const field of ['publish', 'unpublish'] as const) {
+            const unknown = input[field].find((id) => !known.has(id));
+            if (unknown) throw new SiteError(`${field}: the page ${unknown} does not exist in this site`, 400, field, 'unknown_page');
+        }
+        if (input.publish.some((id) => input.unpublish.includes(id))) throw new SiteError('a page cannot be in both publish and unpublish', 400, 'unpublish');
+        const publishSet = new Set(input.publish);
+        const unpublishSet = new Set(input.unpublish);
+        const chosen = new Map<string, { page: PageRecord; snapshot: PageSnapshot; updatedAt: string }>();
+        for (const p of pages) {
+            const include = input.draft || publishSet.has(p.id) || (p.status === 'published' && !unpublishSet.has(p.id));
+            if (!include) continue;
+            const current = input.draft || publishSet.has(p.id) || p.publishedRevision === null || p.publishedRevision === p.revision;
+            const revision = current ? undefined : await this.store.getRevision(p.id, p.publishedRevision!);
+            chosen.set(p.id, revision ? { page: p, snapshot: revision.snapshot, updatedAt: revision.createdAt } : { page: p, snapshot: snapshotOf(p), updatedAt: p.updatedAt });
+        }
+        if (!input.draft && !chosen.has(site.homePageId)) throw new SiteError('the home page must be published', 409, undefined, 'home_not_published');
+        const paths = this.pathsOf(pages, (p) => chosen.get(p.id)?.snapshot.slug ?? p.slug);
+        const seen = new Map<string, string>();
+        for (const id of chosen.keys()) {
+            const path = paths.get(id)!;
+            if (seen.has(path)) throw new SiteError(`two pages would have the path ${path}`, 409, undefined, 'path_conflict');
+            seen.set(path, id);
+        }
+        const [menus, forms, media] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.store.allMedia(site.id)]);
+        const refs = {
+            mediaIds: media.map((m) => m.id),
+            formIds: forms.map((f) => f.id),
+            pageIds: pages.map((p) => p.id),
+        };
+        const errors: Array<ValidationError & { pageId: string }> = [];
+        const usedMedia = new Set<string>([site.logoMediaId, site.faviconMediaId].filter((x): x is string => !!x));
+        for (const { page, snapshot } of chosen.values()) {
+            for (const e of validateDocument(snapshot.document, catalog, refs)) errors.push({ ...e, pageId: page.id });
+            for (const m of collectRefs(snapshot.document).media) usedMedia.add(m);
+            if (snapshot.seo.ogImageMediaId) usedMedia.add(snapshot.seo.ogImageMediaId);
+        }
+        if (errors.length) throw new SiteError('a page document is not valid', 400, undefined, 'invalid_document', { errors });
+        // A page link to a page that is not published is left out of a menu
+        const keep = (items: MenuItem[]): MenuItem[] =>
+            items
+                .filter((i) => i.link.type !== 'page' || chosen.has(i.link.pageId))
+                .map((i) => (i.children ? { ...i, children: keep(i.children) } : i));
+        const bundleMedia: SiteBundle['media'] = {};
+        for (const m of media) if (usedMedia.has(m.id)) bundleMedia[m.id] = { url: this.mediaUrl(m), alt: m.alt, width: m.width, height: m.height, contentType: m.contentType };
+        const bundlePages = [...chosen.values()]
+            .map(({ page, snapshot, updatedAt }) => ({
+                id: page.id, path: paths.get(page.id)!, title: snapshot.title, layout: snapshot.layout, document: snapshot.document,
+                seo: { title: snapshot.seo.title, description: snapshot.seo.description, ogImageMediaId: snapshot.seo.ogImageMediaId, canonicalUrl: snapshot.seo.canonicalUrl, noindex: snapshot.seo.noindex },
+                inSitemap: snapshot.inSitemap, updatedAt,
+            }))
+            .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        const bundle: SiteBundle = {
+            engine: ENGINE,
+            site: {
+                id: site.id, name: site.name, language: site.language, baseUrl: site.baseUrl, basePath: site.pathPrefix, title: site.title, description: site.description, logoMediaId: site.logoMediaId,
+                faviconMediaId: site.faviconMediaId, headerMenuId: site.headerMenuId, footerMenuId: site.footerMenuId, footerText: site.footerText, indexable: site.indexable, theme: site.theme, homePageId: site.homePageId,
+            },
+            pages: bundlePages,
+            menus: menus.map((m) => ({ id: m.id, items: keep(m.items) })),
+            forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
+            media: bundleMedia,
+        };
+        return { bundle, pageIds: new Set(chosen.keys()) };
+    }
+
+    /** `POST /sites/{id}/bundle`: the bundle a client renders (with its stamp), or with `draft` the whole site at the current revisions (no stamp). */
+    async bundle(siteId: string, body: unknown, caller: SiteCaller) {
+        const b: Json = v.isObject(body) ? body : {};
+        const site = await this.requireSite(siteId);
+        if (v.boolean(b, 'draft')) {
+            this.require(caller, SitePermissions.Read);
+            return { bundle: (await this.makeBundle(site, { publish: [], unpublish: [], draft: true })).bundle };
+        }
+        this.require(caller, SitePermissions.Publish);
+        const { bundle } = await this.makeBundle(site, { publish: this.readIdList(b, 'publish'), unpublish: this.readIdList(b, 'unpublish'), draft: false });
+        return { bundle, stamp: stampOf(bundle) };
+    }
+
+    /** `POST /sites/{id}/publish` (server render): makes the bundle, builds it with the engine and publishes the result. */
+    async publish(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Publish);
+        if (this.render !== 'server') throw new SiteError('this server does not render sites; build in the Console or with site-engine publish and upload with /versions', 409, undefined, 'render_on_client');
+        return this.publishWith(siteId, body, caller, (bundle) => {
+            const built = buildSite(bundle);
+            return { files: built.files, routes: built.routes };
+        });
+    }
+
+    /** `POST /sites/{id}/versions` (client render): the stamp must match the bundle the server makes again now. */
+    async createVersion(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Publish);
+        const stamp = v.text(body, 'stamp', 100, { required: true })!;
+        return this.publishWith(siteId, body, caller, (bundle) => {
+            if (stampOf(bundle) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
+            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes) };
+        });
+    }
+
+    private readUploadedFiles(value: unknown): SiteFile[] {
+        if (!Array.isArray(value)) throw new SiteError('files must be a list', 400, 'files', 'invalid_build');
+        return value.map((f) => {
+            if (!v.isObject(f) || typeof f.path !== 'string' || typeof f.contentType !== 'string' || typeof f.content !== 'string') throw new SiteError('every file needs a path, contentType and content (text)', 400, 'files', 'invalid_build');
+            return { path: f.path, contentType: f.contentType, content: f.content, ...(f.status !== undefined && f.status !== null ? { status: f.status as 404 } : {}) };
+        });
+    }
+
+    private readUploadedRoutes(value: unknown): Array<{ pageId: string; path: string }> {
+        if (!Array.isArray(value)) throw new SiteError('routes must be a list', 400, 'routes', 'invalid_build');
+        return value.map((r) => {
+            if (!v.isObject(r) || typeof r.pageId !== 'string' || typeof r.path !== 'string') throw new SiteError('every route needs a pageId and a path', 400, 'routes', 'invalid_build');
+            return { pageId: r.pageId, path: r.path };
+        });
+    }
+
+    /** The checks of a build ("Publishing" in the spec): files, paths, types, statuses, routes. */
+    private checkBuild(files: SiteFile[], routes: Array<{ pageId: string; path: string }>, bundle: SiteBundle): void {
+        const bad = (message: string, field = 'files') => new SiteError(message, 400, field, 'invalid_build');
+        if (files.length > LIMITS.maxBuildFiles) throw bad(`a build has at most ${LIMITS.maxBuildFiles} files`);
+        let bytes = 0;
+        const paths = new Set<string>();
+        for (const f of files) {
+            if (!BUILD_PATH.test(f.path) || f.path.includes('//') || f.path.length > LIMITS.maxPathLength || f.path.split('/').some((s) => s === '..')) throw bad(`the file path "${f.path}" is not allowed`);
+            if (paths.has(f.path)) throw bad(`the file path "${f.path}" appears twice`);
+            paths.add(f.path);
+            const type = f.contentType.split(';')[0].trim().toLowerCase();
+            if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
+            if (f.status !== undefined && (f.status !== 404 || f.path !== '/404')) throw bad(`status is only allowed as 404 on /404 (${f.path})`);
+            bytes += Buffer.byteLength(f.content, 'utf8');
+        }
+        if (bytes > LIMITS.maxBuildBytes) throw bad('a build is at most 20 MB');
+        const pageById = new Map(bundle.pages.map((p) => [p.id, p]));
+        for (const r of routes) {
+            const page = pageById.get(r.pageId);
+            if (!page) throw bad(`the route of ${r.pageId} names a page that is not in the bundle`, 'routes');
+            if (page.path !== r.path || !paths.has(r.path)) throw bad(`the route ${r.path} has no file or is not the page's path`, 'routes');
+        }
+    }
+
+    private async publishWith(siteId: string, body: Json, caller: SiteCaller, produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }> }) {
+        const publish = this.readIdList(body, 'publish');
+        const unpublish = this.readIdList(body, 'unpublish');
+        const note = v.text(body, 'note', 500) ?? '';
+        const result = await this.locked(`publish:${siteId}`, async () => {
+            const site = await this.requireSite(siteId);
+            const { bundle, pageIds } = await this.makeBundle(site, { publish, unpublish, draft: false });
+            const { files, routes } = produce(bundle);
+            this.checkBuild(files, routes, bundle);
+            const pages = await this.store.listPages(siteId);
+            const now = this.iso();
+            const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
+            const redirects = await this.store.allRedirects(siteId);
+            const livePaths = new Set(files.map((f) => f.path));
+            const oldPath = new Map((previous?.routes ?? []).map((r) => [r.pageId, r.path]));
+            const toSave = new Map<string, RedirectRecord>();
+            const toDelete = new Set(redirects.filter((r) => livePaths.has(r.fromPath)).map((r) => r.id));
+            const moved = new Map<string, string>();
+            for (const r of routes) {
+                const was = oldPath.get(r.pageId);
+                if (was && was !== r.path) moved.set(was, r.path);
+            }
+            for (const [from, to] of moved) {
+                if (livePaths.has(from)) continue;
+                const existing = redirects.find((r) => r.fromPath === from);
+                if (existing && !existing.auto) continue;
+                toSave.set(from, { id: existing?.id ?? newId(), siteId, fromPath: from, toPath: to, auto: true, createdAt: existing?.createdAt ?? now });
+            }
+            // An automatic redirect that pointed at a path that moved follows it, so a visitor makes one hop
+            for (const r of redirects) {
+                if (!r.auto || toDelete.has(r.id) || toSave.has(r.fromPath)) continue;
+                const to = moved.get(r.toPath);
+                if (to === undefined) continue;
+                if (to === r.fromPath) toDelete.add(r.id);
+                else toSave.set(r.fromPath, { ...r, toPath: to });
+            }
+            const number = (await this.store.lastVersionNumber(siteId)) + 1;
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note };
+            const byPage = new Map(pages.map((p) => [p.id, p]));
+            try {
+                const pruned = await this.store.commitPublish({
+                    siteId,
+                    version,
+                    files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: f.contentType, status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
+                    publish: publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== byPage.get(id)!.revision).map((id) => ({ pageId: id, revision: byPage.get(id)!.revision, at: now })),
+                    unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
+                    redirectsToSave: [...toSave.values()],
+                    redirectIdsToDelete: [...toDelete].filter((id) => ![...toSave.values()].some((r) => r.id === id)),
+                    keepVersions: Math.max(1, this.options.keepVersions ?? 20),
+                });
+                void pruned;
+            } catch (err) {
+                if (err instanceof StoreConflictError) throw new SiteError('another publish was made at the same moment; try again', 409, undefined, 'conflict');
+                throw err;
+            }
+            return { site, version };
+        });
+        await this.audit('site.publish', caller, `site:${siteId}`, `Site "${result.site.name}" published as version ${result.version.number}`, { siteId, versionId: result.version.id, number: result.version.number });
+        try {
+            await this.options.publishEvent?.('site:published', { siteId, versionId: result.version.id, number: result.version.number });
+        } catch (err) {
+            this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
+        }
+        return this.versionJson(result.version, result.version.id);
+    }
+
+    private versionJson(v: VersionRecord, activeId: string | null) {
+        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, active: v.id === activeId, routes: v.routes };
+    }
+
+    async listVersions(siteId: string, query: Json) {
+        const site = await this.requireSite(siteId);
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listVersions(siteId, skip, size);
+        return { items: items.map((x) => this.versionJson(x, site.activeVersionId)), total };
+    }
+
+    private async requireVersion(id: string): Promise<{ version: VersionRecord; site: SiteRecord }> {
+        const version = ID_PATTERN.test(id) ? await this.store.getVersion(id) : undefined;
+        if (!version) throw new SiteError('version not found', 404);
+        return { version, site: await this.requireSite(version.siteId) };
+    }
+
+    async getVersion(id: string) {
+        const { version, site } = await this.requireVersion(id);
+        return this.versionJson(version, site.activeVersionId);
+    }
+
+    async activateVersion(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Publish);
+        const { version, site } = await this.requireVersion(id);
+        await this.store.setActiveVersion(site.id, version.id, this.iso());
+        await this.audit('site.version.activate', caller, `version:${id}`, `Version ${version.number} of "${site.name}" activated`, { siteId: site.id, versionId: id, number: version.number });
+        return this.versionJson(version, version.id);
+    }
+
+    async deleteVersion(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Admin);
+        const { version, site } = await this.requireVersion(id);
+        if (site.activeVersionId === id) throw new SiteError('the active version cannot be deleted; activate another one first', 409, undefined, 'active_version');
+        await this.store.deleteVersion(id);
+        await this.audit('site.version.delete', caller, `version:${id}`, `Version ${version.number} of "${site.name}" deleted`, { siteId: site.id, versionId: id });
+    }
+
+    /** The version as a zip (pages as `<path>/index.html`) with the uploads its files use at `api/qd/site/public/media/<id>/<fileName>`. */
+    async exportVersion(id: string, caller: SiteCaller): Promise<{ fileName: string; bytes: Buffer }> {
+        this.require(caller, SitePermissions.Admin);
+        const { version, site } = await this.requireVersion(id);
+        const files = await this.store.listVersionFiles(id);
+        const entries: Array<{ name: string; data: Buffer }> = [];
+        const used = new Set<string>();
+        const mediaPattern = new RegExp(`${SITE_PUBLIC_PREFIX.replace(/\//g, '\\/')}\\/media\\/([0-9A-Z]{26})\\/([A-Za-z0-9._-]+)`, 'g');
+        for (const f of files) {
+            const type = f.contentType.split(';')[0].trim();
+            const name = f.path === '/' ? 'index.html' : f.path === '/404' ? '404.html' : type === 'text/html' ? `${f.path.slice(1)}/index.html` : f.path.slice(1);
+            entries.push({ name, data: Buffer.from(f.content, 'utf8') });
+            for (const m of f.content.matchAll(mediaPattern)) used.add(m[1]);
+        }
+        for (const mediaId of used) {
+            const media = await this.store.getMedia(mediaId);
+            const bytes = media && media.siteId === site.id ? await this.files.get(mediaId) : undefined;
+            if (media && bytes) entries.push({ name: `${SITE_PUBLIC_PREFIX.slice(1)}/media/${media.id}/${media.fileName}`, data: bytes });
+        }
+        return { fileName: `${slugify(site.name) || 'site'}-v${version.number}.zip`, bytes: zip(entries, new Date(version.createdAt)) };
+    }
+
+    // ---------------------------------------------------------------- menus
+
+    private readLink(value: unknown, field: string, pageIds: Set<string>): MenuItem['link'] {
+        if (!v.isObject(value)) throw new SiteError(`${field} must be a link`, 400, field);
+        if (value.type === 'page') {
+            if (typeof value.pageId !== 'string' || !pageIds.has(value.pageId)) throw new SiteError(`${field}: the page does not exist in this site`, 400, field, 'unknown_page');
+            return { type: 'page', pageId: value.pageId };
+        }
+        if (value.type === 'url') {
+            const url = typeof value.url === 'string' ? value.url.replace(/\u0000/g, '').trim() : '';
+            const ok = /^(https?:\/\/|mailto:|tel:)/i.test(url) || (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('#');
+            if (!url || url.length > 2000 || !ok) throw new SiteError(`${field}: the URL must be http(s), mailto, tel, start with / or #`, 400, field, 'invalid_link');
+            return { type: 'url', url };
+        }
+        throw new SiteError(`${field} must be a page or a url link`, 400, field, 'invalid_link');
+    }
+
+    private async readMenuItems(value: unknown, siteId: string): Promise<MenuItem[]> {
+        if (!Array.isArray(value)) throw new SiteError('items must be a list', 400, 'items');
+        const pageIds = new Set((await this.store.listPages(siteId)).map((p) => p.id));
+        let count = 0;
+        const read = (list: unknown[], path: string, depth: number): MenuItem[] =>
+            list.map((raw, i) => {
+                const at = `${path}[${i}]`;
+                if (!v.isObject(raw)) throw new SiteError(`${at} must be an object`, 400, at);
+                if (++count > LIMITS.maxMenuItems) throw new SiteError(`a menu has at most ${LIMITS.maxMenuItems} items`, 400, 'items', 'too_many_items');
+                const item: MenuItem = { label: v.text(raw, 'label', 100, { required: true })!, link: this.readLink(raw.link, `${at}.link`, pageIds) };
+                if (v.boolean(raw, 'newTab')) item.newTab = true;
+                if (raw.children !== undefined && raw.children !== null) {
+                    if (depth >= 1) throw new SiteError(`${at}: a menu has one level of children`, 400, `${at}.children`);
+                    if (!Array.isArray(raw.children)) throw new SiteError(`${at}.children must be a list`, 400, `${at}.children`);
+                    if (raw.children.length) item.children = read(raw.children, `${at}.children`, depth + 1);
+                }
+                return item;
+            });
+        return read(value, 'items', 0);
+    }
+
+    private menuJson(m: MenuRecord) {
+        return { id: m.id, siteId: m.siteId, name: m.name, items: m.items, updatedAt: m.updatedAt };
+    }
+
+    async listMenus(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const all = await this.store.listMenus(siteId);
+        const { items, total } = this.paged(all, query);
+        return { items: items.map((m) => this.menuJson(m)), total };
+    }
+
+    async getMenu(id: string) {
+        const m = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
+        if (!m) throw new SiteError('menu not found', 404);
+        return this.menuJson(m);
+    }
+
+    async createMenu(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        await this.requireSite(siteId);
+        const menu: MenuRecord = { id: newId(), siteId, name: v.text(body, 'name', 100, { required: true })!, items: await this.readMenuItems(body.items ?? [], siteId), updatedAt: this.iso() };
+        await this.store.saveMenu(menu, { create: true });
+        await this.audit('site.menu.create', caller, `menu:${menu.id}`, `Menu "${menu.name}" created`, { siteId });
+        return this.menuJson(menu);
+    }
+
+    async updateMenu(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const current = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
+        if (!current) throw new SiteError('menu not found', 404);
+        const site = await this.requireSite(current.siteId);
+        // A menu in use is part of the site's design
+        if (site.headerMenuId === id || site.footerMenuId === id) this.require(caller, SitePermissions.Design);
+        const menu: MenuRecord = {
+            ...current,
+            name: v.text(body, 'name', 100, { required: body.name !== undefined }) || current.name,
+            items: body.items === undefined ? current.items : await this.readMenuItems(body.items, current.siteId),
+            updatedAt: this.iso(),
+        };
+        await this.store.saveMenu(menu, { create: false });
+        await this.audit('site.menu.update', caller, `menu:${id}`, `Menu "${menu.name}" changed`, { siteId: site.id });
+        return this.menuJson(menu);
+    }
+
+    async deleteMenu(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        const menu = ID_PATTERN.test(id) ? await this.store.getMenu(id) : undefined;
+        if (!menu) throw new SiteError('menu not found', 404);
+        const site = await this.requireSite(menu.siteId);
+        const fields = (['headerMenuId', 'footerMenuId'] as const).filter((f) => site[f] === id);
+        if (fields.length) throw new SiteError('the menu is in use by the site', 409, undefined, 'in_use', { usage: { pages: [], siteFields: fields } });
+        await this.store.deleteMenu(id);
+        await this.audit('site.menu.delete', caller, `menu:${id}`, `Menu "${menu.name}" deleted`, { siteId: site.id });
+    }
+
+    // ---------------------------------------------------------------- forms
+
+    private readFormFields(value: unknown): FormField[] {
+        if (!Array.isArray(value) || value.length < 1 || value.length > LIMITS.maxFormFields) throw new SiteError(`a form has 1 to ${LIMITS.maxFormFields} fields`, 400, 'fields');
+        const names = new Set<string>();
+        return value.map((raw, i) => {
+            const at = `fields[${i}]`;
+            if (!v.isObject(raw)) throw new SiteError(`${at} must be an object`, 400, at);
+            const name = typeof raw.name === 'string' ? raw.name : '';
+            if (!FIELD_NAME.test(name) || RESERVED_FIELD_NAMES.includes(name)) throw new SiteError(`${at}.name must be lowercase letters, digits and _ starting with a letter (at most 40), and not website, _page, _block or _consent`, 400, `${at}.name`);
+            if (names.has(name)) throw new SiteError(`${at}.name "${name}" appears twice`, 400, `${at}.name`);
+            names.add(name);
+            const type = v.oneOf(raw, 'type', FIELD_TYPES);
+            if (!type) throw new SiteError(`${at}.type is required`, 400, `${at}.type`);
+            const field: FormField = { name, label: v.text(raw, 'label', 100, { required: true })!, type, required: v.boolean(raw, 'required') ?? false };
+            const maxLength = v.integer(raw, 'maxLength', 1, 5000);
+            if (maxLength !== undefined) field.maxLength = maxLength;
+            const placeholder = v.text(raw, 'placeholder', 200);
+            if (placeholder) field.placeholder = placeholder;
+            if (type === 'select') {
+                const options = raw.options;
+                if (!Array.isArray(options) || options.length < 1 || options.length > LIMITS.maxSelectOptions || options.some((o) => typeof o !== 'string' || !o.trim() || o.length > 200)) {
+                    throw new SiteError(`${at}.options must be 1 to ${LIMITS.maxSelectOptions} texts`, 400, `${at}.options`);
+                }
+                field.options = [...new Set((options as string[]).map((o) => o.trim()))];
+            }
+            return field;
+        });
+    }
+
+    private async formJson(f: FormRecord, counts?: Record<string, { total: number; new: number }>) {
+        const c = (counts ?? (await this.store.submissionCounts([f.id])))[f.id] ?? { total: 0, new: 0 };
+        return {
+            id: f.id, siteId: f.siteId, name: f.name, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel,
+            notify: f.notify, retentionDays: f.retentionDays, updatedAt: f.updatedAt, submissionCount: c.total, newCount: c.new,
+        };
+    }
+
+    async listForms(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const { items, total } = this.paged(await this.store.listForms(siteId), query);
+        const counts = await this.store.submissionCounts(items.map((f) => f.id));
+        return { items: await Promise.all(items.map((f) => this.formJson(f, counts))), total };
+    }
+
+    private async requireForm(id: string): Promise<FormRecord> {
+        const f = ID_PATTERN.test(id) ? await this.store.getForm(id) : undefined;
+        if (!f) throw new SiteError('form not found', 404);
+        return f;
+    }
+
+    async getForm(id: string) {
+        return this.formJson(await this.requireForm(id));
+    }
+
+    private readFormFlat(body: Json, current?: FormRecord) {
+        const text = (field: string, max: number, fallback: string) => v.text(body, field, max, { required: current ? body[field] !== undefined : false }) || fallback;
+        const consent = body.consentLabel === undefined ? (current?.consentLabel ?? null) : v.text(body, 'consentLabel', 300) || null;
+        return {
+            name: v.text(body, 'name', 100, { required: !current || body.name !== undefined }) || current!.name,
+            submitLabel: text('submitLabel', 60, current?.submitLabel ?? 'Send'),
+            successMessage: text('successMessage', 500, current?.successMessage ?? 'Thank you, your message was sent.'),
+            errorMessage: text('errorMessage', 500, current?.errorMessage ?? 'Something went wrong. Please try again.'),
+            consentLabel: consent,
+            notify: v.boolean(body, 'notify') ?? current?.notify ?? false,
+            retentionDays: v.integer(body, 'retentionDays', 0, 3650) ?? current?.retentionDays ?? 0,
+        };
+    }
+
+    async createForm(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        await this.requireSite(siteId);
+        const form: FormRecord = { id: newId(), siteId, ...this.readFormFlat(body), fields: this.readFormFields(body.fields), updatedAt: this.iso() };
+        await this.store.saveForm(form, { create: true });
+        await this.audit('site.form.create', caller, `form:${form.id}`, `Form "${form.name}" created`, { siteId });
+        return this.formJson(form);
+    }
+
+    async updateForm(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const current = await this.requireForm(id);
+        const form: FormRecord = { ...current, ...this.readFormFlat(body, current), fields: body.fields === undefined ? current.fields : this.readFormFields(body.fields), updatedAt: this.iso() };
+        await this.store.saveForm(form, { create: false });
+        await this.audit('site.form.update', caller, `form:${id}`, `Form "${form.name}" changed`, { siteId: form.siteId });
+        return this.formJson(form);
+    }
+
+    async deleteForm(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        const form = await this.requireForm(id);
+        const usage = await this.usageOf(form.siteId, (refs) => refs.forms.has(id));
+        if (usage.pages.length) throw new SiteError('the form is used by a page', 409, undefined, 'in_use', { usage });
+        await this.store.deleteForm(id);
+        await this.audit('site.form.delete', caller, `form:${id}`, `Form "${form.name}" deleted`, { siteId: form.siteId });
+    }
+
+    // ---------------------------------------------------------------- usage
+
+    /** The pages whose current or published revision matches, and (`siteFields`) where the site itself points. */
+    private async usageOf(siteId: string, matches: (refs: ReturnType<typeof collectRefs>, ogImageMediaId: string | null) => boolean, site?: { fields: Array<[string, string | null]> }) {
+        const pages = await this.store.listPages(siteId);
+        const paths = this.pathsOf(pages);
+        const used: Array<{ id: string; title: string; path: string }> = [];
+        for (const p of pages) {
+            const docs: Array<{ document: PageDocument; og: string | null }> = [{ document: p.document, og: p.seoOgImageMediaId }];
+            if (p.publishedRevision !== null && p.publishedRevision !== p.revision) {
+                const r = await this.store.getRevision(p.id, p.publishedRevision);
+                if (r) docs.push({ document: r.snapshot.document, og: r.snapshot.seo.ogImageMediaId });
+            }
+            if (docs.some((d) => matches(collectRefs(d.document), d.og))) {
+                used.push({ id: p.id, title: p.title, path: paths.get(p.id) ?? '/' });
+            }
+        }
+        return { pages: used, siteFields: (site?.fields ?? []).filter(([, id]) => id !== null).map(([name]) => name) };
+    }
+
+    async mediaUsage(id: string) {
+        const media = await this.requireMedia(id);
+        const site = await this.requireSite(media.siteId);
+        return this.usageOf(media.siteId, (refs, og) => refs.media.has(id) || og === id, { fields: [['logoMediaId', site.logoMediaId === id ? id : null], ['faviconMediaId', site.faviconMediaId === id ? id : null]] });
+    }
+
+    // ---------------------------------------------------------------- submissions
+
+    private submissionJson(s: SubmissionRecord) {
+        return { id: s.id, formId: s.formId, createdAt: s.createdAt, data: s.data, pagePath: s.pagePath, status: s.status };
+    }
+
+    async listSubmissions(formId: string, query: Json, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Forms);
+        await this.requireForm(formId);
+        const status = v.queryString(query, 'status');
+        if (status !== undefined && !(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new SiteError(`status must be one of: ${SUBMISSION_STATUSES.join(', ')}`, 400, 'status');
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listSubmissions(formId, status as SubmissionStatus | undefined, skip, size);
+        return { items: items.map((s) => this.submissionJson(s)), total };
+    }
+
+    private async requireSubmission(id: string): Promise<SubmissionRecord> {
+        const s = ID_PATTERN.test(id) ? await this.store.getSubmission(id) : undefined;
+        if (!s) throw new SiteError('submission not found', 404);
+        return s;
+    }
+
+    async updateSubmission(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Forms);
+        const s = await this.requireSubmission(id);
+        const status = v.oneOf(body, 'status', SUBMISSION_STATUSES);
+        if (!status) throw new SiteError('status is required', 400, 'status');
+        await this.store.setSubmissionStatus(id, status);
+        return this.submissionJson({ ...s, status });
+    }
+
+    async deleteSubmission(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Forms);
+        const s = await this.requireSubmission(id);
+        await this.store.deleteSubmission(id);
+        await this.audit('site.submission.delete', caller, `submission:${id}`, 'Submission deleted', { siteId: s.siteId, formId: s.formId });
+    }
+
+    /** The submissions of a form as CSV: id, createdAt, status, pagePath, one column per field, `_consent`. Cells that start like a formula are prefixed with a quote. */
+    async exportSubmissions(formId: string, caller: SiteCaller): Promise<string> {
+        this.require(caller, SitePermissions.Forms);
+        const form = await this.requireForm(formId);
+        const rows = await this.store.allSubmissions(formId);
+        const names = [...form.fields.map((f) => f.name), '_consent'];
+        const cell = (value: unknown): string => {
+            let text = value === undefined || value === null ? '' : String(value);
+            if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+            return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        };
+        const lines = [['id', 'createdAt', 'status', 'pagePath', ...names].map(cell).join(',')];
+        for (const s of rows) lines.push([s.id, s.createdAt, s.status, s.pagePath, ...names.map((n) => s.data[n])].map(cell).join(','));
+        return `${lines.join('\r\n')}\r\n`;
+    }
+
+    // ---------------------------------------------------------------- media
+
+    private mediaJson(m: MediaRecord) {
+        return { id: m.id, siteId: m.siteId, fileName: m.fileName, contentType: m.contentType, size: m.size, width: m.width, height: m.height, alt: m.alt, url: this.mediaUrl(m), createdAt: m.createdAt, createdBy: m.createdBy };
+    }
+
+    async listMedia(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listMedia(siteId, v.queryString(query, 'q'), skip, size);
+        return { items: items.map((m) => this.mediaJson(m)), total };
+    }
+
+    private async requireMedia(id: string): Promise<MediaRecord> {
+        const m = ID_PATTERN.test(id) ? await this.store.getMedia(id) : undefined;
+        if (!m) throw new SiteError('media not found', 404);
+        return m;
+    }
+
+    async getMedia(id: string) {
+        return this.mediaJson(await this.requireMedia(id));
+    }
+
+    /** One upload: the type is the one the first bytes say (the declared type and the extension are ignored). */
+    async uploadMedia(siteId: string, file: { buffer: Buffer; originalname: string } | undefined, fields: Json, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        await this.requireSite(siteId);
+        if (!file) throw new SiteError('send the file as multipart/form-data in the field "file"', 400, 'file');
+        if (file.buffer.length > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'file', 'too_large');
+        const type = sniffMediaType(file.buffer);
+        if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'file', 'unsupported_type');
+        const alt = (typeof fields.alt === 'string' ? fields.alt.replace(/\u0000/g, '').trim() : '') || '';
+        if (v.codePoints(alt) > 500) throw new SiteError('alt is longer than 500 characters', 400, 'alt');
+        if (type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+        const dimension = (name: string): number | null => {
+            const raw = fields[name];
+            if (raw === undefined || raw === null || raw === '' || !type.image) return null;
+            const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+            if (!Number.isInteger(n) || n < 1 || n > 20000) throw new SiteError(`${name} must be a whole number from 1 to 20000`, 400, name);
+            return n;
+        };
+        const media: MediaRecord = {
+            id: newId(), siteId, fileName: safeFileName(file.originalname || 'file', type), contentType: type.contentType, size: file.buffer.length, width: dimension('width'), height: dimension('height'), alt,
+            createdAt: this.iso(), createdBy: actorName(caller),
+        };
+        await this.files.put(media.id, file.buffer);
+        try {
+            await this.store.saveMedia(media, { create: true });
+        } catch (err) {
+            await this.files.delete(media.id).catch(() => undefined);
+            throw err;
+        }
+        await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
+        return this.mediaJson(media);
+    }
+
+    async updateMedia(id: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Edit);
+        const media = await this.requireMedia(id);
+        const alt = v.text(body, 'alt', 500);
+        if (alt === undefined) return this.mediaJson(media);
+        if (media.contentType.startsWith('image/') && !alt) throw new SiteError('alt is required for images', 400, 'alt');
+        const next = { ...media, alt: alt ?? '' };
+        await this.store.saveMedia(next, { create: false });
+        await this.audit('site.media.update', caller, `media:${id}`, `File "${media.fileName}" changed`, { siteId: media.siteId });
+        return this.mediaJson(next);
+    }
+
+    async deleteMedia(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        const media = await this.requireMedia(id);
+        const usage = await this.mediaUsage(id);
+        if (usage.pages.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
+        await this.store.deleteMedia(id);
+        await this.files.delete(id).catch(() => undefined);
+        await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" deleted`, { siteId: media.siteId });
+    }
+
+    /** The record and bytes of an upload for the public route. */
+    async mediaFile(id: string): Promise<{ media: MediaRecord; bytes: Buffer } | undefined> {
+        const media = ID_PATTERN.test(id) ? await this.store.getMedia(id) : undefined;
+        const bytes = media ? await this.files.get(id) : undefined;
+        return media && bytes ? { media, bytes } : undefined;
+    }
+
+    // ---------------------------------------------------------------- redirects
+
+    private redirectJson(r: RedirectRecord) {
+        return { id: r.id, siteId: r.siteId, fromPath: r.fromPath, toPath: r.toPath, auto: r.auto, createdAt: r.createdAt };
+    }
+
+    async listRedirects(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const { skip, size } = v.pageParams(query);
+        const { items, total } = await this.store.listRedirects(siteId, skip, size);
+        return { items: items.map((r) => this.redirectJson(r)), total };
+    }
+
+    async createRedirect(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Publish);
+        await this.requireSite(siteId);
+        const fromPath = v.text(body, 'fromPath', LIMITS.maxPathLength, { required: true })!;
+        const toPath = v.text(body, 'toPath', 700, { required: true })!;
+        if (!BUILD_PATH.test(fromPath) || fromPath === '/' || fromPath.includes('//') || fromPath.endsWith('/') || fromPath.split('/').includes('..')) throw new SiteError('fromPath must be a path like /old-page', 400, 'fromPath');
+        const internal = toPath.startsWith('/') && !toPath.startsWith('//') && !/[\s\u0000-\u001f]/.test(toPath);
+        if (!internal && !v.isAbsoluteHttpUrl(toPath)) throw new SiteError('toPath must be a path starting with / or an absolute http(s) URL', 400, 'toPath');
+        if (toPath === fromPath) throw new SiteError('a redirect cannot point at itself', 400, 'toPath');
+        const redirect: RedirectRecord = { id: newId(), siteId, fromPath, toPath, auto: false, createdAt: this.iso() };
+        try {
+            await this.store.saveRedirect(redirect);
+        } catch (err) {
+            if (err instanceof StoreConflictError) throw new SiteError('there is a redirect from this path already', 409, 'fromPath', 'conflict');
+            throw err;
+        }
+        await this.audit('site.redirect.create', caller, `redirect:${redirect.id}`, `Redirect ${fromPath} to ${toPath} created`, { siteId });
+        return this.redirectJson(redirect);
+    }
+
+    async deleteRedirect(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Publish);
+        const r = ID_PATTERN.test(id) ? await this.store.getRedirect(id) : undefined;
+        if (!r) throw new SiteError('redirect not found', 404);
+        await this.store.deleteRedirect(id);
+        await this.audit('site.redirect.delete', caller, `redirect:${id}`, `Redirect ${r.fromPath} deleted`, { siteId: r.siteId });
+    }
+
+    // ---------------------------------------------------------------- public form posts
+
+    private hashIp(ip: string | undefined): string {
+        return ip ? createHash('sha256').update(`${SITE_IP_HASH_PREFIX}${ip}`).digest('hex').slice(0, 32) : '';
+    }
+
+    /** One field's value from a form post: the text, a boolean for a checkbox, or undefined for an optional empty field (400 naming the field otherwise). */
+    private readSubmitted(field: FormField, raw: unknown): string | boolean | undefined {
+        if (field.type === 'checkbox') {
+            const checked = raw === true || (typeof raw === 'string' && ['on', 'true', '1', 'yes'].includes(raw.toLowerCase()));
+            if (field.required && !checked) throw new SiteError(`${field.label} is required`, 400, field.name, 'required');
+            return checked;
+        }
+        if (raw !== undefined && typeof raw !== 'string') throw new SiteError(`${field.name} must be one value`, 400, field.name);
+        const value = (raw ?? '').replace(/\u0000/g, '').trim();
+        if (value === '') {
+            if (field.required) throw new SiteError(`${field.label} is required`, 400, field.name, 'required');
+            return undefined;
+        }
+        const max = field.maxLength ?? (field.type === 'textarea' ? 5000 : 2000);
+        if (v.codePoints(value) > max) throw new SiteError(`${field.label} is longer than ${max} characters`, 400, field.name);
+        const bad = (what: string) => new SiteError(`${field.label} must be ${what}`, 400, field.name);
+        switch (field.type) {
+            case 'email':
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) || value.length > 320) throw bad('an email address');
+                break;
+            case 'tel':
+                if (!/^[0-9+()\-.\s]{3,40}$/.test(value)) throw bad('a phone number');
+                break;
+            case 'url':
+                if (!v.isAbsoluteHttpUrl(value)) throw bad('an http or https address');
+                break;
+            case 'number':
+                if (!Number.isFinite(Number(value))) throw bad('a number');
+                break;
+            case 'date':
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) throw bad('a date (YYYY-MM-DD)');
+                break;
+            case 'select':
+                if (!(field.options ?? []).includes(value)) throw bad('one of the options');
+                break;
+        }
+        return value;
+    }
+
+    /**
+     * A visitor's form post. Returns where to send the visitor (`target`, the site-relative page and the block's fragment base) and
+     * whether it was stored; throws SiteError 400 (a field), 404 (no such form) or 429 (too many from this address).
+     */
+    async submitForm(formId: string, body: Json, ip: string | undefined): Promise<{ form: FormRecord; site: SiteRecord; pagePath: string; blockId: string | null; spam: boolean }> {
+        const form = ID_PATTERN.test(formId) ? await this.store.getForm(formId) : undefined;
+        if (!form) throw new SiteError('form not found', 404);
+        const site = await this.requireSite(form.siteId);
+        const one = (name: string) => (typeof body[name] === 'string' ? (body[name] as string) : undefined);
+        const blockId = one('_block') && BLOCK_ID.test(one('_block')!) ? one('_block')! : null;
+        const page = one('_page') ?? '';
+        // `_page` is only used as a target when it is a path of the active version; stored as given when it looks like a path
+        let pagePath = '';
+        if (page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && BUILD_PATH.test(page)) pagePath = page;
+        const ipHash = this.hashIp(ip);
+        const spam = typeof body.website === 'string' && body.website.trim() !== '';
+        const now = this.now();
+        if (ipHash) {
+            const since = new Date(now.getTime() - 3_600_000).toISOString();
+            if ((await this.store.countSubmissionsByIp(form.id, ipHash, since)) >= (this.options.submissionsPerHour ?? 10)) throw new SiteError('too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
+        }
+        const data: Record<string, string | boolean> = {};
+        if (spam) {
+            for (const f of form.fields) if (typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
+        } else {
+            for (const f of form.fields) {
+                const value = this.readSubmitted(f, body[f.name]);
+                if (value !== undefined) data[f.name] = value;
+            }
+            if (form.consentLabel !== null) {
+                const c = body._consent;
+                if (!(c === true || (typeof c === 'string' && ['on', 'true', '1', 'yes'].includes(c.toLowerCase())))) throw new SiteError('consent is required', 400, '_consent', 'required');
+                data._consent = true;
+            }
+        }
+        const submission: SubmissionRecord = { id: newId(), formId: form.id, siteId: site.id, createdAt: now.toISOString(), data, pagePath, ipHash, status: spam ? 'spam' : 'new' };
+        await this.store.saveSubmission(submission);
+        if (!spam) {
+            try {
+                await this.options.publishEvent?.('site:form-submitted', { siteId: site.id, formId: form.id, submissionId: submission.id });
+            } catch (err) {
+                this.options.logger?.warn(`site: publishing the event failed: ${String(err)}`);
+            }
+            if (form.notify) this.notifySubmission(site, form, submission);
+        }
+        return { form, site, pagePath, blockId, spam };
+    }
+
+    private notifySubmission(site: SiteRecord, form: FormRecord, submission: SubmissionRecord): void {
+        const notifications = this.options.notifications?.();
+        if (!notifications) return;
+        try {
+            notifications.notify({
+                key: `site.form.submission:${submission.id}`,
+                kind: 'site.form.submission',
+                severity: 'info',
+                title: 'New form submission',
+                message: `"${form.name}" on ${site.name}${submission.pagePath ? ` (${submission.pagePath})` : ''}`.slice(0, 2000),
+                link: '/modules/site',
+                requiredPermission: SitePermissions.Forms,
+                data: { siteId: site.id, formId: form.id, submissionId: submission.id },
+            });
+        } catch (err) {
+            this.options.logger?.warn(`site: notification failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Where a form post sends the visitor: the site's prefix + the page (when it is a path of the active version, else `/`) + the fragment of the block. */
+    async redirectAfterForm(site: SiteRecord, pagePath: string, blockId: string | null, ok: boolean): Promise<string> {
+        let page = '/';
+        if (pagePath && site.activeVersionId) {
+            const version = await this.store.getVersion(site.activeVersionId);
+            if (version?.routes.some((r) => r.path === pagePath)) page = pagePath;
+        }
+        const base = site.pathPrefix + (page === '/' && site.pathPrefix ? '' : page);
+        return `${base || '/'}${blockId ? `#${blockId}-${ok ? 'sent' : 'error'}` : ''}`;
+    }
+
+    /** The job `site-purge-submissions`: removes the submissions older than their form's retention. Returns how many. */
+    async purgeSubmissions(): Promise<number> {
+        let removed = 0;
+        const now = this.now().getTime();
+        for (const site of await this.store.listSites()) {
+            for (const form of await this.store.listForms(site.id)) {
+                if (form.retentionDays > 0) removed += await this.store.purgeSubmissions(form.id, new Date(now - form.retentionDays * 86_400_000).toISOString());
+            }
+        }
+        return removed;
+    }
+}

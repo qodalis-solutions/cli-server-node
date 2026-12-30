@@ -11,6 +11,7 @@ import type { QdJobsPluginResult } from '../plugins/jobs/qd-jobs-builder';
 import type { UsersPluginResult } from '../plugins/users/qd-users-builder';
 import type { QdDockerPluginResult } from '../plugins/docker/builder';
 import type { QdContentPluginResult } from '../plugins/content/builder';
+import type { QdSitePluginResult } from '../plugins/site/builder';
 import type { QdMessagingPluginResult } from '../plugins/messaging/builder';
 import type { QdFlowsPluginResult } from '../plugins/flows/builder';
 import type { QdTasksPluginResult } from '../plugins/tasks/builder';
@@ -26,6 +27,7 @@ export type Checked = [
     Mountable<QdWeatherPluginResult>,
     Mountable<QdDockerPluginResult>,
     Mountable<QdContentPluginResult>,
+    Mountable<QdSitePluginResult>,
     Mountable<QdMessagingPluginResult>,
     Mountable<QdFlowsPluginResult>,
     Mountable<QdTasksPluginResult>,

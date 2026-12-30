@@ -26,6 +26,7 @@ import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-
 import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
 import { QdContentBuilder } from '@qodalis/server-plugin-content';
+import { QdSiteBuilder, SYSTEM_CALLER } from '@qodalis/server-plugin-site';
 import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
 import { QdReportsBuilder } from '@qodalis/server-plugin-reports';
 import { QdFlowsBuilder, SYSTEM_CALLER as FLOWS_SYSTEM_CALLER } from '@qodalis/server-plugin-flows';
@@ -634,6 +635,30 @@ const contentPlugin = new QdContentBuilder()
 mountPlugin(contentPlugin);
 
 // -----------------------------------------------------------
+// Site: a site builder in the demo SQLite database (tables QdSite*, migration source qd-site); the Console's Site page,
+// `site` commands and MCP tools; published sites are served by the server itself. One site is seeded and published at
+// /site (the engine renders it in this process); uploads are kept under the demo's data folder.
+// -----------------------------------------------------------
+const sitePlugin = new QdSiteBuilder()
+    .useDatabase(databasesPlugin, 'demo')
+    .mediaDir(path.join(process.env.QD_DEMO_SITE_MEDIA ?? path.join(os.tmpdir(), 'qd-demo-site-media')))
+    .useJobs(jobsPlugin.scheduler)
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+    .setNotifications(() => builder.notifications)
+    .build();
+mountPlugin(sitePlugin);
+void sitePlugin.ready
+    .then(async () => {
+        if ((await sitePlugin.store.countSites()) > 0) return;
+        const service = sitePlugin.service;
+        const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SYSTEM_CALLER);
+        const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SYSTEM_CALLER);
+        const about = await service.createPage(site.id, { title: 'About', template: 'about' }, SYSTEM_CALLER);
+        await service.publish(site.id, { publish: [site.homePageId, landing.id, about.id], note: 'Seeded by the demo' }, SYSTEM_CALLER);
+    })
+    .catch((err) => console.warn(`demo: seeding the site failed: ${String(err)}`));
+
+// -----------------------------------------------------------
 // Messaging: send email, SMS, push and chat through providers with queued, retried delivery, templates, a delivery log,
 // suppressions and provider webhooks, in the demo SQLite database (tables QdMessage*, migration source qd-messaging);
 // the Console's Messaging page, `messaging` commands and MCP tools. The demo's only provider is the capture inbox (a fake
@@ -809,6 +834,7 @@ const server = app.listen(port, () => {
     console.log(`  MCP:       http://localhost:${port}/api/qd/mcp`);
     console.log(`  Databases: http://localhost:${port}/api/v1/qd/databases`);
     console.log(`  Content:   http://localhost:${port}/api/qd/content/public/articles (admin API: /api/v1/qd/content)`);
+    console.log(`  Site:      http://localhost:${port}/site (admin API: /api/v1/qd/site)`);
     console.log(`  Messaging: admin API /api/v1/qd/messaging (capture inbox: GET /capture; Console page /qd/admin)`);
     console.log(`  Portal:    http://localhost:${port}/qd/portal/`);
     console.log(`  Swagger:   http://localhost:${port}/qd/api/swagger`);

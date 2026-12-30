@@ -34,7 +34,7 @@ jobs:
 
       - name: Install plugin dependencies
         run: |
-          for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch aws; do
+          for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch aws site; do
             # the abstractions come from this repository: their new version is published only below
             (cd plugins/$plugin && npm install --no-save ../../packages/abstractions)
           done
@@ -46,6 +46,7 @@ jobs:
           cd ../weather && npx tsc
           cd ../docker && npx tsc
           cd ../content && npx tsc
+          cd ../site && npx tsc
           cd ../reports && npx tsc
           cd ../reports-xlsx && npx tsc
           cd ../reports-pdf && npx tsc
@@ -132,7 +133,7 @@ jobs:
           }
 
           # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package.
-          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content messaging:messaging reports:reports flows:flows tasks:tasks; do
+          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content site:site messaging:messaging reports:reports flows:flows tasks:tasks; do
             dir="plugins/${page%%:*}"
             module="@qodalis/console-module-${page##*:}"
             # The module's files are unpacked next to the plugin's dependencies without resolving the plugin's own
@@ -163,6 +164,7 @@ jobs:
           publish_pkg plugins/users
           publish_pkg plugins/databases
           publish_pkg plugins/content
+          publish_pkg plugins/site
           publish_pkg plugins/reports
           publish_pkg plugins/reports-xlsx
           publish_pkg plugins/reports-pdf

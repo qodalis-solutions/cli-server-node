@@ -1,0 +1,315 @@
+import {
+    RevisionConflictError,
+    StoreConflictError,
+    type FormRecord,
+    type MediaRecord,
+    type MenuRecord,
+    type PageRecord,
+    type RedirectRecord,
+    type RevisionRecord,
+    type RoutingEntry,
+    type SiteRecord,
+    type SubmissionRecord,
+    type SubmissionStatus,
+    type VersionFileRecord,
+    type VersionRecord,
+} from './model';
+import type { PublishCommit, SiteStore } from './store';
+
+const copy = <T>(v: T): T => structuredClone(v);
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The site plugin's in-memory store (the default without a database; lost on a restart). */
+export class MemorySiteStore implements SiteStore {
+    readonly kind = 'memory' as const;
+    readonly ready = Promise.resolve();
+    private readonly sites = new Map<string, SiteRecord>();
+    private readonly pages = new Map<string, PageRecord>();
+    private readonly revisions = new Map<string, RevisionRecord>();
+    private readonly menus = new Map<string, MenuRecord>();
+    private readonly forms = new Map<string, FormRecord>();
+    private readonly submissions = new Map<string, SubmissionRecord>();
+    private readonly media = new Map<string, MediaRecord>();
+    private readonly versions = new Map<string, VersionRecord>();
+    private readonly versionFiles = new Map<string, Map<string, VersionFileRecord>>();
+    private readonly redirects = new Map<string, RedirectRecord>();
+
+    // Sites
+    async getSite(id: string) {
+        const s = this.sites.get(id);
+        return s ? copy(s) : undefined;
+    }
+    async listSites() {
+        return [...this.sites.values()].sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.id, b.id)).map(copy);
+    }
+    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }) {
+        const current = this.sites.get(site.id);
+        if (options.create && current) throw new StoreConflictError('site');
+        if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
+        this.sites.set(site.id, copy(site));
+    }
+    async deleteSite(id: string) {
+        for (const p of [...this.pages.values()].filter((x) => x.siteId === id)) await this.deletePage(p.id);
+        for (const m of [...this.menus.values()].filter((x) => x.siteId === id)) this.menus.delete(m.id);
+        for (const f of [...this.forms.values()].filter((x) => x.siteId === id)) await this.deleteForm(f.id);
+        for (const m of [...this.media.values()].filter((x) => x.siteId === id)) this.media.delete(m.id);
+        for (const v of [...this.versions.values()].filter((x) => x.siteId === id)) await this.deleteVersion(v.id);
+        for (const r of [...this.redirects.values()].filter((x) => x.siteId === id)) this.redirects.delete(r.id);
+        this.sites.delete(id);
+    }
+    async routingTable(): Promise<RoutingEntry[]> {
+        return [...this.sites.values()].filter((s) => s.activeVersionId).map((s) => ({ siteId: s.id, pathPrefix: s.pathPrefix, hosts: [...s.hosts], activeVersionId: s.activeVersionId! }));
+    }
+    async countSites() {
+        return this.sites.size;
+    }
+
+    // Pages
+    async getPage(id: string) {
+        const p = this.pages.get(id);
+        return p ? copy(p) : undefined;
+    }
+    async listPages(siteId: string) {
+        return [...this.pages.values()]
+            .filter((p) => p.siteId === siteId)
+            .sort((a, b) => byText(a.parentId, b.parentId) || a.position - b.position || byText(a.slug, b.slug))
+            .map(copy);
+    }
+    async countPages(siteId?: string) {
+        return siteId ? [...this.pages.values()].filter((p) => p.siteId === siteId).length : this.pages.size;
+    }
+    async savePage(page: PageRecord, options: { create: boolean; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }) {
+        const current = this.pages.get(page.id);
+        if (options.create && current) throw new StoreConflictError('page');
+        if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
+        for (const other of this.pages.values()) {
+            if (other.id !== page.id && other.siteId === page.siteId && other.parentId === page.parentId && other.slug === page.slug) throw new StoreConflictError('page slug');
+        }
+        this.pages.set(page.id, copy(page));
+        if (options.revision) {
+            const r = options.revision;
+            this.revisions.set(`${r.pageId}:${r.revision}`, copy(r));
+            this.pruneRevisions(page, options.keepRevisions);
+        }
+    }
+    private pruneRevisions(page: PageRecord, keep: number) {
+        const mine = [...this.revisions.values()].filter((r) => r.pageId === page.id).sort((a, b) => b.revision - a.revision);
+        for (const r of mine.slice(keep)) if (r.revision !== page.publishedRevision) this.revisions.delete(`${r.pageId}:${r.revision}`);
+    }
+    async movePages(moves: Array<{ id: string; parentId: string; position: number; touch: boolean }>, updatedAt: string, updatedBy: string | null) {
+        for (const m of moves) {
+            const p = this.pages.get(m.id);
+            if (!p) continue;
+            p.parentId = m.parentId;
+            p.position = m.position;
+            if (m.touch) {
+                p.updatedAt = updatedAt;
+                p.updatedBy = updatedBy;
+            }
+        }
+    }
+    async deletePage(id: string) {
+        this.pages.delete(id);
+        for (const key of [...this.revisions.keys()]) if (key.startsWith(`${id}:`)) this.revisions.delete(key);
+    }
+
+    // Revisions
+    async listRevisions(pageId: string, skip: number, take: number) {
+        const all = [...this.revisions.values()].filter((r) => r.pageId === pageId).sort((a, b) => b.revision - a.revision);
+        return { items: all.slice(skip, skip + take).map((r) => ({ revision: r.revision, createdAt: r.createdAt, createdBy: r.createdBy })), total: all.length };
+    }
+    async getRevision(pageId: string, revision: number) {
+        const r = this.revisions.get(`${pageId}:${revision}`);
+        return r ? copy(r) : undefined;
+    }
+
+    // Menus
+    async listMenus(siteId: string) {
+        return [...this.menus.values()].filter((m) => m.siteId === siteId).sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map(copy);
+    }
+    async getMenu(id: string) {
+        const m = this.menus.get(id);
+        return m ? copy(m) : undefined;
+    }
+    async saveMenu(menu: MenuRecord, options: { create: boolean }) {
+        if (options.create && this.menus.has(menu.id)) throw new StoreConflictError('menu');
+        this.menus.set(menu.id, copy(menu));
+    }
+    async deleteMenu(id: string) {
+        this.menus.delete(id);
+    }
+
+    // Forms and submissions
+    async listForms(siteId: string) {
+        return [...this.forms.values()].filter((f) => f.siteId === siteId).sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id)).map(copy);
+    }
+    async getForm(id: string) {
+        const f = this.forms.get(id);
+        return f ? copy(f) : undefined;
+    }
+    async saveForm(form: FormRecord, options: { create: boolean }) {
+        if (options.create && this.forms.has(form.id)) throw new StoreConflictError('form');
+        this.forms.set(form.id, copy(form));
+    }
+    async deleteForm(id: string) {
+        this.forms.delete(id);
+        for (const s of [...this.submissions.values()]) if (s.formId === id) this.submissions.delete(s.id);
+    }
+    async submissionCounts(formIds: string[]) {
+        const out: Record<string, { total: number; new: number }> = {};
+        for (const id of formIds) out[id] = { total: 0, new: 0 };
+        for (const s of this.submissions.values()) {
+            const c = out[s.formId];
+            if (!c) continue;
+            c.total++;
+            if (s.status === 'new') c.new++;
+        }
+        return out;
+    }
+    async newSubmissionCount() {
+        return [...this.submissions.values()].filter((s) => s.status === 'new').length;
+    }
+    async getSubmission(id: string) {
+        const s = this.submissions.get(id);
+        return s ? copy(s) : undefined;
+    }
+    async saveSubmission(submission: SubmissionRecord) {
+        this.submissions.set(submission.id, copy(submission));
+    }
+    async setSubmissionStatus(id: string, status: SubmissionStatus) {
+        const s = this.submissions.get(id);
+        if (s) s.status = status;
+    }
+    async deleteSubmission(id: string) {
+        this.submissions.delete(id);
+    }
+    async listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number) {
+        const all = [...this.submissions.values()].filter((s) => s.formId === formId && (!status || s.status === status)).sort((a, b) => byText(b.createdAt, a.createdAt) || byText(b.id, a.id));
+        return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async allSubmissions(formId: string) {
+        return [...this.submissions.values()].filter((s) => s.formId === formId).sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.id, b.id)).map(copy);
+    }
+    async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
+        return [...this.submissions.values()].filter((s) => s.formId === formId && s.ipHash === ipHash && s.createdAt >= since).length;
+    }
+    async purgeSubmissions(formId: string, before: string) {
+        let n = 0;
+        for (const s of [...this.submissions.values()]) {
+            if (s.formId === formId && s.createdAt < before) {
+                this.submissions.delete(s.id);
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // Media
+    async getMedia(id: string) {
+        const m = this.media.get(id);
+        return m ? copy(m) : undefined;
+    }
+    async listMedia(siteId: string, q: string | undefined, skip: number, take: number) {
+        const needle = q?.toLowerCase();
+        const all = [...this.media.values()]
+            .filter((m) => m.siteId === siteId && (!needle || m.fileName.toLowerCase().includes(needle) || m.alt.toLowerCase().includes(needle)))
+            .sort((a, b) => byText(b.createdAt, a.createdAt) || byText(b.id, a.id));
+        return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async allMedia(siteId: string) {
+        return [...this.media.values()].filter((m) => m.siteId === siteId).map(copy);
+    }
+    async saveMedia(media: MediaRecord, options: { create: boolean }) {
+        if (options.create && this.media.has(media.id)) throw new StoreConflictError('media');
+        this.media.set(media.id, copy(media));
+    }
+    async deleteMedia(id: string) {
+        this.media.delete(id);
+    }
+
+    // Versions
+    async getVersion(id: string) {
+        const v = this.versions.get(id);
+        return v ? copy(v) : undefined;
+    }
+    async listVersions(siteId: string, skip: number, take: number) {
+        const all = [...this.versions.values()].filter((v) => v.siteId === siteId).sort((a, b) => b.number - a.number);
+        return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async lastVersionNumber(siteId: string) {
+        return Math.max(0, ...[...this.versions.values()].filter((v) => v.siteId === siteId).map((v) => v.number));
+    }
+    async getVersionFile(versionId: string, path: string) {
+        const f = this.versionFiles.get(versionId)?.get(path);
+        return f ? copy(f) : undefined;
+    }
+    async listVersionFiles(versionId: string) {
+        return [...(this.versionFiles.get(versionId)?.values() ?? [])].sort((a, b) => byText(a.path, b.path)).map(copy);
+    }
+    async deleteVersion(id: string) {
+        this.versions.delete(id);
+        this.versionFiles.delete(id);
+    }
+    async setActiveVersion(siteId: string, versionId: string | null, updatedAt: string) {
+        const s = this.sites.get(siteId);
+        if (s) {
+            s.activeVersionId = versionId;
+            s.updatedAt = updatedAt;
+        }
+    }
+    async commitPublish(c: PublishCommit) {
+        const site = this.sites.get(c.siteId);
+        if (!site) throw new StoreConflictError('site');
+        if ([...this.versions.values()].some((v) => v.siteId === c.siteId && v.number === c.version.number)) throw new StoreConflictError('version number');
+        for (const p of c.publish) {
+            const page = this.pages.get(p.pageId);
+            if (page) Object.assign(page, { status: 'published', publishedRevision: p.revision, publishedAt: p.at });
+        }
+        for (const id of c.unpublish) {
+            const page = this.pages.get(id);
+            if (page) Object.assign(page, { status: 'draft', publishedRevision: null, publishedAt: null });
+        }
+        this.versions.set(c.version.id, copy(c.version));
+        this.versionFiles.set(c.version.id, new Map(c.files.map((f) => [f.path, copy(f)])));
+        site.activeVersionId = c.version.id;
+        site.updatedAt = c.version.createdAt;
+        for (const id of c.redirectIdsToDelete) this.redirects.delete(id);
+        for (const r of c.redirectsToSave) {
+            for (const other of [...this.redirects.values()]) if (other.siteId === r.siteId && other.fromPath === r.fromPath && other.id !== r.id) this.redirects.delete(other.id);
+            this.redirects.set(r.id, copy(r));
+        }
+        const mine = [...this.versions.values()].filter((v) => v.siteId === c.siteId).sort((a, b) => b.number - a.number);
+        const pruned: string[] = [];
+        for (const v of mine.slice(c.keepVersions)) {
+            if (v.id === site.activeVersionId) continue;
+            this.versions.delete(v.id);
+            this.versionFiles.delete(v.id);
+            pruned.push(v.id);
+        }
+        return pruned;
+    }
+
+    // Redirects
+    async listRedirects(siteId: string, skip: number, take: number) {
+        const all = [...this.redirects.values()].filter((r) => r.siteId === siteId).sort((a, b) => byText(a.fromPath, b.fromPath));
+        return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async allRedirects(siteId: string) {
+        return [...this.redirects.values()].filter((r) => r.siteId === siteId).map(copy);
+    }
+    async getRedirect(id: string) {
+        const r = this.redirects.get(id);
+        return r ? copy(r) : undefined;
+    }
+    async findRedirect(siteId: string, fromPath: string) {
+        const r = [...this.redirects.values()].find((x) => x.siteId === siteId && x.fromPath === fromPath);
+        return r ? copy(r) : undefined;
+    }
+    async saveRedirect(redirect: RedirectRecord) {
+        if ([...this.redirects.values()].some((r) => r.siteId === redirect.siteId && r.fromPath === redirect.fromPath && r.id !== redirect.id)) throw new StoreConflictError('redirect');
+        this.redirects.set(redirect.id, copy(redirect));
+    }
+    async deleteRedirect(id: string) {
+        this.redirects.delete(id);
+    }
+}

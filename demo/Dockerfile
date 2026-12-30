@@ -21,6 +21,7 @@ COPY plugins/secrets-azure/package.json plugins/secrets-azure/
 COPY plugins/secrets-aws/package.json plugins/secrets-aws/
 COPY plugins/databases/package.json plugins/databases/
 COPY plugins/content/package.json plugins/content/
+COPY plugins/site/package.json plugins/site/
 COPY plugins/flows/package.json plugins/flows/
 COPY plugins/tasks/package.json plugins/tasks/
 COPY plugins/reports/package.json plugins/reports/
@@ -68,6 +69,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
+    && cd ../site && node scripts/copy-console.js && npx tsc \
     && cd ../flows && node scripts/copy-console.js && npx tsc \
     && cd ../tasks && node scripts/copy-console.js && npx tsc \
     && cd ../reports && node scripts/copy-console.js && npx tsc \

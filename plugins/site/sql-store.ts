@@ -1,0 +1,652 @@
+import { qdTableName, type QdTableNameOptions } from '@qodalis/server-abstractions';
+import {
+    QdMigrationRunner,
+    codeSource,
+    quoteIdent,
+    quoteTable,
+    tableExists,
+    type QdMigrationSource,
+    type QdSqlConnection,
+    type QdSqlDialect,
+    type QdSqlSession,
+} from '@qodalis/server-plugin-databases';
+import { isDeadlock, isUniqueViolation } from './db-errors';
+import {
+    RevisionConflictError,
+    StoreConflictError,
+    toIso,
+    type FormRecord,
+    type MediaRecord,
+    type MenuRecord,
+    type PageRecord,
+    type RedirectRecord,
+    type RevisionRecord,
+    type RoutingEntry,
+    type SiteRecord,
+    type SubmissionRecord,
+    type SubmissionStatus,
+    type VersionFileRecord,
+    type VersionRecord,
+} from './model';
+import type { PublishCommit, SiteStore } from './store';
+
+/** The migration source of the site tables (`qd-site`). */
+export const SITE_MIGRATION_SOURCE = 'qd-site';
+
+/** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects'] as const;
+type TableBase = (typeof SITE_TABLES)[number];
+
+export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+
+type Kind = 'key' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
+const TYPES: Record<QdSqlDialect, Record<Kind, string>> = {
+    postgres: { key: 'varchar(32)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { key: 'varchar(32)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { key: 'nvarchar(32)', short: 'nvarchar(200)', title: 'nvarchar(500)', path: 'nvarchar(400)', url: 'nvarchar(700)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { key: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+};
+
+/** Case-sensitive comparison where the database's default is not (MySQL, SQL Server): slugs and paths differing in case are different. */
+const caseSensitive = (dialect: QdSqlDialect, type: string): string =>
+    dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_BIN2_UTF8` : type;
+
+/** `[name, kind, nullable?, caseSensitive?]` */
+type Col = [string, Kind, boolean?, boolean?];
+const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; indexes?: Array<{ name: string; cols: string[]; unique?: boolean }> }> = {
+    SiteSites: {
+        cols: [
+            ['Id', 'key'], ['Name', 'short'], ['PathPrefix', 'path', false, true], ['Hosts', 'long'], ['BaseUrl', 'url'], ['Language', 'key'], ['Title', 'title'], ['Description', 'title'],
+            ['LogoMediaId', 'key', true], ['FaviconMediaId', 'key', true], ['HeaderMenuId', 'key', true], ['FooterMenuId', 'key', true], ['FooterText', 'long'], ['Indexable', 'int'],
+            ['Theme', 'long'], ['HomePageId', 'key'], ['ActiveVersionId', 'key', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
+        ],
+        pk: ['Id'],
+    },
+    SitePages: {
+        cols: [
+            ['Id', 'key'], ['SiteId', 'key'], ['ParentId', 'key'], ['Slug', 'short', false, true], ['Title', 'short'], ['Position', 'int'], ['Layout', 'key'], ['Document', 'long'],
+            ['SeoTitle', 'short'], ['SeoDescription', 'title'], ['SeoOgImageMediaId', 'key', true], ['SeoCanonicalUrl', 'url'], ['SeoNoindex', 'int'], ['InSitemap', 'int'],
+            ['Status', 'key'], ['PublishedRevision', 'int', true], ['PublishedAt', 'time', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
+            ['CreatedBy', 'short', true], ['UpdatedBy', 'short', true],
+        ],
+        pk: ['Id'],
+        indexes: [{ name: 'SiteId_ParentId_Slug', cols: ['SiteId', 'ParentId', 'Slug'], unique: true }],
+    },
+    SiteRevisions: { cols: [['PageId', 'key'], ['Revision', 'int'], ['Snapshot', 'long'], ['CreatedAt', 'time'], ['CreatedBy', 'short', true]], pk: ['PageId', 'Revision'] },
+    SiteMenus: { cols: [['Id', 'key'], ['SiteId', 'key'], ['Name', 'short'], ['Items', 'long'], ['UpdatedAt', 'time']], pk: ['Id'], indexes: [{ name: 'SiteId', cols: ['SiteId'] }] },
+    SiteForms: {
+        cols: [
+            ['Id', 'key'], ['SiteId', 'key'], ['Name', 'short'], ['Fields', 'long'], ['SubmitLabel', 'short'], ['SuccessMessage', 'title'], ['ErrorMessage', 'title'],
+            ['ConsentLabel', 'title', true], ['Notify', 'int'], ['RetentionDays', 'int'], ['UpdatedAt', 'time'],
+        ],
+        pk: ['Id'],
+        indexes: [{ name: 'SiteId', cols: ['SiteId'] }],
+    },
+    SiteSubmissions: {
+        cols: [['Id', 'key'], ['FormId', 'key'], ['SiteId', 'key'], ['CreatedAt', 'time'], ['Data', 'long'], ['PagePath', 'path'], ['IpHash', 'key'], ['Status', 'key']],
+        pk: ['Id'],
+        indexes: [{ name: 'FormId_Status_CreatedAt', cols: ['FormId', 'Status', 'CreatedAt'] }, { name: 'FormId_IpHash_CreatedAt', cols: ['FormId', 'IpHash', 'CreatedAt'] }],
+    },
+    SiteMedia: {
+        cols: [
+            ['Id', 'key'], ['SiteId', 'key'], ['FileName', 'short'], ['ContentType', 'key'], ['Size', 'int'], ['Width', 'int', true], ['Height', 'int', true], ['Alt', 'title'],
+            ['CreatedAt', 'time'], ['CreatedBy', 'short', true],
+        ],
+        pk: ['Id'],
+        indexes: [{ name: 'SiteId_CreatedAt', cols: ['SiteId', 'CreatedAt'] }],
+    },
+    SiteVersions: {
+        cols: [['Id', 'key'], ['SiteId', 'key'], ['Number', 'int'], ['CreatedAt', 'time'], ['CreatedBy', 'short', true], ['EngineVersion', 'key'], ['Routes', 'long'], ['FileCount', 'int'], ['Note', 'title']],
+        pk: ['Id'],
+        indexes: [{ name: 'SiteId_Number', cols: ['SiteId', 'Number'], unique: true }],
+    },
+    SiteVersionFiles: {
+        cols: [['VersionId', 'key'], ['Path', 'path', false, true], ['ContentType', 'key'], ['Status', 'int'], ['Content', 'long'], ['ETag', 'key']],
+        pk: ['VersionId', 'Path'],
+    },
+    SiteRedirects: {
+        cols: [['Id', 'key'], ['SiteId', 'key'], ['FromPath', 'path', false, true], ['ToPath', 'url'], ['Auto', 'int'], ['CreatedAt', 'time']],
+        pk: ['Id'],
+        indexes: [{ name: 'SiteId_FromPath', cols: ['SiteId', 'FromPath'], unique: true }],
+    },
+};
+
+function tableNames(options: SiteTableOptions): Record<TableBase, string> {
+    return Object.fromEntries(SITE_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
+}
+
+/** The site tables as migrations (source `qd-site`). */
+export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSource {
+    const names = tableNames(options);
+    const schema = options.schema;
+    return codeSource(
+        SITE_MIGRATION_SOURCE,
+        [
+            {
+                id: '1',
+                name: 'site tables',
+                up: async (db) => {
+                    const d = db.dialect;
+                    const q = (name: string) => quoteIdent(d, name);
+                    for (const base of SITE_TABLES) {
+                        const table = names[base];
+                        if (await tableExists(db, table, schema)) continue;
+                        const spec = SPECS[base];
+                        const qt = quoteTable(d, table, schema);
+                        const columns = spec.cols.map(([name, kind, nullable, cs]) => `${q(name)} ${cs ? caseSensitive(d, TYPES[d][kind]) : TYPES[d][kind]} ${nullable ? 'NULL' : 'NOT NULL'}`);
+                        await db.exec(`CREATE TABLE ${qt} (${[...columns, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${spec.pk.map(q).join(', ')})`].join(', ')})`);
+                        for (const index of spec.indexes ?? []) {
+                            await db.exec(`CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${q(`${index.unique ? 'UX' : 'IX'}_${table}_${index.name}`)} ON ${qt} (${index.cols.map(q).join(', ')})`);
+                        }
+                    }
+                },
+                down: async (db) => {
+                    for (const base of [...SITE_TABLES].reverse()) {
+                        if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
+                    }
+                },
+            },
+        ],
+        { tables: Object.values(names) },
+    );
+}
+
+const TX: Record<QdSqlDialect, { begin: string; commit: string; rollback: string }> = {
+    postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
+    mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
+    mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
+    sqlite: { begin: 'BEGIN IMMEDIATE', commit: 'COMMIT', rollback: 'ROLLBACK' },
+};
+
+type Row = Record<string, unknown>;
+const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+const num = (v: unknown): number => Number(v) || 0;
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+const flag = (v: unknown): boolean => v === true || Number(v) === 1;
+const json = <T>(v: unknown, fallback: T): T => {
+    try {
+        return v === null || v === undefined ? fallback : (JSON.parse(String(v)) as T);
+    } catch {
+        return fallback;
+    }
+};
+const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
+const likeEscape = (s: string) => s.replace(/[!%_]/g, (c) => `!${c}`);
+const CHUNK = 400;
+const ROWS_PER_INSERT = 40;
+
+export interface SqlSiteStoreOptions extends SiteTableOptions {
+    connection: QdSqlConnection;
+    /** The migration history tables (`QdMigrations`) when they are not named like the site tables: the databases plugin's. */
+    history?: SiteTableOptions;
+}
+
+type Ctx = { db: QdSqlSession; t: (base: TableBase) => string; q: (name: string) => string };
+
+/** The site plugin's tables in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QdSiteSites` and its siblings, created by the migration source `qd-site`. */
+export class SqlSiteStore implements SiteStore {
+    readonly kind = 'database' as const;
+    readonly ready: Promise<void>;
+    readonly migrationSource: QdMigrationSource;
+    readonly connection: QdSqlConnection;
+    private readonly names: Record<TableBase, string>;
+    private readonly schema?: string;
+
+    constructor(options: SqlSiteStoreOptions) {
+        this.connection = options.connection;
+        this.schema = options.schema;
+        this.names = tableNames(options);
+        this.migrationSource = siteMigrations(options);
+        const history = options.history ?? options;
+        const runner = new QdMigrationRunner('site', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
+            if ('status' in run && run.status === 'failed') throw new Error(`site schema: ${run.error}`);
+        });
+        this.ready.catch(() => undefined);
+    }
+
+    private async session<T>(fn: (c: Ctx) => Promise<T>): Promise<T> {
+        await this.ready;
+        return this.connection.session((db) => fn({ db, t: (base) => quoteTable(db.dialect, this.names[base], this.schema), q: (name) => quoteIdent(db.dialect, name) }));
+    }
+
+    /** One transaction; a deadlock is retried once, and only then is it an error. */
+    private async tx<T>(fn: (c: Ctx) => Promise<T>): Promise<T> {
+        return this.session(async (c) => {
+            const tx = TX[c.db.dialect];
+            for (let attempt = 1; ; attempt++) {
+                await c.db.exec(tx.begin);
+                try {
+                    const result = await fn(c);
+                    await c.db.exec(tx.commit);
+                    return result;
+                } catch (err) {
+                    await c.db.exec(tx.rollback).catch(() => undefined);
+                    if (attempt === 1 && isDeadlock(err)) continue;
+                    throw err;
+                }
+            }
+        });
+    }
+
+    private static page(dialect: QdSqlDialect, skip: number, take: number): { sql: string; params: number[] } {
+        if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [skip, take] };
+        return { sql: ' LIMIT ? OFFSET ?', params: [take, skip] };
+    }
+
+    // ------------------------------------------------------------ generic statements
+
+    private async insert({ db, t, q }: Ctx, base: TableBase, values: Array<[string, unknown]>) {
+        await db.query(`INSERT INTO ${t(base)} (${values.map(([n]) => q(n)).join(', ')}) VALUES (${marks(values.length)})`, values.map(([, v]) => v));
+    }
+
+    private async update({ db, t, q }: Ctx, base: TableBase, values: Array<[string, unknown]>, where: Array<[string, unknown]>) {
+        await db.query(`UPDATE ${t(base)} SET ${values.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')}`, [...values.map(([, v]) => v), ...where.map(([, v]) => v)]);
+    }
+
+    private async remove({ db, t, q }: Ctx, base: TableBase, where: Array<[string, unknown]>) {
+        await db.query(`DELETE FROM ${t(base)} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')}`, where.map(([, v]) => v));
+    }
+
+    private async one<T>(base: TableBase, where: Array<[string, unknown]>, map: (r: Row) => T): Promise<T | undefined> {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t(base)} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')}`, where.map(([, v]) => v));
+            return rows[0] ? map(rows[0]) : undefined;
+        });
+    }
+
+    private async many<T>(base: TableBase, where: Array<[string, unknown]>, orderBy: string[], map: (r: Row) => T): Promise<T[]> {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t(base)} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')} ORDER BY ${orderBy.join(', ')}`, where.map(([, v]) => v));
+            return rows.map(map);
+        });
+    }
+
+    /** A page of a list and its total: `where` and `params` select, `order` (already quoted) sorts. */
+    private async paged<T>(base: TableBase, where: string, params: unknown[], order: string, skip: number, take: number, map: (r: Row) => T): Promise<{ items: T[]; total: number }> {
+        return this.session(async ({ db, t }) => {
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${quoteIdent(db.dialect, 'N')} FROM ${t(base)} WHERE ${where}`, params))[0]?.N);
+            const page = SqlSiteStore.page(db.dialect, skip, take);
+            const rows = await db.query<Row>(`SELECT * FROM ${t(base)} WHERE ${where} ORDER BY ${order}${page.sql}`, [...params, ...page.params]);
+            return { items: rows.map(map), total };
+        });
+    }
+
+    // ------------------------------------------------------------ mappers
+
+    private siteValues(s: SiteRecord): Array<[string, unknown]> {
+        return [
+            ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
+            ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
+        ];
+    }
+    private siteFrom = (r: Row): SiteRecord => ({
+        id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
+        description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
+        footerText: String(r.FooterText ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), activeVersionId: str(r.ActiveVersionId),
+        revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
+    });
+
+    private pageValues(p: PageRecord): Array<[string, unknown]> {
+        return [
+            ['SiteId', p.siteId], ['ParentId', p.parentId], ['Slug', p.slug], ['Title', p.title], ['Position', p.position], ['Layout', p.layout], ['Document', JSON.stringify(p.document)],
+            ['SeoTitle', p.seoTitle], ['SeoDescription', p.seoDescription], ['SeoOgImageMediaId', p.seoOgImageMediaId], ['SeoCanonicalUrl', p.seoCanonicalUrl], ['SeoNoindex', p.seoNoindex ? 1 : 0],
+            ['InSitemap', p.inSitemap ? 1 : 0], ['Status', p.status], ['PublishedRevision', p.publishedRevision], ['PublishedAt', p.publishedAt], ['Revision', p.revision],
+            ['CreatedAt', p.createdAt], ['UpdatedAt', p.updatedAt], ['CreatedBy', p.createdBy], ['UpdatedBy', p.updatedBy],
+        ];
+    }
+    private pageFrom = (r: Row): PageRecord => ({
+        id: String(r.Id), siteId: String(r.SiteId), parentId: String(r.ParentId), slug: String(r.Slug), title: String(r.Title), position: num(r.Position), layout: String(r.Layout) as PageRecord['layout'],
+        document: json(r.Document, { version: 1, blocks: [] } as PageRecord['document']), seoTitle: String(r.SeoTitle ?? ''), seoDescription: String(r.SeoDescription ?? ''), seoOgImageMediaId: str(r.SeoOgImageMediaId),
+        seoCanonicalUrl: String(r.SeoCanonicalUrl ?? ''), seoNoindex: flag(r.SeoNoindex), inSitemap: flag(r.InSitemap), status: String(r.Status) as PageRecord['status'],
+        publishedRevision: numOrNull(r.PublishedRevision), publishedAt: toIso(r.PublishedAt), revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
+        createdBy: str(r.CreatedBy), updatedBy: str(r.UpdatedBy),
+    });
+
+    private menuFrom = (r: Row): MenuRecord => ({ id: String(r.Id), siteId: String(r.SiteId), name: String(r.Name), items: json(r.Items, []), updatedAt: toIso(r.UpdatedAt) ?? '' });
+    private formValues(f: FormRecord): Array<[string, unknown]> {
+        return [
+            ['SiteId', f.siteId], ['Name', f.name], ['Fields', JSON.stringify(f.fields)], ['SubmitLabel', f.submitLabel], ['SuccessMessage', f.successMessage], ['ErrorMessage', f.errorMessage],
+            ['ConsentLabel', f.consentLabel], ['Notify', f.notify ? 1 : 0], ['RetentionDays', f.retentionDays], ['UpdatedAt', f.updatedAt],
+        ];
+    }
+    private formFrom = (r: Row): FormRecord => ({
+        id: String(r.Id), siteId: String(r.SiteId), name: String(r.Name), fields: json(r.Fields, []), submitLabel: String(r.SubmitLabel), successMessage: String(r.SuccessMessage),
+        errorMessage: String(r.ErrorMessage), consentLabel: str(r.ConsentLabel), notify: flag(r.Notify), retentionDays: num(r.RetentionDays), updatedAt: toIso(r.UpdatedAt) ?? '',
+    });
+    private submissionFrom = (r: Row): SubmissionRecord => ({
+        id: String(r.Id), formId: String(r.FormId), siteId: String(r.SiteId), createdAt: toIso(r.CreatedAt) ?? '', data: json(r.Data, {}), pagePath: String(r.PagePath ?? ''), ipHash: String(r.IpHash ?? ''),
+        status: String(r.Status) as SubmissionStatus,
+    });
+    private mediaFrom = (r: Row): MediaRecord => ({
+        id: String(r.Id), siteId: String(r.SiteId), fileName: String(r.FileName), contentType: String(r.ContentType), size: num(r.Size), width: numOrNull(r.Width), height: numOrNull(r.Height),
+        alt: String(r.Alt ?? ''), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy),
+    });
+    private versionFrom = (r: Row): VersionRecord => ({
+        id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
+        routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''),
+    });
+    private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag) });
+    private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
+
+    /** Locks the row (SQLite: the transaction is exclusive) and compares its revision with the expected one. */
+    private async checkRevision({ db, t, q }: Ctx, base: TableBase, id: string, expected: number) {
+        const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
+        const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
+        const rows = await db.query<Row>(`SELECT ${q('Revision')} FROM ${t(base)}${hint} WHERE ${q('Id')} = ?${lock}`, [id]);
+        if (num(rows[0]?.Revision) !== expected) throw new RevisionConflictError();
+    }
+
+    // ------------------------------------------------------------ sites
+
+    getSite(id: string) {
+        return this.one('SiteSites', [['Id', id]], this.siteFrom);
+    }
+    async listSites() {
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT * FROM ${t('SiteSites')} ORDER BY ${q('CreatedAt')}, ${q('Id')}`)).map(this.siteFrom));
+    }
+    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }) {
+        await this.tx(async (c) => {
+            if (options.create) return this.insert(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site)]);
+            if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteSites', site.id, options.expectedRevision);
+            await this.update(c, 'SiteSites', this.siteValues(site), [['Id', site.id]]);
+        });
+    }
+    async deleteSite(id: string) {
+        await this.tx(async ({ db, t, q }) => {
+            const pageIds = `SELECT ${q('Id')} FROM ${t('SitePages')} WHERE ${q('SiteId')} = ?`;
+            const versionIds = `SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`;
+            await db.query(`DELETE FROM ${t('SiteRevisions')} WHERE ${q('PageId')} IN (${pageIds})`, [id]);
+            await db.query(`DELETE FROM ${t('SiteVersionFiles')} WHERE ${q('VersionId')} IN (${versionIds})`, [id]);
+            for (const base of ['SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SitePages'] as const) {
+                await db.query(`DELETE FROM ${t(base)} WHERE ${q('SiteId')} = ?`, [id]);
+            }
+            await db.query(`DELETE FROM ${t('SiteSites')} WHERE ${q('Id')} = ?`, [id]);
+        });
+    }
+    async routingTable(): Promise<RoutingEntry[]> {
+        return this.session(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('PathPrefix')}, ${q('Hosts')}, ${q('ActiveVersionId')} FROM ${t('SiteSites')} WHERE ${q('ActiveVersionId')} IS NOT NULL`);
+            return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), activeVersionId: String(r.ActiveVersionId) }));
+        });
+    }
+    async countSites() {
+        return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSites')}`))[0]?.N));
+    }
+
+    // ------------------------------------------------------------ pages
+
+    getPage(id: string) {
+        return this.one('SitePages', [['Id', id]], this.pageFrom);
+    }
+    async listPages(siteId: string) {
+        return this.session(async ({ db, t, q }) =>
+            (await db.query<Row>(`SELECT * FROM ${t('SitePages')} WHERE ${q('SiteId')} = ? ORDER BY ${q('ParentId')}, ${q('Position')}, ${q('Slug')}`, [siteId])).map(this.pageFrom),
+        );
+    }
+    async countPages(siteId?: string) {
+        return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SitePages')}${siteId ? ` WHERE ${q('SiteId')} = ?` : ''}`, siteId ? [siteId] : []))[0]?.N));
+    }
+    async savePage(page: PageRecord, options: { create: boolean; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }) {
+        try {
+            await this.tx(async (c) => {
+                if (options.create) await this.insert(c, 'SitePages', [['Id', page.id], ...this.pageValues(page)]);
+                else {
+                    if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SitePages', page.id, options.expectedRevision);
+                    await this.update(c, 'SitePages', this.pageValues(page), [['Id', page.id]]);
+                }
+                if (options.revision) {
+                    const r = options.revision;
+                    await this.remove(c, 'SiteRevisions', [['PageId', r.pageId], ['Revision', r.revision]]);
+                    await this.insert(c, 'SiteRevisions', [['PageId', r.pageId], ['Revision', r.revision], ['Snapshot', JSON.stringify(r.snapshot)], ['CreatedAt', r.createdAt], ['CreatedBy', r.createdBy]]);
+                    // The last `keepRevisions` stay, and the published one
+                    await c.db.query(`DELETE FROM ${c.t('SiteRevisions')} WHERE ${c.q('PageId')} = ? AND ${c.q('Revision')} <= ? AND ${c.q('Revision')} <> ?`, [r.pageId, r.revision - options.keepRevisions, page.publishedRevision ?? -1]);
+                }
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError('page slug');
+            throw err;
+        }
+    }
+    async movePages(moves: Array<{ id: string; parentId: string; position: number; touch: boolean }>, updatedAt: string, updatedBy: string | null) {
+        try {
+            await this.tx(async (c) => {
+                for (const m of moves) {
+                    await this.update(c, 'SitePages', [['ParentId', m.parentId], ['Position', m.position], ...(m.touch ? ([['UpdatedAt', updatedAt], ['UpdatedBy', updatedBy]] as Array<[string, unknown]>) : [])], [['Id', m.id]]);
+                }
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError('page slug');
+            throw err;
+        }
+    }
+    async deletePage(id: string) {
+        await this.tx(async (c) => {
+            await this.remove(c, 'SiteRevisions', [['PageId', id]]);
+            await this.remove(c, 'SitePages', [['Id', id]]);
+        });
+    }
+
+    // ------------------------------------------------------------ revisions
+
+    async listRevisions(pageId: string, skip: number, take: number) {
+        const { items, total } = await this.paged('SiteRevisions', `${quoteIdent(this.connection.dialect, 'PageId')} = ?`, [pageId], `${quoteIdent(this.connection.dialect, 'Revision')} DESC`, skip, take, (r) => ({
+            revision: num(r.Revision),
+            createdAt: toIso(r.CreatedAt) ?? '',
+            createdBy: str(r.CreatedBy),
+        }));
+        return { items, total };
+    }
+    getRevision(pageId: string, revision: number) {
+        return this.one('SiteRevisions', [['PageId', pageId], ['Revision', revision]], (r): RevisionRecord => ({ pageId: String(r.PageId), revision: num(r.Revision), snapshot: json(r.Snapshot, {} as RevisionRecord['snapshot']), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy) }));
+    }
+
+    // ------------------------------------------------------------ menus
+
+    listMenus(siteId: string) {
+        return this.many('SiteMenus', [['SiteId', siteId]], [`${quoteIdent(this.connection.dialect, 'Name')}`, `${quoteIdent(this.connection.dialect, 'Id')}`], this.menuFrom);
+    }
+    getMenu(id: string) {
+        return this.one('SiteMenus', [['Id', id]], this.menuFrom);
+    }
+    async saveMenu(menu: MenuRecord, options: { create: boolean }) {
+        const values: Array<[string, unknown]> = [['SiteId', menu.siteId], ['Name', menu.name], ['Items', JSON.stringify(menu.items)], ['UpdatedAt', menu.updatedAt]];
+        await this.tx((c) => (options.create ? this.insert(c, 'SiteMenus', [['Id', menu.id], ...values]) : this.update(c, 'SiteMenus', values, [['Id', menu.id]])));
+    }
+    async deleteMenu(id: string) {
+        await this.tx((c) => this.remove(c, 'SiteMenus', [['Id', id]]));
+    }
+
+    // ------------------------------------------------------------ forms and submissions
+
+    listForms(siteId: string) {
+        return this.many('SiteForms', [['SiteId', siteId]], [quoteIdent(this.connection.dialect, 'Name'), quoteIdent(this.connection.dialect, 'Id')], this.formFrom);
+    }
+    getForm(id: string) {
+        return this.one('SiteForms', [['Id', id]], this.formFrom);
+    }
+    async saveForm(form: FormRecord, options: { create: boolean }) {
+        await this.tx((c) => (options.create ? this.insert(c, 'SiteForms', [['Id', form.id], ...this.formValues(form)]) : this.update(c, 'SiteForms', this.formValues(form), [['Id', form.id]])));
+    }
+    async deleteForm(id: string) {
+        await this.tx(async (c) => {
+            await this.remove(c, 'SiteSubmissions', [['FormId', id]]);
+            await this.remove(c, 'SiteForms', [['Id', id]]);
+        });
+    }
+    async submissionCounts(formIds: string[]) {
+        const out: Record<string, { total: number; new: number }> = {};
+        for (const id of formIds) out[id] = { total: 0, new: 0 };
+        await this.session(async ({ db, t, q }) => {
+            for (let i = 0; i < formIds.length; i += CHUNK) {
+                const part = formIds.slice(i, i + CHUNK);
+                const rows = await db.query<Row>(`SELECT ${q('FormId')}, ${q('Status')}, COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} IN (${marks(part.length)}) GROUP BY ${q('FormId')}, ${q('Status')}`, part);
+                for (const r of rows) {
+                    const c = out[String(r.FormId)];
+                    if (!c) continue;
+                    c.total += num(r.N);
+                    if (String(r.Status) === 'new') c.new += num(r.N);
+                }
+            }
+        });
+        return out;
+    }
+    async newSubmissionCount() {
+        return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('Status')} = ?`, ['new']))[0]?.N));
+    }
+    getSubmission(id: string) {
+        return this.one('SiteSubmissions', [['Id', id]], this.submissionFrom);
+    }
+    async saveSubmission(s: SubmissionRecord) {
+        await this.tx((c) =>
+            this.insert(c, 'SiteSubmissions', [['Id', s.id], ['FormId', s.formId], ['SiteId', s.siteId], ['CreatedAt', s.createdAt], ['Data', JSON.stringify(s.data)], ['PagePath', s.pagePath], ['IpHash', s.ipHash], ['Status', s.status]]),
+        );
+    }
+    async setSubmissionStatus(id: string, status: SubmissionStatus) {
+        await this.tx((c) => this.update(c, 'SiteSubmissions', [['Status', status]], [['Id', id]]));
+    }
+    async deleteSubmission(id: string) {
+        await this.tx((c) => this.remove(c, 'SiteSubmissions', [['Id', id]]));
+    }
+    async listSubmissions(formId: string, status: SubmissionStatus | undefined, skip: number, take: number) {
+        const q = (n: string) => quoteIdent(this.connection.dialect, n);
+        return this.paged('SiteSubmissions', `${q('FormId')} = ?${status ? ` AND ${q('Status')} = ?` : ''}`, status ? [formId, status] : [formId], `${q('CreatedAt')} DESC, ${q('Id')} DESC`, skip, take, this.submissionFrom);
+    }
+    allSubmissions(formId: string) {
+        const q = (n: string) => quoteIdent(this.connection.dialect, n);
+        return this.many('SiteSubmissions', [['FormId', formId]], [q('CreatedAt'), q('Id')], this.submissionFrom);
+    }
+    async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
+        return this.session(async ({ db, t, q }) =>
+            num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('IpHash')} = ? AND ${q('CreatedAt')} >= ?`, [formId, ipHash, since]))[0]?.N),
+        );
+    }
+    async purgeSubmissions(formId: string, before: string) {
+        return this.tx(async ({ db, t, q }) => {
+            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ?`, [formId, before]))[0]?.N);
+            if (n > 0) await db.query(`DELETE FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('CreatedAt')} < ?`, [formId, before]);
+            return n;
+        });
+    }
+
+    // ------------------------------------------------------------ media
+
+    getMedia(id: string) {
+        return this.one('SiteMedia', [['Id', id]], this.mediaFrom);
+    }
+    async listMedia(siteId: string, q: string | undefined, skip: number, take: number) {
+        const id = (n: string) => quoteIdent(this.connection.dialect, n);
+        const like = q ? `%${likeEscape(q.toLowerCase())}%` : undefined;
+        const where = `${id('SiteId')} = ?${like ? ` AND (LOWER(${id('FileName')}) LIKE ? ESCAPE '!' OR LOWER(${id('Alt')}) LIKE ? ESCAPE '!')` : ''}`;
+        return this.paged('SiteMedia', where, like ? [siteId, like, like] : [siteId], `${id('CreatedAt')} DESC, ${id('Id')} DESC`, skip, take, this.mediaFrom);
+    }
+    allMedia(siteId: string) {
+        return this.many('SiteMedia', [['SiteId', siteId]], [quoteIdent(this.connection.dialect, 'Id')], this.mediaFrom);
+    }
+    async saveMedia(m: MediaRecord, options: { create: boolean }) {
+        const values: Array<[string, unknown]> = [
+            ['SiteId', m.siteId], ['FileName', m.fileName], ['ContentType', m.contentType], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
+        ];
+        await this.tx((c) => (options.create ? this.insert(c, 'SiteMedia', [['Id', m.id], ...values]) : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
+    }
+    async deleteMedia(id: string) {
+        await this.tx((c) => this.remove(c, 'SiteMedia', [['Id', id]]));
+    }
+
+    // ------------------------------------------------------------ versions
+
+    getVersion(id: string) {
+        return this.one('SiteVersions', [['Id', id]], this.versionFrom);
+    }
+    async listVersions(siteId: string, skip: number, take: number) {
+        return this.paged('SiteVersions', `${quoteIdent(this.connection.dialect, 'SiteId')} = ?`, [siteId], `${quoteIdent(this.connection.dialect, 'Number')} DESC`, skip, take, this.versionFrom);
+    }
+    async lastVersionNumber(siteId: string) {
+        return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT MAX(${q('Number')}) AS ${q('N')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`, [siteId]))[0]?.N));
+    }
+    getVersionFile(versionId: string, path: string) {
+        return this.one('SiteVersionFiles', [['VersionId', versionId], ['Path', path]], this.fileFrom);
+    }
+    listVersionFiles(versionId: string) {
+        return this.many('SiteVersionFiles', [['VersionId', versionId]], [quoteIdent(this.connection.dialect, 'Path')], this.fileFrom);
+    }
+    async deleteVersion(id: string) {
+        await this.tx(async (c) => {
+            await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
+            await this.remove(c, 'SiteVersions', [['Id', id]]);
+        });
+    }
+    async setActiveVersion(siteId: string, versionId: string | null, updatedAt: string) {
+        await this.tx((c) => this.update(c, 'SiteSites', [['ActiveVersionId', versionId], ['UpdatedAt', updatedAt]], [['Id', siteId]]));
+    }
+    async commitPublish(commit: PublishCommit): Promise<string[]> {
+        try {
+            return await this.tx(async (c) => {
+                const { db, t, q } = c;
+                const v = commit.version;
+                await this.insert(c, 'SiteVersions', [
+                    ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
+                    ['FileCount', v.fileCount], ['Note', v.note],
+                ]);
+                for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
+                    const part = commit.files.slice(i, i + ROWS_PER_INSERT);
+                    await db.query(
+                        `INSERT INTO ${t('SiteVersionFiles')} (${['VersionId', 'Path', 'ContentType', 'Status', 'Content', 'ETag'].map(q).join(', ')}) VALUES ${part.map(() => `(${marks(6)})`).join(', ')}`,
+                        part.flatMap((f) => [v.id, f.path, f.contentType, f.status, f.content, f.etag]),
+                    );
+                }
+                for (const p of commit.publish) await this.update(c, 'SitePages', [['Status', 'published'], ['PublishedRevision', p.revision], ['PublishedAt', p.at]], [['Id', p.pageId]]);
+                for (const id of commit.unpublish) await this.update(c, 'SitePages', [['Status', 'draft'], ['PublishedRevision', null], ['PublishedAt', null]], [['Id', id]]);
+                await this.update(c, 'SiteSites', [['ActiveVersionId', v.id], ['UpdatedAt', v.createdAt]], [['Id', commit.siteId]]);
+                for (let i = 0; i < commit.redirectIdsToDelete.length; i += CHUNK) {
+                    const part = commit.redirectIdsToDelete.slice(i, i + CHUNK);
+                    await db.query(`DELETE FROM ${t('SiteRedirects')} WHERE ${q('Id')} IN (${marks(part.length)})`, part);
+                }
+                for (const r of commit.redirectsToSave) {
+                    await this.remove(c, 'SiteRedirects', [['SiteId', r.siteId], ['FromPath', r.fromPath]]);
+                    await this.insert(c, 'SiteRedirects', [['Id', r.id], ['SiteId', r.siteId], ['FromPath', r.fromPath], ['ToPath', r.toPath], ['Auto', r.auto ? 1 : 0], ['CreatedAt', r.createdAt]]);
+                }
+                // Versions beyond the newest `keepVersions` go, never the active one (the one just made)
+                const page = SqlSiteStore.page(db.dialect, commit.keepVersions, 1_000_000);
+                const old = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ? ORDER BY ${q('Number')} DESC${page.sql}`, [commit.siteId, ...page.params]);
+                const pruned = old.map((r) => String(r.Id)).filter((id) => id !== v.id);
+                for (const id of pruned) {
+                    await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
+                    await this.remove(c, 'SiteVersions', [['Id', id]]);
+                }
+                return pruned;
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError('version number');
+            throw err;
+        }
+    }
+
+    // ------------------------------------------------------------ redirects
+
+    async listRedirects(siteId: string, skip: number, take: number) {
+        return this.paged('SiteRedirects', `${quoteIdent(this.connection.dialect, 'SiteId')} = ?`, [siteId], quoteIdent(this.connection.dialect, 'FromPath'), skip, take, this.redirectFrom);
+    }
+    allRedirects(siteId: string) {
+        return this.many('SiteRedirects', [['SiteId', siteId]], [quoteIdent(this.connection.dialect, 'FromPath')], this.redirectFrom);
+    }
+    getRedirect(id: string) {
+        return this.one('SiteRedirects', [['Id', id]], this.redirectFrom);
+    }
+    findRedirect(siteId: string, fromPath: string) {
+        return this.one('SiteRedirects', [['SiteId', siteId], ['FromPath', fromPath]], this.redirectFrom);
+    }
+    async saveRedirect(r: RedirectRecord) {
+        try {
+            await this.tx((c) => this.insert(c, 'SiteRedirects', [['Id', r.id], ['SiteId', r.siteId], ['FromPath', r.fromPath], ['ToPath', r.toPath], ['Auto', r.auto ? 1 : 0], ['CreatedAt', r.createdAt]]));
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new StoreConflictError('redirect');
+            throw err;
+        }
+    }
+    async deleteRedirect(id: string) {
+        await this.tx((c) => this.remove(c, 'SiteRedirects', [['Id', id]]));
+    }
+}

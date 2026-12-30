@@ -1,0 +1,298 @@
+import { randomBytes } from 'crypto';
+import type { PageDocument, ThemeTokens, FormField, MenuItem } from '@qodalis/site-engine';
+
+/** Permissions of the site plugin (the API, the terminal commands and the MCP tools check them). */
+export const SitePermissions = {
+    Read: 'site:read',
+    Edit: 'site:edit',
+    Publish: 'site:publish',
+    Design: 'site:design',
+    Forms: 'site:forms',
+    Admin: 'site:admin',
+} as const;
+
+/** Limits of the spec ("Data model", "Publishing"), shared by the service and the tests. */
+export const LIMITS = {
+    maxPagesPerSite: 2000,
+    maxDepth: 4,
+    maxHosts: 20,
+    maxMenuItems: 50,
+    maxFormFields: 30,
+    maxSelectOptions: 50,
+    maxBuildFiles: 2500,
+    maxBuildBytes: 20 * 1024 * 1024,
+    maxRevisions: 50,
+    /** A page path (and a build file path) longer than this is refused: it is the width of the key columns. */
+    maxPathLength: 400,
+    maxFormBodyBytes: 64 * 1024,
+} as const;
+
+export const PAGE_LAYOUTS = ['default', 'narrow', 'landing'] as const;
+export type PageLayout = (typeof PAGE_LAYOUTS)[number];
+export const SUBMISSION_STATUSES = ['new', 'read', 'spam'] as const;
+export type SubmissionStatus = (typeof SUBMISSION_STATUSES)[number];
+export type PageState = 'draft' | 'published' | 'changed';
+export const RESERVED_ROOT_SLUGS = ['api', 'ws', 'qd', 'assets', '404'] as const;
+export const RESERVED_PREFIX_SEGMENTS = ['api', 'ws', 'qd'] as const;
+export const SITE_PUBLIC_PREFIX = '/api/qd/site/public';
+
+/** The generic `code` of an error without a specific one: by status. */
+export function defaultErrorCode(status: number): string {
+    switch (status) {
+        case 400: return 'invalid';
+        case 401: return 'sign_in_required';
+        case 403: return 'forbidden';
+        case 404: return 'not_found';
+        case 409: return 'conflict';
+        case 413: return 'too_large';
+        case 415: return 'unsupported_type';
+        case 429: return 'too_many_requests';
+        default: return 'invalid';
+    }
+}
+
+/** An error the API answers with `status` and `{ error, code, field?, ...extra }` (`extra`: `errors` of a document, `usage` of a file in use). */
+export class SiteError extends Error {
+    readonly code: string;
+    constructor(
+        message: string,
+        readonly status: number = 400,
+        readonly field?: string,
+        code?: string,
+        readonly extra?: Record<string, unknown>,
+    ) {
+        super(message);
+        this.code = code ?? defaultErrorCode(status);
+        this.name = 'SiteError';
+    }
+}
+
+/** An optimistic update found a newer revision (page or site). */
+export class RevisionConflictError extends Error {
+    constructor() {
+        super('the record was changed by someone else');
+        this.name = 'RevisionConflictError';
+    }
+}
+
+/** Two sites cannot share an address, a version number cannot be taken twice: the store reports it, the service answers 409. */
+export class StoreConflictError extends Error {
+    constructor(readonly what: string) {
+        super(`${what} already exists`);
+        this.name = 'StoreConflictError';
+    }
+}
+
+export interface SiteRecord {
+    id: string;
+    name: string;
+    pathPrefix: string;
+    hosts: string[];
+    baseUrl: string;
+    language: string;
+    title: string;
+    description: string;
+    logoMediaId: string | null;
+    faviconMediaId: string | null;
+    headerMenuId: string | null;
+    footerMenuId: string | null;
+    footerText: string;
+    indexable: boolean;
+    theme: ThemeTokens;
+    homePageId: string;
+    activeVersionId: string | null;
+    revision: number;
+    createdAt: string;
+    updatedAt: string;
+}
+
+/** What a revision keeps of a page. */
+export interface PageSnapshot {
+    title: string;
+    slug: string;
+    layout: PageLayout;
+    document: PageDocument;
+    seo: { title: string; description: string; ogImageMediaId: string | null; canonicalUrl: string; noindex: boolean };
+    inSitemap: boolean;
+}
+
+export interface PageRecord {
+    id: string;
+    siteId: string;
+    /** '' at the root. */
+    parentId: string;
+    /** '' only for the home page. */
+    slug: string;
+    title: string;
+    position: number;
+    layout: PageLayout;
+    document: PageDocument;
+    seoTitle: string;
+    seoDescription: string;
+    seoOgImageMediaId: string | null;
+    seoCanonicalUrl: string;
+    seoNoindex: boolean;
+    inSitemap: boolean;
+    status: 'draft' | 'published';
+    publishedRevision: number | null;
+    publishedAt: string | null;
+    revision: number;
+    createdAt: string;
+    updatedAt: string;
+    createdBy: string | null;
+    updatedBy: string | null;
+}
+
+export interface RevisionRecord {
+    pageId: string;
+    revision: number;
+    snapshot: PageSnapshot;
+    createdAt: string;
+    createdBy: string | null;
+}
+
+export interface MenuRecord {
+    id: string;
+    siteId: string;
+    name: string;
+    items: MenuItem[];
+    updatedAt: string;
+}
+
+export interface FormRecord {
+    id: string;
+    siteId: string;
+    name: string;
+    fields: FormField[];
+    submitLabel: string;
+    successMessage: string;
+    errorMessage: string;
+    consentLabel: string | null;
+    notify: boolean;
+    retentionDays: number;
+    updatedAt: string;
+}
+
+export interface SubmissionRecord {
+    id: string;
+    formId: string;
+    siteId: string;
+    createdAt: string;
+    data: Record<string, string | boolean>;
+    pagePath: string;
+    ipHash: string;
+    status: SubmissionStatus;
+}
+
+export interface MediaRecord {
+    id: string;
+    siteId: string;
+    fileName: string;
+    contentType: string;
+    size: number;
+    width: number | null;
+    height: number | null;
+    alt: string;
+    createdAt: string;
+    createdBy: string | null;
+}
+
+export interface VersionRecord {
+    id: string;
+    siteId: string;
+    number: number;
+    createdAt: string;
+    createdBy: string | null;
+    engineVersion: string;
+    routes: Array<{ pageId: string; path: string }>;
+    fileCount: number;
+    note: string;
+}
+
+export interface VersionFileRecord {
+    path: string;
+    contentType: string;
+    /** 200, or 404 for the `/404` file. */
+    status: number;
+    content: string;
+    etag: string;
+}
+
+export interface RedirectRecord {
+    id: string;
+    siteId: string;
+    fromPath: string;
+    toPath: string;
+    auto: boolean;
+    createdAt: string;
+}
+
+/** The routing table's row: what the serving handler needs of a site that has an active version. */
+export interface RoutingEntry {
+    siteId: string;
+    pathPrefix: string;
+    hosts: string[];
+    activeVersionId: string;
+}
+
+const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+let lastTime = 0;
+let lastRandom: number[] = [];
+
+/** An uppercase ULID: 10 characters of time, 16 of randomness; strictly increasing within a process. */
+export function newId(now: number = Date.now()): string {
+    let time = Math.max(now, lastTime);
+    if (time === lastTime && lastRandom.length === 16) {
+        const next = [...lastRandom];
+        for (let i = 15; i >= 0; i--) {
+            if (next[i] < 31) {
+                next[i]++;
+                break;
+            }
+            next[i] = 0;
+        }
+        lastRandom = next;
+    } else {
+        lastRandom = Array.from(randomBytes(16), (b, i) => (i === 0 ? b % 16 : b % 32));
+        lastTime = time;
+    }
+    let out = '';
+    for (let i = 0; i < 10; i++) {
+        out = ENCODING[time % 32] + out;
+        time = Math.floor(time / 32);
+    }
+    return out + lastRandom.map((n) => ENCODING[n]).join('');
+}
+
+export const isoNow = (): string => new Date().toISOString();
+
+/** Normalizes a date value of a database (Date or text) to `2026-12-14T10:00:00.000Z`, or null. */
+export function toIso(value: unknown): string | null {
+    if (value === null || value === undefined || value === '') return null;
+    if (value instanceof Date) return value.toISOString();
+    const text = String(value);
+    const parsed = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : `${text.replace(' ', 'T')}Z`);
+    return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
+}
+
+/** The path of a page: parent path + `/` + slug (home: `/`). */
+export function joinPath(parentPath: string, slug: string): string {
+    if (slug === '') return '/';
+    return parentPath === '/' ? `/${slug}` : `${parentPath}/${slug}`;
+}
+
+export function snapshotOf(p: PageRecord): PageSnapshot {
+    return {
+        title: p.title,
+        slug: p.slug,
+        layout: p.layout,
+        document: p.document,
+        seo: { title: p.seoTitle, description: p.seoDescription, ogImageMediaId: p.seoOgImageMediaId, canonicalUrl: p.seoCanonicalUrl, noindex: p.seoNoindex },
+        inSitemap: p.inSitemap,
+    };
+}
+
+export function stateOf(p: Pick<PageRecord, 'publishedRevision' | 'revision'>): PageState {
+    if (p.publishedRevision === null) return 'draft';
+    return p.publishedRevision === p.revision ? 'published' : 'changed';
+}

@@ -56,7 +56,7 @@ jobs:
 
       - name: Install plugin dependencies
         run: |
-          for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch; do
+          for plugin in data-explorer-sql data-explorer-mongo data-explorer-postgres data-explorer-mysql data-explorer-mssql data-explorer-redis data-explorer-elasticsearch site; do
             # the abstractions come from this repository, not the registry (the plugin is tested against them)
             cd plugins/$plugin && npm install --omit=dev --no-save ../../packages/abstractions && cd ../..
           done
@@ -79,6 +79,7 @@ jobs:
           cd ../weather && npx tsc
           cd ../docker && npx tsc
           cd ../content && npx tsc
+          cd ../site && npx tsc
           cd ../reports && npx tsc
           cd ../reports-xlsx && npx tsc
           cd ../reports-pdf && npx tsc

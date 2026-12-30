@@ -19,6 +19,7 @@
         "@qodalis/server-plugin-audit": "file:../plugins/audit",
         "@qodalis/server-plugin-users": "file:../plugins/users",
         "@qodalis/server-plugin-content": "file:../plugins/content",
+        "@qodalis/server-plugin-site": "file:../plugins/site",
         "@qodalis/server-plugin-messaging": "file:../plugins/messaging",
         "@qodalis/server-plugin-messaging-smtp": "file:../plugins/messaging-smtp",
         "@qodalis/server-plugin-messaging-resend": "file:../plugins/messaging-resend",

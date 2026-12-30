@@ -29,6 +29,7 @@
             "@qodalis/server-plugin-audit": ["../plugins/audit/index.ts"],
             "@qodalis/server-plugin-users": ["../plugins/users/index.ts"],
             "@qodalis/server-plugin-content": ["../plugins/content/index.ts"],
+            "@qodalis/server-plugin-site": ["../plugins/site/index.ts"],
             "@qodalis/server-plugin-reports": ["../plugins/reports/index.ts"],
             "@qodalis/server-plugin-reports-xlsx": ["../plugins/reports-xlsx/index.ts"],
             "@qodalis/server-plugin-reports-pdf": ["../plugins/reports-pdf/index.ts"],
