@@ -41,12 +41,12 @@ type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-type Kind = 'key' | 'ctype' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
+type Kind = 'key' | 'ctype' | 'ascii' | 'short' | 'title' | 'path' | 'url' | 'long' | 'time' | 'int';
 const TYPES: Record<QdSqlDialect, Record<Kind, string>> = {
-    postgres: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
-    mysql: { key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
-    mssql: { key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(400)', title: 'nvarchar(1000)', path: 'nvarchar(400)', url: 'nvarchar(1400)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
-    sqlite: { key: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+    postgres: { ascii: 'varchar(200)', key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { ascii: 'varchar(200)', key: 'varchar(32)', ctype: 'varchar(100)', short: 'varchar(200)', title: 'varchar(500)', path: 'varchar(400)', url: 'varchar(700)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { ascii: 'nvarchar(200)', key: 'nvarchar(32)', ctype: 'nvarchar(100)', short: 'nvarchar(400)', title: 'nvarchar(1000)', path: 'nvarchar(400)', url: 'nvarchar(1400)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { ascii: 'TEXT', key: 'TEXT', ctype: 'TEXT', short: 'TEXT', title: 'TEXT', path: 'TEXT', url: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
 
 /** Case-sensitive comparison where the database's default is not (MySQL, SQL Server): slugs and paths differing in case are different. */
@@ -67,7 +67,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
     SitePages: {
         cols: [
-            ['Id', 'key'], ['SiteId', 'key'], ['ParentId', 'key'], ['Slug', 'short', false, true], ['Title', 'short'], ['Position', 'int'], ['Layout', 'key'], ['Document', 'long'],
+            ['Id', 'key'], ['SiteId', 'key'], ['ParentId', 'key'], ['Slug', 'ascii', false, true], ['Title', 'short'], ['Position', 'int'], ['Layout', 'key'], ['Document', 'long'],
             ['SeoTitle', 'short'], ['SeoDescription', 'title'], ['SeoOgImageMediaId', 'key', true], ['SeoCanonicalUrl', 'url'], ['SeoNoindex', 'int'], ['InSitemap', 'int'],
             ['Status', 'key'], ['PublishedRevision', 'int', true], ['PublishedAt', 'time', true], ['Revision', 'int'], ['CreatedAt', 'time'], ['UpdatedAt', 'time'],
             ['CreatedBy', 'short', true], ['UpdatedBy', 'short', true],

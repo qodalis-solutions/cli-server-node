@@ -217,6 +217,26 @@ builder.useServices(services); // the plugin entry does this; sources are looked
 services.set('site.sources:inventory', { id: 'inventory', label: 'Inventory', collections: () => [...], rows: async (collection, { limit }) => [...] });
 ```
 
+## Testing against real databases
+
+The site tests run on memory and SQLite. With these variables set they also run, unchanged, on a real PostgreSQL, MySQL or SQL Server (each test gets its own table prefix and drops its tables; without the variables nothing changes):
+
+```bash
+docker run -d --name qd-site-verify-pg    -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=site -p 127.0.0.1:55432:5432 postgres:17
+docker run -d --name qd-site-verify-mysql -e MYSQL_ROOT_PASSWORD=pw -e MYSQL_DATABASE=site -p 127.0.0.1:53306:3306 mysql:8.4
+docker run -d --name qd-site-verify-mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='Verify_Pass1' -p 127.0.0.1:51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+# SQL Server: create the database once (`docker exec qd-site-verify-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Verify_Pass1 -C -Q "CREATE DATABASE site"`)
+
+export QD_TEST_POSTGRES='postgres://postgres:pw@127.0.0.1:55432/site'
+export QD_TEST_MYSQL='mysql://root:pw@127.0.0.1:53306/site'
+export QD_TEST_MSSQL='Server=127.0.0.1,51433;Database=site;User Id=sa;Password=Verify_Pass1;TrustServerCertificate=true;Encrypt=false'
+npx vitest run --no-file-parallelism src/__tests__/site-*.test.ts     # the contract suites on every store whose variable is set
+QD_TEST_REPORT=/tmp/step3.txt npx vitest run src/__tests__/site-real-databases.test.ts   # migrations, widths, case, key lengths, limits (the SQL Server step 3 before/after list goes to the file)
+docker rm -f qd-site-verify-pg qd-site-verify-mysql qd-site-verify-mssql
+```
+
+Run the files one after the other (`--no-file-parallelism`) against SQL Server in a container that is emulated (an arm64 host runs the amd64 image): many files at once overload it and fail with timeouts or `socket hang up`, not with a wrong result.
+
 ## Console
 
 The Site page (`@qodalis/console-module-site`) is copied into the package at build time (`npm run copy-console`, looking in

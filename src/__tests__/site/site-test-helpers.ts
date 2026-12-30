@@ -9,9 +9,35 @@ import { createQdServer, type QdServerResult } from '../../create-qd-server';
 
 export const ADMIN = '/api/v1/qd/site';
 export const PUBLIC = '/api/qd/site/public';
-/** The stores the site tests run on: memory and SQLite. */
-export const STORES = ['memory', 'sqlite'] as const;
-export type StoreKind = (typeof STORES)[number];
+/**
+ * The stores the site tests run on: memory and SQLite, and a real PostgreSQL, MySQL or SQL Server for each of QD_TEST_POSTGRES, QD_TEST_MYSQL, QD_TEST_MSSQL that is set
+ * (see "Testing against real databases" in the plugin's README). Without them the suites are the same as before.
+ */
+export type StoreKind = 'memory' | 'sqlite' | 'postgres' | 'mysql' | 'mssql';
+export const REAL_DATABASES = (['postgres', 'mysql', 'mssql'] as const).filter((k) => !!process.env[{ postgres: 'QD_TEST_POSTGRES', mysql: 'QD_TEST_MYSQL', mssql: 'QD_TEST_MSSQL' }[k]]);
+export const STORES: readonly StoreKind[] = ['memory', 'sqlite', ...REAL_DATABASES];
+
+const require_ = createRequire(__filename);
+let tables = 0;
+
+/** A connection to the real database of `kind`, its tables prefixed uniquely; `drop()` removes the tables of the prefix and closes the pool. */
+export async function realConnection(kind: 'postgres' | 'mysql' | 'mssql') {
+    const prefix = `T${process.pid % 1000}${Date.now() % 100000}x${tables++}`;
+    const { postgresConnection, mysqlConnection, mssqlConnection } = require_('@qodalis/server-plugin-databases');
+    if (kind === 'postgres') {
+        const { Pool } = require_('pg');
+        const pool = new Pool({ connectionString: process.env.QD_TEST_POSTGRES, max: 6 });
+        return { connection: postgresConnection(pool), prefix, pool, drop: async () => { for (const r of (await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name LIKE '${prefix}%'`)).rows) await pool.query(`DROP TABLE IF EXISTS "${r.table_name}" CASCADE`); await pool.end(); } };
+    }
+    if (kind === 'mysql') {
+        const mysql = require_('mysql2/promise');
+        const pool = mysql.createPool({ uri: process.env.QD_TEST_MYSQL, multipleStatements: true, connectionLimit: 6 });
+        return { connection: mysqlConnection(pool), prefix, pool, drop: async () => { const [rows] = await pool.query(`SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '${prefix}%'`); for (const r of rows as any[]) await pool.query(`DROP TABLE IF EXISTS \`${r.t ?? r.TABLE_NAME}\``); await pool.end(); } };
+    }
+    const mssql = require_('mssql');
+    const pool = await new mssql.ConnectionPool(process.env.QD_TEST_MSSQL!).connect();
+    return { connection: mssqlConnection(pool), prefix, pool, drop: async () => { const rows = (await pool.request().query(`SELECT TABLE_NAME AS t FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME LIKE '${prefix}%'`)).recordset; for (const r of rows) await pool.request().query(`DROP TABLE [${r.t}]`); await pool.close(); } };
+}
 
 export const engineVector = (name: string): any => JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'site-engine', 'vectors', name), 'utf8'));
 
@@ -28,6 +54,8 @@ export interface Harness {
     events: Array<{ type: string; data: any }>;
     http: () => request.Agent;
     dispose(): Promise<void>;
+    /** The real database's pool and table prefix (PostgreSQL, MySQL, SQL Server runs). */
+    real?: Awaited<ReturnType<typeof realConnection>>;
 }
 
 export interface HarnessOptions {
@@ -56,6 +84,11 @@ export async function startSite(kind: StoreKind, options: HarnessOptions = {}): 
         const databases = new QdDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
         builder.useDatabase(databases, 'main');
     }
+    let real: Awaited<ReturnType<typeof realConnection>> | undefined;
+    if (kind === 'postgres' || kind === 'mysql' || kind === 'mssql') {
+        real = await realConnection(kind);
+        builder.useConnection(real.connection, { tablePrefix: real.prefix });
+    }
     options.configure?.(builder, { db });
     const plugin = builder.build();
     await plugin.ready;
@@ -64,6 +97,7 @@ export async function startSite(kind: StoreKind, options: HarnessOptions = {}): 
         cli,
         plugin,
         db,
+        real,
         clock,
         audit,
         notes,
@@ -74,6 +108,9 @@ export async function startSite(kind: StoreKind, options: HarnessOptions = {}): 
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
             db?.close();
+            const toDrop = real;
+            real = undefined;
+            await toDrop?.drop();
         },
     };
 }

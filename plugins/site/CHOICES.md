@@ -181,6 +181,12 @@ For the Python and .NET ports: these are what the Node plugin does, pinned by th
 - **Nits.** The "warn once a minute" rule keeps the time of the last warning and warns on the first failure whatever the clock (no `?? 0`); the 11a reference implementation reads whole attribute names (`-src`, `data-src`, `xsrc` are not `src`).
 - **Answer on `dataCollections: null`.** `dataCollections` is a list, never null: the empty list is `[]`; null is 400 on `dataCollections`. `logoMediaId: null` is allowed because null is the stored value for "no logo". Keep: a nullable column takes null, a list takes a list.
 
+## Real databases (verified on PostgreSQL 17, MySQL 8.4 and SQL Server 2022)
+
+- **The ASCII-validated slug stays single width on SQL Server.** `Slug` is `nvarchar(200)` (case-sensitive `Latin1_General_100_BIN2_UTF8`) like before step 3; step 3 does not touch it, and so no index is dropped or recreated by step 3 (the only indexed columns are keys, times, `Slug`, paths and numbers, none of them altered). `ItemCollection` is **not** ASCII-validated in the reference (only "at most 100 characters", it is a free `<source>/<collection>` text), so it is doubled like other free text; a port that validates it as ASCII may keep it single width, the stored data are the same. Free-text columns that are in an index are altered with plain `ALTER COLUMN` (growing an `nvarchar` is allowed under an index; checked with an index on `Name`).
+- Step 3 keeps nullability and the collation (case-sensitive columns get `COLLATE Latin1_General_100_BIN2_UTF8` again; the others take the database default as at creation). A path prefix is lower case by validation, so `/Blog` and `/blog` are never two sites; redirect sources and version file paths are case sensitive on every engine (`/Old` and `/old` coexist).
+- Longest keys: PostgreSQL and MySQL (utf8mb4, 4 bytes) stay far under 3072 bytes; SQL Server's primary key `(VersionId, Path)` is 864 bytes (900 limit) and `(SiteId, FromPath)` 864 (1700 limit): a path column is never doubled.
+
 ## Build checks are linear (pinned by `site-contract.test.ts` 11a)
 
 `unsafeHtml(html)` (run on every HTML file of a build, uploaded or rendered on the server) must take time in proportion to the size of the page: a 2 MB page of `a-a-a-...`, of `<meta ` or of `<iframe ` repeated must be judged in well under a second (the test asserts 1500 ms). The verdicts, in this order (the first that applies is the answer), are exactly those of the first implementation (regular expressions, case-insensitive):
