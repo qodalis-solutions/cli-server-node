@@ -208,3 +208,16 @@ export function terminateProcessTree(rootPid: number, graceMs = PROCESS_TREE_KIL
     send(pids, 'SIGTERM');
     setTimeout(() => send(collectProcessTree(rootPid, shellId, pids), 'SIGKILL'), graceMs);
 }
+
+/**
+ * SIGKILLs a shell and everything it started at once (Unix), with no grace period: for a server that is about to exit, where a
+ * delayed escalation would never run. A command that traps SIGHUP and SIGTERM dies all the same.
+ */
+export function killProcessTreeNow(rootPid: number, shellId?: string): void {
+    const pids = collectProcessTree(rootPid, shellId);
+    if (rootPid !== process.pid) {
+        signal(-rootPid, 'SIGKILL');
+        signal(rootPid, 'SIGKILL');
+    }
+    for (const pid of pids) signal(pid, 'SIGKILL');
+}

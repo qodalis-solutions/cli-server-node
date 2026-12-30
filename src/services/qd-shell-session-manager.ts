@@ -126,6 +126,7 @@ export class QdShellSessionManager {
     private _nextId = 1;
     private _checkTimer?: NodeJS.Timeout;
     private readonly _disposeHooks = new Set<() => void>();
+    private _usage?: (limitKey: string) => { forKey: number; total: number };
 
     private _trustProxy: boolean | number;
 
@@ -170,6 +171,14 @@ export class QdShellSessionManager {
     /** The installed auth provider (users plugin), if any. */
     get auth(): IQdServerAuth | undefined {
         return this._auth;
+    }
+
+    /**
+     * Lets another runner of shell commands (the tool runner) count against the limits of the sessions: `forKey` is how many it runs for
+     * `limitKey` (`user:<id>`), `total` how many in all.
+     */
+    setUsage(usage: ((limitKey: string) => { forKey: number; total: number }) | undefined): void {
+        this._usage = usage;
     }
 
     /** Runs `hook` whenever the manager is disposed (server shutdown or restart); returns a function that removes it. */
@@ -250,9 +259,10 @@ export class QdShellSessionManager {
         const limitKey = authMode === 'users' ? `user:${decision.ctx!.userId}` : `addr:${remoteAddress}`;
         const perUser = this._options.maxSessionsPerUser ?? SHELL_DEFAULTS.maxSessionsPerUser;
         const total = this._options.maxSessions ?? SHELL_DEFAULTS.maxSessions;
-        let sameKey = 0;
+        const others = this._usage?.(limitKey) ?? { forKey: 0, total: 0 };
+        let sameKey = others.forKey;
         for (const s of this._sessions) if (s.limitKey === limitKey) sameKey++;
-        if (sameKey >= perUser || this._sessions.size >= total) {
+        if (sameKey >= perUser || this._sessions.size + others.total >= total) {
             closeWs(ws, ShellCloseCodes.TooMany, 'too many shell sessions');
             return;
         }

@@ -1,6 +1,9 @@
 /** One shell command without a terminal (`QdShellRunner`) and the `shell_*` tools over it. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { execSync } from 'child_process';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { WebSocket } from 'ws';
 import request from 'supertest';
 import type { AuditEntry, QdCaller } from '@qodalis/server-abstractions';
 import { QdShellRunner, type ShellRunAudit } from '../services/qd-shell-runner';
@@ -386,5 +389,80 @@ describe('the shell tools in a server', () => {
         expect(runs).toHaveLength(2);
         expect(runs[0].metadata).toMatchObject({ via: 'ai', viaId: 'c1', command: 'echo hi' });
         expect((runs[1].metadata as Record<string, unknown>).via).toBeUndefined();
+    });
+});
+
+describe('running commands and the terminal share the limits', () => {
+    /** Opens the shell socket and answers how it was closed (a refused one closes at once). */
+    const closeOfSocket = (port: number): Promise<{ code: number; reason: string } | 'open'> =>
+        new Promise((resolve) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qd/shell`);
+            const timer = setTimeout(() => {
+                ws.terminate();
+                resolve('open');
+            }, 1500);
+            ws.on('close', (code, reason) => {
+                clearTimeout(timer);
+                resolve({ code, reason: reason.toString() });
+            });
+        });
+
+    async function listening(shell: QdShellOptions) {
+        const cli = createQdServer({ enableShell: true, shell });
+        servers.push(cli);
+        const server = http.createServer(cli.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        cli.eventSocketManager.attach(server);
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        return { cli, tools, port: (server.address() as AddressInfo).port, close: () => new Promise<void>((r) => { server.closeAllConnections?.(); server.close(() => r()); }) };
+    }
+
+    it('a running command blocks a terminal over maxSessions, with the usual refusal', async () => {
+        const h = await listening({ allowAnonymous: true, maxSessions: 1, maxSessionsPerUser: 5 });
+        try {
+            const started = await h.tools.call(ann, 'shell_start', { command: 'sleep 5.12' });
+            expect(started.isError).toBe(false);
+            expect(await closeOfSocket(h.port)).toEqual({ code: 4429, reason: 'too many shell sessions' });
+            await h.tools.call(ann, 'shell_stop', { id: String(started.structured!.id) });
+            expect(await closeOfSocket(h.port)).toBe('open');
+        } finally {
+            await h.close();
+        }
+    });
+
+    it('running commands of a person count against their maxSessionsPerUser for a terminal (users mode)', async () => {
+        const { manager, runner } = setup({ maxSessionsPerUser: 1 }, { users: true });
+        const ticketAuth = manager.auth as unknown as { consumeTicket?: unknown };
+        ticketAuth.consumeTicket = async () => ({ userId: 'ann', userName: 'ann', permissions: ['shell:execute'] });
+        const { id } = await runner.start({ command: 'sleep 5.13' }, ann);
+        const server = http.createServer();
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+            const wss = new (require('ws').WebSocketServer)({ server });
+            wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+                void manager.accept(ws, req, new URL(req.url!, 'http://x'));
+                ws.on('close', (code: number, reason: Buffer) => resolve({ code, reason: reason.toString() }));
+            });
+            new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/shell?ticket=t`);
+        });
+        try {
+            expect(await closed).toEqual({ code: 4429, reason: 'too many shell sessions' });
+        } finally {
+            await runner.stop(id, ann);
+            server.closeAllConnections?.();
+            server.close();
+        }
+    });
+});
+
+describe('shutdown', () => {
+    it('kills a command that ignores TERM and HUP right away', async () => {
+        const { runner, manager } = setup();
+        await runner.start({ command: `trap '' TERM HUP; sleep 30.14; echo after` }, ann);
+        await new Promise((r) => setTimeout(r, 300));
+        expect(processesWith('sleep 30.14').length).toBeGreaterThan(0);
+        manager.dispose();
+        // no grace period: gone at once (the escalation of a timeout would take a second)
+        expect(await gone('sleep 30.14', 300)).toBe(true);
     });
 });

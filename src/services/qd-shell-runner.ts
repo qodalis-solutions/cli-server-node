@@ -8,7 +8,7 @@ import { authHasPermission, QdServerPermissions, type QdServerAuthContext } from
 import { hasServerAccess } from '../auth/server-access';
 import { createLogger } from '../utils/logger';
 import { SHELL_DEFAULTS, buildShellEnv } from './qd-shell-options';
-import { findMarkedProcesses, newShellId, SHELL_ID_ENV, terminateProcessTree } from './process-tree';
+import { findMarkedProcesses, killProcessTreeNow, newShellId, SHELL_ID_ENV, terminateProcessTree } from './process-tree';
 import type { QdShellSessionManager } from './qd-shell-session-manager';
 
 const logger = createLogger('ShellRunner');
@@ -228,6 +228,17 @@ export class QdShellRunner {
         this.audit = deps.audit;
         // The server stops (or restarts): nothing the runner started outlives it
         this.manager.onDispose(() => this.killAll());
+        // A terminal that opens counts the running commands too
+        this.manager.setUsage((limitKey) => {
+            let forKey = 0;
+            let total = 0;
+            for (const job of this.jobs.values()) {
+                if (!job.running) continue;
+                total++;
+                if (this.manager.authMode === 'users' && limitKey === job.ownerKey) forKey++;
+            }
+            return { forKey, total };
+        });
     }
 
     /**
@@ -487,7 +498,9 @@ export class QdShellRunner {
         for (const job of this.jobs.values()) {
             if (!job.running) continue;
             job.killed = true;
-            job.kill();
+            // The server is going away, maybe before a delayed SIGKILL could run: no grace period
+            if (job.child?.pid !== undefined && os.platform() !== 'win32') killProcessTreeNow(job.child.pid, job.shellId);
+            else job.kill();
         }
     }
 
