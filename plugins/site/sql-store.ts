@@ -194,6 +194,8 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteMedia', ['Decorative', 'int', true]],
     // moderation of a form's public list: null reads as on (the behaviour before the setting)
     ['SiteForms', ['Moderation', 'int', true]],
+    // the site's own maintenance page (JSON {message}); null: off
+    ['SiteSites', ['Maintenance', 'long', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false]];
@@ -557,14 +559,14 @@ export class SqlSiteStore implements SiteStore {
         return [
             ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
-            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
+            ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
-        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), activeVersionId: str(r.ActiveVersionId),
+        footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
@@ -650,8 +652,8 @@ export class SqlSiteStore implements SiteStore {
     }
     async routingTable(): Promise<RoutingEntry[]> {
         return this.session(async ({ db, t, q }) => {
-            const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('PathPrefix')}, ${q('Hosts')}, ${q('ActiveVersionId')} FROM ${t('SiteSites')} WHERE ${q('ActiveVersionId')} IS NOT NULL`);
-            return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), activeVersionId: String(r.ActiveVersionId) }));
+            const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('PathPrefix')}, ${q('Hosts')}, ${q('ActiveVersionId')}, ${q('Maintenance')} FROM ${t('SiteSites')} WHERE ${q('ActiveVersionId')} IS NOT NULL`);
+            return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), activeVersionId: String(r.ActiveVersionId), ...(r.Maintenance ? { maintenance: json<{ message: string }>(r.Maintenance, { message: '' }).message } : {}) }));
         });
     }
     async countSites() {

@@ -136,6 +136,8 @@ export interface SiteRecord {
     themeVersion: string | null;
     /** The colour scheme of the theme the site picked; null: the theme's own tokens. */
     themeScheme: string | null;
+    /** Maintenance of this site: while it is set the site answers 503 with the message (every address of it, the admin and API stay); null: off. */
+    maintenance?: { message: string } | null;
     activeVersionId: string | null;
     revision: number;
     createdAt: string;
@@ -373,6 +375,8 @@ export interface RoutingEntry {
     pathPrefix: string;
     hosts: string[];
     activeVersionId: string;
+    /** The message of the site's maintenance page while it is in maintenance; undefined: it is not. */
+    maintenance?: string;
 }
 
 const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';

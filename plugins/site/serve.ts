@@ -101,6 +101,8 @@ async function applyPagePolicy(service: SiteService, site: RoutingEntry, version
     if (allowed.length) res.set('Content-Security-Policy', scriptPageCsp(`${req.protocol}://${req.get('host') ?? ''}`, site.pathPrefix, allowed));
 }
 
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
 /** What every file of a theme or a block pack is sent with (spec "How the servers send theme and pack files"). */
 export const THEME_FILE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
 
@@ -126,6 +128,13 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             // Maintenance: every site answers the server's 503 page (the address of the Console, the API and the sockets are reserved above)
             const pages = service.options.errorPages?.();
             if (pages?.maintenance?.()) return void (await pages.render(req, res, 503));
+            // This site is in maintenance (a flow or a person set it): every address of it answers 503 with its message
+            if (site.maintenance !== undefined) {
+                baseHeaders(res, 'no-store');
+                res.set('Retry-After', '300').status(503).type('text/html; charset=utf-8');
+                res.send(req.method === 'HEAD' ? undefined : `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Back soon</title></head><body><main style="font-family:system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem"><h1>Back soon</h1><p>${escapeHtml(site.maintenance || 'This site is being updated. Please come back in a few minutes.')}</p></main></body></html>`);
+                return;
+            }
             const maxAge = `public, max-age=${service.cacheSeconds}`;
             const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
             const unsafe = isUnsafeRequestPath(path);
@@ -200,6 +209,8 @@ export function createSiteHandler(service: SiteService): RequestHandler {
 
 async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
     const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
+    // sampled, never awaited by the visitor: the event is for "tell me about broken links"
+    if (req.method === 'GET') void service.reportNotFound(site, req.path, String(req.headers.referer ?? '')).catch(() => undefined);
     baseHeaders(res, `public, max-age=${service.cacheSeconds}`);
     if (notFound) await applyPagePolicy(service, site, site.activeVersionId, notFound.content, req, res);
     res.status(404).type('text/html; charset=utf-8');

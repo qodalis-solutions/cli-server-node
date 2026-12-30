@@ -3,7 +3,7 @@ import { SitePermissions, SiteError, SUBMISSION_STATUSES } from './model';
 import type { SiteCaller, SiteService } from './service';
 
 /** The part of the service the steps use. */
-export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId'>;
+export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId' | 'createPage' | 'updatePage' | 'duplicatePage' | 'deletePage' | 'editBlocks' | 'setMenuItem' | 'linkMedia' | 'setMaintenance' | 'findMenu' | 'ownerSiteId' | 'getPage'>;
 
 export interface SiteFlowOptions {
     /** What the flow belongs to (`{ plugin: 'site', id }`), or null: a flow scoped to a site may only touch that site. */
@@ -278,5 +278,268 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
                 });
             },
         },
+        ...pageSteps(),
+        ...contentSteps(),
     ];
+
+    function pageSteps(): FlowStepType[] {
+        const pageProperty = { type: 'string', title: 'Page', description: 'The id of the page, or its path such as /about (then the site is needed)' } as const;
+        /** The id of the page a step names, and the site it is in (a flow scoped to a site stays inside it). */
+        const pageIdOf = async (ctx: FlowStepContext): Promise<string> => {
+            const ref = String(ctx.config.page ?? '').trim();
+            if (!ref) throw new FlowStepError('config_error', 'the page is required');
+            let id = ref;
+            if (ref.startsWith('/')) {
+                const found = await service.findPage((await siteOf(ctx)).id, ref);
+                if (!found) throw new FlowStepError('config_error', `the site has no page ${ref}`);
+                id = found.id;
+            }
+            await inScope(ctx, await service.ownerSiteId('page', id).catch((err) => { throw failure(err); }));
+            return id;
+        };
+        const blocksOf = (value: unknown): Record<string, Record<string, unknown>> | undefined => {
+            if (value === undefined || value === null || value === '') return undefined;
+            if (typeof value !== 'object' || Array.isArray(value) || Object.values(value as object).some((x) => !x || typeof x !== 'object' || Array.isArray(x))) throw new FlowStepError('config_error', 'blocks must be { <block id>: { <field>: <value> } }');
+            return value as Record<string, Record<string, unknown>>;
+        };
+        const edit = SitePermissions.Edit;
+        return [
+            {
+                type: 'site.page.create',
+                title: 'Create a page',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Creates a page of a site as a draft (publish it with Publish a site). Without a document it is empty.',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: siteProperty,
+                        title: { type: 'string', title: 'Title' },
+                        slug: { type: 'string', title: 'Address', description: 'The last part of the address; made from the title when empty' },
+                        parent: { type: 'string', title: 'Under the page', description: 'The id of the parent page; empty: at the top' },
+                        document: { type: 'object', title: 'Content', description: 'A page document: { version: 1, blocks: [...] }' },
+                    },
+                    required: ['site', 'title'],
+                },
+                outputSchema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, slug: { type: 'string' }, path: { type: 'string' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const site = await siteOf(ctx);
+                    await inScope(ctx, site.id);
+                    const c = ctx.config;
+                    return run(async () => {
+                        const page = (await service.createPage(site.id, { title: c.title, ...(c.slug ? { slug: c.slug } : {}), ...(c.parent ? { parentId: c.parent } : {}), ...(c.document ? { document: c.document } : {}) }, callerOf(ctx))) as Record<string, unknown>;
+                        return { port: 'out', output: { id: page.id, title: page.title, slug: page.slug, path: (await service.findPage(site.id, String(page.id)))?.path ?? null } };
+                    });
+                },
+            },
+            {
+                type: 'site.page.update',
+                title: 'Change a page',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Changes the title, address or search text of a page, and fields of its blocks by block id (a draft until published).',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: { ...siteProperty, description: 'Needed when the page is given by its path' },
+                        page: pageProperty,
+                        title: { type: 'string', title: 'Title' },
+                        slug: { type: 'string', title: 'Address' },
+                        seoTitle: { type: 'string', title: 'Search title' },
+                        seoDescription: { type: 'string', title: 'Search description' },
+                        blocks: { type: 'object', title: 'Blocks', description: '{ "<block id>": { "<field>": "<value>" } }: the fields of those blocks are set' },
+                    },
+                    required: ['page'],
+                },
+                outputSchema: { type: 'object', properties: { id: { type: 'string' }, revision: { type: 'integer' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const id = await pageIdOf(ctx);
+                    const c = ctx.config;
+                    const blocks = blocksOf(c.blocks);
+                    return run(async () => {
+                        const seo: Record<string, unknown> = {};
+                        if (c.seoTitle !== undefined && c.seoTitle !== '') seo.title = c.seoTitle;
+                        if (c.seoDescription !== undefined && c.seoDescription !== '') seo.description = c.seoDescription;
+                        let page = (await service.updatePage(id, { revision: await currentRevision(id), ...(c.title ? { title: c.title } : {}), ...(c.slug !== undefined && c.slug !== '' ? { slug: c.slug } : {}), ...(Object.keys(seo).length ? { seo } : {}) }, callerOf(ctx))) as Record<string, unknown>;
+                        if (blocks) page = (await service.editBlocks({ pageId: id }, blocks, callerOf(ctx))) as Record<string, unknown>;
+                        return { port: 'out', output: { id, revision: page.revision } };
+                    });
+                },
+            },
+            {
+                type: 'site.page.duplicate',
+                title: 'Duplicate a page',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Makes a copy of a page (a draft next to it).',
+                ports: ['out'],
+                configSchema: { type: 'object', properties: { site: { ...siteProperty, description: 'Needed when the page is given by its path' }, page: pageProperty }, required: ['page'] },
+                outputSchema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const id = await pageIdOf(ctx);
+                    return run(async () => {
+                        const copy = (await service.duplicatePage(id, callerOf(ctx))) as Record<string, unknown>;
+                        return { port: 'out', output: { id: copy.id, title: copy.title } };
+                    });
+                },
+            },
+            {
+                type: 'site.page.delete',
+                title: 'Delete a page',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Deletes a draft page (a published page must be taken offline first; the home page cannot be deleted).',
+                ports: ['out'],
+                configSchema: { type: 'object', properties: { site: { ...siteProperty, description: 'Needed when the page is given by its path' }, page: pageProperty }, required: ['page'] },
+                outputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const id = await pageIdOf(ctx);
+                    return run(async () => {
+                        await service.deletePage(id, callerOf(ctx));
+                        return { port: 'out', output: { id } };
+                    });
+                },
+            },
+            {
+                type: 'site.block.set',
+                title: 'Set fields of a block',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Sets fields of one block of a page or of a shared part (an announcement bar text, a banner link). The page is a draft until published.',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: { ...siteProperty, description: 'Needed when the page is given by its path' },
+                        page: { ...pageProperty, description: 'The page that has the block; or leave it and name a part' },
+                        part: { type: 'string', title: 'Part', description: 'The id of a shared, header or footer part that has the block' },
+                        block: { type: 'string', title: 'Block id' },
+                        fields: { type: 'object', title: 'Fields', description: '{ "text": "Closed on Monday" }' },
+                    },
+                    required: ['block', 'fields'],
+                },
+                outputSchema: { type: 'object', properties: { block: { type: 'string' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const block = String(ctx.config.block ?? '').trim();
+                    if (!block) throw new FlowStepError('config_error', 'the block is required');
+                    const fields = ctx.config.fields;
+                    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new FlowStepError('config_error', 'fields must be an object');
+                    const part = String(ctx.config.part ?? '').trim();
+                    if (!part && !String(ctx.config.page ?? '').trim()) throw new FlowStepError('config_error', 'name the page or the part that has the block');
+                    const target = part ? { partId: part } : { pageId: await pageIdOf(ctx) };
+                    if (part) await inScope(ctx, await service.ownerSiteId('part', part).catch((err) => { throw failure(err); }));
+                    return run(async () => {
+                        await service.editBlocks(target, { [block]: fields as Record<string, unknown> }, callerOf(ctx));
+                        return { port: 'out', output: { block } };
+                    });
+                },
+            },
+        ];
+    }
+
+    function contentSteps(): FlowStepType[] {
+        const edit = SitePermissions.Edit;
+        return [
+            {
+                type: 'site.menu.set_item',
+                title: 'Change a menu item',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Adds, changes or removes an item of a menu (found by its label, at the top level). The site shows it after the next publish.',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: siteProperty,
+                        menu: { type: 'string', title: 'Menu', description: 'The name or id of a menu of the site' },
+                        op: { type: 'string', title: 'Do', enum: ['add', 'set', 'remove'], default: 'add' },
+                        label: { type: 'string', title: 'Item label' },
+                        newLabel: { type: 'string', title: 'New label', description: 'For set' },
+                        url: { type: 'string', title: 'Address', description: 'An address or a path of a page such as /about' },
+                        position: { type: 'integer', title: 'Position', description: 'For add: 0 is first; default last' },
+                    },
+                    required: ['site', 'menu', 'label'],
+                },
+                outputSchema: { type: 'object', properties: { menuId: { type: 'string' } } },
+                requiredPermissions: [edit],
+                async execute(ctx) {
+                    const site = await siteOf(ctx);
+                    await inScope(ctx, site.id);
+                    const c = ctx.config;
+                    const op = String(c.op ?? 'add');
+                    if (!['add', 'set', 'remove'].includes(op)) throw new FlowStepError('config_error', 'op must be add, set or remove');
+                    const menu = await service.findMenu(site.id, String(c.menu ?? ''));
+                    if (!menu) throw new FlowStepError('config_error', `the site has no menu "${String(c.menu)}"`);
+                    const address = String(c.url ?? '').trim();
+                    const link = address ? (address.startsWith('/') ? { type: 'page', pageId: address } : { type: 'url', url: address }) : undefined;
+                    if (op === 'add' && !link) throw new FlowStepError('config_error', 'an item to add needs an address');
+                    return run(async () => {
+                        await service.setMenuItem(menu.id, { op: op as 'add' | 'set' | 'remove', label: String(c.label), ...(c.newLabel ? { newLabel: String(c.newLabel) } : {}), ...(link ? { link } : {}), ...(c.position !== undefined && c.position !== '' ? { position: Number(c.position) } : {}) }, callerOf(ctx));
+                        return { port: 'out', output: { menuId: menu.id } };
+                    });
+                },
+            },
+            {
+                type: 'site.media.add',
+                title: 'Add a file to the media of a site',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Links a file of Files to the site\'s media (a picture a flow got from somewhere). A picture needs a description, or "decorative".',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: {
+                        site: siteProperty,
+                        path: { type: 'string', title: 'File', description: 'An absolute path in Files, like /data/photos/team.jpg' },
+                        alt: { type: 'string', title: 'Description (alt text)' },
+                        decorative: { type: 'boolean', title: 'Decorative picture' },
+                    },
+                    required: ['site', 'path'],
+                },
+                outputSchema: { type: 'object', properties: { id: { type: 'string' }, path: { type: 'string' }, url: { type: 'string' }, created: { type: 'boolean' } } },
+                requiredPermissions: [edit, 'files:read'],
+                async execute(ctx) {
+                    const site = await siteOf(ctx);
+                    await inScope(ctx, site.id);
+                    const c = ctx.config;
+                    return run(async () => {
+                        const result = await service.linkMedia(site.id, { path: c.path, ...(c.alt ? { alt: c.alt } : {}), ...(c.decorative === true ? { decorative: true } : {}) }, callerOf(ctx));
+                        return { port: 'out', output: { ...result.item, created: result.created } };
+                    });
+                },
+            },
+            {
+                type: 'site.maintenance.set',
+                title: 'Put a site in maintenance',
+                group: 'Site',
+                icon: '🌐',
+                description: 'Turns the maintenance page of one site on or off: while on, every address of the site answers 503 with the message.',
+                ports: ['out'],
+                configSchema: {
+                    type: 'object',
+                    properties: { site: siteProperty, on: { type: 'boolean', title: 'On', default: true }, message: { type: 'string', title: 'Message', description: 'Shown to visitors (at most 300 characters)' } },
+                    required: ['site', 'on'],
+                },
+                outputSchema: { type: 'object', properties: { maintenance: { type: 'boolean' } } },
+                requiredPermissions: [SitePermissions.Admin],
+                async execute(ctx) {
+                    const site = await siteOf(ctx);
+                    await inScope(ctx, site.id);
+                    const on = ctx.config.on === true || ctx.config.on === 'true';
+                    return run(async () => ({ port: 'out', output: await service.setMaintenance(site.id, { on, message: ctx.config.message }, callerOf(ctx)) }));
+                },
+            },
+        ];
+    }
+
+    async function currentRevision(pageId: string): Promise<number> {
+        return ((await service.getPage(pageId)) as { revision: number }).revision;
+    }
 }

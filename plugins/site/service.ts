@@ -1340,6 +1340,119 @@ export class SiteService {
         };
     }
 
+    private readonly notFoundSeen = new Map<string, number>();
+
+    /**
+     * A visitor asked a live site for an address it does not have: raises `site:page-not-found` `{ path, referrer }`, sampled (the same address at most once a minute, the
+     * site at most ten a minute, nothing for files with an extension: pictures and scripts are not "pages") so that a crawler cannot flood the bus.
+     */
+    async reportNotFound(site: { siteId: string }, path: string, referrer: string): Promise<void> {
+        if (/\.[A-Za-z0-9]{1,6}$/.test(path) || path.length > 300) return;
+        const now = Date.now();
+        const key = `${site.siteId}\n${path}`;
+        if ((this.notFoundSeen.get(key) ?? 0) > now - 60_000) return;
+        const recent = [...this.notFoundSeen.entries()].filter(([k, at]) => k.startsWith(`${site.siteId}\n`) && at > now - 60_000).length;
+        if (recent >= 10) return;
+        if (this.notFoundSeen.size > 2000) this.notFoundSeen.clear();
+        this.notFoundSeen.set(key, now);
+        const record = await this.store.getSite(site.siteId);
+        if (record) await this.emit('site:page-not-found', record, { path: path.slice(0, 300), referrer: referrer.slice(0, 300) });
+    }
+
+    /**
+     * `POST /sites/{id}/maintenance` `{ on, message? }`: puts one site in maintenance (every address of it answers 503 with the message, up to 300 characters) or takes it out. Needs
+     * `site:admin`. The server-wide maintenance of the admin plugin stays what it is.
+     */
+    async setMaintenance(siteId: string, body: unknown, caller: SiteCaller) {
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        this.require(caller, SitePermissions.Admin);
+        const on = v.boolean(body, 'on');
+        if (on === undefined) throw new SiteError('on must be true or false', 400, 'on');
+        const message = v.text(body, 'message', 300) ?? '';
+        return this.lockSite(siteId, async () => {
+            const site = await this.requireSite(siteId);
+            const next: SiteRecord = { ...site, maintenance: on ? { message } : null, revision: site.revision + 1, updatedAt: this.iso() };
+            await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+            await this.audit('site.site.maintenance', caller, `site:${siteId}`, `Maintenance ${on ? 'on' : 'off'}`, { siteId, on });
+            return { siteId, maintenance: on, message: on ? message : '' };
+        });
+    }
+
+    /**
+     * Sets fields of blocks of a page (draft) or of a part by block id: `edits` is `{ <blockId>: { <field>: <value> } }`; the values replace the block's settings of the same name.
+     * An unknown block is 400 `unknown_block`. The page is saved as a new revision (a draft until published); a header or footer part needs `site:design`.
+     */
+    async editBlocks(target: { pageId: string } | { partId: string }, edits: Record<string, Record<string, unknown>>, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        const apply = (document: PageDocument): PageDocument => {
+            const missing = new Set(Object.keys(edits));
+            const doc = structuredClone(document);
+            const visit = (blocks: BlockNode[] | undefined): void => {
+                for (const b of blocks ?? []) {
+                    if (edits[b.id]) {
+                        b.settings = { ...(b.settings as object), ...edits[b.id] } as BlockNode['settings'];
+                        missing.delete(b.id);
+                    }
+                    visit(b.children);
+                }
+            };
+            visit(doc.blocks);
+            if (missing.size) throw new SiteError(`no block with the id ${[...missing].join(', ')} in the document`, 400, 'block', 'unknown_block');
+            return doc;
+        };
+        if ('pageId' in target) {
+            const { page } = await this.requirePage(target.pageId);
+            return this.updatePage(page.id, { revision: page.revision, document: apply(page.document) }, caller);
+        }
+        const { part } = await this.requirePart(target.partId);
+        if (isChromeKind(part.kind)) this.require(caller, SitePermissions.Design);
+        return this.updatePart(part.id, { revision: part.revision, document: apply(part.document) }, caller);
+    }
+
+    /**
+     * Adds, changes or removes an item of a menu (by its label, at the top level): `{ op: 'add', label, link, position? }`, `{ op: 'set', label, newLabel?, link? }`, `{ op: 'remove', label }`;
+     * a link is `{ type: 'url', url }` or `{ type: 'page', pageId }` (a path such as `/about` is read as the page of the site). Needs `site:edit` (`site:design` for a header or footer menu).
+     */
+    async setMenuItem(menuId: string, change: { op: 'add' | 'set' | 'remove'; label: string; newLabel?: string; link?: unknown; position?: number }, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        const menu = await this.store.getMenu(menuId);
+        if (!menu) throw new SiteError('menu not found', 404);
+        const link = async (value: unknown) => {
+            if (!v.isObject(value)) throw new SiteError('link must be an object: { type: "url", url } or { type: "page", pageId }', 400, 'link');
+            if (value.type === 'page' && typeof value.pageId === 'string' && value.pageId.startsWith('/')) {
+                const found = await this.findPage(menu.siteId, value.pageId);
+                if (!found) throw new SiteError(`the site has no page ${value.pageId}`, 400, 'link', 'unknown_page');
+                return { type: 'page', pageId: found.id };
+            }
+            return value;
+        };
+        const items = menu.items.map((i) => ({ ...i }));
+        const at = items.findIndex((i) => i.label === change.label);
+        if (change.op === 'add') {
+            if (at >= 0) throw new SiteError(`the menu already has an item "${change.label}"`, 409, 'label', 'item_exists');
+            const item = { label: change.label, link: await link(change.link) } as MenuItem;
+            items.splice(Math.min(Math.max(change.position ?? items.length, 0), items.length), 0, item);
+        } else {
+            if (at < 0) throw new SiteError(`the menu has no item "${change.label}"`, 404, 'label', 'unknown_item');
+            if (change.op === 'remove') items.splice(at, 1);
+            else items[at] = { ...items[at], label: change.newLabel ?? items[at].label, ...(change.link !== undefined ? { link: (await link(change.link)) as MenuItem['link'] } : {}) };
+        }
+        return this.updateMenu(menuId, { items }, caller);
+    }
+
+    /** A menu of a site by id or exact name. */
+    async findMenu(siteId: string, ref: string): Promise<{ id: string; name: string } | undefined> {
+        const menus = await this.store.listMenus(siteId);
+        return menus.find((m) => m.id === ref) ?? menus.find((m) => m.name === ref);
+    }
+
+    /** The site a page, a part or a menu belongs to (for a step that keeps a flow inside its site). */
+    async ownerSiteId(kind: 'page' | 'part' | 'menu', id: string): Promise<string> {
+        const found = !ID_PATTERN.test(id) ? undefined : kind === 'page' ? await this.store.getPage(id) : kind === 'part' ? await this.store.getPart(id) : await this.store.getMenu(id);
+        if (!found) throw new SiteError(`${kind} not found`, 404, undefined, 'not_found');
+        return found.siteId;
+    }
+
     /** `GET /sites/{id}/theme/suggest`: the menus a theme's header and footer menu blocks would be bound to on this site (see `suggestMenus`). Needs `site:read`. */
     async themeSuggest(siteId: string, caller: SiteCaller): Promise<{ suggested: { headerMenuId: string | null; footerMenuId: string | null } }> {
         this.require(caller, SitePermissions.Read);
@@ -2328,6 +2441,14 @@ export class SiteService {
         const publish = this.readIdList(body, 'publish');
         const unpublish = this.readIdList(body, 'unpublish');
         const note = v.text(body, 'note', 500) ?? '';
+        const failed = async (err: unknown): Promise<never> => {
+            // a refused request (403, a bad body) is not a failed publish; a build or a commit that did not work is
+            if (!(err instanceof SiteError && (err.status === 403 || err.code === 'invalid_body'))) {
+                const site = await this.store.getSite(siteId).catch(() => undefined);
+                if (site) await this.emit('site:publish-failed', site, { error: err instanceof Error ? err.message : String(err), code: err instanceof SiteError ? (err.code ?? 'error') : 'error' });
+            }
+            throw err;
+        };
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = change?.site ?? (await this.requireSite(siteId));
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
@@ -2386,11 +2507,13 @@ export class SiteService {
             }
             const pathOf = new Map(routes.map((r) => [r.pageId, r.path]));
             const published = toPublish.map((id) => ({ pageId: id, title: byPage.get(id)!.title, path: pathOf.get(id) ?? null, revision: revisions.get(id)! }));
-            return { site, version, published };
-        });
+            const unpublished = unpublish.filter((id) => byPage.get(id)?.status === 'published').map((id) => ({ pageId: id, title: byPage.get(id)!.title, path: oldPath.get(id) ?? null }));
+            return { site, version, published, unpublished };
+        }).catch(failed);
         await this.audit('site.publish', caller, `site:${siteId}`, `Site "${result.site.name}" published as version ${result.version.number}`, { siteId, versionId: result.version.id, number: result.version.number });
         await this.emit('site:published', result.site, { versionId: result.version.id, number: result.version.number, note: result.version.note });
         for (const page of result.published) await this.emit('site:page-published', result.site, { pageId: page.pageId, title: page.title, path: page.path, revision: page.revision, versionId: result.version.id });
+        for (const page of result.unpublished) await this.emit('site:page-unpublished', result.site, { pageId: page.pageId, title: page.title, path: page.path, versionId: result.version.id });
         return this.versionJson(result.version, result.version.id);
     }
 
@@ -3430,6 +3553,7 @@ export class SiteService {
             await this.store.saveMedia(media, { create: true });
             this.onUndo(() => this.store.deleteMedia(media.id));
             await this.audit('site.media.link', caller, `media:${media.id}`, `File "${path}" linked`, { siteId });
+            void this.emit('site:media-added', { id: siteId, name: (await this.store.getSite(siteId))?.name ?? '' }, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'link' });
             return { item: this.mediaJson(media, 'ok'), created: true };
         });
     }
@@ -3489,6 +3613,7 @@ export class SiteService {
                 await this.fileApi().remove?.(media.path);
             });
             await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
+            void this.emit('site:media-added', site, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'upload' });
             return { item: this.mediaJson(media, 'ok'), created: true };
         });
     }
