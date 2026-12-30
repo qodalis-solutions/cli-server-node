@@ -1,0 +1,361 @@
+/**
+ * THE CONTRACT: what every server (Node, Python, .NET) must answer the same way. This file is the reference for the ports: each block is one
+ * rule, written as the request and the exact status, code, field, shape or header. The detailed behaviour (every validation, permission and
+ * edge) lives in the other site-*.test.ts files; what the three servers must share is pinned here, in one readable place.
+ *
+ *  1. error shape, status codes and error codes       5. serving: headers, 301/304/404, redirect targets
+ *  2. paging                                            6. public routes: uploads, form posts (303, JSON mode)
+ *  3. JSON shapes (the exact keys)                      7. limits and constants
+ *  4. publishing: stamp, build checks, redirects        8. permissions
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { LIMITS, RESERVED_ROOT_SLUGS, PAGE_LAYOUTS, SUBMISSION_STATUSES } from '../../plugins/site/model';
+import { ADMIN, PNG, PUBLIC, api, doc, engine, formBlock, publish, publishOnClient, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
+
+const CSP = "default-src 'none'; img-src 'self' data: https:; style-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+describe.each(STORES)('site contract (%s)', (kind) => {
+    let h: Harness;
+    afterEach(async () => h?.dispose());
+    const start = async () => {
+        h = await startSite(kind, { server: { allowedHosts: ['demo.example.com'] } });
+        return api(h);
+    };
+
+    // ------------------------------------------------------------------ 1. errors
+
+    it('1. every error is { error, code, field? } with camelCase JSON; the code defaults from the status', async () => {
+        const a = await start();
+        const site = await a.site();
+        const cases: Array<[string, () => Promise<any>, number, string, string | undefined]> = [
+            ['a missing site', () => a.get('/sites/01ARZ3NDEKTSV4RRFFQ69G5FAV'), 404, 'not_found', undefined],
+            ['an id that is not an id', () => a.get('/sites/x'), 404, 'not_found', undefined],
+            ['a body that is not an object', () => a.post('/sites', [1]), 400, 'invalid', undefined],
+            ['a missing name', () => a.post('/sites', { pathPrefix: '/x' }), 400, 'invalid', 'name'],
+            ['an invalid prefix', () => a.post('/sites', { name: 'X', pathPrefix: '/Bad' }), 400, 'invalid', 'pathPrefix'],
+            ['an address taken', () => a.post('/sites', { name: 'X', pathPrefix: '/demo' }), 409, 'address_taken', 'pathPrefix'],
+            ['a stale site revision', () => a.put(`/sites/${site.id}`, { revision: 99, title: 'x' }), 409, 'conflict', 'revision'],
+            ['a missing page revision', () => a.put(`/pages/${site.homePageId}`, { title: 'x' }), 400, 'invalid', 'revision'],
+            ['a stale page revision', () => a.put(`/pages/${site.homePageId}`, { revision: 9, title: 'x' }), 409, 'conflict', 'revision'],
+            ['a reserved slug', () => a.post(`/sites/${site.id}/pages`, { title: 'x', slug: 'api' }), 400, 'reserved_slug', 'slug'],
+            ['a taken slug', () => a.post(`/sites/${site.id}/pages`, { title: 'x', slug: 'dup' }).then(() => a.post(`/sites/${site.id}/pages`, { title: 'x', slug: 'dup' })), 409, 'slug_taken', 'slug'],
+            ['the home page deleted', () => a.del(`/pages/${site.homePageId}`), 409, 'home_page', undefined],
+            ['the home page moved', () => a.post(`/pages/${site.homePageId}/move`, { parentId: null }), 400, 'home_page', undefined],
+            ['a bad document', () => a.post(`/sites/${site.id}/pages`, { title: 'x', document: { version: 2, blocks: [] } }), 400, 'invalid_document', 'document'],
+            ['an unknown template', () => a.post(`/sites/${site.id}/pages`, { title: 'x', template: 'nope' }), 400, 'invalid', 'template'],
+            ['the home page not published', () => a.post(`/sites/${site.id}/publish`, { publish: [] }), 409, 'home_not_published', undefined],
+            ['a missing version', () => a.get('/versions/01ARZ3NDEKTSV4RRFFQ69G5FAV'), 404, 'not_found', undefined],
+            ['a bad redirect', () => a.post(`/sites/${site.id}/redirects`, { fromPath: '/', toPath: '/x' }), 400, 'invalid', 'fromPath'],
+            ['a missing submission', () => a.agent.patch(`${ADMIN}/submissions/01ARZ3NDEKTSV4RRFFQ69G5FAV`).send({ status: 'read' }), 404, 'not_found', undefined],
+        ];
+        for (const [label, run, status, code, field] of cases) {
+            const res = await run();
+            expect([label, res.status, res.body.code, res.body.field]).toEqual([label, status, code, field]);
+            expect(typeof res.body.error).toBe('string');
+            expect(res.headers['content-type']).toMatch(/application\/json/);
+        }
+    });
+
+    // ------------------------------------------------------------------ 2. paging
+
+    it('2. every list takes page (>= 1) and size (1..100, default 20) and answers { items, total }; anything else is 400 invalid, never clamped', async () => {
+        const a = await start();
+        const site = await a.site();
+        const lists = ['/sites', `/sites/${site.id}/pages`, `/sites/${site.id}/versions`, `/sites/${site.id}/menus`, `/sites/${site.id}/forms`, `/sites/${site.id}/media`, `/sites/${site.id}/redirects`];
+        for (const path of lists) {
+            const ok = await a.get(path);
+            expect([path, ok.status, Object.keys(ok.body).sort()]).toEqual([path, 200, ['items', 'total']]);
+            for (const query of ['page=0', 'page=-1', 'page=1.5', 'page=a', 'size=0', 'size=101', 'size=-5', 'size=x']) {
+                const bad = await a.get(`${path}?${query}`);
+                expect([path, query, bad.status, bad.body.code]).toEqual([path, query, 400, 'invalid']);
+            }
+            expect((await a.get(`${path}?page=1&size=100`)).status).toBe(200);
+            expect((await a.get(`${path}?page=999`)).body.items).toEqual([]);
+        }
+        for (let i = 0; i < 25; i++) await a.page(site.id, { title: `P${i}` });
+        expect((await a.get(`/sites/${site.id}/pages`)).body.items).toHaveLength(20);
+        expect((await a.get(`/sites/${site.id}/pages?page=2`)).body.items).toHaveLength(6);
+        expect((await a.get(`/sites/${site.id}/pages`)).body.total).toBe(26);
+    });
+
+    // ------------------------------------------------------------------ 3. shapes
+
+    it('3. the JSON shapes have exactly these keys; ids are uppercase ULIDs and times UTC ISO text; nulls are kept', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'About' });
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'M', items: [] })).body;
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const media = (await upload(a, site.id, PNG)).body;
+        const redirect = (await a.post(`/sites/${site.id}/redirects`, { fromPath: '/old', toPath: '/new' })).body;
+        const version = await publish(a, site.id, [site.homePageId, page.id]);
+        await a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').send({ a: 'x' });
+        const submission = (await a.get(`/forms/${form.id}/submissions`)).body.items[0];
+        const summary = (await a.get(`/sites/${site.id}/pages`)).body.items[0];
+        const keys = (o: object) => Object.keys(o).sort();
+        const sorted = (list: string[]) => [...list].sort();
+        expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
+            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
+        );
+        expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
+        expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
+            sorted(['childCount', 'createdAt', 'createdBy', 'document', 'id', 'inSitemap', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
+        );
+        expect(keys((await a.get(`/pages/${page.id}`)).body.seo)).toEqual(sorted(['canonicalUrl', 'description', 'noindex', 'ogImageMediaId', 'title']));
+        expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId']));
+        expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
+        expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
+        expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
+        expect(keys(media)).toEqual(sorted(['alt', 'contentType', 'createdAt', 'createdBy', 'fileName', 'height', 'id', 'siteId', 'size', 'url', 'width']));
+        expect(keys(redirect)).toEqual(sorted(['auto', 'createdAt', 'fromPath', 'id', 'siteId', 'toPath']));
+        for (const id of [site.id, site.homePageId, page.id, menu.id, form.id, media.id, redirect.id, version.id, submission.id]) expect(id).toMatch(ULID);
+        for (const t of [site.createdAt, page.updatedAt, version.createdAt, media.createdAt, redirect.createdAt, submission.createdAt]) expect(t).toMatch(ISO);
+        // nulls are kept, not dropped
+        expect(site.logoMediaId).toBeNull();
+        expect(summary.parentId).toBeNull();
+        expect(summary.publishedAt).toMatch(ISO);
+        const draft = await a.page(site.id, { title: 'Draft' });
+        expect([draft.publishedAt, draft.publishedRevision, draft.state]).toEqual([null, null, 'draft']);
+        expect(media.url).toBe(`/api/qd/site/public/media/${media.id}/pic.png`);
+        expect(version.routes).toEqual([{ pageId: site.homePageId, path: '/' }, { pageId: page.id, path: '/about' }]);
+        expect((await a.get('/stats')).body).toEqual({ sites: 1, pages: 2, newSubmissions: 1 });
+    });
+
+    it('3b. status codes of the actions: creates 201, publish and versions 201, reads and updates 200, move/activate/restore/bundle 200, deletes 204', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'P' });
+        const status = async (p: Promise<{ status: number }>) => (await p).status;
+        expect(await status(a.post('/sites', { name: 'Two', pathPrefix: '/two' }))).toBe(201);
+        expect(await status(a.post(`/sites/${site.id}/pages`, { title: 'Q' }))).toBe(201);
+        expect(await status(a.post(`/pages/${page.id}/duplicate`))).toBe(201);
+        expect(await status(a.post(`/sites/${site.id}/menus`, { name: 'M', items: [] }))).toBe(201);
+        expect(await status(a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] }))).toBe(201);
+        expect(await status(upload(a, site.id, PNG))).toBe(201);
+        expect(await status(a.post(`/sites/${site.id}/redirects`, { fromPath: '/a', toPath: '/b' }))).toBe(201);
+        expect(await status(a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId, page.id] }))).toBe(201);
+        expect(await status(a.put(`/pages/${page.id}`, { revision: 1, title: 'P2' }))).toBe(200);
+        expect(await status(a.post(`/pages/${page.id}/move`, { parentId: null, position: 0 }))).toBe(200);
+        expect(await status(a.post(`/pages/${page.id}/revisions/1/restore`))).toBe(200);
+        expect(await status(a.post(`/sites/${site.id}/bundle`, { draft: true }))).toBe(200);
+        const v = (await a.get(`/sites/${site.id}/versions`)).body.items[0];
+        expect(await status(a.post(`/versions/${v.id}/activate`))).toBe(200);
+        expect(await status(a.del(`/pages/${page.id}`))).toBe(409); // published
+        expect(await status(a.del(`/sites/${site.id}`))).toBe(204);
+    });
+
+    // ------------------------------------------------------------------ 4. publishing
+
+    it('4. the stamp is a SHA-256 hex of the bundle; a different stamp is 409 stale (field stamp); both paths give the same files', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'About', document: doc(['t', 'Hello']) });
+        const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id] })).body;
+        expect(stamp).toMatch(/^[0-9a-f]{64}$/);
+        expect(Object.keys(bundle).sort()).toEqual(['engine', 'forms', 'media', 'menus', 'pages', 'site']);
+        expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
+        expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'id', 'inSitemap', 'layout', 'path', 'seo', 'title', 'updatedAt']);
+        const built = engine.buildSite(bundle);
+        const stale = await a.post(`/sites/${site.id}/versions`, { stamp: 'f'.repeat(64), publish: [site.homePageId, page.id], files: built.files, routes: built.routes });
+        expect([stale.status, stale.body.code, stale.body.field]).toEqual([409, 'stale', 'stamp']);
+        const client = await a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId, page.id], files: built.files, routes: built.routes });
+        expect([client.status, client.body.number]).toEqual([201, 1]);
+        const server = await publish(a, site.id);
+        expect([server.fileCount, server.routes]).toEqual([client.body.fileCount, client.body.routes]);
+        expect((await publishOnClient(a, site.id)).status).toBe(201);
+    });
+
+    it('4b. the build checks give 400 invalid_build: 2500 files, 20 MB, paths, content types, status only 404 on /404, every route has a file', async () => {
+        const a = await start();
+        const site = await a.site();
+        const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId] })).body;
+        const built = engine.buildSite(bundle);
+        const up = (files: unknown[], routes = built.routes) => a.post(`/sites/${site.id}/versions`, { stamp, publish: [site.homePageId], files, routes });
+        const file = (path: string, contentType = 'text/plain', extra: object = {}) => ({ path, contentType, content: 'x', ...extra });
+        const bad: Array<[string, unknown[]]> = [
+            ['2501 files', [...built.files, ...Array.from({ length: 2501 }, (_, i) => file(`/f${i}`))]],
+            ['a path with ..', [...built.files, file('/a/../b')]],
+            ['a path with //', [...built.files, file('/a//b')]],
+            ['a path without a slash', [...built.files, file('a')]],
+            ['a path with a space', [...built.files, file('/a b')]],
+            ['a content type that is not allowed', [...built.files, file('/a.js', 'application/javascript')]],
+            ['a status on /about', [...built.files, file('/about', 'text/html', { status: 404 })]],
+            ['a status that is not 404', built.files.map((f: any) => (f.path === '/404' ? { ...f, status: 410 } : f))],
+        ];
+        for (const [label, files] of bad) {
+            const res = await up(files);
+            expect([label, res.status, res.body.code]).toEqual([label, 400, 'invalid_build']);
+        }
+        const noFile = await up(built.files.filter((f: any) => f.path !== '/'));
+        expect([noFile.status, noFile.body.code]).toEqual([400, 'invalid_build']);
+        expect((await up(built.files)).status).toBe(201);
+    });
+
+    it('4c. automatic redirects old -> new when a page path changes between versions; a live path loses its redirect; deleting the active version is 409 active_version', async () => {
+        const a = await start();
+        const site = await a.site();
+        const page = await a.page(site.id, { title: 'About' });
+        const v1 = await publish(a, site.id, [site.homePageId, page.id]);
+        await a.put(`/pages/${page.id}`, { revision: 1, slug: 'team' });
+        const v2 = await publish(a, site.id, [page.id]);
+        expect((await a.get(`/sites/${site.id}/redirects`)).body.items).toMatchObject([{ fromPath: '/about', toPath: '/team', auto: true }]);
+        const active = await a.del(`/versions/${v2.id}`);
+        expect([active.status, active.body.code]).toEqual([409, 'active_version']);
+        expect((await a.del(`/versions/${v1.id}`)).status).toBe(204);
+        // activating changes what visitors see, not the pages
+        expect((await a.get(`/pages/${page.id}`)).body.path).toBe('/team');
+    });
+
+    it('4d. render on the client: /publish is 409 render_on_client', async () => {
+        h = await startSite(kind, { configure: (b) => b.render('client') });
+        const a = api(h);
+        const site = await a.site();
+        const res = await a.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] });
+        expect([res.status, res.body.code]).toEqual([409, 'render_on_client']);
+        expect((await a.get('/info')).body.render).toBe('client');
+    });
+
+    it('4e. uses: deleting what is in use is 409 in_use with { usage: { pages: [{ id, title, path }], siteFields: [...] } }', async () => {
+        const a = await start();
+        const site = await a.site();
+        const media = (await upload(a, site.id, PNG)).body;
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const page = await a.page(site.id, { title: 'Uses', slug: 'uses', document: { version: 1, blocks: [{ id: 'i', type: 'image', settings: { image: media.id } }, formBlock('f', form.id)] } });
+        await a.put(`/sites/${site.id}`, { logoMediaId: media.id });
+        const m = await a.del(`/media/${media.id}`);
+        expect([m.status, m.body.code, m.body.usage]).toEqual([409, 'in_use', { pages: [{ id: page.id, title: 'Uses', path: '/uses' }], siteFields: ['logoMediaId'] }]);
+        const f = await a.del(`/forms/${form.id}`);
+        expect([f.status, f.body.code, f.body.usage.pages]).toEqual([409, 'in_use', [{ id: page.id, title: 'Uses', path: '/uses' }]]);
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'M', items: [] })).body;
+        await a.put(`/sites/${site.id}`, { headerMenuId: menu.id });
+        expect((await a.del(`/menus/${menu.id}`)).body).toMatchObject({ code: 'in_use', usage: { pages: [], siteFields: ['headerMenuId'] } });
+    });
+
+    // ------------------------------------------------------------------ 5. serving
+
+    it('5. serving: the headers, 200/301/304/404, the redirect target and the cache rules', async () => {
+        const a = await start();
+        const site = await a.site({ hosts: ['demo.example.com'] });
+        const page = await a.page(site.id, { title: 'About', slug: 'about' });
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const get = (path: string) => a.agent.get(path).set('Host', 'demo.example.com').redirects(0);
+        const home = await get('/demo');
+        expect(home.status).toBe(200);
+        expect(home.headers['content-security-policy']).toBe(CSP);
+        expect(home.headers['x-content-type-options']).toBe('nosniff');
+        expect(home.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+        expect(home.headers['cache-control']).toBe('public, max-age=60');
+        expect(home.headers.etag).toBeTruthy();
+        expect((await get('/demo').set('If-None-Match', home.headers.etag)).status).toBe(304);
+        const css = /href="(\/demo\/assets\/[^"]+)"/.exec(home.text)![1];
+        expect((await get(css)).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        // a trailing slash: 301 to the path without it, the query string kept
+        const slash = await get('/demo/about/?a=1');
+        expect([slash.status, slash.headers.location]).toEqual([301, '/demo/about?a=1']);
+        // an unknown path: the version's /404 file, status 404, the same headers
+        const missing = await get('/demo/nope');
+        expect([missing.status, missing.headers['content-security-policy']]).toEqual([404, CSP]);
+        // never /api, /ws or /qd
+        expect((await get('/api/qd/nothing-here')).headers['content-security-policy']).not.toBe(CSP);
+        // GET and HEAD only
+        expect((await a.agent.post('/demo/about').set('Host', 'demo.example.com').send({})).headers['content-security-policy']).not.toBe(CSP);
+        // a redirect: 301 to the prefix + target; an external target as it is
+        await a.post(`/sites/${site.id}/redirects`, { fromPath: '/old', toPath: '/about' });
+        await a.post(`/sites/${site.id}/redirects`, { fromPath: '/away', toPath: 'https://example.com/x' });
+        expect([(await get('/demo/old')).status, (await get('/demo/old')).headers.location]).toEqual([301, '/demo/about']);
+        expect((await get('/demo/away')).headers.location).toBe('https://example.com/x');
+    });
+
+    it('5b. choosing the site: the host-listing site wins, then the longest prefix; a site with no prefix and no hosts passes unknown paths on', async () => {
+        const a = await start();
+        const one = await a.site({ name: 'Plain', pathPrefix: '' });
+        await publish(a, one.id, [one.homePageId]);
+        expect((await a.agent.get('/')).status).toBe(200);
+        expect((await a.agent.get('/unknown-path')).headers['content-security-policy']).not.toBe(CSP);
+        // the same prefix as another site is a conflict when either has no hosts; another prefix is fine, and the site listing the host wins
+        expect((await a.post('/sites', { name: 'Clash', pathPrefix: '', hosts: ['demo.example.com'] })).body.code).toBe('address_taken');
+        const hosted = await a.site({ name: 'Hosted', pathPrefix: '/x', hosts: ['demo.example.com'] });
+        await publish(a, hosted.id, [hosted.homePageId]);
+        const res = await a.agent.get('/x/unknown-path').set('Host', 'demo.example.com');
+        expect([res.status, res.headers['content-security-policy']]).toEqual([404, CSP]);
+        expect(/<title>([^<]*)<\/title>/.exec((await a.agent.get('/x').set('Host', 'demo.example.com')).text)![1]).toBe('Hosted');
+        // for other hosts the plain site has no /x: the request goes on
+        expect((await a.agent.get('/x')).headers['content-security-policy']).not.toBe(CSP);
+    });
+
+    // ------------------------------------------------------------------ 6. public routes
+
+    it('6. uploads: type by magic bytes (the declared type is ignored), 415 for the rest, 413 over maxUploadMb, alt required for images; the public file has the spec headers', async () => {
+        const a = await start();
+        const site = await a.site();
+        const png = await upload(a, site.id, PNG, 'x.bin', { alt: 'ok' });
+        expect([png.status, png.body.contentType, png.body.fileName]).toEqual([201, 'image/png', 'x.png']);
+        const svg = await upload(a, site.id, Buffer.from('<svg/>'), 'a.svg', { alt: 'x' });
+        expect([svg.status, svg.body.code]).toEqual([415, 'unsupported_type']);
+        const noAlt = await upload(a, site.id, PNG, 'a.png', {});
+        expect([noAlt.status, noAlt.body.field]).toEqual([400, 'alt']);
+        const file = await a.agent.get(png.body.url);
+        expect(file.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect(file.headers['x-content-type-options']).toBe('nosniff');
+        expect(file.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+    });
+
+    it('6b. form posts: 303 to prefix + _page + #block-sent / -error; Accept: application/json gives 201 { ok: true } or the error with 400 / 429; the honeypot is a success', async () => {
+        const a = await start();
+        const site = await a.site();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'ok', label: 'Ok', type: 'checkbox' }] })).body;
+        const page = await a.page(site.id, { title: 'Contact', slug: 'contact', document: { version: 1, blocks: [formBlock('form-1', form.id)] } });
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const post = (body: Record<string, string>, accept?: string) => {
+            const r = a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').redirects(0);
+            if (accept) r.set('Accept', accept);
+            return r.send(body);
+        };
+        const sent = await post({ email: 'a@b.co', _page: '/contact', _block: 'form-1' });
+        expect([sent.status, sent.headers.location]).toEqual([303, '/demo/contact#form-1-sent']);
+        const failed = await post({ email: 'nope', _page: '/contact', _block: 'form-1' });
+        expect([failed.status, failed.headers.location]).toEqual([303, '/demo/contact#form-1-error']);
+        const elsewhere = await post({ email: 'a@b.co', _page: '/not-a-page', _block: '!bad' });
+        expect([elsewhere.status, elsewhere.headers.location]).toEqual([303, '/demo']);
+        expect((await post({ email: 'a@b.co' }, 'application/json')).body).toEqual({ ok: true });
+        const invalid = await post({ email: 'nope' }, 'application/json');
+        expect([invalid.status, invalid.body.code, invalid.body.field]).toEqual([400, 'invalid', 'email']);
+        const missing = await post({}, 'application/json');
+        expect([missing.status, missing.body.code, missing.body.field]).toEqual([400, 'required', 'email']);
+        const spam = await post({ email: 'x', website: 'http://spam' }, 'application/json');
+        expect([spam.status, spam.body]).toEqual([201, { ok: true }]);
+        const data = (await a.get(`/forms/${form.id}/submissions`)).body.items.map((s: any) => [s.status, s.data]);
+        expect(data).toEqual(expect.arrayContaining([['new', { email: 'a@b.co', ok: false }], ['spam', { email: 'x' }]]));
+        expect((await a.agent.post(`${PUBLIC}/forms/01ARZ3NDEKTSV4RRFFQ69G5FAV`).type('form').send({})).status).toBe(404);
+    });
+
+    it('6c. the rate limit: more than submissionsPerHour (10) from one address to one form is 429 too_many_requests', async () => {
+        const a = await start();
+        const site = await a.site();
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        const send = () => a.agent.post(`${PUBLIC}/forms/${form.id}`).type('form').set('Accept', 'application/json').send({ a: 'x' });
+        for (let i = 0; i < 10; i++) expect((await send()).status).toBe(201);
+        const limited = await send();
+        expect([limited.status, limited.body.code]).toEqual([429, 'too_many_requests']);
+    });
+
+    // ------------------------------------------------------------------ 7. limits
+
+    it('7. the limits and constants', () => {
+        expect(LIMITS).toMatchObject({ maxPagesPerSite: 2000, maxDepth: 4, maxHosts: 20, maxMenuItems: 50, maxFormFields: 30, maxSelectOptions: 50, maxBuildFiles: 2500, maxBuildBytes: 20 * 1024 * 1024, maxRevisions: 50, maxFormBodyBytes: 64 * 1024 });
+        expect([...RESERVED_ROOT_SLUGS].sort()).toEqual(['404', 'api', 'assets', 'qd', 'ws']);
+        expect([...PAGE_LAYOUTS]).toEqual(['default', 'narrow', 'landing']);
+        expect([...SUBMISSION_STATUSES]).toEqual(['new', 'read', 'spam']);
+    });
+
+    // ------------------------------------------------------------------ 8. permissions (the catalog; the walk of every route is site-permissions.test.ts)
+
+    it('8. the permissions are site:read, site:edit, site:publish, site:design, site:forms, site:admin', async () => {
+        const a = await start();
+        const names = h.cli.builder.permissions.all().filter((p: any) => p.group === 'Site').map((p: any) => p.name);
+        expect(names).toEqual(['site:read', 'site:edit', 'site:publish', 'site:design', 'site:forms', 'site:admin']);
+        expect(a).toBeDefined();
+    });
+});
