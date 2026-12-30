@@ -143,9 +143,9 @@ describe.each(STORES)('site: media (%s)', (kind) => {
     it('usage and deleting: a file used by a page (draft or published revision), as a logo, favicon or og image is 409 in_use with the usage', async () => {
         const { a, site } = await start();
         const m = (await upload(a, site.id, PNG, 'u.png')).body;
-        expect((await a.get(`/media/${m.id}/usage`)).body).toEqual({ pages: [], siteFields: [] });
+        expect((await a.get(`/media/${m.id}/usage`)).body).toEqual({ pages: [], parts: [], siteFields: [] });
         const page = await a.page(site.id, { title: 'Pics', slug: 'pics', document: { version: 1, blocks: [imageBlock('img1', m.id)] } });
-        expect((await a.get(`/media/${m.id}/usage`)).body).toEqual({ pages: [{ id: page.id, title: 'Pics', path: '/pics' }], siteFields: [] });
+        expect((await a.get(`/media/${m.id}/usage`)).body).toEqual({ pages: [{ id: page.id, title: 'Pics', path: '/pics' }], parts: [], siteFields: [] });
         const inPage = await a.del(`/media/${m.id}`);
         expect([inPage.status, inPage.body.code]).toEqual([409, 'in_use']);
         expect(inPage.body.usage.pages).toHaveLength(1);

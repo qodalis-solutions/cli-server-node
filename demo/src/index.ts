@@ -648,9 +648,78 @@ const sitePlugin = new QdSiteBuilder()
     .setNotifications(() => builder.notifications)
     .build();
 mountPlugin(sitePlugin);
+// A custom header (logo, the main menu and a button) and a footer made as parts; made once (a site that has parts is left as it is)
+async function seedDemoParts(siteId: string): Promise<boolean> {
+    const service = sitePlugin.service;
+    const store = sitePlugin.store;
+    if ((await store.listParts(siteId)).length > 0) return false;
+    const pages = (await store.listPages(siteId)).filter((p) => p.slug === 'landing' || p.slug === 'about' || p.slug === 'blog' || p.slug === '');
+    const byslug = new Map(pages.map((p) => [p.slug, p]));
+    const link = (slug: string) => ({ type: 'page', pageId: byslug.get(slug)!.id });
+    const menu = await service.createMenu(
+        siteId,
+        { name: 'Main', items: ['landing', 'about', 'blog'].filter((s) => byslug.has(s)).map((s) => ({ label: s[0].toUpperCase() + s.slice(1), link: link(s) })) },
+        SITE_SYSTEM_CALLER,
+    );
+    const header = await service.createPart(
+        siteId,
+        {
+            kind: 'header',
+            name: 'Main header',
+            document: {
+                version: 1,
+                blocks: [
+                    {
+                        id: 'hd',
+                        type: 'container',
+                        settings: { direction: 'row', justify: 'between', align: 'center' },
+                        children: [
+                            { id: 'hd-logo', type: 'logo', settings: { text: 'Demo site', size: 'large' } },
+                            { id: 'hd-menu', type: 'menu', settings: { menu: menu.id, layout: 'bar', align: 'right' } },
+                            ...(byslug.has('landing') ? [{ id: 'hd-cta', type: 'buttons', settings: { items: [{ label: 'Get started', link: link('landing'), style: 'primary' }], align: 'right' } }] : []),
+                        ],
+                    },
+                ],
+            },
+        },
+        SITE_SYSTEM_CALLER,
+    );
+    const footer = await service.createPart(
+        siteId,
+        {
+            kind: 'footer',
+            name: 'Main footer',
+            document: {
+                version: 1,
+                blocks: [
+                    {
+                        id: 'ft',
+                        type: 'container',
+                        settings: { direction: 'column', align: 'center' },
+                        children: [
+                            { id: 'ft-menu', type: 'menu', settings: { menu: menu.id, layout: 'inline', align: 'center' } },
+                            { id: 'ft-text', type: 'richText', settings: { body: 'Made with the Qodalis site builder. Parts are shared by every page.', align: 'center' } },
+                        ],
+                    },
+                ],
+            },
+        },
+        SITE_SYSTEM_CALLER,
+    );
+    await service.updateSite(siteId, { header: header.id, footer: footer.id }, SITE_SYSTEM_CALLER);
+    return true;
+}
+
 void sitePlugin.ready
     .then(async () => {
-        if ((await sitePlugin.store.countSites()) > 0) return;
+        if ((await sitePlugin.store.countSites()) > 0) {
+            // A demo database made before parts existed gets the header and footer once, and is published again
+            const existing = (await sitePlugin.store.listSites()).find((x) => x.pathPrefix === '/site' && x.name === 'Demo site');
+            if (existing && existing.activeVersionId && (await seedDemoParts(existing.id))) {
+                await sitePlugin.service.publish(existing.id, { note: 'Header and footer parts of the demo' }, SITE_SYSTEM_CALLER);
+            }
+            return;
+        }
         const service = sitePlugin.service;
         const site = await service.createSite({ name: 'Demo site', pathPrefix: '/site', description: 'A site made with the Qodalis site builder' }, SITE_SYSTEM_CALLER);
         const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', template: 'landing' }, SITE_SYSTEM_CALLER);
@@ -690,6 +759,11 @@ void sitePlugin.ready
             pages.push(customers.id, guests.id);
         } catch (err) {
             console.warn(`demo: seeding the site's data set and form failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
+        }
+        try {
+            await seedDemoParts(site.id);
+        } catch (err) {
+            console.warn(`demo: seeding the site's header and footer parts failed: ${String(err)} ${JSON.stringify((err as { extra?: unknown })?.extra ?? '')}`);
         }
         await service.publish(site.id, { publish: pages, note: 'Seeded by the demo' }, SITE_SYSTEM_CALLER);
     })

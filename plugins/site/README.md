@@ -165,6 +165,7 @@ GET    /pages/{id}/revisions[/{rev}] POST /pages/{id}/revisions/{rev}/restore
 POST   /sites/{id}/bundle|publish|versions   GET /sites/{id}/versions   GET|DELETE /versions/{id}
 POST   /versions/{id}/activate       GET /versions/{id}/export
 GET|POST /sites/{id}/menus           GET|PUT|DELETE /menus/{id}
+GET|POST /sites/{id}/parts           GET|PUT|DELETE /parts/{id}          POST /parts/{id}/duplicate   GET /parts/{id}/usage
 GET|POST /sites/{id}/forms           GET|PUT|DELETE /forms/{id}
 GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
 GET|POST /sites/{id}/media (multipart: file, alt, width?, height?)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
@@ -175,11 +176,11 @@ GET|POST /datasets   POST /datasets/test   GET|PUT|DELETE /datasets/{id}   (site
 
 Events: `site:changed` and `site:data-changed` (internal; `{ source, collection? }`, other plugins may publish it), `site:published` (`{ siteId, versionId, number }`), `site:form-submitted` (`{ siteId, formId,
 submissionId }`), the last two usable as flow triggers. Audit events: `site.site.*`, `site.page.*`, `site.publish`,
-`site.version.*`, `site.menu.*`, `site.form.*`, `site.submission.delete`, `site.media.*`, `site.redirect.*`.
+`site.version.*`, `site.menu.*`, `site.part.*`, `site.form.*`, `site.submission.delete`, `site.media.*`, `site.redirect.*`.
 
 ## Terminal commands
 
-`site sites list`, `site pages list <site> [--state]`, `site pages publish|unpublish <page>...`, `site pages rm <page>...`,
+`site sites list`, `site pages list <site> [--state]`, `site pages publish|unpublish <page>...`, `site pages rm <page>...`, `site parts list <site> [--kind] [--q]`, `site parts show <part>`, `site parts rm <part>...`,
 `site publish <site>`, `site versions list <site>`, `site versions activate <version>`, `site redirects list <site>` /
 `add <site> <from> <to>` / `rm <id>`, `site forms list <site>`, `site forms submissions <form> [--status]`,
 `site media list <site> [--q]`, `site media rm <id>...`, `site data collections <site>`, `site data sets`, `site export <site>` (prints the export address). Lists take
@@ -188,18 +189,24 @@ from the Console or with `site-engine publish`.
 
 ## MCP tools
 
-`site_sites_list`, `site_pages_list`, `site_page_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
+`site_sites_list`, `site_pages_list`, `site_page_get`, `site_parts_list`, `site_part_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
 `site_data_collections`, `site_datasets_list` (read-only) and
 `site_page_create`, `site_page_update`, `site_publish` (not on a read-only server; `site_publish` is an error where the
 server does not render).
 
 ## Data
 
-Tables (step 2 of the migration adds `SiteDatasets`) `QdSiteSites`, `QdSitePages`, `QdSiteRevisions`, `QdSiteMenus`, `QdSiteForms`, `QdSiteSubmissions`, `QdSiteMedia`,
+Tables (step 2 of the migration adds `SiteDatasets`, step 4 `SiteParts`) `QdSiteSites`, `QdSitePages`, `QdSiteRevisions`, `QdSiteMenus`, `QdSiteForms`, `QdSiteSubmissions`, `QdSiteMedia`,
 `QdSiteVersions`, `QdSiteVersionFiles`, `QdSiteRedirects` (the `tablePrefix` option applies), migration source `qd-site`,
 created when the plugin starts; SQLite, PostgreSQL, MySQL and SQL Server through the databases plugin. Ids are uppercase
 ULIDs, times UTC ISO text. A page's `ParentId` is `''` at the root in the table and `null` in the API. Slug and path columns
 are case-sensitive.
+
+## Parts (headers, footers, shared sections, library)
+
+A site's **parts** are documents made of the same blocks as pages: `header` and `footer` (the site's `header`/`footer` fields choose the default; a page's `header`/`footer` is `default`, `none` or a part id), `shared` (a block `shared` shows it in pages; edit it once, every page changes at the next publish), and the library items `snippet` (a saved block) and `template` (a saved page). A part that is in use (site header/footer, a page's choice or `shared` block in a draft or published revision, a block in another part) cannot be deleted (409 `in_use` with the usage). Names are unique per site and kind. Up to 100 parts a site. Part writes take the per-site lock, like page writes. The rules are in `CHOICES.md` ("Phase 4 rules").
+
+Fonts: a theme may use up to four `font/woff2` uploads (`fonts.custom`); pages are served with `font-src 'self'` in their Content-Security-Policy (always: `default-src 'none'; img-src 'self' data: https:; font-src 'self'; style-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'`; a site exported to another host needs the same policy there). A publish answers `warnings` (what the engine skipped or replaced) and the version keeps them.
 
 ## Dynamic data
 

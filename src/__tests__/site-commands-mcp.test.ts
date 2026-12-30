@@ -85,6 +85,22 @@ describe('site terminal commands', () => {
         expect(json((await runCommand(h.cli, `site versions list ${site.id} --json`)).text).total).toBe(2);
     });
 
+    it('parts list (paged, --kind, --q, --json), show (with the usage) and rm; a part in use is refused', async () => {
+        const { h, a, site } = await start();
+        const header = (await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'Top bar' })).body;
+        const shared = (await a.post(`/sites/${site.id}/parts`, { kind: 'shared', name: 'Signup' })).body;
+        expect((await runCommand(h.cli, `site parts list ${site.id}`)).plain).toMatch(/Top bar/);
+        expect(json((await runCommand(h.cli, `site parts list ${site.id} --kind shared --json`)).text).items.map((p: any) => p.name)).toEqual(['Signup']);
+        expect(json((await runCommand(h.cli, `site parts list ${site.id} --q top --json`)).text).total).toBe(1);
+        expect((await runCommand(h.cli, 'site parts list')).plain).toMatch(/name the site/);
+        await a.put(`/sites/${site.id}`, { header: header.id });
+        const shown = await runCommand(h.cli, `site parts show ${header.id}`);
+        expect(shown.plain).toMatch(/Top bar \(header\)/);
+        expect(shown.plain).toMatch(/site header/);
+        expect((await runCommand(h.cli, `site parts rm ${header.id}`)).plain).toMatch(/in use/);
+        expect((await runCommand(h.cli, `site parts rm ${shared.id}`)).plain).toMatch(/Deleted 1/);
+    });
+
     it('redirects list, add and rm; forms list and submissions; media list and rm; export', async () => {
         const { h, a, site, about } = await start();
         expect((await runCommand(h.cli, `site redirects list ${site.id}`)).plain).toContain('No redirects');
@@ -142,13 +158,25 @@ describe('site MCP tools', () => {
         return { h, a, site, about, tools, call };
     }
 
-    it('lists the ten tools; the reading ones are read-only, the writing ones are not', async () => {
+    it('lists the twelve tools; the reading ones are read-only, the writing ones are not', async () => {
         const { tools } = await mcp();
         const list = await tools();
-        expect(list.map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_publish', 'site_sites_list']);
+        expect(list.map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_publish', 'site_sites_list']);
         const hint = (name: string) => list.find((t) => t.name === name).annotations;
-        for (const name of ['site_sites_list', 'site_pages_list', 'site_page_get', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
+        for (const name of ['site_sites_list', 'site_pages_list', 'site_page_get', 'site_parts_list', 'site_part_get', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
         for (const name of ['site_page_create', 'site_page_update', 'site_publish']) expect(hint(name)?.readOnlyHint).toBeUndefined();
+    });
+
+    it('site_parts_list filters and pages; site_part_get answers the document, revision and usage', async () => {
+        const { call, a, site } = await mcp();
+        const header = (await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'Top' })).body;
+        await a.post(`/sites/${site.id}/parts`, { kind: 'footer', name: 'Bottom' });
+        await a.put(`/sites/${site.id}`, { header: header.id });
+        const list = await call('site_parts_list', { siteId: site.id, kind: 'footer' });
+        expect(list.structuredContent.items.map((p: any) => p.name)).toEqual(['Bottom']);
+        const one = await call('site_part_get', { id: header.id });
+        expect(one.structuredContent).toMatchObject({ id: header.id, revision: 1, usage: { siteFields: ['header'] } });
+        expect((await call('site_part_get', { id: 'NOPE' })).isError).toBe(true);
     });
 
     it('lists sites and pages, reads a page and the catalogue', async () => {
@@ -211,8 +239,8 @@ describe('site MCP tools', () => {
             forms: ['commands:execute', 'site:forms'],
         });
         disposables.push(() => plugin.dispose());
-        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_get', 'site_pages_list', 'site_sites_list']);
-        expect((await tools(tokens.editor)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_sites_list']);
+        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list']);
+        expect((await tools(tokens.editor)).map((t) => t.name).sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list']);
         expect((await tools(tokens.publisher)).map((t) => t.name)).toContain('site_publish');
         expect((await tools(tokens.forms)).map((t) => t.name)).toEqual(['site_form_submissions_list']);
         const refused = await call('site_page_update', { id: about.id, revision: 1, title: 'x' }, tokens.reader);
@@ -228,6 +256,6 @@ describe('site MCP tools', () => {
         harnesses.push(h);
         const res = await request(h.cli.app).post(MCP).set('Content-Type', 'application/json').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
         const names: string[] = res.body.result.tools.map((t: any) => t.name).filter((n: string) => n.startsWith('site_'));
-        expect(names.sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_get', 'site_pages_list', 'site_sites_list']);
+        expect(names.sort()).toEqual(['site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_get', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_sites_list']);
     });
 });

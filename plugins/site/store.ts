@@ -3,6 +3,7 @@ import type {
     MediaRecord,
     MenuRecord,
     PageRecord,
+    PartRecord,
     RedirectRecord,
     RevisionRecord,
     DatasetRecord,
@@ -69,6 +70,13 @@ export interface SiteStore {
     getMenu(id: string): Promise<MenuRecord | undefined>;
     saveMenu(menu: MenuRecord, options: { create: boolean }): Promise<void>;
     deleteMenu(id: string): Promise<void>;
+
+    // Parts
+    listParts(siteId: string): Promise<PartRecord[]>;
+    getPart(id: string): Promise<PartRecord | undefined>;
+    /** With `expectedRevision` the update only applies when the stored revision is that one (else RevisionConflictError). */
+    savePart(part: PartRecord, options: { create: boolean; expectedRevision?: number }): Promise<void>;
+    deletePart(id: string): Promise<void>;
 
     // Forms and submissions
     listForms(siteId: string): Promise<FormRecord[]>;

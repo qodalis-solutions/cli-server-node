@@ -13,7 +13,7 @@ import { unsafeHtml } from '../../plugins/site/service';
 import { LIMITS, RESERVED_ROOT_SLUGS, PAGE_LAYOUTS, SUBMISSION_STATUSES } from '../../plugins/site/model';
 import { ADMIN, PNG, PUBLIC, api, doc, engine, formBlock, imageBlock, publish, publishOnClient, startSite, STORES, upload, type Harness } from './site/site-test-helpers';
 
-const CSP = "default-src 'none'; img-src 'self' data: https:; style-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
+const CSP = "default-src 'none'; img-src 'self' data: https:; font-src 'self'; style-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
@@ -98,14 +98,14 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'pageCount', 'pathPrefix', 'revision', 'theme', 'title', 'updatedAt', 'url']),
         );
         expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(
-            sorted(['childCount', 'createdAt', 'createdBy', 'document', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
+            sorted(['childCount', 'createdAt', 'createdBy', 'document', 'footer', 'header', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'publishedRevision', 'revision', 'seo', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']),
         );
         expect(keys((await a.get(`/pages/${page.id}`)).body.seo)).toEqual(sorted(['canonicalUrl', 'description', 'noindex', 'ogImageMediaId', 'title']));
-        expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId']));
+        expect(keys(version)).toEqual(sorted(['active', 'createdAt', 'createdBy', 'engineVersion', 'fileCount', 'id', 'note', 'number', 'routes', 'siteId', 'warnings']));
         expect(keys(menu)).toEqual(sorted(['id', 'items', 'name', 'siteId', 'updatedAt']));
         expect(keys(form)).toEqual(sorted(['consentLabel', 'errorMessage', 'fields', 'id', 'name', 'newCount', 'notify', 'publicFields', 'retentionDays', 'siteId', 'submissionCount', 'submitLabel', 'successMessage', 'updatedAt']));
         expect(keys(submission)).toEqual(sorted(['createdAt', 'data', 'formId', 'id', 'pagePath', 'status']));
@@ -155,9 +155,9 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const page = await a.page(site.id, { title: 'About', document: doc(['t', 'Hello']) });
         const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id] })).body;
         expect(stamp).toMatch(/^[0-9a-f]{64}$/);
-        expect(Object.keys(bundle).sort()).toEqual(['collections', 'engine', 'forms', 'media', 'menus', 'pages', 'site']);
-        expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'footerMenuId', 'footerText', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
-        expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'path', 'seo', 'title', 'updatedAt']);
+        expect(Object.keys(bundle).sort()).toEqual(['collections', 'engine', 'forms', 'media', 'menus', 'pages', 'parts', 'site']);
+        expect(Object.keys(bundle.site).sort()).toEqual(['baseUrl', 'basePath', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'name', 'theme', 'title'].sort());
+        expect(Object.keys(bundle.pages[0]).sort()).toEqual(['document', 'footer', 'header', 'id', 'inSitemap', 'itemCollection', 'kind', 'layout', 'path', 'seo', 'title', 'updatedAt']);
         const built = engine.buildSite(bundle);
         const stale = await a.post(`/sites/${site.id}/versions`, { stamp: 'f'.repeat(64), publish: [site.homePageId, page.id], files: built.files, routes: built.routes });
         expect([stale.status, stale.body.code, stale.body.field]).toEqual([409, 'stale', 'stamp']);
@@ -226,12 +226,12 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const page = await a.page(site.id, { title: 'Uses', slug: 'uses', document: { version: 1, blocks: [{ id: 'i', type: 'image', settings: { image: media.id } }, formBlock('f', form.id)] } });
         await a.put(`/sites/${site.id}`, { logoMediaId: media.id });
         const m = await a.del(`/media/${media.id}`);
-        expect([m.status, m.body.code, m.body.usage]).toEqual([409, 'in_use', { pages: [{ id: page.id, title: 'Uses', path: '/uses' }], siteFields: ['logoMediaId'] }]);
+        expect([m.status, m.body.code, m.body.usage]).toEqual([409, 'in_use', { pages: [{ id: page.id, title: 'Uses', path: '/uses' }], parts: [], siteFields: ['logoMediaId'] }]);
         const f = await a.del(`/forms/${form.id}`);
         expect([f.status, f.body.code, f.body.usage.pages]).toEqual([409, 'in_use', [{ id: page.id, title: 'Uses', path: '/uses' }]]);
         const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'M', items: [] })).body;
         await a.put(`/sites/${site.id}`, { headerMenuId: menu.id });
-        expect((await a.del(`/menus/${menu.id}`)).body).toMatchObject({ code: 'in_use', usage: { pages: [], siteFields: ['headerMenuId'] } });
+        expect((await a.del(`/menus/${menu.id}`)).body).toMatchObject({ code: 'in_use', usage: { pages: [], parts: [], siteFields: ['headerMenuId'] } });
     });
 
     // ------------------------------------------------------------------ 5. serving

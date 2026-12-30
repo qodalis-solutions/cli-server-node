@@ -85,6 +85,29 @@ export class SiteMcpToolProvider {
                 call: guarded(async (args) => json({ ...(await s.getPage(String(args.id ?? ''))) })),
             },
             {
+                name: 'site_parts_list',
+                description: 'The parts of a site: headers, footers, shared sections (shown through the shared block), snippets (saved blocks) and templates (saved pages). Filter by kind or part of the name',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' }, kind: { type: 'string', description: 'header, footer, shared, snippet or template' }, q: { type: 'string', description: 'Part of the name' }, ...PAGING }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const query = { ...paging(args), ...(typeof args.kind === 'string' && args.kind ? { kind: args.kind } : {}), ...(typeof args.q === 'string' && args.q ? { q: args.q } : {}) };
+                    const result = await s.listParts(String(args.siteId ?? ''), query);
+                    return json({ ...result }, result.items.map((p) => `${p.id} ${p.kind.padEnd(8)} ${p.name} (revision ${p.revision})`).join('\n') || 'No parts');
+                }),
+            },
+            {
+                name: 'site_part_get',
+                description: 'One part with its block document and revision, and where it is used (the site header or footer, pages, other parts)',
+                inputSchema: schema({ id: { type: 'string', description: 'The part id' } }, ['id']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const id = String(args.id ?? '');
+                    return json({ ...(await s.getPart(id)), usage: await s.partUsage(id) });
+                }),
+            },
+            {
                 name: 'site_blocks_catalog',
                 description: 'The block catalogue: every block type with its category, whether it holds other blocks, and its settings (name, type, required, limits, options). A page document is `{ version: 1, blocks: [{ id, type, settings, children? }] }`',
                 inputSchema: schema({}),

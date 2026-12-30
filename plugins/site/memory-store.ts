@@ -5,6 +5,7 @@ import {
     type MediaRecord,
     type DatasetRecord,
     type MenuRecord,
+    type PartRecord,
     type PageRecord,
     type RedirectRecord,
     type RevisionRecord,
@@ -28,6 +29,7 @@ export class MemorySiteStore implements SiteStore {
     private readonly pages = new Map<string, PageRecord>();
     private readonly revisions = new Map<string, RevisionRecord>();
     private readonly menus = new Map<string, MenuRecord>();
+    private readonly parts = new Map<string, PartRecord>();
     private readonly forms = new Map<string, FormRecord>();
     private readonly submissions = new Map<string, SubmissionRecord>();
     private readonly media = new Map<string, MediaRecord>();
@@ -54,6 +56,7 @@ export class MemorySiteStore implements SiteStore {
     async deleteSite(id: string) {
         for (const p of [...this.pages.values()].filter((x) => x.siteId === id)) await this.deletePage(p.id);
         for (const m of [...this.menus.values()].filter((x) => x.siteId === id)) this.menus.delete(m.id);
+        for (const m of [...this.parts.values()].filter((x) => x.siteId === id)) this.parts.delete(m.id);
         for (const f of [...this.forms.values()].filter((x) => x.siteId === id)) await this.deleteForm(f.id);
         for (const m of [...this.media.values()].filter((x) => x.siteId === id)) this.media.delete(m.id);
         for (const v of [...this.versions.values()].filter((x) => x.siteId === id)) await this.deleteVersion(v.id);
@@ -152,6 +155,24 @@ export class MemorySiteStore implements SiteStore {
     }
     async deleteMenu(id: string) {
         this.menus.delete(id);
+    }
+
+    // Parts
+    async listParts(siteId: string) {
+        return [...this.parts.values()].filter((p) => p.siteId === siteId).sort((a, b) => byText(a.kind, b.kind) || byText(a.name, b.name) || byText(a.id, b.id)).map(copy);
+    }
+    async getPart(id: string) {
+        const p = this.parts.get(id);
+        return p ? copy(p) : undefined;
+    }
+    async savePart(part: PartRecord, options: { create: boolean; expectedRevision?: number }) {
+        const current = this.parts.get(part.id);
+        if (options.create && current) throw new StoreConflictError('part');
+        if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
+        this.parts.set(part.id, copy(part));
+    }
+    async deletePart(id: string) {
+        this.parts.delete(id);
     }
 
     // Forms and submissions

@@ -31,7 +31,19 @@ export const LIMITS = {
     maxDatasetFields: 64,
     maxPublicFields: 30,
     maxDataMaxRows: 5000,
+    /** Parts (headers, footers, shared sections, snippets, templates) a site may have. */
+    maxParts: 100,
+    /** Warnings kept on a version (and accepted from a client that built it), each at most 500 characters. */
+    maxWarnings: 100,
 } as const;
+
+export const PART_KINDS = ['header', 'footer', 'shared', 'snippet', 'template'] as const;
+export type PartKind = (typeof PART_KINDS)[number];
+/** The kinds the engine renders (in the bundle); `snippet` and `template` are library items for the editor. */
+export const BUNDLE_PART_KINDS = ['header', 'footer', 'shared'] as const;
+/** A part id never starts with this: the engine's own built-in header and footer use `builtin-header` and `builtin-footer`. */
+export const BUILTIN_PART_PREFIX = 'builtin-';
+export const PAGE_CHROME = ['default', 'none'] as const;
 
 export const PAGE_LAYOUTS = ['default', 'narrow', 'landing'] as const;
 export type PageLayout = (typeof PAGE_LAYOUTS)[number];
@@ -106,6 +118,9 @@ export interface SiteRecord {
     indexable: boolean;
     theme: ThemeTokens;
     homePageId: string;
+    /** The id of the header / footer part pages use by default; null: the built-in one. */
+    header: string | null;
+    footer: string | null;
     /** The collections (`<source>/<collection>`) the site may show; its own form collections are always allowed. */
     dataCollections: string[];
     activeVersionId: string | null;
@@ -122,6 +137,9 @@ export interface PageSnapshot {
     document: PageDocument;
     seo: { title: string; description: string; ogImageMediaId: string | null; canonicalUrl: string; noindex: boolean };
     inSitemap: boolean;
+    /** `default`, `none` or a part id (absent in a snapshot of before Phase 4: `default`). */
+    header?: string;
+    footer?: string;
 }
 
 export type PageKind = 'page' | 'item';
@@ -143,6 +161,9 @@ export interface PageRecord {
     seoCanonicalUrl: string;
     seoNoindex: boolean;
     inSitemap: boolean;
+    /** `default` (the site's), `none` or the id of a part of kind header / footer. */
+    header: string;
+    footer: string;
     /** `item`: served once per row of `itemCollection`, at `<path>/<key>`. */
     kind: PageKind;
     /** `<source>/<collection>` of an item page; '' otherwise. */
@@ -171,6 +192,19 @@ export interface MenuRecord {
     name: string;
     items: MenuItem[];
     updatedAt: string;
+}
+
+export interface PartRecord {
+    id: string;
+    siteId: string;
+    kind: PartKind;
+    name: string;
+    document: PageDocument;
+    revision: number;
+    createdAt: string;
+    updatedAt: string;
+    createdBy: string | null;
+    updatedBy: string | null;
 }
 
 export interface FormRecord {
@@ -237,6 +271,8 @@ export interface VersionRecord {
     routes: Array<{ pageId: string; path: string }>;
     fileCount: number;
     note: string;
+    /** What the build skipped or replaced (see the engine's `warnings`); empty for a version of before Phase 4. */
+    warnings: string[];
 }
 
 export interface VersionFileRecord {
@@ -319,6 +355,8 @@ export function snapshotOf(p: PageRecord): PageSnapshot {
         document: p.document,
         seo: { title: p.seoTitle, description: p.seoDescription, ogImageMediaId: p.seoOgImageMediaId, canonicalUrl: p.seoCanonicalUrl, noindex: p.seoNoindex },
         inSitemap: p.inSitemap,
+        header: p.header,
+        footer: p.footer,
     };
 }
 

@@ -189,6 +189,30 @@ export function createSiteController(service: SiteService): Router {
         res.status(204).end();
     }));
 
+    // Parts: headers, footers, shared sections, snippets and templates
+    router.get('/sites/:id/parts', wrap(async (req, res) => {
+        res.json(await service.listParts(req.params.id, q(req)));
+    }));
+    router.post('/sites/:id/parts', wrap(async (req, res) => {
+        res.status(201).json(await service.createPart(req.params.id, req.body, caller(req)));
+    }));
+    router.get('/parts/:id', wrap(async (req, res) => {
+        res.json(await service.getPart(req.params.id));
+    }));
+    router.put('/parts/:id', wrap(async (req, res) => {
+        res.json(await service.updatePart(req.params.id, req.body, caller(req)));
+    }));
+    router.post('/parts/:id/duplicate', wrap(async (req, res) => {
+        res.status(201).json(await service.duplicatePart(req.params.id, caller(req)));
+    }));
+    router.get('/parts/:id/usage', wrap(async (req, res) => {
+        res.json(await service.partUsage(req.params.id));
+    }));
+    router.delete('/parts/:id', wrap(async (req, res) => {
+        await service.deletePart(req.params.id, caller(req));
+        res.status(204).end();
+    }));
+
     // Dynamic data: what a site may show, a preview of its rows, and the data sets (query-backed collections)
     router.get('/sites/:id/data/collections', wrap(async (req, res) => {
         res.json(await service.listCollections(req.params.id, q(req), caller(req)));

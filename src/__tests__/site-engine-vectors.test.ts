@@ -32,6 +32,7 @@ describe('engine validation vectors', () => {
             let checked = 0;
             for (const v of vectors) {
                 if (v.catalog || v.refs || v.page) continue; // another catalogue, or references only the engine's test context knows
+                if (JSON.stringify(v.document).includes('"palette:')) continue; // a palette colour the site's theme does not have
                 const res = await a.post(`/sites/${site.id}/pages`, { title: 'Vector', document: v.document });
                 const expected = v.errors;
                 if (res.status === 201) {

@@ -123,7 +123,7 @@ describe('16b SQL Server columns are 2x the validated length (nvarchar counts UT
         const sql: string[] = [];
         const session = { dialect: 'mssql', query: async () => [], exec: async (s: string) => void sql.push(s) };
         const steps = await siteMigrations().load();
-        expect(steps.map((s: any) => s.id)).toEqual(['1', '2', '3']);
+        expect(steps.map((s: any) => s.id)).toEqual(['1', '2', '3', '4']);
         for (const step of steps) await step.up(session as any);
         const ddl = sql.join('\n');
         const width = (table: string, column: string): number => {

@@ -156,7 +156,7 @@ describe('site builder', () => {
         await plugin.ready;
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r: any) => r.name);
         expect(tables).toEqual([...SITE_TABLES.map((t) => `Web${t}`), 'QdMigrationRuns', 'QdMigrations'].sort());
-        expect(SITE_TABLES).toHaveLength(11);
+        expect(SITE_TABLES).toHaveLength(12);
         expect(SITE_TABLES.every((t) => /^Site[A-Z]/.test(t))).toBe(true);
         const status = await databases.databases.database('main')!.status();
         expect(status.find((m) => m.source === 'qd-site')).toMatchObject({ id: '1', status: 'applied' });

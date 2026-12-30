@@ -13,8 +13,10 @@ import {
     defaultTheme,
     normalizeDocument,
     templates,
+    validateChrome,
     validateDocument,
     validateTheme,
+    type BundlePart,
     type BundleForm,
     type FormField,
     type MenuItem,
@@ -25,11 +27,14 @@ import {
     type ValidationError,
 } from '@qodalis/site-engine';
 import { canonicalJson, collectRefs, sha256, stampOf } from './bundle';
-import { MEDIA_TYPES, safeFileName, sniffMediaType } from './media-type';
+import { MAX_FONT_BYTES, MEDIA_TYPES, safeFileName, sniffMediaType } from './media-type';
 import type { MediaFiles } from './media-files';
 import {
+    BUNDLE_PART_KINDS,
+    BUILTIN_PART_PREFIX,
     LIMITS,
     PAGE_LAYOUTS,
+    PART_KINDS,
     RESERVED_PREFIX_SEGMENTS,
     RESERVED_ROOT_SLUGS,
     RevisionConflictError,
@@ -52,6 +57,8 @@ import {
     type PageLayout,
     type PageRecord,
     type PageSnapshot,
+    type PartKind,
+    type PartRecord,
     type RedirectRecord,
     type RoutingEntry,
     type SiteRecord,
@@ -133,7 +140,7 @@ export function singleStatement(query: string): string {
     return text;
 }
 const COLLECTION_ID = /^[a-z][a-z0-9-]{0,31}\/[a-z0-9][a-z0-9-]{0,63}$/;
-const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'theme'] as const;
+const DESIGN_FIELDS = ['name', 'language', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'theme', 'header', 'footer'] as const;
 /** FROZEN (never rename): the prefix of the hash that identifies a visitor's address in stored submissions; a changed byte makes every stored hash unmatched. */
 const SITE_IP_HASH_PREFIX = 'qd-site:';
 const PREFIX_PATTERN = /^(\/[a-z0-9][a-z0-9-]{0,62}){1,3}$/;
@@ -427,7 +434,7 @@ export class SiteService {
         return {
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, indexable: s.indexable,
-            theme: s.theme, homePageId: s.homePageId, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
+            theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
     }
@@ -484,9 +491,11 @@ export class SiteService {
         }
     }
 
-    private readTheme(body: Json): ThemeTokens | undefined {
+    /** The theme of a request, validated with the engine; a custom font must be a `font/woff2` upload of the site (`unknown_media` otherwise). */
+    private async readTheme(body: Json, siteId?: string): Promise<ThemeTokens | undefined> {
         if (body.theme === undefined || body.theme === null) return undefined;
-        const errors = validateTheme(body.theme);
+        const fonts = siteId ? (await this.store.allMedia(siteId)).filter((m) => m.contentType === 'font/woff2').map((m) => m.id) : [];
+        const errors = validateTheme(body.theme, { mediaIds: fonts });
         if (errors.length) throw new SiteError('the theme is not valid', 400, 'theme', 'invalid_theme', { errors });
         return body.theme as ThemeTokens;
     }
@@ -502,18 +511,18 @@ export class SiteService {
         const title = v.text(body, 'title', 200) || name;
         const description = v.text(body, 'description', 500) ?? '';
         const indexable = v.boolean(body, 'indexable') ?? true;
-        const theme = this.readTheme(body) ?? structuredClone(defaultTheme);
+        const theme = (await this.readTheme(body)) ?? structuredClone(defaultTheme);
         const now = this.iso();
         const site = await this.locked('addresses', async () => {
             await this.checkAddress({ pathPrefix, hosts });
             const home: PageRecord = {
                 id: newId(), siteId: newId(), parentId: '', slug: '', title: name, position: 0, layout: 'default', document: structuredClone(templates.find((t) => t.id === 'blank')!.document),
-                seoTitle: '', seoDescription: '', seoOgImageMediaId: null, seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, kind: 'page', itemCollection: '', status: 'draft', publishedRevision: null, publishedAt: null,
+                seoTitle: '', seoDescription: '', seoOgImageMediaId: null, seoCanonicalUrl: '', seoNoindex: false, inSitemap: true, header: 'default', footer: 'default', kind: 'page', itemCollection: '', status: 'draft', publishedRevision: null, publishedAt: null,
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
             const record: SiteRecord = {
                 id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '',
-                indexable, theme, homePageId: home.id, dataCollections: [], activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
@@ -542,7 +551,9 @@ export class SiteService {
         set('description', v.text(body, 'description', 500) ?? undefined);
         set('footerText', v.text(body, 'footerText', 2000, { keepWhitespace: true }) ?? undefined);
         set('indexable', v.boolean(body, 'indexable'));
-        set('theme', this.readTheme(body));
+        set('theme', await this.readTheme(body, site.id));
+        set('header', this.readSiteChrome(body, 'header'));
+        set('footer', this.readSiteChrome(body, 'footer'));
         set('dataCollections', this.readDataCollections(body));
         for (const key of ['logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId'] as const) {
             if (body[key] === undefined) continue;
@@ -561,6 +572,12 @@ export class SiteService {
                 if (mediaId && !media.get(mediaId)?.contentType.startsWith('image/')) throw new SiteError(`${key} must be an image of this site`, 400, key, 'unknown_media');
             }
         }
+        for (const key of ['header', 'footer'] as const) {
+            if (!touched.has(key) || !next[key]) continue;
+            const errors = validateChrome({ [key]: next[key] }, await this.partsMap(site.id), { site: true });
+            if (errors.length) throw new SiteError(errors[0].message, 400, key, errors[0].code);
+        }
+        if (touched.has('theme')) await this.checkPaletteRemoval(site, next.theme);
         for (const key of ['headerMenuId', 'footerMenuId'] as const) {
             if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
         }
@@ -666,7 +683,8 @@ export class SiteService {
     private pageJson(p: PageRecord, path: string, childCount: number) {
         return {
             ...this.summary(p, path, childCount),
-            document: p.document,
+            document: normalizeDocument(p.document, catalog),
+            header: p.header, footer: p.footer,
             seo: { title: p.seoTitle, description: p.seoDescription, ogImageMediaId: p.seoOgImageMediaId, canonicalUrl: p.seoCanonicalUrl, noindex: p.seoNoindex },
             inSitemap: p.inSitemap, revision: p.revision, publishedRevision: p.publishedRevision, createdAt: p.createdAt, createdBy: p.createdBy,
         };
@@ -734,19 +752,21 @@ export class SiteService {
     }
 
     private async refsOf(siteId: string) {
-        const [media, forms, pages, site] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId), this.store.getSite(siteId)]);
+        const [media, forms, pages, site, menus, parts] = await Promise.all([this.store.allMedia(siteId), this.store.listForms(siteId), this.store.listPages(siteId), this.store.getSite(siteId), this.store.listMenus(siteId), this.partsMap(siteId)]);
         const collections = site ? await this.data.bundleCollections(site) : {};
         const itemPages: Record<string, string> = {};
         for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
-        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), media, collections, itemPages };
+        const paletteIds = (((site?.theme as { palette?: Array<{ id: string }> } | undefined)?.palette) ?? []).map((c) => c.id);
+        return { mediaIds: media.map((m) => m.id), formIds: forms.map((f) => f.id), pageIds: pages.map((p) => p.id), menuIds: menus.map((m) => m.id), parts, paletteIds, media, collections, itemPages };
     }
 
     /** Normalizes a document and checks it against the catalogue and the site's own references (400 `invalid_document` with `errors`). */
-    private async checkDocument(siteId: string, value: unknown, page?: { kind: PageKind; itemCollection: string }): Promise<PageDocument> {
+    private async checkDocument(siteId: string, value: unknown, page?: { kind: PageKind; itemCollection: string }, part?: 'header' | 'footer' | 'shared'): Promise<PageDocument> {
         if (!v.isObject(value)) throw new SiteError('document must be an object', 400, 'document', 'invalid_document', { errors: [{ path: '', code: 'invalid_document', message: 'document must be an object' }] });
         const doc = normalizeDocument(value as unknown as PageDocument, catalog);
         const refs = await this.refsOf(siteId);
-        const errors = validateDocument(doc, catalog, refs, page ? { kind: page.kind, itemCollection: page.itemCollection || null } : undefined);
+        const context = { ...(page ? { kind: page.kind, itemCollection: page.itemCollection || null } : {}), ...(part ? { part } : {}) };
+        const errors = validateDocument(doc, catalog, refs, Object.keys(context).length ? context : undefined);
         if (errors.length) throw new SiteError('the document is not valid', 400, 'document', 'invalid_document', { errors });
         return doc;
     }
@@ -824,10 +844,11 @@ export class SiteService {
         }
         const seo = await this.readSeo(siteId, body, { title: '', description: '', ogImageMediaId: null, canonicalUrl: '', noindex: false });
         const inSitemap = v.boolean(body, 'inSitemap') ?? true;
+        const chrome = await this.readPageChrome(siteId, body, { header: 'default', footer: 'default' });
         const now = this.iso();
         const page: PageRecord = {
             id: newId(), siteId, parentId, slug, title, position: siblings.reduce((m, p) => Math.max(m, p.position + 1), 0), layout, document, seoTitle: seo.title, seoDescription: seo.description,
-            seoOgImageMediaId: seo.ogImageMediaId, seoCanonicalUrl: seo.canonicalUrl, seoNoindex: seo.noindex, inSitemap, kind, itemCollection, status: 'draft', publishedRevision: null, publishedAt: null, revision: 1,
+            seoOgImageMediaId: seo.ogImageMediaId, seoCanonicalUrl: seo.canonicalUrl, seoNoindex: seo.noindex, inSitemap, header: chrome.header, footer: chrome.footer, kind, itemCollection, status: 'draft', publishedRevision: null, publishedAt: null, revision: 1,
             createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
         };
         await this.writePage(page, { create: true, revision: { pageId: page.id, revision: 1, snapshot: snapshotOf(page), createdAt: now, createdBy: actorName(caller) } });
@@ -898,6 +919,9 @@ export class SiteService {
         next.seoNoindex = seo.noindex;
         const inSitemap = v.boolean(body, 'inSitemap');
         if (inSitemap !== undefined) next.inSitemap = inSitemap;
+        const chrome = await this.readPageChrome(site.id, body, { header: page.header, footer: page.footer });
+        next.header = chrome.header;
+        next.footer = chrome.footer;
         const now = this.iso();
         next.revision = page.revision + 1;
         next.updatedAt = now;
@@ -1014,7 +1038,7 @@ export class SiteService {
         const r = await this.store.getRevision(id, revision);
         if (!r) throw new SiteError('revision not found', 404);
         const s = r.snapshot;
-        return this.updatePage(id, { revision: page.revision, title: s.title, slug: s.slug, layout: s.layout, document: s.document, seo: s.seo, inSitemap: s.inSitemap }, caller, 'restore');
+        return this.updatePage(id, { revision: page.revision, title: s.title, slug: s.slug, layout: s.layout, document: s.document, seo: s.seo, inSitemap: s.inSitemap, header: s.header ?? 'default', footer: s.footer ?? 'default' }, caller, 'restore');
     }
 
     // ---------------------------------------------------------------- bundle and publishing
@@ -1062,24 +1086,56 @@ export class SiteService {
             if (seen.has(path)) throw new SiteError(`two pages would have the path ${path}`, 409, undefined, 'path_conflict');
             seen.set(path, id);
         }
-        const [menus, forms, media] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.store.allMedia(site.id)]);
+        const [menus, forms, media, allParts] = await Promise.all([this.store.listMenus(site.id), this.store.listForms(site.id), this.store.allMedia(site.id), this.store.listParts(site.id)]);
         const collections = await this.data.bundleCollections(site);
+        const partIndex = new Map(allParts.map((p) => [p.id, p]));
+        const partKinds: Record<string, { kind: 'header' | 'footer' | 'shared' }> = {};
+        for (const p of allParts) if ((BUNDLE_PART_KINDS as readonly string[]).includes(p.kind)) partKinds[p.id] = { kind: p.kind as 'header' | 'footer' | 'shared' };
         const itemPages: Record<string, string> = {};
         for (const p of pages) if (p.kind === 'item' && p.itemCollection) itemPages[p.id] = p.itemCollection;
         const refs = {
             mediaIds: media.map((m) => m.id),
             formIds: forms.map((f) => f.id),
             pageIds: pages.map((p) => p.id),
+            menuIds: menus.map((m) => m.id),
+            parts: partKinds,
+            paletteIds: (((site.theme as { palette?: Array<{ id: string }> }).palette) ?? []).map((c) => c.id),
             collections,
             itemPages,
         };
-        const errors: Array<ValidationError & { pageId: string }> = [];
+        const errors: Array<ValidationError & { pageId?: string; partId?: string }> = [];
         const usedMedia = new Set<string>([site.logoMediaId, site.faviconMediaId].filter((x): x is string => !!x));
+        // The parts the build reaches: the site's header and footer, the header and footer pages choose and the `shared` blocks of those pages and parts
+        const reached = new Set<string>();
+        const reach = (id: string | null | undefined) => {
+            if (id && id !== 'default' && id !== 'none' && partIndex.has(id) && !reached.has(id)) {
+                reached.add(id);
+                for (const shared of collectRefs(normalizeDocument(partIndex.get(id)!.document, catalog)).parts) reach(shared);
+            }
+        };
+        reach(site.header);
+        reach(site.footer);
+        for (const e of validateChrome({ header: site.header, footer: site.footer }, partKinds, { site: true })) errors.push({ ...e, path: `site.${e.path}` });
         for (const { page, snapshot } of chosen.values()) {
-            for (const e of validateDocument(snapshot.document, catalog, refs, { kind: page.kind, itemCollection: page.itemCollection || null })) errors.push({ ...e, pageId: page.id });
-            for (const m of collectRefs(snapshot.document).media) usedMedia.add(m);
+            // Stored documents are normalized when they are built (rows of before Phase 4 are not migrated)
+            const document = normalizeDocument(snapshot.document, catalog);
+            for (const e of validateDocument(document, catalog, refs, { kind: page.kind, itemCollection: page.itemCollection || null })) errors.push({ ...e, pageId: page.id });
+            for (const e of validateChrome({ header: snapshot.header ?? 'default', footer: snapshot.footer ?? 'default' }, partKinds)) errors.push({ ...e, pageId: page.id });
+            for (const m of collectRefs(document).media) usedMedia.add(m);
+            for (const id of collectRefs(document).parts) reach(id);
+            reach(snapshot.header);
+            reach(snapshot.footer);
             if (snapshot.seo.ogImageMediaId) usedMedia.add(snapshot.seo.ogImageMediaId);
         }
+        const bundleParts: BundlePart[] = [];
+        for (const id of [...reached].sort()) {
+            const part = partIndex.get(id)!;
+            const document = normalizeDocument(part.document, catalog);
+            for (const e of validateDocument(document, catalog, refs, { part: part.kind as 'header' | 'footer' | 'shared' })) errors.push({ ...e, partId: part.id });
+            for (const m of collectRefs(document).media) usedMedia.add(m);
+            bundleParts.push({ id: part.id, kind: part.kind as BundlePart['kind'], name: part.name, document });
+        }
+        for (const font of ((site.theme as { fonts?: { custom?: Array<{ media?: string }> } }).fonts?.custom) ?? []) if (font.media) usedMedia.add(font.media);
         if (errors.length) throw new SiteError('a page document is not valid', 400, undefined, 'invalid_document', { errors });
         // A page link to a page that is not published is left out of a menu
         const keep = (items: MenuItem[]): MenuItem[] =>
@@ -1090,19 +1146,21 @@ export class SiteService {
         for (const m of media) if (usedMedia.has(m.id)) bundleMedia[m.id] = { url: this.mediaUrl(m), alt: m.alt, width: m.width, height: m.height, contentType: m.contentType };
         const bundlePages = [...chosen.values()]
             .map(({ page, snapshot, updatedAt }) => ({
-                id: page.id, path: paths.get(page.id)!, title: snapshot.title, layout: snapshot.layout, document: snapshot.document,
+                id: page.id, path: paths.get(page.id)!, title: snapshot.title, layout: snapshot.layout, document: normalizeDocument(snapshot.document, catalog),
                 seo: { title: snapshot.seo.title, description: snapshot.seo.description, ogImageMediaId: snapshot.seo.ogImageMediaId, canonicalUrl: snapshot.seo.canonicalUrl, noindex: snapshot.seo.noindex },
                 inSitemap: snapshot.inSitemap, updatedAt, kind: page.kind, itemCollection: page.kind === 'item' ? page.itemCollection : null,
+                header: snapshot.header ?? 'default', footer: snapshot.footer ?? 'default',
             }))
             .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         const bundle: SiteBundle = {
             engine: ENGINE,
             site: {
                 id: site.id, name: site.name, language: site.language, baseUrl: site.baseUrl, basePath: site.pathPrefix, title: site.title, description: site.description, logoMediaId: site.logoMediaId,
-                faviconMediaId: site.faviconMediaId, headerMenuId: site.headerMenuId, footerMenuId: site.footerMenuId, footerText: site.footerText, indexable: site.indexable, theme: site.theme, homePageId: site.homePageId,
+                faviconMediaId: site.faviconMediaId, headerMenuId: site.headerMenuId, footerMenuId: site.footerMenuId, footerText: site.footerText, indexable: site.indexable, theme: site.theme, homePageId: site.homePageId, header: site.header, footer: site.footer,
             },
             pages: bundlePages,
-            menus: menus.map((m) => ({ id: m.id, items: keep(m.items) })),
+            menus: menus.map((m) => ({ id: m.id, name: m.name, items: keep(m.items) })),
+            parts: bundleParts,
             forms: forms.map((f): BundleForm => ({ id: f.id, action: `${SITE_PUBLIC_PREFIX}/forms/${f.id}`, fields: f.fields, submitLabel: f.submitLabel, successMessage: f.successMessage, errorMessage: f.errorMessage, consentLabel: f.consentLabel })),
             media: bundleMedia,
             collections,
@@ -1135,7 +1193,7 @@ export class SiteService {
             // The engine throws for a bundle it cannot build (spec: a publish that makes the engine throw answers 400 invalid_build)
             try {
                 const built = buildSite(bundle);
-                return { files: built.files, routes: built.routes };
+                return { files: built.files, routes: built.routes, warnings: built.warnings };
             } catch (err) {
                 throw new SiteError(`the site cannot be built: ${err instanceof Error ? err.message : String(err)}`, 400, undefined, 'invalid_build');
             }
@@ -1149,7 +1207,7 @@ export class SiteService {
         const stamp = v.text(body, 'stamp', 100, { required: true })!;
         return this.publishWith(siteId, body, caller, (bundle) => {
             if (stampOf(bundle) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
-            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes) };
+            return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings) };
         });
     }
 
@@ -1159,6 +1217,15 @@ export class SiteService {
             if (!v.isObject(f) || typeof f.path !== 'string' || typeof f.contentType !== 'string' || typeof f.content !== 'string') throw new SiteError('every file needs a path, contentType and content (text)', 400, 'files', 'invalid_build');
             return { path: f.path, contentType: f.contentType, content: f.content, ...(f.status !== undefined && f.status !== null ? { status: f.status as 404 } : {}) };
         });
+    }
+
+    /** The warnings of the client's build (`buildSite(...).warnings`): kept on the version; absent or null: none. */
+    private readUploadedWarnings(value: unknown): string[] {
+        if (value === undefined || value === null) return [];
+        if (!Array.isArray(value) || value.length > LIMITS.maxWarnings || value.some((w) => typeof w !== 'string' || v.codePoints(w) > 500)) {
+            throw new SiteError(`warnings must be a list of at most ${LIMITS.maxWarnings} texts of at most 500 characters`, 400, 'warnings');
+        }
+        return value as string[];
     }
 
     private readUploadedRoutes(value: unknown): Array<{ pageId: string; path: string }> {
@@ -1211,14 +1278,14 @@ export class SiteService {
         }
     }
 
-    private async publishWith(siteId: string, body: Json, caller: SiteCaller, produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }> }) {
+    private async publishWith(siteId: string, body: Json, caller: SiteCaller, produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[] }) {
         const publish = this.readIdList(body, 'publish');
         const unpublish = this.readIdList(body, 'unpublish');
         const note = v.text(body, 'note', 500) ?? '';
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = await this.requireSite(siteId);
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
-            const { files, routes } = produce(bundle);
+            const { files, routes, warnings } = produce(bundle);
             this.checkBuild(files, routes, bundle);
             const now = this.iso();
             const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
@@ -1247,7 +1314,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: warnings.slice(0, LIMITS.maxWarnings).map((w) => (v.codePoints(w) > 500 ? [...w].slice(0, 500).join('') : w)) };
             const byPage = bundledPages;
             try {
                 const pruned = await this.store.commitPublish({
@@ -1280,7 +1347,7 @@ export class SiteService {
     }
 
     private versionJson(v: VersionRecord, activeId: string | null) {
-        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, active: v.id === activeId, routes: v.routes };
+        return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, active: v.id === activeId, routes: v.routes };
     }
 
     async listVersions(siteId: string, query: Json) {
@@ -1434,9 +1501,234 @@ export class SiteService {
         if (!menu) throw new SiteError('menu not found', 404);
         const site = await this.requireSite(menu.siteId);
         const fields = (['headerMenuId', 'footerMenuId'] as const).filter((f) => site[f] === id);
-        if (fields.length) throw new SiteError('the menu is in use by the site', 409, undefined, 'in_use', { usage: { pages: [], siteFields: fields } });
+        // A `menu` block of a page or a part names its menu too
+        const usage = await this.usageOf(site.id, (refs) => refs.menus.has(id), { fields: fields.map((f): [string, string | null] => [f, id]) });
+        if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the menu is in use', 409, undefined, 'in_use', { usage });
         await this.store.deleteMenu(id);
         await this.audit('site.menu.delete', caller, `menu:${id}`, `Menu "${menu.name}" deleted`, { siteId: site.id });
+    }
+
+    // ---------------------------------------------------------------- parts (Phase 4)
+
+    /** `header` / `footer` of a site request: absent undefined, null or '' null (the built-in one), else the part id. */
+    private readSiteChrome(body: Json, key: 'header' | 'footer'): string | null | undefined {
+        const value = body[key];
+        if (value === undefined) return undefined;
+        if (value === null || value === '') return null;
+        if (typeof value !== 'string') throw new SiteError(`${key} must be a part id or null`, 400, key, 'invalid_type');
+        return value;
+    }
+
+    /** The parts the engine knows (header, footer, shared) of a site as `{ id: { kind } }`: what `validateDocument` and `validateChrome` take as `parts`. */
+    private async partsMap(siteId: string): Promise<Record<string, { kind: PartKind & ('header' | 'footer' | 'shared') }>> {
+        const out: Record<string, { kind: 'header' | 'footer' | 'shared' }> = {};
+        for (const p of await this.store.listParts(siteId)) if ((BUNDLE_PART_KINDS as readonly string[]).includes(p.kind)) out[p.id] = { kind: p.kind as 'header' | 'footer' | 'shared' };
+        return out;
+    }
+
+    /** `header` / `footer` of a page request (`default`, `none`, a part id; null and '' are `default`); absent: the current value. */
+    private async readPageChrome(siteId: string, body: Json, current: { header: string; footer: string }): Promise<{ header: string; footer: string }> {
+        const out = { header: current.header, footer: current.footer };
+        const given: Json = {};
+        for (const key of ['header', 'footer'] as const) {
+            if (body[key] === undefined) continue;
+            const value = body[key] === null || body[key] === '' ? 'default' : body[key];
+            given[key] = value;
+            if (typeof value === 'string') out[key] = value;
+        }
+        if (Object.keys(given).length) {
+            const errors = validateChrome(given, await this.partsMap(siteId));
+            if (errors.length) throw new SiteError(errors[0].message, 400, errors[0].path || 'header', errors[0].code);
+        }
+        return out;
+    }
+
+    private partSummary(p: PartRecord) {
+        return { id: p.id, siteId: p.siteId, kind: p.kind, name: p.name, revision: p.revision, createdAt: p.createdAt, updatedAt: p.updatedAt, createdBy: p.createdBy, updatedBy: p.updatedBy };
+    }
+
+    private partJson(p: PartRecord) {
+        return { ...this.partSummary(p), document: normalizeDocument(p.document, catalog) };
+    }
+
+    private async requirePart(id: string): Promise<{ part: PartRecord; site: SiteRecord }> {
+        const part = ID_PATTERN.test(id) && !id.startsWith(BUILTIN_PART_PREFIX) ? await this.store.getPart(id) : undefined;
+        if (!part) throw new SiteError('part not found', 404);
+        return { part, site: await this.requireSite(part.siteId) };
+    }
+
+    /** The documents of a site and where each is used: pages (the draft and, when it differs, the published revision) and parts. */
+    private async documentsOf(siteId: string) {
+        const pages = await this.store.listPages(siteId);
+        const paths = this.pathsOf(pages);
+        const out: Array<{ page?: { id: string; title: string; path: string }; part?: PartRecord; documents: PageDocument[]; chrome: Array<['header' | 'footer', string]> }> = [];
+        for (const p of pages) {
+            const documents = [p.document];
+            const chrome: Array<['header' | 'footer', string]> = [['header', p.header], ['footer', p.footer]];
+            if (p.publishedRevision !== null && p.publishedRevision !== p.revision) {
+                const r = await this.store.getRevision(p.id, p.publishedRevision);
+                if (r) {
+                    documents.push(r.snapshot.document);
+                    chrome.push(['header', r.snapshot.header ?? 'default'], ['footer', r.snapshot.footer ?? 'default']);
+                }
+            }
+            out.push({ page: { id: p.id, title: p.title, path: paths.get(p.id) ?? '/' }, documents, chrome });
+        }
+        for (const part of await this.store.listParts(siteId)) out.push({ part, documents: [part.document], chrome: [] });
+        return out;
+    }
+
+    /** Where a part is used: the site's header and footer, the header and footer of pages (draft and published), `shared` blocks of pages and parts. */
+    async partUsage(id: string) {
+        const { part, site } = await this.requirePart(id);
+        return this.partUsageOf(site, part.id);
+    }
+
+    private async partUsageOf(site: SiteRecord, partId: string) {
+        const pages: Array<{ id: string; title: string; path: string; uses: string[] }> = [];
+        const parts: Array<{ id: string; name: string; kind: PartKind }> = [];
+        for (const d of await this.documentsOf(site.id)) {
+            const uses = new Set<string>();
+            for (const [where, value] of d.chrome) if (value === partId) uses.add(where);
+            if (d.documents.some((doc) => collectRefs(doc).parts.has(partId))) uses.add('block');
+            if (!uses.size) continue;
+            if (d.page) pages.push({ ...d.page, uses: [...uses].sort() });
+            else if (d.part && d.part.id !== partId) parts.push({ id: d.part.id, name: d.part.name, kind: d.part.kind });
+        }
+        const siteFields = (['header', 'footer'] as const).filter((f) => site[f] === partId);
+        return { pages, parts, siteFields };
+    }
+
+    /** A theme that no longer has a palette colour some page or part still uses is refused (409 `in_use`, the usage lists them): nothing is broken silently. */
+    private async checkPaletteRemoval(site: SiteRecord, theme: ThemeTokens): Promise<void> {
+        const ids = (value: ThemeTokens | undefined) => new Set(((value as { palette?: Array<{ id?: unknown }> } | undefined)?.palette ?? []).map((c) => String(c?.id)));
+        const kept = ids(theme);
+        const removed = new Set([...ids(site.theme)].filter((id) => !kept.has(id)));
+        if (!removed.size) return;
+        const pages: Array<{ id: string; title: string; path: string }> = [];
+        const parts: Array<{ id: string; name: string; kind: PartKind }> = [];
+        const palette = new Set<string>();
+        for (const d of await this.documentsOf(site.id)) {
+            const used = new Set<string>();
+            for (const doc of d.documents) for (const id of collectRefs(doc).palettes) if (removed.has(id)) used.add(id);
+            if (!used.size) continue;
+            used.forEach((id) => palette.add(id));
+            if (d.page) pages.push(d.page);
+            else if (d.part) parts.push({ id: d.part.id, name: d.part.name, kind: d.part.kind });
+        }
+        if (palette.size) throw new SiteError('a palette colour in use cannot be removed from the theme', 409, 'theme', 'in_use', { usage: { pages, parts, siteFields: [], palette: [...palette].sort() } });
+    }
+
+    async listParts(siteId: string, query: Json) {
+        await this.requireSite(siteId);
+        const kind = v.queryString(query, 'kind');
+        if (kind !== undefined && !(PART_KINDS as readonly string[]).includes(kind)) throw new SiteError(`kind must be one of: ${PART_KINDS.join(', ')}`, 400, 'kind');
+        const q = v.queryString(query, 'q')?.toLowerCase();
+        const all = (await this.store.listParts(siteId)).filter((p) => (kind === undefined || p.kind === kind) && (!q || p.name.toLowerCase().includes(q)));
+        const { items, total } = this.paged(all, query);
+        return { items: items.map((p) => this.partSummary(p)), total };
+    }
+
+    async getPart(id: string) {
+        return this.partJson((await this.requirePart(id)).part);
+    }
+
+    /** A part's document, validated as the document of a part of its kind (a snippet and a template as page documents). */
+    private async checkPartDocument(siteId: string, kind: PartKind, value: unknown): Promise<PageDocument> {
+        return this.checkDocument(siteId, value, undefined, (BUNDLE_PART_KINDS as readonly string[]).includes(kind) ? (kind as 'header' | 'footer' | 'shared') : undefined);
+    }
+
+    /** Names are unique per site and kind, compared as trimmed text without regard to case (and the same on the three servers). */
+    private checkPartName(all: PartRecord[], kind: PartKind, name: string, exceptId: string): void {
+        const key = name.trim().toLowerCase();
+        if (all.some((p) => p.id !== exceptId && p.kind === kind && p.name.trim().toLowerCase() === key)) throw new SiteError(`a ${kind} part named "${name}" exists already`, 409, 'name', 'name_taken');
+    }
+
+    private async writePart(part: PartRecord, options: { create: boolean; expectedRevision?: number }): Promise<void> {
+        try {
+            await this.store.savePart(part, options);
+        } catch (err) {
+            if (err instanceof RevisionConflictError) throw new SiteError('the part was changed by someone else; reload it', 409, 'revision', 'conflict');
+            if (err instanceof StoreConflictError) throw new SiteError(`the part could not be saved: a ${err.what} exists already`, 409, undefined, 'conflict');
+            throw err;
+        }
+    }
+
+    async createPart(siteId: string, body: unknown, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        await this.requireSite(siteId);
+        return this.locked(`pages:${siteId}`, async () => {
+            if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+            const kind = v.oneOf(body, 'kind', PART_KINDS);
+            if (!kind) throw new SiteError(`kind is required: one of ${PART_KINDS.join(', ')}`, 400, 'kind');
+            const name = v.text(body, 'name', 100, { required: true })!;
+            const all = await this.store.listParts(siteId);
+            if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
+            this.checkPartName(all, kind, name, '');
+            const document = await this.checkPartDocument(siteId, kind, body.document ?? { version: 1, blocks: [] });
+            const now = this.iso();
+            const part: PartRecord = { id: newId(), siteId, kind, name, document, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller) };
+            await this.writePart(part, { create: true });
+            await this.audit('site.part.create', caller, `part:${part.id}`, `Part "${name}" (${kind}) created`, { siteId, partId: part.id, kind });
+            return this.partJson(part);
+        });
+    }
+
+    async updatePart(id: string, body: unknown, caller: SiteCaller) {
+        // The permission first, before anything about the part is looked up
+        this.require(caller, SitePermissions.Edit);
+        const first = await this.requirePart(id);
+        // A header or footer the site uses is part of its design
+        if (first.site.header === id || first.site.footer === id) this.require(caller, SitePermissions.Design);
+        return this.locked(`pages:${first.site.id}`, async () => {
+            if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+            const { part, site } = await this.requirePart(id);
+            const expected = v.integer(body, 'revision', 1, 2_000_000_000);
+            if (expected === undefined) throw new SiteError('revision is required', 400, 'revision');
+            if (body.kind !== undefined && body.kind !== part.kind) throw new SiteError('the kind of a part cannot be changed', 400, 'kind', 'immutable');
+            const next: PartRecord = { ...part };
+            const name = v.text(body, 'name', 100, { required: body.name !== undefined });
+            if (name) {
+                this.checkPartName(await this.store.listParts(site.id), part.kind, name, part.id);
+                next.name = name;
+            }
+            if (body.document !== undefined) next.document = await this.checkPartDocument(site.id, part.kind, body.document);
+            next.revision = part.revision + 1;
+            next.updatedAt = this.iso();
+            next.updatedBy = actorName(caller);
+            await this.writePart(next, { create: false, expectedRevision: expected });
+            await this.audit('site.part.update', caller, `part:${id}`, `Part "${next.name}" saved (revision ${next.revision})`, { siteId: site.id, partId: id, revision: next.revision });
+            return this.partJson(next);
+        });
+    }
+
+    async duplicatePart(id: string, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Edit);
+        const first = await this.requirePart(id);
+        return this.locked(`pages:${first.site.id}`, async () => {
+            const { part, site } = await this.requirePart(id);
+            const all = await this.store.listParts(site.id);
+            if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
+            let name = `${part.name} (copy)`.slice(0, 100);
+            for (let n = 2; all.some((p) => p.kind === part.kind && p.name.trim().toLowerCase() === name.toLowerCase()); n++) name = `${part.name.slice(0, 100 - ` (copy ${n})`.length)} (copy ${n})`;
+            const now = this.iso();
+            const copy: PartRecord = { ...structuredClone(part), id: newId(), name, revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller) };
+            await this.writePart(copy, { create: true });
+            await this.audit('site.part.create', caller, `part:${copy.id}`, `Part "${name}" created by duplicating "${part.name}"`, { siteId: site.id, partId: copy.id, from: id, kind: part.kind });
+            return this.partJson(copy);
+        });
+    }
+
+    async deletePart(id: string, caller: SiteCaller): Promise<void> {
+        this.require(caller, SitePermissions.Edit);
+        const first = await this.requirePart(id);
+        await this.locked(`pages:${first.site.id}`, async () => {
+            const { part, site } = await this.requirePart(id);
+            const usage = await this.partUsageOf(site, id);
+            if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the part is in use', 409, undefined, 'in_use', { usage });
+            await this.store.deletePart(id);
+            await this.audit('site.part.delete', caller, `part:${id}`, `Part "${part.name}" deleted`, { siteId: site.id, partId: id, kind: part.kind });
+        });
     }
 
     // ---------------------------------------------------------------- forms
@@ -1547,7 +1839,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Edit);
         const form = await this.requireForm(id);
         const usage = await this.usageOf(form.siteId, (refs) => refs.forms.has(id));
-        if (usage.pages.length) throw new SiteError('the form is used by a page', 409, undefined, 'in_use', { usage });
+        if (usage.pages.length || usage.parts.length) throw new SiteError('the form is used by a page or a part', 409, undefined, 'in_use', { usage });
         await this.store.deleteForm(id);
         if (form.publicFields.length) await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.form.delete', caller, `form:${id}`, `Form "${form.name}" deleted`, { siteId: form.siteId });
@@ -1723,6 +2015,10 @@ export class SiteService {
         const pages = await this.store.listPages(siteId);
         const paths = this.pathsOf(pages);
         const used: Array<{ id: string; title: string; path: string }> = [];
+        const usedParts: Array<{ id: string; name: string; kind: PartKind }> = [];
+        for (const part of await this.store.listParts(siteId)) {
+            if (matches(collectRefs(part.document), null)) usedParts.push({ id: part.id, name: part.name, kind: part.kind });
+        }
         for (const p of pages) {
             const docs: Array<{ document: PageDocument; og: string | null }> = [{ document: p.document, og: p.seoOgImageMediaId }];
             if (p.publishedRevision !== null && p.publishedRevision !== p.revision) {
@@ -1733,13 +2029,13 @@ export class SiteService {
                 used.push({ id: p.id, title: p.title, path: paths.get(p.id) ?? '/' });
             }
         }
-        return { pages: used, siteFields: (site?.fields ?? []).filter(([, id]) => id !== null).map(([name]) => name) };
+        return { pages: used, parts: usedParts, siteFields: (site?.fields ?? []).filter(([, id]) => id !== null).map(([name]) => name) };
     }
 
     async mediaUsage(id: string) {
         const media = await this.requireMedia(id);
         const site = await this.requireSite(media.siteId);
-        return this.usageOf(media.siteId, (refs, og) => refs.media.has(id) || og === id, { fields: [['logoMediaId', site.logoMediaId === id ? id : null], ['faviconMediaId', site.faviconMediaId === id ? id : null]] });
+        return this.usageOf(media.siteId, (refs, og) => refs.media.has(id) || og === id, { fields: [['logoMediaId', site.logoMediaId === id ? id : null], ['faviconMediaId', site.faviconMediaId === id ? id : null], ['theme', ((site.theme as { fonts?: { custom?: Array<{ media?: string }> } }).fonts?.custom ?? []).some((f) => f.media === id) ? id : null]] });
     }
 
     // ---------------------------------------------------------------- submissions
@@ -1833,6 +2129,7 @@ export class SiteService {
         if (file.buffer.length > this.maxUploadBytes) throw new SiteError(`the file is larger than ${this.options.maxUploadMb ?? 10} MB`, 413, 'file', 'too_large');
         const type = sniffMediaType(file.buffer);
         if (!type) throw new SiteError(`the file is not one of: ${MEDIA_TYPES.join(', ')}`, 415, 'file', 'unsupported_type');
+        if (type.contentType === 'font/woff2' && file.buffer.length > MAX_FONT_BYTES) throw new SiteError('a font is at most 2 MB', 413, 'file', 'too_large');
         const alt = (typeof fields.alt === 'string' ? fields.alt.replace(/\u0000/g, '').trim() : '') || '';
         if (v.codePoints(alt) > 500) throw new SiteError('alt is longer than 500 characters', 400, 'alt');
         if (type.image && !alt) throw new SiteError('alt is required for images', 400, 'alt');
@@ -1875,7 +2172,7 @@ export class SiteService {
         this.require(caller, SitePermissions.Edit);
         const media = await this.requireMedia(id);
         const usage = await this.mediaUsage(id);
-        if (usage.pages.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
+        if (usage.pages.length || usage.parts.length || usage.siteFields.length) throw new SiteError('the file is in use', 409, undefined, 'in_use', { usage });
         await this.store.deleteMedia(id);
         await this.files.delete(id).catch(() => undefined);
         await this.audit('site.media.delete', caller, `media:${id}`, `File "${media.fileName}" deleted`, { siteId: media.siteId });

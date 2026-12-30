@@ -5,16 +5,23 @@ export interface DocumentRefs {
     media: Set<string>;
     forms: Set<string>;
     pages: Set<string>;
+    /** Part ids of `part` fields (`shared` blocks) and menu ids of `menu` fields. */
+    parts: Set<string>;
+    menus: Set<string>;
+    /** Palette colour ids of `palette:<id>` style values. */
+    palettes: Set<string>;
 }
 
 /** The media, form and page ids a document points at (by the catalogue's field types, also inside list rows). */
 export function collectRefs(doc: PageDocument): DocumentRefs {
-    const refs: DocumentRefs = { media: new Set(), forms: new Set(), pages: new Set() };
+    const refs: DocumentRefs = { media: new Set(), forms: new Set(), pages: new Set(), parts: new Set(), menus: new Set(), palettes: new Set() };
     const byType = new Map(catalog.blocks.map((b) => [b.type, b]));
     const visitValue = (field: Field, value: unknown) => {
         if (value === undefined || value === null) return;
         if (field.type === 'media' && typeof value === 'string' && value) refs.media.add(value);
         else if (field.type === 'form' && typeof value === 'string' && value) refs.forms.add(value);
+        else if (field.type === 'part' && typeof value === 'string' && value) refs.parts.add(value);
+        else if (field.type === 'menu' && typeof value === 'string' && value) refs.menus.add(value);
         else if (field.type === 'link' && typeof value === 'object' && (value as { type?: unknown }).type === 'page' && typeof (value as { pageId?: unknown }).pageId === 'string') refs.pages.add((value as { pageId: string }).pageId);
         else if (field.type === 'list' && Array.isArray(value)) {
             for (const row of value) {
@@ -22,10 +29,23 @@ export function collectRefs(doc: PageDocument): DocumentRefs {
             }
         }
     };
+    /** `style` = `{ base?, tablet?, mobile? }` of enumerated values: `backgroundImage` is a media id, `palette:<id>` a colour of the theme. */
+    const visitStyle = (style: unknown) => {
+        if (!style || typeof style !== 'object') return;
+        for (const set of Object.values(style as Record<string, unknown>)) {
+            if (!set || typeof set !== 'object') continue;
+            for (const [key, value] of Object.entries(set as Record<string, unknown>)) {
+                if (typeof value !== 'string' || !value) continue;
+                if (key === 'backgroundImage') refs.media.add(value);
+                else if (value.startsWith('palette:')) refs.palettes.add(value.slice('palette:'.length));
+            }
+        }
+    };
     const visit = (blocks: BlockNode[] | undefined) => {
         for (const block of blocks ?? []) {
             const def = byType.get(block.type);
             for (const field of def?.fields ?? []) visitValue(field, block.settings?.[field.name]);
+            visitStyle(block.style);
             visit(block.children);
         }
     };

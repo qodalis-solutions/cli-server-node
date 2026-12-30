@@ -178,6 +178,77 @@ class PagesProcessor extends CliCommandProcessor {
     }
 }
 
+class PartsListProcessor extends SiteProcessor {
+    command = 'list';
+    description = 'Lists the parts of a site: headers, footers, shared sections, snippets and templates';
+    acceptsValue = true;
+    requiredPermissions = [SitePermissions.Read];
+    parameters = [new CliCommandParameterDescriptor('kind', 'header, footer, shared, snippet or template', false, 'string'), new CliCommandParameterDescriptor('q', 'Part of the name', false, 'string'), jsonParam, ...QdPaging.parameters()];
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.run(out, async () => {
+            const siteId = this.one(command, 'name the site: site parts list <site>');
+            const { page, query } = this.paging(command);
+            const { items, total } = await this.service.listParts(siteId, { ...query, ...(command.args?.kind ? { kind: String(command.args.kind) } : {}), ...(command.args?.q ? { q: String(command.args.q) } : {}) });
+            if (command.args?.json) return void out.text(JSON.stringify({ items, total }, null, 2));
+            if (!items.length) return void out.info('No parts.');
+            out.table(
+                items.map((p) => [p.id, p.kind, p.name, p.revision, p.updatedAt]),
+                [col.code('Id'), col.text('Kind'), col.text('Name'), col.number('Revision'), col.datetime('Updated')],
+                { page, total, rowCommand: items.map((p) => `site parts show ${p.id}`) },
+            );
+        });
+    }
+}
+
+class PartsShowProcessor extends SiteProcessor {
+    command = 'show';
+    description = 'Shows a part with its document and where it is used';
+    acceptsValue = true;
+    requiredPermissions = [SitePermissions.Read];
+    parameters = [jsonParam];
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.run(out, async () => {
+            const id = this.one(command, 'name the part: site parts show <part>');
+            const part = await this.service.getPart(id);
+            const usage = await this.service.partUsage(id);
+            if (command.args?.json) return void out.text(JSON.stringify({ ...part, usage }, null, 2));
+            out.text(`${part.name} (${part.kind}), revision ${part.revision}, ${part.updatedAt}`);
+            out.text(`Used by: ${usage.siteFields.map((f) => `site ${f}`).concat(usage.pages.map((p) => `page ${p.path} (${p.uses.join(', ')})`), usage.parts.map((p) => `part ${p.name}`)).join('; ') || 'nothing'}`);
+            out.text(JSON.stringify(part.document, null, 2));
+        });
+    }
+}
+
+class PartsRmProcessor extends SiteProcessor {
+    command = 'rm';
+    description = 'Deletes parts (a part that is used cannot be deleted)';
+    acceptsValue = true;
+    requiredPermissions = [SitePermissions.Edit];
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.run(out, async () => {
+            const ids = argsOf(command);
+            if (!ids.length) throw new SiteError('name the parts: site parts rm <part>...');
+            for (const id of ids) await this.service.deletePart(id, terminalCaller());
+            out.success(`Deleted ${ids.length} part(s).`);
+        });
+    }
+}
+
+class PartsProcessor extends CliCommandProcessor {
+    command = 'parts';
+    description = 'Parts (headers, footers, shared sections, snippets, templates): list, show, rm';
+    processors: ICliCommandProcessor[];
+    private readonly list: PartsListProcessor;
+    constructor(service: SiteService) {
+        super();
+        this.list = new PartsListProcessor(service);
+        this.processors = [this.list, new PartsShowProcessor(service), new PartsRmProcessor(service)];
+    }
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.list.handleOutputAsync(command, out);
+    }
+}
+
 class PublishProcessor extends SiteProcessor {
     command = 'publish';
     description = 'Publishes the site again (a new version with the current menus, theme and uploads)';
@@ -505,6 +576,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
         this.processors = [
             this.sites,
             new PagesProcessor(service),
+            new PartsProcessor(service),
             new PublishProcessor(service),
             new VersionsProcessor(service),
             new RedirectsProcessor(service),

@@ -375,4 +375,32 @@ describe('site permissions', () => {
         // the editor sees the difference only after the permission passed
         expect((await call('put', `/pages/${missing}`, tokens.editor, { revision: 1, title: 'x' })).status).toBe(404);
     });
+
+    it('P4 parts: reading needs site:read; create, update, duplicate and delete need site:edit and answer 403 before the part is looked up (an existing and a missing id alike); a header or footer the site uses needs site:design to change, and the site\'s header and footer fields need site:design', async () => {
+        const { tokens, call, site } = await protectedServer();
+        const part = (await call('post', `/sites/${site.id}/parts`, tokens.editor, { kind: 'header', name: 'H' })).body;
+        expect(part.id).toBeDefined();
+        const missing = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        for (const id of [part.id, missing]) {
+            for (const [method, path, body] of [
+                ['put', `/parts/${id}`, { revision: 1, name: 'x' }],
+                ['post', `/parts/${id}/duplicate`, undefined],
+                ['delete', `/parts/${id}`, undefined],
+            ] as Array<['put' | 'post' | 'delete', string, object | undefined]>) {
+                for (const role of [tokens.reader, tokens.publisher, tokens.designer, tokens.forms]) {
+                    const res = await call(method, path, role, body);
+                    expect([method, path, res.status]).toEqual([method, path, 403]);
+                }
+            }
+        }
+        expect((await call('post', `/sites/${site.id}/parts`, tokens.reader, { kind: 'header', name: 'R' })).status).toBe(403);
+        for (const path of [`/sites/${site.id}/parts`, `/parts/${part.id}`, `/parts/${part.id}/usage`]) expect([path, (await call('get', path, tokens.reader)).status]).toEqual([path, 200]);
+        expect((await call('put', `/parts/${missing}`, tokens.editor, { revision: 1 })).status).toBe(404);
+        // the site's own header choice is design
+        expect((await call('put', `/sites/${site.id}`, tokens.editor, { header: part.id })).status).toBe(403);
+        expect((await call('put', `/sites/${site.id}`, tokens.designer, { header: part.id })).status).toBe(200);
+        // and a part the site uses is changed by someone who may design
+        expect((await call('put', `/parts/${part.id}`, tokens.editor, { revision: 1, name: 'Z' })).status).toBe(403);
+        expect((await call('put', `/parts/${part.id}`, tokens.everything, { revision: 1, name: 'Z' })).status).toBe(200);
+    });
 });
