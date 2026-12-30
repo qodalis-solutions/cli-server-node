@@ -25,7 +25,8 @@ import { serverPluginProcessors } from './admin-server-plugins-command';
 import { AdminPluginsDepsProcessor } from './admin-plugin-deps-command';
 import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 import type { ServerPluginMarketplace } from '../services/server-plugin-marketplace';
-import type { IQdServerRestart } from '@qodalis/server-abstractions';
+import { normalizeLogLevel, QD_LOG_MAX_LIMIT } from '@qodalis/server-abstractions';
+import type { IQdServerRestart, QdLogLevel, QdLogRecord, QdLogStore } from '@qodalis/server-abstractions';
 import type { UpdateChecker } from '../services/update-checker';
 import { AdminConsoleProcessor } from './admin-console-command';
 import { AdminPluginsShowProcessor, MODULE_TONES } from './admin-plugin-show-command';
@@ -46,6 +47,8 @@ export interface AdminCommandDeps {
     sampler: StatusSampler;
     moduleRegistry: ModuleRegistry;
     logBuffer: LogRingBuffer;
+    /** The log store a plugin published (`logs.store`), looked up at each run: `admin logs` reads its history from it, else from the buffer. */
+    logStore?: () => QdLogStore | undefined;
     clients: WsClientsDeps;
     installedPlugins: () => ReadonlyArray<QdInstalledPlugin>;
     /** The plugins' dependency graph (`admin plugins deps`); absent: the command is not offered. */
@@ -383,6 +386,33 @@ export function formatLogLine(entry: LogEntry): string {
 
 const MAX_LOG_LINES = 1000;
 
+/** The newest `limit` entries of a log store, oldest first, read in pages of at most 500 (the store answers newest first). */
+async function newestFromStore(
+    store: QdLogStore,
+    filters: { level?: string; search?: string; service?: string; from?: Date },
+    limit: number,
+): Promise<{ entries: QdLogRecord[]; total: number | null; hasMore: boolean }> {
+    const levels = (filters.level ?? '').split(',').map((l) => normalizeLogLevel(l)).filter((l): l is QdLogLevel => !!l);
+    const entries: QdLogRecord[] = [];
+    let total: number | null = null;
+    let hasMore = false;
+    while (entries.length < limit) {
+        const page = await store.query({
+            levels,
+            search: filters.search,
+            service: filters.service,
+            from: filters.from,
+            limit: Math.min(QD_LOG_MAX_LIMIT, limit - entries.length),
+            offset: entries.length,
+        });
+        total = page.total;
+        hasMore = page.hasMore;
+        entries.push(...page.entries);
+        if (page.entries.length === 0 || !page.hasMore) break;
+    }
+    return { entries: entries.reverse(), total, hasMore };
+}
+
 /** Tones of the log levels. */
 export const LOG_LEVEL_TONES = { DEBUG: 'muted', INFO: 'info', WARN: 'warning', ERROR: 'error' } as const;
 const LEVEL_NAMES = new Set<string>(LOG_LEVELS);
@@ -405,7 +435,7 @@ class AdminLogsProcessor extends CliCommandProcessor {
         { command: 'admin logs --search timeout -n 200', description: 'The last 200 entries mentioning timeout' },
     ];
 
-    constructor(private readonly logBuffer: LogRingBuffer) {
+    constructor(private readonly logBuffer: LogRingBuffer, private readonly logStore: () => QdLogStore | undefined = () => undefined) {
         super();
     }
 
@@ -447,19 +477,33 @@ class AdminLogsProcessor extends CliCommandProcessor {
         const levels = typeof level === 'string' ? level.replace(/\bwarning\b/gi, 'warn') : undefined;
         const filters = { level: levels, search: search as string | undefined, service: service as string | undefined, from: since };
         // The newest `limit` entries, oldest first (like tail)
-        const { total } = this.logBuffer.query({ ...filters, limit: 0 });
-        const result = this.logBuffer.query({ ...filters, limit, offset: Math.max(0, total - limit) });
+        let total: number | null;
+        let entries: Array<Pick<LogEntry, 'timestamp' | 'level' | 'source' | 'message'>>;
+        let hasMore = false;
+        const store = this.logStore();
+        if (store) {
+            try {
+                ({ entries, total, hasMore } = await newestFromStore(store, filters, limit));
+            } catch (err) {
+                return fail(`The log store (${store.name}) is unavailable: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        } else {
+            const counted = this.logBuffer.query({ ...filters, limit: 0 });
+            total = counted.total;
+            entries = this.logBuffer.query({ ...filters, limit, offset: Math.max(0, counted.total - limit) }).entries;
+        }
         if (command.args?.json) {
-            out.text(json({ entries: result.entries, total }));
+            out.text(json({ entries, total }));
             return 0;
         }
-        if (result.entries.length === 0) {
+        if (entries.length === 0) {
             out.info('No log entries match.');
             return 0;
         }
-        if (total > result.entries.length) out.info(`Last ${result.entries.length} of ${total} entries`);
+        if (total !== null && total > entries.length) out.info(`Last ${entries.length} of ${total} entries`);
+        else if (total === null && hasMore) out.info(`Last ${entries.length} entries`);
         out.table(
-            result.entries.map((e) => [e.timestamp, e.level, e.source || '-', e.message]),
+            entries.map((e) => [e.timestamp, e.level, e.source || '-', e.message]),
             [col.datetime('Time'), col.status('Level', LOG_LEVEL_TONES), col.text('Source'), col.text('Message')],
         );
         return 0;
@@ -484,7 +528,7 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
     constructor(deps: AdminCommandDeps) {
         super();
         this.status = new AdminStatusProcessor(deps);
-        this.processors = [this.status, new AdminPluginsProcessor(deps), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
+        this.processors = [this.status, new AdminPluginsProcessor(deps), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer, deps.logStore)];
         if (deps.marketplace) this.processors.push(new AdminConsoleProcessor(deps.marketplace));
         if (deps.restart) this.processors.push(new AdminRestartProcessor(deps.restart));
         if (deps.updates) this.processors.push(new AdminUpdatesProcessor(deps.updates));

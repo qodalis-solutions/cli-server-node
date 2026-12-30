@@ -33,7 +33,7 @@ import {
     ConsoleMarketplaceOptions,
     resolveConsolePluginsDir,
 } from './services/console-marketplace';
-import { CONSOLE_MODULES_PREFIX, QdCacheControl } from '@qodalis/server-abstractions';
+import { CONSOLE_MODULES_PREFIX, LOGS_STORE_SERVICE, QdCacheControl, type QdLogStore } from '@qodalis/server-abstractions';
 import { realpathSync } from 'fs';
 import { join, resolve, sep } from 'path';
 import { DATA_DIR_HINT, QD_DATA_DIR_ENV, unwritableFoldersWarning } from './services/plugins-folder';
@@ -344,6 +344,8 @@ export class QdAdminBuilder {
             executor.addFilter(moduleRegistry);
         }
         const logBuffer = new LogRingBuffer();
+        // The log store a plugin published (logs-seq): looked up at each request, so the order the plugins load in does not matter
+        const logStore = () => builder.pluginServices?.get<QdLogStore>(LOGS_STORE_SERVICE);
 
         const broadcast: (msg: Record<string, unknown>) => void =
             broadcastFn
@@ -580,7 +582,7 @@ export class QdAdminBuilder {
         router.use('/config', authMiddleware, createConfigController(() => builder.config));
 
         // Logs
-        router.use('/logs', authMiddleware, createLogsController(logBuffer));
+        router.use('/logs', authMiddleware, createLogsController(logBuffer, logStore));
 
         // WebSocket clients
         router.use('/ws/clients', authMiddleware, createWsClientsController(eventSocketManager));
@@ -647,6 +649,7 @@ export class QdAdminBuilder {
             sampler: statusSampler,
             moduleRegistry,
             logBuffer,
+            logStore,
             clients: eventSocketManager,
             installedPlugins: () => builder.installedPlugins ?? [],
             dependencyGraph,

@@ -2,7 +2,7 @@
  * Circular buffer capturing application logs for the Qodalis Console.
  */
 import { format } from 'util';
-import { redactSecretValues } from '@qodalis/server-abstractions';
+import { redactSecrets, redactSecretValues } from '@qodalis/server-abstractions';
 
 /** A single log entry captured by the ring buffer. */
 export interface LogEntry {
@@ -74,16 +74,7 @@ export interface LogQueryResult {
     services: string[];
 }
 
-/**
- * Matches a secret written after a `password`/`secret`/`token` label
- * (`password: x`, `token=x`, `password for user "root": x`).
- */
-const SECRET_PATTERN = /\b((?:password|passwd|secret|token)\b(?:\s+for\s+user\s+"[^"]*")?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi;
-
-/** Replaces values that look like secrets (see {@link SECRET_PATTERN}) with `[REDACTED]`. */
-export function redactSecrets(message: string): string {
-    return message.replace(SECRET_PATTERN, '$1[REDACTED]');
-}
+export { redactSecrets };
 
 /** The test an entry must pass for the level, search and service filters. */
 export function logEntryFilter(params: Pick<LogQueryParams, 'level' | 'search' | 'service'>): (entry: LogEntry) => boolean {

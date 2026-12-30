@@ -338,6 +338,7 @@ export {
 } from './plugin-setup';
 export { PagingError, PageRequest, pagingOf, readPaging, pageOf, matchesText, sendPagingError } from './paging';
 export * from './secrets';
+export * from './logs';
 export * from './secret-backends';
 export * from './connections';
 export * from './connection-errors';
