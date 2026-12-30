@@ -155,6 +155,11 @@ export function expectedContentType(path: string): string | undefined {
     return undefined;
 }
 
+/** What is stored and served as a build file's Content-Type: the one its path implies with `; charset=utf-8` (every file of a site is text read as UTF-8); the parameters of the claimed type are ignored. */
+export function storedContentType(path: string, claimed: string): string {
+    return `${expectedContentType(path) ?? claimed.split(';')[0].trim().toLowerCase()}; charset=utf-8`;
+}
+
 const VIDEO_FRAME_SOURCES = ['https://www.youtube-nocookie.com/', 'https://player.vimeo.com/'];
 
 /**
@@ -200,12 +205,45 @@ export function unsafeHtml(html: string): string | undefined {
     for (let m = frames.exec(html); m; m = frames.exec(html)) {
         const end = frameEnd.after(m.index + m[0].length);
         if (end === Infinity) break;
-        const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(html.slice(m.index, end + 1));
-        const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
+        const value = attributeValue(html, m.index + m[0].length, end, 'src').trim();
         if (!VIDEO_FRAME_SOURCES.some((p) => value.toLowerCase().startsWith(p))) return 'an <iframe> outside the video hosts';
         frames.lastIndex = end + 1;
     }
     return undefined;
+}
+
+/**
+ * The value of the first attribute called `name` (case-insensitive, the whole attribute name: `data-src` is not `src`) in the tag text `html[from, end)`, or '' when it has none or no
+ * value. One pass over the tag: names run to whitespace, `=`, `/` or `>`; a value is `"..."`, `'...'` or runs to whitespace.
+ */
+function attributeValue(html: string, from: number, end: number, name: string): string {
+    let i = from;
+    while (i < end) {
+        while (i < end && /[\s/]/.test(html[i])) i++;
+        const start = i;
+        while (i < end && !/[\s=/>]/.test(html[i])) i++;
+        const attribute = html.slice(start, i).toLowerCase();
+        while (i < end && /\s/.test(html[i])) i++;
+        let value = '';
+        if (html[i] === '=') {
+            i++;
+            while (i < end && /\s/.test(html[i])) i++;
+            const quote = html[i];
+            if (quote === '"' || quote === "'") {
+                let stop = i + 1;
+                while (stop < end && html[stop] !== quote) stop++;
+                value = html.slice(i + 1, stop);
+                i = stop + 1;
+            } else {
+                const valueStart = i;
+                while (i < end && !/\s/.test(html[i])) i++;
+                value = html.slice(valueStart, i);
+            }
+        }
+        if (attribute === name) return value;
+        if (i === start) i++;
+    }
+    return '';
 }
 
 /** The position of the first `>` at or after a position, for positions asked in increasing order: one `indexOf` per `>` (Infinity: none). */
@@ -913,6 +951,8 @@ export class SiteService {
         if (page.id === site.homePageId) throw new SiteError('the home page cannot be duplicated', 400, undefined, 'home_page');
         const pages = await this.store.listPages(site.id);
         if (pages.length >= LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
+        // The copy lands under the same parent, so copying an item page is always refused (409 item_page_exists); a page has no subtree copied, only the page itself
+        if (page.kind === 'item') this.checkOneItemPage(pages, page.parentId, '', 'kind');
         const siblings = pages.filter((p) => p.parentId === page.parentId);
         const slug = await uniqueSlug(page.slug, (s) => siblings.some((p) => p.slug === s));
         const now = this.iso();
@@ -1184,7 +1224,7 @@ export class SiteService {
                 const pruned = await this.store.commitPublish({
                     siteId,
                     version,
-                    files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: f.contentType, status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
+                    files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"` })),
                     publish: publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id)).map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],
@@ -1234,8 +1274,13 @@ export class SiteService {
 
     async activateVersion(id: string, caller: SiteCaller) {
         this.require(caller, SitePermissions.Publish);
-        const { version, site } = await this.requireVersion(id);
-        await this.store.setActiveVersion(site.id, version.id, this.iso());
+        const first = await this.requireVersion(id);
+        // Serialised with publish (and other activations) of the same site, so the active version is always one that was chosen last
+        const { version, site } = await this.locked(`publish:${first.site.id}`, async () => {
+            const current = await this.requireVersion(id);
+            await this.store.setActiveVersion(current.site.id, current.version.id, this.iso());
+            return current;
+        });
         await this.audit('site.version.activate', caller, `version:${id}`, `Version ${version.number} of "${site.name}" activated`, { siteId: site.id, versionId: id, number: version.number });
         return this.versionJson(version, version.id);
     }

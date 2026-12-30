@@ -119,6 +119,8 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
 };
 
+const PAGE_PUBLISH_COLUMNS = ['Status', 'PublishedRevision', 'PublishedAt'];
+
 /** Columns the second migration step adds to tables of the first release (all nullable: a row of the first release reads as an ordinary page, no collections, no public fields). */
 const STEP2_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteSites', ['DataCollections', 'long', true]],
@@ -405,7 +407,8 @@ export class SqlSiteStore implements SiteStore {
         await this.tx(async (c) => {
             if (options.create) return this.insertNew(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site)], 'site');
             if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteSites', site.id, options.expectedRevision);
-            await this.update(c, 'SiteSites', this.siteValues(site), [['Id', site.id]]);
+            // An ordinary save never writes the publish state (the active version): publish and activate own it, so a save racing them cannot undo them
+            await this.update(c, 'SiteSites', this.siteValues(site).filter(([n]) => n !== 'ActiveVersionId'), [['Id', site.id]]);
         });
     }
     async deleteSite(id: string) {
@@ -449,14 +452,16 @@ export class SqlSiteStore implements SiteStore {
                 if (options.create) await this.insertNew(c, 'SitePages', [['Id', page.id], ...this.pageValues(page)], 'page');
                 else {
                     if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SitePages', page.id, options.expectedRevision);
-                    await this.update(c, 'SitePages', this.pageValues(page), [['Id', page.id]]);
+                    // Likewise the page's publish state (status, published revision and time) is written only by publish and unpublish
+                    await this.update(c, 'SitePages', this.pageValues(page).filter(([n]) => !PAGE_PUBLISH_COLUMNS.includes(n)), [['Id', page.id]]);
                 }
                 if (options.revision) {
                     const r = options.revision;
                     await this.remove(c, 'SiteRevisions', [['PageId', r.pageId], ['Revision', r.revision]]);
                     await this.insert(c, 'SiteRevisions', [['PageId', r.pageId], ['Revision', r.revision], ['Snapshot', JSON.stringify(r.snapshot)], ['CreatedAt', r.createdAt], ['CreatedBy', r.createdBy]]);
                     // The last `keepRevisions` stay, and the published one
-                    await c.db.query(`DELETE FROM ${c.t('SiteRevisions')} WHERE ${c.q('PageId')} = ? AND ${c.q('Revision')} <= ? AND ${c.q('Revision')} <> ?`, [r.pageId, r.revision - options.keepRevisions, page.publishedRevision ?? -1]);
+                    const stored = options.create ? undefined : numOrNull((await c.db.query<Row>(`SELECT ${c.q('PublishedRevision')} FROM ${c.t('SitePages')} WHERE ${c.q('Id')} = ?`, [page.id]))[0]?.PublishedRevision);
+                    await c.db.query(`DELETE FROM ${c.t('SiteRevisions')} WHERE ${c.q('PageId')} = ? AND ${c.q('Revision')} <= ? AND ${c.q('Revision')} <> ?`, [r.pageId, r.revision - options.keepRevisions, (options.create ? page.publishedRevision : stored) ?? -1]);
                 }
             });
         } catch (err) {

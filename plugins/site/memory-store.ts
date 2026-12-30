@@ -48,7 +48,8 @@ export class MemorySiteStore implements SiteStore {
         const current = this.sites.get(site.id);
         if (options.create && current) throw new StoreConflictError('site');
         if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
-        this.sites.set(site.id, copy(site));
+        // an ordinary save never writes the publish state: publish and activate own it
+        this.sites.set(site.id, copy(current && !options.create ? { ...site, activeVersionId: current.activeVersionId } : site));
     }
     async deleteSite(id: string) {
         for (const p of [...this.pages.values()].filter((x) => x.siteId === id)) await this.deletePage(p.id);
@@ -87,11 +88,13 @@ export class MemorySiteStore implements SiteStore {
         for (const other of this.pages.values()) {
             if (other.id !== page.id && other.siteId === page.siteId && other.parentId === page.parentId && other.slug === page.slug) throw new StoreConflictError('page slug');
         }
-        this.pages.set(page.id, copy(page));
+        // an ordinary save never writes the publish state (status, published revision and time): publish and unpublish own it
+        const merged = current && !options.create ? { ...page, status: current.status, publishedRevision: current.publishedRevision, publishedAt: current.publishedAt } : page;
+        this.pages.set(page.id, copy(merged));
         if (options.revision) {
             const r = options.revision;
             this.revisions.set(`${r.pageId}:${r.revision}`, copy(r));
-            this.pruneRevisions(page, options.keepRevisions);
+            this.pruneRevisions(merged, options.keepRevisions);
         }
     }
     private pruneRevisions(page: PageRecord, keep: number) {

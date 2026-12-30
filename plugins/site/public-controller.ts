@@ -1,4 +1,4 @@
-import { Router, urlencoded, type Request, type Response } from 'express';
+import { Router, json, urlencoded, type Request, type Response } from 'express';
 import { siteErrorHandler, wrap } from './controller';
 import { LIMITS, SiteError } from './model';
 import type { SiteService } from './service';
@@ -36,7 +36,11 @@ export function createPublicSiteController(service: SiteService): Router {
         res.end(req.method === 'HEAD' ? undefined : found.bytes);
     }));
 
-    router.post('/forms/:formId', urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+    router.post('/forms/:formId', (req, _res, next) => {
+        // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
+        const declared = Number(req.headers['content-length']);
+        next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
+    }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
         const ip = req.ip || req.socket?.remoteAddress || undefined;
