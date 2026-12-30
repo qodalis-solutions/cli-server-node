@@ -280,7 +280,7 @@ export class OsFileStorageProvider implements IFileStorageProvider {
         const pending: string[] = [];
         for (;;) {
             try {
-                const real = await fs.realpath.native(existing);
+                const real = await new Promise<string>((resolve, reject) => fsSync.realpath.native(existing, (e, p) => (e ? reject(e) : resolve(p))));
                 return pending.length > 0 ? nodePath.join(real, ...pending) : real;
             } catch {
                 const parent = nodePath.dirname(existing);
