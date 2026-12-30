@@ -219,6 +219,27 @@ describe('jobs previews', () => {
     });
 });
 
+describe('secret references in previews', () => {
+    it('a flow YAML with a secret:// reference shows the reference and no resolved value', async () => {
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const flows = new QdFlowsBuilder().useMemory().setConsoleDir(false).build();
+        cli.mountPlugin(flows);
+        try {
+            registerSecretRedaction('resolved-secret-value-9');
+            const yaml = 'name: hook\ntitle: Hook\ntrigger:\n  type: manual\nsteps:\n  - id: done\n    type: end\n    output:\n      token: secret://api-token\n';
+            const blocks = await previewOf(toolOf(flows.mcpProviders[0].getTools(), 'flows_save_draft'), { name: 'hook', yaml });
+            const text = everything(blocks);
+            expect(text).toContain('secret://api-token');
+            expect(text).not.toContain('resolved-secret-value-9');
+            expect(callouts(blocks)[0].tone).not.toBe('danger');
+        } finally {
+            await flows.dispose();
+            cli.eventSocketManager.dispose();
+            cli.logSocketManager.dispose();
+        }
+    });
+});
+
 describe('messaging_send preview', () => {
     const open: MessagingHarness[] = [];
     afterEach(async () => {
@@ -391,7 +412,7 @@ describe('data_query and data_saved_run classes', () => {
     it('data_saved_run is classed from the saved statement', async () => {
         const create = async (name: string, text: string) => ((await provider.facade.savedCreate({ name, source: 'rw', language: 'sql', query: text }, {})).data as { id: string }).id;
         const reader = await create('reader', 'select 1');
-        const writer = await create('writer', 'update t set a = 1');
+        const writer = await create('writer', 'update t set a = 1 where id = 2');
         const multi = await create('multi', 'select 1; drop table t');
         expect(await savedRun.classify!({ id: reader }, context)).toBe('read');
         expect(await savedRun.classify!({ id: writer }, context)).toBe('change');

@@ -117,6 +117,27 @@ const QUERY_TOOL_NOTE =
  * shared file `mcp-data-tools.json`, which the Python and .NET servers are held to as well.
  */
 
+/** The words of one SQL statement outside comments, strings, quoted names and parentheses (what is left decides what the statement is), upper case. */
+function topLevelWords(sql: string): string {
+    let text = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ').replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]/g, ' ');
+    // Parenthesised parts (subqueries, lists) are not the statement: a WHERE in one does not count as the statement's own
+    for (let before = ''; before !== text; ) {
+        before = text;
+        text = text.replace(/\([^()]*\)/g, ' ');
+    }
+    return ` ${text.replace(/[^A-Za-z0-9_]+/g, ' ').toUpperCase()} `;
+}
+
+/** One SQL statement that drops or truncates, alters with a DROP clause, or deletes or updates with no condition of its own. */
+function cannotBeUndone(statement: string): boolean {
+    const words = topLevelWords(statement);
+    const first = words.trim().split(' ')[0];
+    if (first === 'DROP' || first === 'TRUNCATE') return true;
+    if (first === 'ALTER') return words.includes(' DROP ');
+    if ((first === 'DELETE' || first === 'UPDATE') && !words.includes(' WHERE ')) return true;
+    return false;
+}
+
 export class DataExplorerMcpToolProvider implements McpToolProvider {
     readonly name = 'data-explorer';
     /** The operations: the same functions the `data` server command calls. */
@@ -161,7 +182,8 @@ export class DataExplorerMcpToolProvider implements McpToolProvider {
             case 'update':
             case 'delete':
             case 'ddl':
-                return 'change';
+                // What cannot be undone is destructive: drop, truncate, alter ... drop, and delete or update with no condition
+                return language === DataExplorerLanguage.Sql && cannotBeUndone(query) ? 'destructive' : 'change';
             case 'read':
                 // A read the guard refuses (it reaches outside the database): not a read
                 return 'change';
