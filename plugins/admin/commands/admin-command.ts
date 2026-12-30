@@ -280,7 +280,6 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
         private readonly enable: boolean,
     ) {
         super();
-        this.readOnly = false;
         this.command = enable ? 'enable' : 'disable';
         this.description = enable
             ? 'Enables a command module (its commands run again)'
@@ -330,7 +329,6 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
 
 class AdminPluginsProcessor extends CliCommandProcessor {
     command = 'plugins';
-    readOnly = true;
     aliases = ['modules'];
     description =
         'Plugins and command modules: list them, show one, enable or disable one; plugin dependencies (deps); server plugins from the plugin store: search, info, installed, install, update, remove';

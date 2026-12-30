@@ -329,7 +329,6 @@ function planProblems(plan: ServerPluginPlan): string {
 
 class InstallProcessor extends CliCommandProcessor {
     command = 'install';
-    readOnly = false;
     description =
         "Installs a server plugin from the plugin store (this server's package, the newest compatible version or name@version) with the plugins it requires; runs after a restart";
     acceptsValue = true;
@@ -411,7 +410,6 @@ class InstallProcessor extends CliCommandProcessor {
 
 class UpdateProcessor extends CliCommandProcessor {
     command = 'update';
-    readOnly = false;
     description =
         'Updates an installed server plugin to the newest compatible version (or name@version) with what it requires; refused when installed plugins need the current version, unless --force; runs after a restart';
     acceptsValue = true;

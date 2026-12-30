@@ -549,7 +549,6 @@ class StatsProcessor extends FlowsProcessor {
 
 class SourcesReloadProcessor extends FlowsProcessor {
     command = 'reload';
-    readOnly = false;
     description = 'Reloads a definition source now (flows reload <id>); a fault keeps the previous flows and exits 1';
     requiredPermissions = [FlowsPermissions.admin];
     parameters = [jsonParam];
@@ -570,7 +569,6 @@ class SourcesReloadProcessor extends FlowsProcessor {
 
 class SourcesProcessor extends FlowsProcessor {
     command = 'sources';
-    readOnly = true;
     description = 'The flow definition sources (code, files, directory, package, plugins) with their state; `sources reload <id>` reloads one';
     requiredPermissions = [FlowsPermissions.admin];
     parameters = [jsonParam];
@@ -645,6 +643,7 @@ class ExportProcessor extends FlowsProcessor {
 
 class ImportProcessor extends FlowsProcessor {
     command = 'import';
+    destructive = true;
     description = 'Imports the flows of YAML or JSON text as drafts, all or none (--overwrite replaces the draft of an existing flow)';
     requiredPermissions = [FlowsPermissions.edit];
     parameters = [definitionParam, new CliCommandParameterDescriptor('overwrite', 'Replace the draft of a flow of the same name', false, 'boolean'), jsonParam];

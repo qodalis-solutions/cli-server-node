@@ -470,6 +470,7 @@ class SecretsVersionsProcessor extends SecretsProcessor {
 
 class SecretsRestoreProcessor extends SecretsProcessor {
     command = 'restore';
+    destructive = true;
     description = 'Makes an old version of a secret the current one again, as a new version';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
@@ -642,6 +643,7 @@ class SecretsActivityProcessor extends SecretsProcessor {
 
 class SecretsMigrateProcessor extends SecretsProcessor {
     command = 'migrate';
+    destructive = true;
     description = 'Moves the secret settings that hold plain text into the vault (safe to repeat)';
     requiredPermissions = [SECRETS_ADMIN];
     async run(_command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
@@ -659,6 +661,7 @@ class SecretsMigrateProcessor extends SecretsProcessor {
 
 class SecretsRekeyProcessor extends SecretsProcessor {
     command = 'rekey';
+    destructive = true;
     description = 'Wraps the data keys of the secrets under the current master key (values are not re-encrypted)';
     requiredPermissions = [SECRETS_ADMIN];
     async run(_command: CliProcessCommand, out: ICliOutput, options: QdSecretsApiOptions): Promise<number> {
@@ -735,7 +738,7 @@ const folderDetail = (options: QdSecretsApiOptions, path: string) => {
 
 class SecretsFolderProcessor extends SecretsProcessor {
     command = 'folder';
-    readOnly = true;
+    readOnly: boolean | undefined = true;
     description = 'Shows a folder: its description, rules and how many secrets it holds';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -787,7 +790,7 @@ class SecretsFolderProcessor extends SecretsProcessor {
 
 class SecretsFolderSetProcessor extends SecretsFolderProcessor {
     command = 'folder-set';
-    readOnly = false;
+    readOnly: boolean | undefined = undefined; // the read-only mark of its base class does not apply
     description = 'Makes or changes a folder: a description and the rules of everything below it (rules need secrets:admin or the admin right)';
     requiredPermissions = [SECRETS_WRITE];
     protected readonly writes: boolean = true;
@@ -844,7 +847,7 @@ class SecretsFolderRenameProcessor extends SecretsProcessor {
 
 class SecretsRulesProcessor extends SecretsProcessor {
     command = 'rules';
-    readOnly = true;
+    readOnly: boolean | undefined = true;
     description = 'Shows who may use, read, reveal, change and administer a secret';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
@@ -881,7 +884,7 @@ class SecretsRulesProcessor extends SecretsProcessor {
 
 class SecretsRulesSetProcessor extends SecretsRulesProcessor {
     command = 'rules-set';
-    readOnly = false;
+    readOnly: boolean | undefined = undefined; // the read-only mark of its base class does not apply
     description = 'Sets who may use, read, reveal, change and administer a secret (needs secrets:admin or the admin right on it)';
     requiredPermissions = [SECRETS_WRITE];
     protected readonly writes: boolean = true;
@@ -982,6 +985,7 @@ const slotOf = (out: ICliOutput, limit: { reserve(key: string): unknown; retryAf
 
 class SecretsImportProcessor extends SecretsProcessor {
     command = 'import';
+    destructive = true;
     description = 'Imports a .env or JSON file of the secrets-input folder: a preview of what would be created or changed, and with --apply the writing';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
@@ -1076,6 +1080,7 @@ class SecretsExportProcessor extends SecretsProcessor {
 
 class SecretsRestoreFileProcessor extends SecretsProcessor {
     command = 'restore-file';
+    destructive = true;
     description = 'Restores secrets from an export file of the secrets-input folder: a preview (what would be created or overwritten), and with --apply the writing, all or nothing';
     requiredPermissions = [SECRETS_ADMIN];
     parameters = [
@@ -1280,7 +1285,6 @@ class SecretsMountAddProcessor extends SecretsProcessor {
 
 class SecretsMountTestProcessor extends SecretsProcessor {
     command = 'mount-test';
-    readOnly = true;
     description = 'Tries a saved mount (its id), or a backend with settings before saving it (--backend); a message never holds a credential';
     requiredPermissions = [SECRETS_ADMIN];
     acceptsValue = true;

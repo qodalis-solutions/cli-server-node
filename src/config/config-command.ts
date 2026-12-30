@@ -277,6 +277,7 @@ class ConfigSetProcessor extends CliCommandProcessor {
 
 class ConfigResetProcessor extends CliCommandProcessor {
     command = 'reset';
+    destructive = true;
     description = 'Resets a setting to its default (clears a secret, removes a free key): config reset <provider>.<section>.<key>';
     acceptsValue = true;
     valueRequired = true;

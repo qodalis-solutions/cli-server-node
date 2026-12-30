@@ -316,7 +316,6 @@ class RunsProcessor extends ReportsProcessor {
 
 class SchedulesProcessor extends ReportsProcessor {
     command = 'schedules';
-    readOnly = true;
     description = 'The schedules of a report (reports schedules <id>), and add, rm, enable, disable, run';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
@@ -351,6 +350,7 @@ class SchedulesProcessor extends ReportsProcessor {
 
 class ScheduleRunProcessor extends ReportsProcessor {
     command = 'run';
+    destructive = true;
     description = 'Runs a schedule now: the report, its files and the delivery';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
@@ -388,7 +388,6 @@ class ScheduleProcessor extends ReportsProcessor {
 
 class OriginsReloadProcessor extends ReportsProcessor {
     command = 'reload';
-    readOnly = false;
     description = 'Reloads a definition source now (reports origins reload <id>)';
     acceptsValue = true;
     requiredPermissions = [P.Admin];
@@ -408,7 +407,6 @@ class OriginsReloadProcessor extends ReportsProcessor {
 
 class OriginsProcessor extends ReportsProcessor {
     command = 'origins';
-    readOnly = true;
     description = 'Lists the report definition sources (code, plugins, configuration, files, ...) with their state; `origins reload <id>` reloads one';
     requiredPermissions = [P.Admin];
     parameters = [jsonParam];

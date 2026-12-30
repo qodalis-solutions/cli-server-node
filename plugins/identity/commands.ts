@@ -123,7 +123,6 @@ class UnlinkProcessor extends IdentityProcessor {
 /** `identity`: `providers`, `links`, `unlink`. */
 export class CliIdentityCommandProcessor extends CliCommandProcessor {
     command = 'identity';
-    readOnly = true;
     description = 'Sign-in providers and the accounts linked to a user';
     module = 'identity';
     icon = '🪪';

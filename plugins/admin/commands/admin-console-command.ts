@@ -148,7 +148,6 @@ class AdminConsoleSearchProcessor extends CliCommandProcessor {
 
 class AdminConsoleInstallProcessor extends CliCommandProcessor {
     command = 'install';
-    readOnly = false;
     description = 'Installs a Console plugin from the plugin store (the newest version this Console runs, or name@version)';
     acceptsValue = true;
     valueRequired = true;
@@ -199,7 +198,6 @@ class AdminConsoleInstallProcessor extends CliCommandProcessor {
 
 class AdminConsoleUpdateProcessor extends CliCommandProcessor {
     command = 'update';
-    readOnly = false;
     description = 'Updates an installed Console plugin to the newest version this Console runs (settings the new version still accepts are kept)';
     acceptsValue = true;
     valueRequired = true;
@@ -415,7 +413,6 @@ class AdminConsoleConfigProcessor extends CliCommandProcessor {
 /** `admin console [list|search|info|config|install|update|remove]`. */
 export class AdminConsoleProcessor extends CliCommandProcessor {
     command = 'console';
-    readOnly = true;
     description = 'Console plugins from the plugin store: list the installed ones, search, info, config, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];

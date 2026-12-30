@@ -65,6 +65,7 @@ export class MessagingMcpToolProvider {
                     ['channel', 'to'],
                 ),
                 requiredPermissions: [MessagingPermissions.Send],
+                annotations: { destructiveHint: true }, // a sent message cannot be taken back
                 call: guarded(async (args, caller) => {
                     const result = await s.send(args as never, caller);
                     return json({ ...result }, `Message ${result.id}: ${result.status}`);

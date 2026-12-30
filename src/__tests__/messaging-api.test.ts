@@ -436,7 +436,7 @@ describe('permissions and masking', () => {
         const tools = async (token: string) => (await rpc('tools/list', {}, token)).body.result.tools.filter((t: any) => own.has(t.name));
         const all = await tools(tokens.root);
         expect(all.map((t: any) => t.name).sort()).toEqual(['messaging_log', 'messaging_message', 'messaging_providers', 'messaging_send']);
-        expect(all.find((t: any) => t.name === 'messaging_send').annotations).toBeUndefined();
+        expect(all.find((t: any) => t.name === 'messaging_send').annotations).toEqual({ destructiveHint: true });
         expect(all.find((t: any) => t.name === 'messaging_log').annotations).toEqual({ readOnlyHint: true });
         expect((await tools(tokens.sender)).map((t: any) => t.name)).toEqual(['messaging_send']);
         expect((await tools(tokens.reader)).map((t: any) => t.name).sort()).toEqual(['messaging_log', 'messaging_message']);

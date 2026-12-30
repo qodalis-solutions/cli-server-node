@@ -70,6 +70,7 @@ class SqsListProcessor extends CliCommandProcessor {
 /** Sub-processor that sends a message to an SQS queue. */
 class SqsSendProcessor extends CliCommandProcessor {
     command = 'send';
+    destructive = true;
     requiredPermissions = [AwsPermissions.Write];
     description = 'Send a message to an SQS queue';
     valueRequired = true;

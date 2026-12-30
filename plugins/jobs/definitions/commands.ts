@@ -253,6 +253,7 @@ class VersionsProcessor extends DefinitionsProcessor {
 
 class RestoreProcessor extends DefinitionsProcessor {
     command = 'restore';
+    destructive = true;
     description = 'Saves an earlier version of a job as a new version (jobs definitions restore <name> <version>)';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.edit];
@@ -295,6 +296,7 @@ class CheckProcessor extends DefinitionsProcessor {
 
 class ImportProcessor extends DefinitionsProcessor {
     command = 'import';
+    destructive = true;
     description = 'Imports the jobs of YAML or JSON text, all or none (--overwrite replaces a job of the same name)';
     requiredPermissions = [JobsPermissions.edit];
     parameters = [definitionParam, new CliCommandParameterDescriptor('overwrite', 'Replace a job of the same name', false, 'boolean'), jsonParam];

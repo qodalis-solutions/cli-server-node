@@ -169,6 +169,7 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                     ['path', 'content'],
                 ),
                 requiredPermissions: [P.FilesWrite],
+                annotations: { destructiveHint: true }, // overwrites a file: the old content is lost
                 call: (args) =>
                     run(async () => {
                         const content = args.content as string;
