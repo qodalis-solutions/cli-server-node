@@ -20,6 +20,9 @@ function fail(op: string, err: unknown, res: Response): void {
     }
     if (d.status >= 500) logger.error('Failed to %s: %s', op, d.message);
     else logger.warn('Failed to %s: %s', op, d.message);
+    // headers set for a download (type, disposition, etag) do not belong to the error
+    for (const name of ['Content-Disposition', 'Content-Length', 'Content-Range', 'ETag', 'Last-Modified', 'X-Content-Type-Options', 'Content-Security-Policy']) res.removeHeader(name);
+    res.type('application/json');
     res.status(d.status).json({ error: d.message, code: d.code, ...d.extra });
 }
 
@@ -183,6 +186,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             if (rangeHeader !== undefined && typeof ifRange === 'string' && ifRange !== quoted && ifRange !== lastModified) rangeHeader = undefined;
             const range = parseRange(rangeHeader, stat.size);
             if (range.kind === 'unsatisfiable') {
+                res.removeHeader('Content-Disposition');
+                res.removeHeader('Content-Type');
                 res.setHeader('Content-Range', `bytes */${stat.size}`);
                 res.status(416).json({ error: 'Range not satisfiable', code: 'range_not_satisfiable' });
                 return;

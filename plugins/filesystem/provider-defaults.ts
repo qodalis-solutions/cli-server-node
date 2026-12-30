@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { Readable } from 'stream';
 import { IFileStorageProvider } from './i-file-storage-provider';
 import { FileEntry, FileRoot, SearchHit, SearchOptions, SearchResult, WriteCondition } from './models';
-import { FileExistsError, FileNotFoundError, WriteConflictError } from './errors';
+import { FileExistsError, FileNotFoundError, IsADirectoryError, WriteConflictError } from './errors';
 
 /** Joins a folder path and a name with one `/`. */
 export function joinPath(folder: string, name: string): string {
@@ -135,6 +135,7 @@ export function storageOps(provider: IFileStorageProvider): StorageOps {
         etag: async (path) => {
             if (typeof provider.etag === 'function') return provider.etag(path);
             const stat = await provider.stat(path);
+            if (stat.type === 'directory') throw new IsADirectoryError(path);
             return defaultEtag(stat.size, stat.modified);
         },
         readRange: async (path, start, end) => {
