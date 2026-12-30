@@ -320,6 +320,18 @@ d.each(STORES)('apply a theme (%s store)', (kind: StoreKind) => {
         const light = await a.post('/themes/harbor/preview', { page: 'about', scheme: 'pine', mode: 'light' });
         expect(light.body.html).toContain('#1f5a47');
         expect(light.body.html).not.toBe(shown.body.html);
+        // the theme looks complete: menus, footer links and the sample form are there, nothing is "not in the bundle"
+        for (const id of ['harbor', 'lumen']) {
+            if (id !== 'harbor') expect((await install(a, id)).status).toBe(201);
+            const detail = (await a.get(`/themes/${id}`)).body;
+            for (const page of detail.manifest.pages as string[]) {
+                const html = (await a.post(`/themes/${id}/preview`, { page })).body.html as string;
+                expect([id, page, html.includes('is not in the bundle')]).toEqual([id, page, false]);
+            }
+        }
+        const home = (await a.post('/themes/harbor/preview', { page: 'contact' })).body.html as string;
+        expect(home).toContain('<form');
+        expect(home).toMatch(/<nav[^>]*>[\s\S]*<a href="[^"]+">/);
         expect((await a.post('/themes/harbor/preview', { page: 'nope' })).status).toBe(404);
         expect((await a.post('/themes/harbor/preview', { page: 'about', scheme: 'zzz' })).status).toBe(400);
         expect((await a.post('/themes/nope/preview', { page: 'about' })).status).toBe(404);

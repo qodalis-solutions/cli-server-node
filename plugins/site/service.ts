@@ -338,6 +338,7 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** The permission of the filesystem plugin a caller needs to link a file of Files (an upload needs only `site:edit`: the folder is the site's own, set by a site admin). */
 const FILES_READ_PERMISSION = 'files:read';
 /** The largest document a preview answers (pictures and fonts of a theme travel inside it). */
+const PREVIEW_FORM_ID = 'contact';
 const MAX_PREVIEW_BYTES = 8 * 1024 * 1024;
 /** The `v` of a media address: the first 8 letters and digits of the file's etag. */
 /** The last part of the public address: the file name made safe (`[A-Za-z0-9._-]`), with the extension of the type. */
@@ -1618,7 +1619,13 @@ export class SiteService {
         const manifest = await this.themes.manifestOf(themeId);
         if (!manifest || themeId === BASE_THEME_ID) throw new SiteError(`the theme "${themeId}" is not installed`, 404, undefined, 'not_found');
         const pageName = v.text(body, 'page', 64, { required: true })!;
-        const json = manifest.pages?.includes(pageName) ? await this.themes.readJson<ThemePageJson>(themeId, 'pages', pageName) : undefined;
+        const names = manifest.pages ?? [];
+        const jsons = new Map<string, ThemePageJson>();
+        for (const name of names) {
+            const j = await this.themes.readJson<ThemePageJson>(themeId, 'pages', name);
+            if (j?.document) jsons.set(name, j);
+        }
+        const json = names.includes(pageName) ? jsons.get(pageName) : undefined;
         if (!json?.document) throw new SiteError(`the theme "${themeId}" has no page "${pageName}"`, 404, 'page', 'unknown_theme_page');
         const scheme = typeof body.scheme === 'string' && body.scheme ? body.scheme : null;
         if (scheme && !manifest.schemes?.some((x) => x.id === scheme)) throw new SiteError(`the theme "${themeId}" has no colour scheme "${scheme}"`, 400, 'scheme', 'unknown_scheme');
@@ -1629,35 +1636,59 @@ export class SiteService {
         const media = new Map<string, string>();
         const bundleMedia: SiteBundle['media'] = {};
         const placeholders = new Map<string, string>();
-        for (const [path, alt] of packagePathsOf(json.document)) {
-            const bytes = await this.themes.fileBytes(themeId, path);
-            const type = bytes ? sniffMediaType(bytes) : undefined;
-            if (!bytes || !type || bytes.length > 2 * 1024 * 1024) continue;
-            const id = newId();
-            media.set(path, id);
-            // the engine takes only addresses as picture urls: a placeholder address per picture, swapped for the picture itself in the page afterwards
-            placeholders.set(`/theme-preview-media/${id}`, `data:${type.contentType};base64,${bytes.toString('base64')}`);
-            bundleMedia[id] = { url: `/theme-preview-media/${id}`, alt: alt ?? '', width: null, height: null, contentType: type.contentType };
-        }
-        const document = normalizeDocument(remapDocument(json.document, media, new Map()), catalog);
-        const parts: BundlePart[] = [];
-        const chrome: { header: string | null; footer: string | null } = { header: null, footer: null };
+        const chromeParts = new Map<string, { name?: string; kind?: string; document?: PageDocument }>();
         for (const kind of ['header', 'footer'] as const) {
             const name = manifest.defaults?.[kind];
             const part = name ? await this.themes.readJson<{ name?: string; kind?: string; document?: PageDocument }>(themeId, 'parts', name) : undefined;
-            if (part?.document && part.kind === kind) {
-                parts.push({ id: kind, kind, name: part.name ?? kind, document: normalizeDocument(remapDocument(part.document, media, new Map()), catalog) });
-                chrome[kind] = kind;
+            if (part?.document && part.kind === kind) chromeParts.set(kind, part);
+        }
+        const documents = [...jsons.values()].map((j) => j.document!).concat([...chromeParts.values()].map((p) => p.document!));
+        for (const document of documents) {
+            for (const [path, alt] of packagePathsOf(document)) {
+                if (media.has(path)) continue;
+                const bytes = await this.themes.fileBytes(themeId, path);
+                const type = bytes ? sniffMediaType(bytes) : undefined;
+                if (!bytes || !type || bytes.length > 2 * 1024 * 1024) continue;
+                const id = newId();
+                media.set(path, id);
+                // the engine takes only addresses as picture urls: a placeholder address per picture, swapped for the picture itself in the page afterwards
+                placeholders.set(`/theme-preview-media/${id}`, `data:${type.contentType};base64,${bytes.toString('base64')}`);
+                bundleMedia[id] = { url: `/theme-preview-media/${id}`, alt: alt ?? '', width: null, height: null, contentType: type.contentType };
             }
         }
+        // a form block without a form shows the preview's sample contact form (as the engine's own theme preview does)
+        const withForm = (list: BlockNode[]): BlockNode[] => list.map((b) => ({ ...b, ...(b.type === 'form' && !(b.settings as Record<string, unknown>)?.form ? { settings: { ...(b.settings as object), form: PREVIEW_FORM_ID } } : {}), ...(b.children ? { children: withForm(b.children) } : {}) }));
+        const prepare = (doc: PageDocument): PageDocument => {
+            const done = normalizeDocument(remapDocument(doc, media, new Map()), catalog);
+            return { ...done, blocks: withForm(done.blocks) };
+        };
+        const parts: BundlePart[] = [];
+        const chrome: { header: string | null; footer: string | null } = { header: null, footer: null };
+        for (const [kind, part] of chromeParts) {
+            parts.push({ id: kind, kind: kind as 'header' | 'footer', name: part.name ?? kind, document: prepare(part.document!) });
+            chrome[kind as 'header' | 'footer'] = kind;
+        }
         const tokens: ThemeTokens = { ...tokensOf(manifest, scheme), ...(mode ? { scheme: mode } : {}) };
+        const pageIdOf = (name: string) => (name === pageName ? 'preview-page' : `theme-page-${name}`);
+        const pages = [...jsons.entries()].map(([name, j]) => ({
+            id: pageIdOf(name), path: name === pageName ? '/' : `/${name}`, title: j.name ?? name, layout: 'default' as const, document: prepare(j.document!),
+            seo: { title: j.seo?.title ?? '', description: j.seo?.description ?? '', ogImageMediaId: null, canonicalUrl: '', noindex: true }, inSitemap: false, updatedAt: this.iso(), kind: 'page' as const, itemCollection: null, header: 'default', footer: 'default',
+        }));
+        const menuItems: MenuItem[] = [...jsons.entries()].filter(([name]) => name !== pageName).map(([name, j]) => ({ label: j.name ?? name, link: { type: 'page', pageId: pageIdOf(name) } as MenuItem['link'] }));
         const bundle: SiteBundle = {
             engine: ENGINE,
-            site: { id: 'preview', name: manifest.name, language: 'en', baseUrl: '', basePath: '', title: json.name ?? manifest.name, description: '', logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', indexable: false, theme: tokens, homePageId: 'preview-page', header: chrome.header, footer: chrome.footer },
-            pages: [{ id: 'preview-page', path: '/', title: json.name ?? pageName, layout: 'default', document, seo: { title: json.seo?.title ?? '', description: json.seo?.description ?? '', ogImageMediaId: null, canonicalUrl: '', noindex: true }, inSitemap: false, updatedAt: this.iso(), kind: 'page', itemCollection: null, header: 'default', footer: 'default' }],
-            menus: [],
+            site: { id: 'preview', name: manifest.name, language: 'en', baseUrl: '', basePath: '', title: json.name ?? manifest.name, description: '', logoMediaId: null, faviconMediaId: null, headerMenuId: 'header', footerMenuId: 'footer', footerText: '', indexable: false, theme: tokens, homePageId: 'preview-page', header: chrome.header, footer: chrome.footer },
+            pages,
+            menus: [{ id: 'header', name: 'Header', items: menuItems }, { id: 'footer', name: 'Footer', items: menuItems }],
             parts,
-            forms: [],
+            forms: [{
+                id: PREVIEW_FORM_ID, action: '/preview-form-is-not-connected', submitLabel: 'Send message', successMessage: 'Thank you. This is a preview: nothing was sent.', errorMessage: 'This is a preview: the form is not connected.', consentLabel: '',
+                fields: [
+                    { name: 'name', label: 'Your name', type: 'text', required: true },
+                    { name: 'email', label: 'Email', type: 'email', required: true },
+                    { name: 'message', label: 'Message', type: 'textarea', required: true },
+                ],
+            } as BundleForm],
             media: bundleMedia,
             collections: {},
             ...(theme ? { theme } : {}),
