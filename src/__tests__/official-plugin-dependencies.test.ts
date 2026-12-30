@@ -59,6 +59,7 @@ describe('official plugins: dependencies', () => {
             reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },
             'reports-pdf': { requires: { reports: '*' } },
             'reports-xlsx': { requires: { reports: '*' } },
+            site: { requires: { filesystem: '*' } },
             tasks: { requires: { databases: '*', users: '*' }, optional: { jobs: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
         });
