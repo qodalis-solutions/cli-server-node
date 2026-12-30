@@ -32,6 +32,7 @@ import { AdminConsoleProcessor } from './admin-console-command';
 import { AdminPluginsShowProcessor, MODULE_TONES } from './admin-plugin-show-command';
 import { AdminUpdatesProcessor } from './admin-updates-command';
 import { confirmed, json, jsonParam, yesParam } from './admin-output';
+import { errorPageProcessors, type ErrorPagesCommandDeps } from './admin-error-pages-command';
 
 export { formatTable };
 
@@ -63,6 +64,8 @@ export interface AdminCommandDeps {
     pluginStates?: () => readonly QdServerPluginState[];
     /** The update checker (`admin updates`); absent when the plugin store is off. */
     updates?: UpdateChecker;
+    /** The settings of the pages the server answers itself and of maintenance (`admin maintenance`, `admin error-pages`); absent: not offered. */
+    errorPages?: ErrorPagesCommandDeps;
 }
 
 /** The App lines of `admin status`: name and version, when built (the start is the Started line). */
@@ -532,6 +535,7 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
         if (deps.marketplace) this.processors.push(new AdminConsoleProcessor(deps.marketplace));
         if (deps.restart) this.processors.push(new AdminRestartProcessor(deps.restart));
         if (deps.updates) this.processors.push(new AdminUpdatesProcessor(deps.updates));
+        if (deps.errorPages) this.processors.push(...errorPageProcessors(deps.errorPages));
     }
 
     /** `admin` alone: the status. */

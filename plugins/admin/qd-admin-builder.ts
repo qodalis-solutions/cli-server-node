@@ -715,6 +715,11 @@ export class QdAdminBuilder {
             restart: builder.restart,
             pluginStates: () => builder.serverPlugins?.states() ?? [],
             updates,
+            errorPages: {
+                config: () => builder.config,
+                errorPages: () => errorPages,
+                files: () => builder.pluginServices?.get('filesystem.files'),
+            },
         });
 
         return {
