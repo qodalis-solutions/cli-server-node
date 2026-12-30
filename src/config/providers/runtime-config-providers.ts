@@ -3,6 +3,7 @@ import type { QdMcpOptions } from '../../mcp/mcp-controller';
 import {
     DEFAULT_MAX_TEXT_BYTES,
     DEFAULT_MAX_UPLOAD_FILES,
+    DEFAULT_MAX_UPLOAD_TOTAL_BYTES,
     DEFAULT_MAX_VISITED,
     DEFAULT_MAX_ZIP_BYTES,
     DEFAULT_MAX_ZIP_ENTRIES,
@@ -217,6 +218,18 @@ export function createFilesystemConfigProvider(storage: string, api: FileSystemA
                         validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
                         apply: (value) => {
                             api.maxUploadFiles = typeof value === 'number' ? value : undefined;
+                        },
+                    },
+                    {
+                        key: 'maxUploadTotalBytes',
+                        label: 'Upload total limit',
+                        description: 'Largest POST /upload request, all its files together, in bytes (counted while the bytes stream)',
+                        type: 'number',
+                        default: api.maxUploadTotalBytes ?? DEFAULT_MAX_UPLOAD_TOTAL_BYTES,
+                        validation: { min: 1, max: 100 * 1024 * 1024 * 1024 },
+                        validate: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number'),
+                        apply: (value) => {
+                            api.maxUploadTotalBytes = typeof value === 'number' ? value : undefined;
                         },
                     },
                     {

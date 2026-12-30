@@ -289,6 +289,28 @@ describe('filesystem: the upload limit at runtime', () => {
     });
 });
 
+describe('filesystem: the total upload limit at runtime', () => {
+    it('maxUploadTotalBytes is a live setting: a lower total refuses a larger upload with 413 and stores nothing', async () => {
+        const provider = new InMemoryFileStorageProvider();
+        await provider.mkdir('/d', true);
+        const cli = createQdServer({ configure: (b) => b.setFileStorageProvider(provider, { maxUploadBytes: 100_000 }) });
+        const view = section(await cli.config.get('filesystem', all), 'filesystem');
+        expect(valueOf(view, 'maxUploadTotalBytes')).toBe(1024 * 1024 * 1024);
+        const upload = () =>
+            request(cli.app).post('/api/qd/fs/upload').field('path', '/d').field('conflict', 'replace').attach('file', Buffer.alloc(3000), 'a.bin').attach('file', Buffer.alloc(3000), 'b.bin');
+        expect((await upload()).status).toBe(200);
+        await cli.config.update('filesystem', 'filesystem', { changes: { maxUploadTotalBytes: 5000 } }, all);
+        await provider.remove('/d/a.bin');
+        await provider.remove('/d/b.bin');
+        const refused = await upload();
+        expect(refused.status).toBe(413);
+        expect(refused.body.code).toBe('too_large');
+        expect(await provider.list('/d')).toEqual([]);
+        await cli.config.update('filesystem', 'filesystem', { changes: { maxUploadTotalBytes: null } }, all);
+        expect((await upload()).status).toBe(200);
+    });
+});
+
 describe('jobs: history retention defaults at runtime', () => {
     it('changes the scheduler, registers the prune job when needed, validates durations', async () => {
         const jobs = new QdJobsBuilder().build();

@@ -79,7 +79,7 @@ implements `etag` must put the same value in the `etag` of its `list` entries an
 | Method | Default when missing |
 |---|---|
 | `roots()` | one writable root `/` |
-| `etag(path)` | `stat.etag`, else hex SHA-256 of `"<size>:<modified ISO>"`, first 32 characters (never a hash of the content; S3 uses the object's own ETag) |
+| `etag(path)` | `stat.etag`, else hex SHA-256 of `"<size>:<modified ISO>"`, first 32 characters (never a hash of the content). An etag is an opaque token; the built-in storages do better: S3 uses the object's own ETag, json and sqlite a change counter per file (every write changes it, `stat` and `list` read no content), OS the size and the mtime to the finest precision, in-memory a write counter |
 | `readRange(path, start, end)` (inclusive) | the full stream, skipped and cut |
 | `readBytes(path, max)` | the first bytes of the stream |
 | `writeFileIf(path, content, { ifMatch?, ifNoneMatch? })` | compare the etag, then write, under a per-path lock of this process; throws `WriteConflictError` or `FileExistsError` (S3 uses its own `If-Match` / `If-None-Match`) |
@@ -101,17 +101,24 @@ publishes `fs:changed` for changes. Errors are `{ error, code }` with a stable `
 | `GET /stat?path`, `GET /cat?path` | metadata with `etag` and `mime`; text (413 over `maxTextBytes`, 415 not UTF-8), both with an `ETag` header |
 | `PUT /write?path` | raw bytes or `{ content }`; `If-Match: "<etag>"` (412 `conflict`) or `If-None-Match: *` (409 `exists`); neither: 428 |
 | `POST /rename`, `POST /move`, `POST /copy` | `{ path, name }`; `{ from[], to, overwrite? }` with per item results |
-| `GET /download?path[&inline=1]` | `ETag`, `Accept-Ranges`, one `Range` (206 / 416), `If-None-Match` (304), `If-Range`; `inline=1` is `inline` with `nosniff` and a sandbox CSP |
-| `POST /upload` | several `file` parts, `path` = folder, `conflict=fail\|replace\|rename`, `relativePath` per file for folder uploads; one file with no `conflict` is the old form |
+| `GET /download?path[&inline=1\|&attachment=1]` | `ETag`, `Accept-Ranges`, one `Range` (206 / 416), `If-None-Match` (304), `If-Range`; `inline=1` is `inline` with `nosniff` and a sandbox CSP (a PDF gets the same policy without `sandbox`, browsers refuse to show a sandboxed PDF); `attachment=1` forces a download |
+| `POST /upload` | several `file` parts, `path` = folder, `conflict=fail\|replace\|rename`, `relativePath` per file for folder uploads; one file with no `conflict` is the old form; limits are enforced while the bytes stream (`maxUploadBytes` per file, `maxUploadTotalBytes` for the request: 413 `too_large`, nothing stored) |
 | `POST /zip` | `{ paths, name? }`, streams a zip (limits checked before the first byte; symbolic links are never followed) |
 | `GET /search?path&q&page&size` | recursive name search, `{ items, total, truncated }` (stops at `maxVisited` entries or 5 s) |
-| `POST /ticket` | `{ ticket, expiresIn: 300 }`: a 5 minute ticket that only `GET /download?path&inline=1&ticket=` accepts (a plain URL for `<img>`, `<video>`, PDF; ranges work); permission and session re-checked on every use |
+| `POST /ticket` | `{ ticket, expiresIn: 300 }`: a 5 minute ticket that only `GET /download?path&ticket=` accepts, with exactly one of `inline=1` (`<img>`, `<video>`, PDF in a tab; ranges work) or `attachment=1` (a plain download link); neither or both: 400 `invalid_request`; wrong, expired or ended: 401 `invalid_ticket`; permission and session re-checked on every use |
 | `POST /usage` | `{ paths }` → where each file is used by other plugins |
 | `DELETE /rm?path`, `POST /rm` | delete; a used file is 409 `in_use` unless `force=1` |
 | `POST /mkdir` | create a folder (and parents) |
 
-Settings (`config get filesystem`, live): `maxUploadBytes` (100 MiB), `maxTextBytes` (2 MiB), `maxUploadFiles` (50), `maxZipEntries`
-(10 000), `maxZipBytes` (1 GiB), `maxVisited` (20 000), `searchTimeoutMs` (5000). In code: `setFileStorageProvider(provider, { ...limits })`.
+Batch routes (`move`, `copy`, `POST /rm`, `upload`) answer `{ results: [...] }`, one entry per item in request order (`{ from, path?, ... }` or
+`{ from, error, code }`); 200 when at least one worked. Names (create, rename, upload, zip) are 1 to 255 characters without `/`, `\`, control
+characters (U+0000-001F, U+007F-009F), `.`/`..`, edge spaces or a trailing dot: 400 `invalid_name`.
+
+Every route that changes something writes one audit entry (`fs.write`, `fs.upload`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`,
+`fs.delete`) with the paths, never the content.
+
+Settings (`config get filesystem`, live): `maxUploadBytes` (100 MiB), `maxTextBytes` (2 MiB), `maxUploadFiles` (50), `maxUploadTotalBytes`
+(1 GiB), `maxZipEntries` (10 000), `maxZipBytes` (1 GiB), `maxVisited` (20 000), `searchTimeoutMs` (5000). In code: `setFileStorageProvider(provider, { ...limits })`.
 
 The logic is one `FileService` (`src/filesystem/file-service.ts` of `@qodalis/server-node`), shared by the routes and the MCP tools
 (`fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_usage`, `fs_write` with `ifMatch` / `createOnly`, `fs_mkdir`, `fs_delete` with `force`,

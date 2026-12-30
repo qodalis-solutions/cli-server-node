@@ -16,8 +16,8 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `invalid_request` | 400 | missing or malformed parameter or body field (extra: `field`), a bad `page`/`size`/`sort`/`dir`/`kind`/`hidden`/`conflict` |
-| `invalid_name` | 400 | name rules (§1.3) |
+| `invalid_request` | 400 | missing or malformed parameter or body field (extra: `field`), a bad `page`/`size`/`sort`/`dir`/`kind`/`hidden`/`conflict`, a malformed multipart body, a `GET /download` with a `ticket` and not exactly one of `inline=1` / `attachment=1` (§3 ticket) |
+| `invalid_name` | 400 | name rules (§1 Name rules); also an upload whose multipart part header is malformed because a file name has a raw control character (busboy refuses the header: the name cannot be read back, so the whole request is refused) |
 | `invalid_target` | 400 | move/copy of a folder into itself or below itself; zip of the root `/` or of a symbolic link; move/copy of the root |
 | `not_a_directory` | 400 | a folder was needed, a file was given |
 | `is_a_directory` | 400 | a file was needed, a folder was given; or a non-recursive delete of a folder with content |
@@ -30,6 +30,7 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 | `too_large` | 413 | over `maxUploadBytes` (extra `limit`), `maxTextBytes`, `maxZipEntries`, `maxZipBytes`, `maxUploadTotalBytes` |
 | `not_text` | 415 | `cat` of bytes that are not valid UTF-8 |
 | `range_not_satisfiable` | 416 | §3 download |
+| `invalid_ticket` | 401 | §3 ticket: `GET /download?...&ticket=` with a wrong, malformed, expired or ended ticket |
 | `precondition_required` | 428 | `PUT /write` with neither `If-Match` nor `If-None-Match` |
 | `internal` | 500 | anything else (the message is the storage's) |
 
@@ -37,9 +38,28 @@ Storage errors map: not found → `not_found`; access denied / read-only → `fo
 `is_a_directory`; already exists → `exists`.
 
 Permissions (a protected server): `files:read` for `GET roots|ls|cat|stat|download|search` and `POST zip|usage|ticket`; `files:write` for everything
-else (`PUT write`, `POST rename|move|copy|upload|mkdir|rm`, `DELETE rm`). Audit and the `fs:changed` event (`{ action, path, newPath? }`,
-audience `files:read`; actions `upload mkdir delete write move copy`) are applied per storage call: a conditional write or an upload is a
+else (`PUT write`, `POST rename|move|copy|upload|mkdir|rm`, `DELETE rm`). The `fs:changed` event (`{ action, path, newPath? }`, audience
+`files:read`; actions `upload mkdir delete write move copy`) is published per storage call: a conditional write or an upload is a
 `write`/`upload`, a rename is `move`.
+
+### Audit (`audit-1` ... `audit-6`)
+
+Every route that changes something writes **one audit entry per request** (after the change was made; refused or fully failed requests write
+none; reads, `zip`, `usage` and `ticket` write none), in the server's audit log (the sign-in provider's, the one the Audit page lists), with
+`event`, the caller's user name as `username`/`actor` (`anonymous` on an unprotected server) and a `details` string of at most 500 characters
+(longer is cut to 497 + `...`). Details never carry file content or a ticket.
+
+| Route | `event` | `details` |
+|---|---|---|
+| `PUT /write` | `fs.write` | `<path> (<size> bytes)` |
+| `POST /upload`, legacy form | `fs.upload` | `<path> (<size> bytes)` |
+| `POST /upload`, new form | `fs.upload` | `<n> of <m> files into <folder>: <path>, <path>, ...` (`n` stored, `m` sent; only when `n` > 0) |
+| `POST /mkdir` | `fs.mkdir` | `<path>` |
+| `POST /rename` | `fs.rename` | `<path> -> <new path>` |
+| `POST /move` | `fs.move` | `<n> of <m> into <to>: <from>, <from>, ...` (the sources that worked; only when `n` > 0) |
+| `POST /copy` | `fs.copy` | same as move |
+| `DELETE /rm` | `fs.delete` | `<path>` |
+| `POST /rm` | `fs.delete` | `<n> of <m>: <from>, <from>, ...` (only when `n` > 0) |
 
 ### Batches
 
@@ -51,8 +71,11 @@ audience `files:read`; actions `upload mkdir delete write move copy`) are applie
 ### Name rules (`rename`, `mkdir`, uploads, `write`)
 
 A name is 1 to 255 **code points** (not UTF-16 units), has no `/`, `\`, NUL or control character (U+0000-U+001F, U+007F-U+009F), is not `.` or
-`..`, has no leading or trailing space and no trailing dot. Violation: 400 `invalid_name`. For `mkdir` and `write` the rule applies to the last
-segment of the path; for `rename` to `name`; for an upload to the file name or, with `relativePath`, to **every** segment of it.
+`..`, has no leading or trailing space and no trailing dot. Violation: 400 `invalid_name`. For `write` the rule applies to the last
+segment of the path; for `mkdir` to **every** segment of the path (the ones that do not exist yet are created with that name); for `rename`
+to `name`; for a zip to `name`; for an upload to the file name or, with `relativePath`, to **every** segment of it. A raw control character in a
+multipart file name is refused by the multipart parser before the name can be read: 400 `invalid_name` for the whole request. `move`/`copy` take
+no new name (the destination keeps the source's name and `to` must already exist), so they have no name check; a missing `to` is 404.
 
 ### Path helpers (used for joins and comparisons only)
 
@@ -69,7 +92,7 @@ folders get ` (n)` appended. The first free `n` (up to 10 000) is used.
 | `maxUploadBytes` | 104 857 600 (100 MiB) | `PUT /write` body, each uploaded file |
 | `maxTextBytes` | 2 097 152 (2 MiB) | `GET /cat` |
 | `maxUploadFiles` | 50 | `file` parts of one upload |
-| `maxUploadTotalBytes` | 1 073 741 824 (1 GiB) | declared `Content-Length` of an upload (+1 MiB for the multipart framing) |
+| `maxUploadTotalBytes` | 1 073 741 824 (1 GiB) | all files of one upload together: counted **on the bytes while they stream** (413 `too_large`, `limit`, as soon as the sum passes it; nothing is stored, the files before are not either); a declared `Content-Length` above it + 1 MiB (multipart framing) is refused early |
 | `maxZipEntries` | 10 000 | files and folders in one zip |
 | `maxZipBytes` | 1 073 741 824 (1 GiB) | summed size of the files of one zip |
 | `maxVisited` | 20 000 | entries one search looks at (also the cap of the folder walk that finds used files below a folder) |
@@ -77,10 +100,16 @@ folders get ` (n)` appended. The first free `n` (up to 10 000) is used.
 
 ### ETag and media type of an entry
 
-**etag** (files only): by default the first 32 hex characters of SHA-256 of the UTF-8 string `"<size>:<modified ISO>"` (`size` in bytes,
-`modified` exactly as the storage reports it, ISO 8601). Never a hash of the content. A storage may do better (S3: the object's own ETag
-without quotes; the Node OS storage hashes `size` and the mtime in sub-millisecond precision; the Node in-memory storage adds a write counter)
-but must then report the same value in `list`, `stat`, `etag()`, `search` and every response. In headers an etag is a quoted string
+**etag** (files only): an **opaque** token of letters, digits, `.`, `_` and `-` (a client only compares it, never parses it). By default the
+first 32 hex characters of SHA-256 of the UTF-8 string `"<size>:<modified ISO>"` (`size` in bytes, `modified` exactly as the storage reports
+it, ISO 8601). Never a hash of the content: `stat`, `list` and `etag()` never read the file. A storage may do better, and the Node ones do:
+S3 the object's own ETag without quotes; the OS storage hashes `size` and the mtime in sub-millisecond precision; the in-memory storage adds a
+write counter; the **json** storage keeps one counter for the whole tree, saved with it (`{ "counter", "root" }`), and gives a file the next
+number on every write or copy (etag = the number in hex; files saved before counters existed are numbered when the file is loaded); the
+**sqlite** storage has a `Revision` column (migration `3`, `qd-filesystem`, raised by every write) and the etag is `<row id hex>-<revision hex>`
+(ids are never reused, so a deleted and re-created file does not get its old etag back). A native etag changes with **every** write, even one that
+keeps the size and lands in the same millisecond. Whatever the storage does, it must report the same value in `list`, `stat`, `etag()`, `search`
+and every response. In headers an etag is a quoted string
 (`ETag: "<etag>"`); in `If-Match`, `If-None-Match` and `If-Range` the quotes and a `W/` prefix are accepted and ignored for matching
 (`If-Match` and `If-None-Match` of `PUT /write` take exactly one value; `If-None-Match` of `GET /download` a comma separated list or `*`).
 
@@ -178,12 +207,16 @@ missing one, so a third-party storage with only the original members works (case
 | Member | Default when the storage lacks it |
 |---|---|
 | `roots()` → `[{ path, name, writable }]` | `[{ path: "/", name: "/", writable: true }]`; the read-only wrapper answers `writable: false` for the roots of its inner storage; the OS storage answers its allowed paths (`name` = last segment) |
-| `etag(path)` | `stat.etag` when the storage fills it, else the default rule above; a folder is `is_a_directory` |
+| `etag(path)` | `stat.etag` when the storage fills it, else the default rule above; a folder is `is_a_directory`. json and sqlite: the change counter (§1 ETag); no content read |
 | `readRange(path, start, end)` (both inclusive, `end < size`) | the full download stream, skipped and cut |
 | `writeStream(path, readable, size)` | the stream is collected into a buffer and written with `uploadFile` (only a storage that cannot stream pays this); the OS storage streams into a temporary file beside the target (`<name>.<random>.qdtmp`) and renames it, removing it on failure; S3 sends the stream with `ContentLength: size` |
 | `readBytes(path, max)` | the first `max` bytes of the download stream |
-| `writeFileIf(path, content, { ifMatch?, ifNoneMatch? })` → `{ etag }` | under a per-path lock of this process: read the current etag (a missing file is "gone"); `ifNoneMatch: "*"` and the file exists → `exists`; `ifMatch` set and (gone or different) → `conflict` with the current etag or `null`; then `writeFile`, then the new etag. A storage with a native condition uses it (S3 `If-Match` / `If-None-Match: *`; a 412 or 409 from S3 becomes `conflict` / `exists`) |
+| `writeFileIf(path, content, { ifMatch?, ifNoneMatch? })` → `{ etag }` | json and sqlite check and write in one step (sqlite: one immediate transaction) with their counter; otherwise under a per-path lock of this process: read the current etag (a missing file is "gone"); `ifNoneMatch: "*"` and the file exists → `exists`; `ifMatch` set and (gone or different) → `conflict` with the current etag or `null`; then `writeFile`, then the new etag. A storage with a native condition uses it (S3 `If-Match` / `If-None-Match: *`; a 412 or 409 from S3 becomes `conflict` / `exists`) |
 | `search(root, q, { limit, maxVisited, timeoutMs })` → `{ items, truncated }` | breadth-first walk over `list` from `root`: a name matches when it contains `q` (case-insensitive); entries marked `symlink` are never entered; stops when `maxVisited` entries were looked at, when `limit` hits are held (and one more matches) or when `timeoutMs` passed, and then says `truncated: true`; an unreadable folder below the root is skipped, the root must exist |
+
+`list` of a storage with pages (S3: at most 1000 keys per request) must return **every** entry of the folder: the S3 storage follows
+`NextContinuationToken` until the folder is complete (directories from `CommonPrefixes` and files from `Contents`, each name once); the API's own
+`page`/`size` then slice the whole list (`s3-6`).
 
 `FileEntry`/`FileStat` gain `etag` and `mime` (files only), and `FileEntry.symlink: true` for a symbolic link (OS storage: the type is the
 target's; zip and search never follow it). The API fills `etag` (default rule) and `mime` when the storage leaves them out.
@@ -281,16 +314,21 @@ New name in the same folder. 200 `{ "path": <new path>, "warning"? }`. Same name
   (copying a file onto itself is numbered instead).
 - Statuses per §1 Batches (`from` not a non-empty list of strings, `to` missing: 400 `invalid_request`).
 
-### `GET /download?path[&inline=1]`  (`dl-1` … `dl-9`)
+### `GET /download?path[&inline=1|&attachment=1]`  (`dl-1` … `dl-9`, `dl-8b`)
 
 Headers on every successful answer (200, 206, 304): `ETag: "<etag>"`, `Accept-Ranges: bytes`, `Last-Modified` (HTTP date of `modified`),
 `Content-Type` (§1), and either
-- no `inline` or `inline` ≠ `1`: `Content-Disposition: attachment; filename="<name>"`. The name is the last path segment; when it has any
+- no `inline`, `inline` ≠ `1`, or `attachment=1` (which wins over `inline=1`): `Content-Disposition: attachment; filename="<name>"`. The name is the last path segment; when it has any
   character outside printable ASCII or has `"` or `\`, the value is `attachment; filename="<name with each such character replaced by _>"; filename*=UTF-8''<percent-encoded name>`
   (percent-encoding as `encodeURIComponent`, plus `' ( ) *`).
-- `inline=1`: exactly these three headers and no other disposition: `Content-Disposition: inline`, `X-Content-Type-Options: nosniff`,
-  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. HTML, SVG, XML and everything else are only ever inline
-  under this policy.
+- `inline=1` (without `attachment=1`): exactly these three headers and no other disposition: `Content-Disposition: inline`,
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. HTML, SVG, XML and
+  everything else are only ever inline under this policy. **Exception, PDF** (media type `application/pdf`, i.e. extension `pdf`, any case):
+  the same three headers but the policy is `default-src 'none'; style-src 'unsafe-inline'` **without** `sandbox`, because browsers' PDF viewers
+  refuse to render a sandboxed document (`dl-8b`).
+
+A request that carries a `ticket` (§ `POST /ticket`) must have exactly one of `inline=1` / `attachment=1`, else 400 `invalid_request`, before any
+file access; and it gets `Cache-Control: private, max-age=300` and `Referrer-Policy: no-referrer` on 200, 206 and 304 (not on errors).
 
 Order of evaluation: the file must exist and not be a folder (404 / 400 `is_a_directory`) → **`If-None-Match`** (a listed etag or `*`, weak
 compare) → 304, no body → **`Range`** → body.
@@ -344,14 +382,16 @@ Needs `files:read`. 200 `{ "ticket": <64 hex characters: 256 random bits>, "expi
 shared cache when several copies run, so any copy accepts it) together with who it was issued to; the value is never logged or audited. A ticket is
 valid 300 s and **reusable** within that time.
 
-Accepted **only** by `GET /download?path&inline=1&ticket=<t>` (also `HEAD`), in place of the usual sign-in (a ticket in the header is not a thing).
-Any other route, another method, or the same route without `inline=1` ignores the ticket: the request is authenticated normally (401 when it
-carries no sign-in). On every request with a ticket:
+Accepted **only** by `GET /download?path&ticket=<t>` (also `HEAD`) with **exactly one** of `inline=1` or `attachment=1`, in place of the usual
+sign-in (a ticket in the header is not a thing). `inline=1` shows the file under the sandbox headers (`<img>`, `<video>`, `<audio>`, a PDF in a
+new tab); `attachment=1` forces `Content-Disposition: attachment` (a plain link or a large download straight to the browser). With neither, both,
+or `inline=0`: **400** `invalid_request` before the ticket is even looked up and before any file access. Any other route or another method
+ignores the ticket: the request is authenticated normally (401 when it carries no sign-in). On every request with a ticket:
 - the ticket is looked up; wrong, malformed, longer than 256 characters, expired, or its session ended / its user disabled
   (the sign-in provider re-validates the identity, as for a shell socket): **401** `{ "error", "code": "invalid_ticket" }`;
 - the access to the server and `files:read` are checked afresh on the live identity (revoked after issue): **403**;
-- then the download runs as usual (path validation, 404, 400 `is_a_directory`, 304, `Range` / 206 / 416) with the inline sandbox headers and, because a
-  ticket was used, `Cache-Control: private, max-age=300` and `Referrer-Policy: no-referrer` (also on 206 and 304). A normal sign-in download carries neither.
+- then the download runs as usual (path validation, 404, 400 `is_a_directory`, 304, `Range` / 206 / 416) with the inline sandbox headers (or the
+  attachment disposition for `attachment=1`) and, because a ticket was used, `Cache-Control: private, max-age=300` and `Referrer-Policy: no-referrer` (also on 206 and 304). A normal sign-in download carries neither.
   Error answers carry neither header.
 
 On an unprotected server (no sign-in provider) the route exists: it answers a ticket and the download needs none (the headers above are still set when
@@ -416,7 +456,7 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | Id | Runs on | Route | Input → expected |
 |---|---|---|---|
 | roots-1 | all | `GET /roots` | one root `{ path: <base>, name, writable }`, `writable: false` read-only |
-| ls-1 | all | `GET /ls?path` | `{ entries }` with dot names; files have `etag` (32 hex) and `mime` (`.PNG` → `image/png`, `.md` → `text/markdown`, unknown/no/leading-dot extension → octet-stream); folders neither |
+| ls-1 | all | `GET /ls?path` | `{ entries }` with dot names; files have `etag` (opaque token) and `mime` (`.PNG` → `image/png`, `.md` → `text/markdown`, unknown/no/leading-dot extension → octet-stream); folders neither |
 | ls-2 | all | `GET /ls?page=1&size=100` | `{ items, total: 11 }`; folders first, then case-insensitive name; dot names left out |
 | ls-3 | all | `GET /ls?page=2&size=3` | the 3 items after the first 3; `total` the whole |
 | ls-4 | all | `GET /ls?sort=size|type|modified&dir=desc` | folders stay first; sizes descending; extensions ascending for `type` |
@@ -439,6 +479,7 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | dl-6 | all | `If-None-Match` etag / `W/etag` / `*` / other / list with it | 304 (no body, `ETag`) / 304 / 304 / 200 / 304 |
 | dl-7 | all | `Range` + `If-Range` etag / stale / `W/etag` | 206 / 200 whole / 200 whole |
 | dl-8 | all | `inline=1` on html, svg, xml, txt; without; `inline=0` | the three inline headers exactly; attachment otherwise, no CSP |
+| dl-8b | all | `inline=1` on `doc.pdf` / `doc.PDF`; `inline=1&attachment=1` | `application/pdf`, `Content-Disposition: inline`, `nosniff`, CSP `default-src 'none'; style-src 'unsafe-inline'` (no `sandbox`); with `attachment=1` an attachment and no CSP |
 | dl-9 | all | name `ünï "q".txt`; folder; missing; no path | `attachment; filename="_n_ _q_.txt"; filename*=UTF-8''%C3%BCn%C3%AF%20%22q%22.txt`; 400 `is_a_directory`; 404; 400 |
 | search-1 | all | `GET /search?q=report` | `{ items:[{path,…entry}], total: 3, truncated:false }`, sorted by lower-cased path; entry has size/mime/etag; paging |
 | search-2 | all | `maxVisited=3` | `truncated: true` |
@@ -488,7 +529,14 @@ Ids as in the tests (`describe` of the storage → `it('<id>: …')`). "W" = run
 | sym-1 | os | links in a folder | `symlink: true`; reading through an outside link 403 |
 | sym-2 | os | zip with links | links and what they point to left out; selecting a link 400 `invalid_target` |
 | sym-3 | os | search through a linked folder | not entered |
-| ticket-1 … ticket-9 | sign-in provider (fake) | `POST /ticket`, `GET /download?inline=1&ticket=` | issue (200, 64 hex, 300); open without sign-in with the sandbox headers + `Cache-Control: private, max-age=300` + `Referrer-Policy: no-referrer`, reuse x3; wrong / long / empty → 401 `invalid_ticket`; expiry at 300 s (fake clock); ignored on other routes, without `inline=1`, `inline=0`, on POST → 401 without code; permission revoked → 403; ended session → 401 `invalid_ticket`; `Range` → 206, missing 404, folder 400; unprotected server accepts |
+| ticket-1 … ticket-9, ticket-5b | sign-in provider (fake) | `POST /ticket`, `GET /download?inline=1&ticket=` | issue (200, 64 hex, 300); open without sign-in with the sandbox headers + `Cache-Control: private, max-age=300` + `Referrer-Policy: no-referrer`, reuse x3; wrong / long / empty → 401 `invalid_ticket`; expiry at 300 s (fake clock); ignored on other routes and on POST → 401 without code; on `/download` neither / `inline=0` / both of `inline=1` and `attachment=1` → 400 `invalid_request`; `attachment=1` → attachment disposition, no CSP, still `Cache-Control` + `Referrer-Policy` (ticket-5b); permission revoked → 403; ended session → 401 `invalid_ticket`; `Range` → 206, missing 404, folder 400; unprotected server accepts |
+| ticket-u1 … ticket-u3 | the real users plugin | sign in, `POST /ticket`, download without a session | file opens with `inline=1` and (other path) `attachment=1`, reuse, missing path 404, a path outside the storage ≥ 400, no session no ticket 401; no / `inline=0` / both flags → 400 `invalid_request` even for a missing file; ticket on `stat`/`cat` → 401; unknown ticket 401 `invalid_ticket`; after `DELETE /sessions/current` the ticket is 401 `invalid_ticket` |
+| audit-1 … audit-6 | in-memory + server audit store | §1 Audit | write (no content in the entry; a refused write writes none), upload (single, multi, fully failed), mkdir + rename, copy + move (partial, all failed), delete (single, batch), reads and ticket write none |
+| etag-n1 … etag-n5 | json, sqlite | native counters | `etag()` = `stat` = `list`; directories none; every write changes it (also same size); reads and `mkdir` do not; delete + re-create and copy get new ones; `stat`/`list`/`etag()` read no content; survive a restart; native `writeFileIf` (conflict, gone, `*`, success) |
+| stream-4b | in-memory | total limit over 3 files | 413 `too_large` with `limit`, folder stays empty, no temp files; exactly at the limit 200 |
+| s3-6 | S3 (fake bucket, 4 entries per S3 page) | `list`, `GET /ls?page&size` | the continuation token is followed (`[undefined, '4', '8']`), 30 entries over 8 S3 pages through the API's pages, `total` 30, folders first, no duplicates |
+| name-1 … name-3 | in-memory, os | every code point U+0000–001F and U+007F–009F | refused (`invalid_name`) by `mkdir` (last and an intermediate segment), `write`, `rename`, single and `relativePath` uploads, zip `name`; a multipart name with a raw control byte is 400 `invalid_name`; U+0020, U+00A0 inside a name and ordinary Unicode are fine; `move`/`copy` into a missing folder with such a name is 404 |
+| batch-1 … batch-6 | in-memory, os | move, copy, `POST /rm`, upload | `{ results }` only key; one entry per input in order, `from` as sent (upload: `relativePath` or file name), duplicates are two entries; ok items have `path` and no `error`, failed ones `error` + `code` and no `path`; mixed → 200, all failed → first error's status; bad lists (missing, `[]`, string, empty string, number, 1001 items) → 400 `invalid_request` without `results`; 1000 accepted |
 | usage-1 … usage-10 | W | §6 | see the test names: `POST /usage`, `usagesUnder`, delete guard (file, folder), batch delete, rename and move hooks, copy / write / upload `onChanged`, a failing provider, several providers |
 | min-1 … min-8 | in-memory behind a provider with only the original members | defaults | roots, etag rule, ranges, 304, cat, conditional write, lock, search + `maxVisited` + timeout, zip, rename, copy, move, upload, rm |
 | s3-1 … s3-5 | S3 (SDK mock) | native members (s3-5: `writeStream` sends the stream with `ContentLength`) | ETag without quotes in `etag`/`stat`/`list`; ranged GET `bytes=2-4`; `IfMatch: "<etag>"` / `IfNoneMatch: *`; 412 → `exists` / `conflict` with the current etag; missing key → `conflict` `null` |
