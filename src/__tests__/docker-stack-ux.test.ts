@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
@@ -162,6 +162,51 @@ describe('14.3 stacks', () => {
         const { get } = await start();
         expect((await get('/stacks/shop').expect(200)).body.stack).toMatchObject({ editable: true });
         expect((await get('/stacks/analytics').expect(200)).body.stack).toMatchObject({ state: 'down', editable: true });
+    });
+
+    describe('a folder whose compose file runs as a project of another name is not a second, down stack', () => {
+        const names = async (get: (path: string) => request.Test) => ((await get('/stacks').expect(200)).body.stacks as Array<{ name: string }>).map((s) => s.name);
+        const gone = async (get: (path: string) => request.Test) => {
+            expect(await names(get)).not.toContain('analytics');
+            expect((await get('/stacks/analytics')).body).toEqual({ error: 'no such stack: analytics' });
+            expect((await get('/stacks/analytics/logs')).status).toBe(404);
+        };
+
+        it('the label of a running project of another name that names the folder\'s file claims it: not listed, 404 on the stack and its logs', async () => {
+            const { h, get } = await start();
+            expect(await names(get)).toContain('analytics');
+            h.engine.setConfigFilesLabel(` ,${h.composeRoot}/analytics/compose.yaml, `);
+            expect(await names(get)).toContain('shop');
+            await gone(get);
+        });
+
+        it('a label that names another file does not claim it: the folder stays down', async () => {
+            const { h, get } = await start();
+            h.engine.setConfigFilesLabel(`${h.composeRoot}/shop/docker-compose.yml`);
+            expect(await names(get)).toContain('analytics');
+            expect((await get('/stacks/analytics').expect(200)).body.stack).toMatchObject({ state: 'down' });
+            expect((await get('/stacks/analytics/logs').expect(200)).body.lines).toEqual([]);
+        });
+
+        it('hidden containers claim the file too', async () => {
+            const { h, get } = await start();
+            h.engine.setConfigFilesLabel(`${h.composeRoot}/analytics/compose.yaml`);
+            h.settings.hide = ['web', 'db', 'cache', 'scheduler'];
+            await gone(get);
+        });
+
+        it('a path through a link that resolves to the file claims it', async () => {
+            const { h, get } = await start();
+            const dir = mkdtempSync(join(tmpdir(), 'qd-link-'));
+            try {
+                const link = join(dir, 'linked.yaml');
+                symlinkSync(join(h.composeRoot, 'analytics', 'compose.yaml'), link);
+                h.engine.setConfigFilesLabel(link);
+                await gone(get);
+            } finally {
+                rmSync(dir, { recursive: true, force: true });
+            }
+        });
     });
 
     describe('the plugin\'s private files are never named', () => {

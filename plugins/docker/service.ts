@@ -2039,6 +2039,25 @@ export class DockerService {
         return new Set(this.byProject(await this.allRawContainers(h)).keys());
     }
 
+    /**
+     * The compose file of the down stack that a root's folder `name` stands for, or null: a project of that name has containers (hidden ones too),
+     * no root has a compose file there, or the file is already the compose file of a project with containers under another name
+     * (`name:` in the file or `-p`), so the folder is not a second, down stack.
+     */
+    private downStackFile(name: string, roots: string[], all: any[]): FoundComposeFile | null {
+        if (all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name)) return null;
+        const found = this.rootComposeFile(name, roots);
+        if (!found) return null;
+        const claimed = all.some((c) => {
+            const labels = c.Labels ?? {};
+            const project = labels[COMPOSE_PROJECT];
+            if (!project || project === name) return false;
+            const files = String(labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+            return files.some((f) => f === found.path || realOrText(f) === found.real);
+        });
+        return claimed ? null : found;
+    }
+
     async stacks(hostName?: string): Promise<{ host: string; stacks: DockerStack[] }> {
         const h = this.host(hostName);
         const all = await this.allRawContainers(h);
@@ -2048,8 +2067,12 @@ export class DockerService {
         for (const c of containers) if (c.stack) groups.set(c.stack, [...(groups.get(c.stack) ?? []), c]);
         const projects = this.byProject(all);
         const stacks = Array.from(groups.entries()).map(([name, list]) => this.stackWithContainers(h, name, list, projects.get(name) ?? [], unavailable).stack);
-        // a folder of a root with a compose file is a stack even without containers; a project whose containers are all hidden is not
-        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name) && !this.forbiddenFolder(dirname(found.file.path))) stacks.push(this.downStackOf(found.name, found.file, unavailable));
+        // a folder of a root with a compose file is a stack even without containers; a project whose containers are all hidden is not, nor is a folder whose file runs as a project of another name
+        const roots = this.composeRootsFor(h);
+        for (const folder of discoverComposeStacks(roots)) {
+            const file = this.downStackFile(folder.name, roots, all);
+            if (file && !this.forbiddenFolder(dirname(file.path))) stacks.push(this.downStackOf(folder.name, file, unavailable));
+        }
         return { host: h.name, stacks: sortBy(stacks, (s) => s.name) };
     }
 
@@ -2073,7 +2096,7 @@ export class DockerService {
             real = described.found?.real ?? null;
         } else {
             // no containers at all: a down stack (a project whose containers are all hidden does not exist)
-            const found = all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) ? null : this.rootComposeFile(name, roots);
+            const found = this.downStackFile(name, roots, all);
             if (!found) throw new DockerError(404, `no such stack: ${name}`);
             stack = this.downStackOf(name, found, unavailable);
             real = found.real;
@@ -2091,7 +2114,7 @@ export class DockerService {
         const containers = sortBy(this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name), (c) => c.name);
         if (!containers.length) {
             // a stack of a root's folder has no containers and no logs; any other name does not exist
-            const known = !all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) && this.rootComposeFile(name, this.composeRootsFor(h)) !== null;
+            const known = this.downStackFile(name, this.composeRootsFor(h), all) !== null;
             if (!known) throw new DockerError(404, `no such stack: ${name}`);
             return { host: h.name, lines: [] };
         }
