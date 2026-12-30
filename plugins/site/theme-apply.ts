@@ -84,6 +84,26 @@ export function packagePathsOf(doc: PageDocument): Map<string, string> {
     return out;
 }
 
+/** The first path segments the server itself answers under (the API, the sockets, the Console, the plugin's assets): a site page or link cannot live there. */
+export const RESERVED_ADDRESS_SEGMENTS = ['api', 'ws', 'qd', 'assets'] as const;
+
+/** Whether a path of this server (`/api/...`) is under a reserved prefix. Query and fragment are ignored; only paths that start with a single `/` count. */
+export function isReservedAddress(path: string): boolean {
+    const m = /^\/(?!\/)([^/?#]*)/.exec(path.trim());
+    return !!m && (RESERVED_ADDRESS_SEGMENTS as readonly string[]).includes(m[1].toLowerCase());
+}
+
+/** The link targets (`{ type: 'url', url: '/api/x' }`) anywhere in a JSON value that point under a reserved prefix of the server. */
+export function reservedTargets(value: unknown, found: string[] = []): string[] {
+    if (Array.isArray(value)) for (const x of value) reservedTargets(x, found);
+    else if (value && typeof value === 'object') {
+        const o = value as Record<string, unknown>;
+        if (o.type === 'url' && typeof o.url === 'string' && isReservedAddress(o.url)) found.push(o.url);
+        for (const x of Object.values(o)) reservedTargets(x, found);
+    }
+    return found;
+}
+
 /** Whether a document has a form block that names no form (a page of a theme cannot know the forms of the site that will use it). */
 export function hasOpenForm(doc: PageDocument): boolean {
     let open = false;

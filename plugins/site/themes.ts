@@ -8,6 +8,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { baseTheme, readThemePackage, sha256Hex, type BundleTheme, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
 import { readArchive, writeArchive } from './theme-archive';
+import { isReservedAddress, reservedTargets } from './theme-apply';
 import { SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
 import * as v from './validation';
 import type { SiteStore } from './store';
@@ -174,7 +175,27 @@ export class SiteThemes {
             throw err;
         }
         const result = readThemePackage(archive.files, { packedSize: archive.packedSize });
-        return { files: archive.files, manifest: result.manifest, errors: result.errors, warnings: result.warnings };
+        const errors = result.errors.length ? result.errors : this.reservedProblems(archive.files);
+        return { files: archive.files, manifest: result.manifest, errors, warnings: result.warnings };
+    }
+
+    /** A page of a theme whose address, or a link in a page, part or section whose target, is under a prefix the server answers itself (`/api`, `/ws`, `/qd`, `/assets`) is an error of the package (`reserved_address`). */
+    private reservedProblems(files: PackageFile[]): PackageIssue[] {
+        const problems: PackageIssue[] = [];
+        for (const f of files) {
+            if (!/^(pages|parts|sections)\/[^/]+\.json$/.test(f.path)) continue;
+            let json: any;
+            try {
+                json = JSON.parse(bytesOf(f.content).toString('utf8'));
+            } catch {
+                continue;
+            }
+            if (f.path.startsWith('pages/') && typeof json?.slug === 'string' && isReservedAddress(`/${json.slug.replace(/^\//, '')}`)) {
+                problems.push({ path: f.path, code: 'reserved_address', field: 'slug', message: `The page address "${json.slug}" is under a prefix this server answers itself (/api, /ws, /qd, /assets).` } as PackageIssue);
+            }
+            for (const url of reservedTargets(json)) problems.push({ path: f.path, code: 'reserved_address', message: `A link goes to "${url}", which is under a prefix this server answers itself (/api, /ws, /qd, /assets).` } as PackageIssue);
+        }
+        return problems;
     }
 
     /** The bytes of an upload: present, and not over the limit the multipart reader enforced (its error is mapped by the controller). */
@@ -405,7 +426,12 @@ export class SiteThemes {
     /** A JSON file of a theme's `parts/`, `pages/` or `sections/` folder (read as the engine checked it at install time). */
     async readJson<T>(id: string, folder: 'parts' | 'pages' | 'sections', name: string): Promise<T | undefined> {
         const file = /^[a-z0-9-]{1,64}$/.test(name) ? await this.store.getThemeFile(id, `${folder}/${name}.json`) : undefined;
-        return file ? (JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')) as T) : undefined;
+        if (!file) return undefined;
+        const json = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')) as T;
+        // Checked at install too; the second check keeps a theme stored by an older server from putting a page or link under a reserved prefix at apply
+        const problem = this.reservedProblems([{ path: `${folder}/${name}.json`, content: Buffer.from(file.content, 'base64') }])[0];
+        if (problem) throw new SiteError(`the theme "${id}" cannot be used: ${problem.message}`, 409, 'themeId', 'reserved_address');
+        return json;
     }
 
     /** The bytes of a file of an installed theme. */

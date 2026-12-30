@@ -188,6 +188,33 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         const a = await start();
         for (const path of ['/themes/nope', '/themes/nope/download', '/themes/NOPE', '/themes/a%20b']) expect((await a.get(path)).status).toBe(404);
     });
+
+    it('refuses a package whose page address or link target is under a reserved prefix of the server (reserved_address)', async () => {
+        const a = await start();
+        const mutate = (edit: (files: any[], m: any) => void) => packTheme('harbor', edit);
+        const jsonOf = (f: any) => JSON.parse(Buffer.from(f.content).toString('utf8'));
+        const bad = [
+            mutate((files) => {
+                const f = files.find((x) => x.path === 'pages/contact.json')!;
+                const j = jsonOf(f);
+                j.slug = 'api';
+                f.content = Buffer.from(JSON.stringify(j));
+            }),
+            mutate((files) => {
+                const f = files.find((x) => x.path === 'parts/footer-columns.json')!;
+                const j = JSON.parse(Buffer.from(f.content as Uint8Array).toString('utf8'));
+                const first = JSON.stringify(j).match(/"url":"[^"]*"/)![0];
+                f.content = Buffer.from(JSON.stringify(j).replace(first, '"url":"/api/v1/qd/users"'));
+            }),
+        ];
+        for (const zip of bad) {
+            const check = (await uploadTo(a, '/themes/check', zip)).body;
+            expect(check.ok).toBe(false);
+            expect(check.errors.map((e: any) => e.code)).toContain('reserved_address');
+            const up = await uploadTo(a, '/themes/upload', zip);
+            expect([up.status, up.body.code]).toEqual([400, 'invalid_package']);
+        }
+    });
 });
 
 d('themes: the themeScripts policy', () => {
