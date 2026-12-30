@@ -52,12 +52,26 @@ const flag = (value: unknown, fallback: boolean): boolean => {
     return value === '1' || value === 'true' || value === true;
 };
 
+/** Writes an audit entry for a change made through the filesystem API (the caller is read from the request). */
+export type FsAudit = (req: Request, event: string, details: string) => void;
+
 /**
  * Creates an Express router that exposes filesystem operations backed by a pluggable `IFileStorageProvider`. The logic is the
  * {@link FileService}'s (shared with the MCP tools and the server commands); `service` is that instance when the host made one.
  */
-export function createFilesystemRouter(provider: IFileStorageProvider, options: FileSystemApiOptions = {}, service?: FileService, tickets?: DownloadTickets): Router {
+export function createFilesystemRouter(provider: IFileStorageProvider, options: FileSystemApiOptions = {}, service?: FileService, tickets?: DownloadTickets, auditSink?: FsAudit): Router {
     const router = Router();
+    /** One audit entry per route call that changed something; never carries file content or a ticket. */
+    const audit = (req: Request, event: string, details: string): void => {
+        try {
+            auditSink?.(req, event, details.length > 500 ? `${details.slice(0, 497)}...` : details);
+        } catch (err) {
+            logger.warn('Audit of %s failed: %s', event, (err as Error).message);
+        }
+    };
+    /** The batch items that worked, as `a, b, c (n of m)` for the audit details. */
+    const worked = (results: Array<{ from: string; path?: string; error?: string }>, field: 'from' | 'path' = 'path'): string[] =>
+        results.filter((r) => !r.error).map((r) => (field === 'path' ? (r.path ?? r.from) : r.from));
     const files = service ?? new FileService(provider, options);
 
     const initial = options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
@@ -160,6 +174,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
                         ? await files.write(filePath, await readWhole(spooled.path), precondition)
                         : await files.writeStreamed(filePath, { size: spooled.size, stream: () => readSpooled(spooled.path) }, precondition);
             }
+            audit(req, 'fs.write', `${filePath} (${result.size} bytes)`);
             reply = () => {
                 res.setHeader('ETag', `"${result.etag}"`);
                 res.json(result);
@@ -281,6 +296,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             if (conflictValue === undefined && relative.length === 0 && parts.length === 1) {
                 // the form of before: `path` is the file's own path
                 const single = await files.uploadAt(target, { size: parts[0].size, stream: () => readSpooled(parts[0].path) });
+                audit(req, 'fs.upload', `${target} (${parts[0].size} bytes)`);
                 reply = () => res.json(single);
                 return;
             }
@@ -297,6 +313,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
                 stream: () => readSpooled(p.path),
             }));
             const outcome = await files.upload(target, uploads, (conflictValue ?? 'fail') as ConflictPolicy);
+            const stored = worked(outcome.results);
+            if (stored.length > 0) audit(req, 'fs.upload', `${stored.length} of ${outcome.results.length} files into ${target}: ${stored.join(', ')}`);
             reply = () => res.status(outcome.status).json({ results: outcome.results });
         } catch (err) {
             reply = () => fail('upload', err, res);
@@ -312,6 +330,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             logger.debug('mkdir path=%s', dirPath);
             if (!dirPath) throw new FsApiError(400, 'invalid_request', 'Missing required field: path', { field: 'path' });
             await files.mkdir(dirPath);
+            audit(req, 'fs.mkdir', dirPath);
             res.json({ path: dirPath });
         } catch (err) {
             fail('mkdir', err, res);
@@ -323,7 +342,9 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const path = text(req.body?.path);
             if (!path) throw new FsApiError(400, 'invalid_request', 'Missing required field: path', { field: 'path' });
             if (typeof req.body?.name !== 'string') throw new FsApiError(400, 'invalid_request', 'Missing required field: name', { field: 'name' });
-            res.json(await files.rename(path, req.body.name));
+            const renamed = await files.rename(path, req.body.name);
+            audit(req, 'fs.rename', `${path} -> ${renamed.path}`);
+            res.json(renamed);
         } catch (err) {
             fail('rename', err, res);
         }
@@ -332,6 +353,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
     router.post('/move', jsonBody, async (req: Request, res: Response) => {
         try {
             const outcome = await files.move(req.body?.from, req.body?.to, flag(req.body?.overwrite, false));
+            const done = worked(outcome.results);
+            if (done.length > 0) audit(req, 'fs.move', `${done.length} of ${outcome.results.length} into ${req.body?.to}: ${worked(outcome.results, 'from').join(', ')}`);
             res.status(outcome.status).json({ results: outcome.results });
         } catch (err) {
             fail('move', err, res);
@@ -341,6 +364,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
     router.post('/copy', jsonBody, async (req: Request, res: Response) => {
         try {
             const outcome = await files.copy(req.body?.from, req.body?.to, flag(req.body?.overwrite, false));
+            const done = worked(outcome.results);
+            if (done.length > 0) audit(req, 'fs.copy', `${done.length} of ${outcome.results.length} into ${req.body?.to}: ${worked(outcome.results, 'from').join(', ')}`);
             res.status(outcome.status).json({ results: outcome.results });
         } catch (err) {
             fail('copy', err, res);
@@ -399,6 +424,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             logger.debug('rm path=%s', targetPath);
             if (!targetPath) throw new FsApiError(400, 'invalid_request', 'Missing required query parameter: path', { field: 'path' });
             const result = await files.remove(targetPath, { recursive: flag(req.query.recursive, true), force: flag(req.query.force, false) });
+            audit(req, 'fs.delete', targetPath);
             res.json({ deleted: targetPath, ...(result.warning ? { warning: result.warning } : {}) });
         } catch (err) {
             fail('rm', err, res);
@@ -408,6 +434,8 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
     router.post('/rm', jsonBody, async (req: Request, res: Response) => {
         try {
             const outcome = await files.removeMany(req.body?.paths, { recursive: flag(req.body?.recursive, true), force: flag(req.body?.force, false) });
+            const removed = worked(outcome.results, 'from');
+            if (removed.length > 0) audit(req, 'fs.delete', `${removed.length} of ${outcome.results.length}: ${removed.join(', ')}`);
             res.status(outcome.status).json({ results: outcome.results });
         } catch (err) {
             fail('rm', err, res);

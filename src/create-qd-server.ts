@@ -1171,7 +1171,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             fsProvider = withFileStorageEvents(fsProvider, eventBus);
             // One service for the HTTP routes and the MCP tools; plugins (the site's media, ...) find it, and the usage registry, as services
             const fsService = new FileService(fsProvider, builder.fileSystemApiOptions);
-            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions, fsService, downloadTickets);
+            fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions, fsService, downloadTickets, (req, event, details) => {
+                const actor = req.qdServerAuth?.userName ?? 'anonymous';
+                void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
+            });
             mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider, fsService));
             if (!builder.pluginServices.has('filesystem.files')) builder.pluginServices.set('filesystem.files', fsService);
             if (!builder.pluginServices.has('filesystem.usage')) builder.pluginServices.set('filesystem.usage', getFileUsageRegistry());
