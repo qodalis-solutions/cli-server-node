@@ -66,6 +66,7 @@ import {
     sqlReadOnlyError,
 } from './sql-read-only';
 import {
+    sqlIrreversible,
     sqlStatementKind,
     sqlWriteEstimate,
 } from './sql-statements';
@@ -368,6 +369,29 @@ export function statementKind(language: DataExplorerLanguage | string, statement
             return readOnlyError(language, statement) === undefined ? 'read' : 'other-write';
         default:
             return 'other-write';
+    }
+}
+
+/**
+ * Whether one statement cannot be undone, or cannot be told to (only meaningful for a statement that writes): SQL `DROP`, `TRUNCATE`, `ALTER ... DROP`,
+ * `DELETE` and `UPDATE` with no condition (see {@link sqlIrreversible}); Mongo `deleteMany` / `updateMany` (and any `delete*` / `update*` but the
+ * `One` forms) with an empty or missing filter, and a text the Mongo reader refuses. Other languages: false.
+ */
+export function statementIrreversible(language: DataExplorerLanguage | string, statement: string): boolean {
+    switch (language) {
+        case DataExplorerLanguage.Sql:
+            return sqlIrreversible(statement);
+        case DataExplorerLanguage.Shell:
+        case DataExplorerLanguage.Json: {
+            const parsed = parseMongoQuery(statement);
+            if ('error' in parsed) return true;
+            if (parsed.kind !== 'call') return false;
+            if (!/^(delete|update)/.test(parsed.operation) || parsed.operation === 'deleteOne' || parsed.operation === 'updateOne') return false;
+            const filter = parsed.args[0];
+            return filter === undefined || filter === null || typeof filter !== 'object' || Array.isArray(filter) || Object.keys(filter).length === 0;
+        }
+        default:
+            return false;
     }
 }
 

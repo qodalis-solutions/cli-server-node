@@ -155,6 +155,12 @@ export class FlowActionsService {
         if (lacking.length) throw FlowsError.permissionEscalation(lacking, `the action ${def.name}`);
     }
 
+    /** What every save of an action asks of the saver: the permissions the action lists and, for a flow action, the right to start that flow. */
+    private async checkDefinition(caller: ActionsCaller, def: ActionDefinition): Promise<void> {
+        this.checkPermissions(caller, def);
+        await this.checkRunner(caller, def);
+    }
+
     private require(caller: ActionsCaller, permission: string): void {
         if (!caller.can(permission)) throw FlowsError.forbidden(permission);
     }
@@ -237,11 +243,24 @@ export class FlowActionsService {
         return { issues: validateAction(isObject(body) ? body.definition : undefined) };
     }
 
+    /**
+     * What a save checks before it writes, whether it creates the action or replaces it: the permission, the definition, the permissions the saver must hold,
+     * the flow an action of kind flow starts, a name a code action holds, the replaced action being one of the UI. The action as saved now, when there is one.
+     * Writes nothing.
+     */
+    async checkSave(caller: ActionsCaller, body: unknown): Promise<{ definition: ActionDefinition; current?: FlowActionView }> {
+        this.require(caller, 'flows:edit');
+        const def = this.definitionOf(body);
+        await this.checkDefinition(caller, def);
+        if (this.code.has(def.name)) throw FlowsError.codeAction();
+        const current = await this.find(def.name).then(({ record: _record, ...view }) => view, (err) => (err instanceof FlowsError && err.code === 'not_found' ? undefined : Promise.reject(err)));
+        return { definition: def, current };
+    }
+
     async create(caller: ActionsCaller, body: unknown): Promise<FlowActionView> {
         this.require(caller, 'flows:edit');
         const def = this.definitionOf(body);
-        this.checkPermissions(caller, def);
-        await this.checkRunner(caller, def);
+        await this.checkDefinition(caller, def);
         if (this.code.has(def.name)) throw FlowsError.actionNameTaken(def.name);
         const now = this.now();
         const record: FlowActionRecord = {
@@ -277,8 +296,7 @@ export class FlowActionsService {
         if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 1) throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the revision you loaded');
         const def = this.definitionOf(body);
         if (def.name !== current.name) throw FlowsError.invalidField('name', 'the name of an action cannot change');
-        this.checkPermissions(caller, def);
-        await this.checkRunner(caller, def);
+        await this.checkDefinition(caller, def);
         const record: FlowActionRecord = { ...current.record!, title: def.title || def.name, group: def.group || DEFAULT_ACTION_GROUP, definition: def, updatedAt: this.now(), updatedBy: this.actor(caller) };
         if (!(await this.store.updateAction(record, expected))) {
             const latest = await this.store.getAction(current.id);

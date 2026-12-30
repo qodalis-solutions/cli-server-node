@@ -303,6 +303,43 @@ export function sqlStatementKind(statement: string, dialect?: DataExplorerDialec
     return kind;
 }
 
+/**
+ * Whether one SQL statement cannot be undone, or cannot be told to: `DROP`, `TRUNCATE`, `ALTER` with a `DROP` clause, and `DELETE` or `UPDATE` with no
+ * `WHERE` of its own at the top level (a `WHERE` inside parentheses is a subquery's). Read under every reading ({@link SQL_READINGS}) as the other
+ * checks are, after a `WITH` prefix: a reading that sees no condition, a character no database reads the same way, or text that does not start with a
+ * statement word counts. `MERGE` and a MySQL executable comment (slash, star, bang) are not told apart: they count too.
+ */
+export function sqlIrreversible(statement: string): boolean {
+    if (statement.includes('/*!') || statement.includes('/*M!')) return true;
+    for (const reading of SQL_READINGS) {
+        const tokens = tokenizeSql(statement, reading);
+        if (tokens.unclassified) return true;
+        const parts = sqlParts(tokens);
+        if (parts.length !== 1) return true;
+        const part = parts[0];
+        const lead = leadingWordIndex(part);
+        const at = isWord(part[lead], 'WITH') && lead === 0 ? skipCtes(part) : lead;
+        const first = at < 0 ? undefined : part[at];
+        if (first?.kind !== 'word') return true;
+        if (first.value === 'DROP' || first.value === 'TRUNCATE' || first.value === 'MERGE') return true;
+        if (first.value === 'ALTER') {
+            if (part.some((t) => isWord(t, 'DROP'))) return true;
+            continue;
+        }
+        if (first.value === 'DELETE' || first.value === 'UPDATE') {
+            let depth = 0;
+            let where = false;
+            for (let i = at + 1; i < part.length; i++) {
+                if (isPunctToken(part[i], '(')) depth++;
+                else if (isPunctToken(part[i], ')')) depth--;
+                else if (depth === 0 && isWord(part[i], 'WHERE')) where = true;
+            }
+            if (!where || depth !== 0) return true;
+        }
+    }
+    return false;
+}
+
 export function sqlEstimateAs(statement: string, reading: SqlReading, dialect?: DataExplorerDialect): DataExplorerWriteEstimate | undefined {
     const tokens = tokenizeSql(statement, reading);
     const first = tokens[0];

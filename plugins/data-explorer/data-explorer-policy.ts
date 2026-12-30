@@ -161,3 +161,4 @@ export {
 export {
     splitSqlStatements,
 } from './policy/sql-statements';
+export { statementIrreversible } from './policy/checks';

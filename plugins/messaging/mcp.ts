@@ -72,6 +72,7 @@ export class MessagingMcpToolProvider {
                     try {
                         // The checks of the send and the message as it would go out; nothing is queued, no provider is called
                         const m = await s.checkSend(args as never, callerOf(context));
+                        if (m.duplicateOf) return { blocks: [{ type: 'callout', tone: 'warning', title: 'Already sent', value: `The idempotency key was used within the last 24 hours: the message already sent as ${m.duplicateOf} is the answer, and nothing new would be sent.` } as CliOutputBlock] };
                         const shown = (text: string | null) => (text === null ? '' : redactSecretValues(text));
                         const blocks: CliOutputBlock[] = [
                             { type: 'key-value', entries: [

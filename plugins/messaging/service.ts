@@ -568,12 +568,29 @@ export class MessagingService implements IQdMessaging {
     }
 
     /**
-     * What `send` would do with `input`, without doing it: the same permission and checks of the content and the recipients, the template rendered with
-     * its data, and per recipient whether the message would be kept or dropped (suppressed, rate limited). Nothing is queued, no provider is called and no
-     * recipient is looked up: only the addresses given are shown, and the templates run no code.
+     * What `send` would do with `input`, without doing it: the same checks (`prepare`), the template rendered with its data, and per recipient whether the
+     * message would be kept or dropped (suppressed, rate limited); a repeated idempotency key answers with the first message and sends nothing. Nothing is
+     * queued, no provider is called and no recipient of the host is notified: only the addresses given or resolved are shown, and the templates run no code.
      */
-    async checkSend(input: SendInput, caller: MessagingCaller = SYSTEM_CALLER): Promise<{ channel: Channel; to: string[]; dropped: string[]; subject: string | null; text: string | null; html: string | null; template: string | null; priority: string; sendAt: string | null }> {
+    async checkSend(input: SendInput, caller: MessagingCaller = SYSTEM_CALLER): Promise<{ channel: Channel; to: string[]; dropped: string[]; subject: string | null; text: string | null; html: string | null; template: string | null; priority: string; sendAt: string | null; duplicateOf?: string; attachments: string[] }> {
         this.require(caller, MessagingPermissions.Send);
+        const p = await this.prepare(input);
+        if ('duplicate' in p) {
+            return { channel: this.checkChannel(input.channel), to: [], dropped: [], subject: null, text: null, html: null, template: null, priority: 'normal', sendAt: null, duplicateOf: p.duplicate.id, attachments: [] };
+        }
+        const { dropped } = await this.screen(p.channel, p.all, p.category, p.priority, p.now);
+        return { channel: p.channel, to: p.all, dropped, subject: p.subject, text: p.text, html: p.html, template: input.template ? String(input.template) : null, priority: p.priority, sendAt: p.sendAt, attachments: p.attachmentInfo.map((a) => a.name) };
+    }
+
+    /**
+     * Every check of a send, the one place both `send` and `checkSend` get them from: the shape of the message, the category, priority, tags, idempotency key,
+     * provider, language and time, a key already used within 24 hours (the answer is the first message), the recipients, the content with the template rendered,
+     * the attachments and the providers that take them. Writes nothing.
+     */
+    private async prepare(input: SendInput): Promise<
+        | { duplicate: MessageRecord; now: Date }
+        | { channel: Channel; category: NonNullable<SendInput['category']>; priority: NonNullable<SendInput['priority']>; tags: string[]; language: string; sendAt: string | null; now: Date; all: string[]; subject: string | null; text: string | null; html: string | null; attachments: MessageAttachment[]; attachmentInfo: AttachmentInfo[] }
+    > {
         const raw = input as unknown;
         if (!isObject(raw)) throw new MessagingError('the message must be an object', 400);
         const channel = this.checkChannel(input.channel);
@@ -581,6 +598,11 @@ export class MessagingService implements IQdMessaging {
         if (!(CATEGORIES as readonly string[]).includes(category)) throw new MessagingError(`category must be one of: ${CATEGORIES.join(', ')}`, 400, 'category');
         const priority = input.priority === undefined ? 'normal' : input.priority;
         if (!(PRIORITIES as readonly string[]).includes(priority)) throw new MessagingError(`priority must be one of: ${PRIORITIES.join(', ')}`, 400, 'priority');
+        const tagsIn = input.tags === undefined ? [] : input.tags;
+        if (!Array.isArray(tagsIn) || tagsIn.length > 20 || tagsIn.some((t) => typeof t !== 'string' || !t || t.length > 64)) throw new MessagingError('tags: up to 20 texts of up to 64 characters', 400, 'tags');
+        const tags = [...new Set(tagsIn)];
+        if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey || input.idempotencyKey.length > 190 || input.idempotencyKey.includes('#'))) throw new MessagingError('idempotencyKey: a text of up to 190 characters without #', 400, 'idempotencyKey');
+        if (input.provider !== undefined && (typeof input.provider !== 'string' || input.provider.length > 64)) throw new MessagingError('provider: a provider id', 400, 'provider');
         const language = this.checkLanguage(input.language);
         let sendAt: string | null = null;
         if (input.sendAt !== undefined && input.sendAt !== null && input.sendAt !== '') {
@@ -588,22 +610,58 @@ export class MessagingService implements IQdMessaging {
             if (Number.isNaN(d.getTime())) throw new MessagingError('sendAt must be a date and time (ISO 8601)', 400, 'sendAt');
             sendAt = this.iso(d);
         }
+
+        // The same idempotency key within 24 hours: the first message
+        const now = this.now();
+        if (input.idempotencyKey) {
+            const since = this.iso(new Date(now.getTime() - DAY));
+            const first = await this.store.findByIdempotencyKey(input.idempotencyKey, since);
+            if (first) return { duplicate: first, now };
+        }
+
+        // Recipients: the given ones, else what the host resolves for the user
+        let recipients: unknown[] = Array.isArray(input.to) ? input.to : [];
         if (input.to !== undefined && !Array.isArray(input.to)) throw new MessagingError('to must be a list', 400, 'to');
-        const recipients: unknown[] = Array.isArray(input.to) ? input.to : [];
+        if (recipients.length === 0 && input.userId) {
+            if (!this.options.recipientResolver) throw new MessagingError('no recipients: to is empty and the host has no recipient resolver', 400, 'to');
+            recipients = await this.options.recipientResolver(String(input.userId), channel);
+        }
         if (recipients.length === 0) throw new MessagingError('to: at least one recipient is required', 400, 'to');
         if (recipients.length > 50) throw new MessagingError('to: at most 50 recipients', 400, 'to');
-        const to = [...new Set(recipients.map((a) => this.normalizeAddress(channel, a)))];
-        const content = await this.contentOf(input, channel, language);
-        const now = this.now();
+        const all = [...new Set(recipients.map((a) => this.normalizeAddress(channel, a)))];
+
+        // Content: a template rendered now (the log keeps what was sent), or the given parts
+        const { subject, text, html } = await this.contentOf(input, channel, language);
+        const attachments = this.normalizeAttachments(input.attachments);
+        // Providers exist for the channel but none sends files: the caller decides what to do (the reports plugin sends links)
+        if (attachments.length > 0 && !this.supportsAttachments(channel, input.provider) && this.providersFor(channel, input.provider).length > 0) {
+            throw new MessagingError(`no ${channel} provider${input.provider ? ` named ${input.provider}` : ''} supports attachments`, 400, 'attachments', undefined, undefined, undefined, 'attachments_unsupported');
+        }
+        const attachmentInfo: AttachmentInfo[] = attachments.map(({ name, contentType, size }) => ({ name, contentType, size }));
+        return { channel, category, priority, tags, language, sendAt, now, all, subject, text, html, attachments, attachmentInfo };
+    }
+
+    /** Suppression and the rate limit, per recipient: who would get the message (`kept`) and why the others would not. */
+    private async screen(channel: Channel, all: string[], category: NonNullable<SendInput['category']>, priority: NonNullable<SendInput['priority']>, now: Date): Promise<{ kept: string[]; dropped: string[]; suppressedAny: boolean }> {
         const dropped: string[] = [];
+        const kept: string[] = [];
+        let suppressedAny = false;
         const limit = this.options.perRecipientPerHour ?? 20;
         const exempt = priority === 'high' && category === 'transactional';
-        for (const address of to) {
+        for (const address of all) {
             const s = await this.store.getSuppression(channel, address);
-            if (s && (s.reason !== 'unsubscribe' || category === 'marketing')) dropped.push(`${maskAddress(address)} suppressed (${s.reason})`);
-            else if (!exempt && limit > 0 && (await this.store.countRecent(channel, address, this.iso(new Date(now.getTime() - 3_600_000)))) >= limit) dropped.push(`${maskAddress(address)} rate limited`);
+            if (s && (s.reason !== 'unsubscribe' || category === 'marketing')) {
+                dropped.push(`${maskAddress(address)} suppressed (${s.reason})`);
+                suppressedAny = true;
+                continue;
+            }
+            if (!exempt && limit > 0 && (await this.store.countRecent(channel, address, this.iso(new Date(now.getTime() - 3_600_000)))) >= limit) {
+                dropped.push(`${maskAddress(address)} rate limited`);
+                continue;
+            }
+            kept.push(address);
         }
-        return { channel, to, dropped, ...content, template: input.template ? String(input.template) : null, priority, sendAt };
+        return { kept, dropped, suppressedAny };
     }
 
     private normalizeAddress(channel: Channel, address: unknown): string {
@@ -683,73 +741,10 @@ export class MessagingService implements IQdMessaging {
     }
 
     private async enqueueNow(input: SendInput, caller: MessagingCaller): Promise<SendResult> {
-        const raw = input as unknown;
-        if (!isObject(raw)) throw new MessagingError('the message must be an object', 400);
-        const channel = this.checkChannel(input.channel);
-        const category = input.category === undefined ? 'transactional' : input.category;
-        if (!(CATEGORIES as readonly string[]).includes(category)) throw new MessagingError(`category must be one of: ${CATEGORIES.join(', ')}`, 400, 'category');
-        const priority = input.priority === undefined ? 'normal' : input.priority;
-        if (!(PRIORITIES as readonly string[]).includes(priority)) throw new MessagingError(`priority must be one of: ${PRIORITIES.join(', ')}`, 400, 'priority');
-        const tagsIn = input.tags === undefined ? [] : input.tags;
-        if (!Array.isArray(tagsIn) || tagsIn.length > 20 || tagsIn.some((t) => typeof t !== 'string' || !t || t.length > 64)) throw new MessagingError('tags: up to 20 texts of up to 64 characters', 400, 'tags');
-        const tags = [...new Set(tagsIn)];
-        if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey || input.idempotencyKey.length > 190 || input.idempotencyKey.includes('#'))) throw new MessagingError('idempotencyKey: a text of up to 190 characters without #', 400, 'idempotencyKey');
-        if (input.provider !== undefined && (typeof input.provider !== 'string' || input.provider.length > 64)) throw new MessagingError('provider: a provider id', 400, 'provider');
-        const language = this.checkLanguage(input.language);
-        let sendAt: string | null = null;
-        if (input.sendAt !== undefined && input.sendAt !== null && input.sendAt !== '') {
-            const d = input.sendAt instanceof Date ? input.sendAt : new Date(String(input.sendAt));
-            if (Number.isNaN(d.getTime())) throw new MessagingError('sendAt must be a date and time (ISO 8601)', 400, 'sendAt');
-            sendAt = this.iso(d);
-        }
-
-        // The same idempotency key within 24 hours: the first message
-        const now = this.now();
-        if (input.idempotencyKey) {
-            const since = this.iso(new Date(now.getTime() - DAY));
-            const first = await this.store.findByIdempotencyKey(input.idempotencyKey, since);
-            if (first) return this.idempotentAnswer(input.idempotencyKey, first, now);
-        }
-
-        // Recipients: the given ones, else what the host resolves for the user
-        let recipients: unknown[] = Array.isArray(input.to) ? input.to : [];
-        if (input.to !== undefined && !Array.isArray(input.to)) throw new MessagingError('to must be a list', 400, 'to');
-        if (recipients.length === 0 && input.userId) {
-            if (!this.options.recipientResolver) throw new MessagingError('no recipients: to is empty and the host has no recipient resolver', 400, 'to');
-            recipients = await this.options.recipientResolver(String(input.userId), channel);
-        }
-        if (recipients.length === 0) throw new MessagingError('to: at least one recipient is required', 400, 'to');
-        if (recipients.length > 50) throw new MessagingError('to: at most 50 recipients', 400, 'to');
-        const all = [...new Set(recipients.map((a) => this.normalizeAddress(channel, a)))];
-
-        // Content: a template rendered now (the log keeps what was sent), or the given parts
-        const { subject, text, html } = await this.contentOf(input, channel, language);
-        const attachments = this.normalizeAttachments(input.attachments);
-        // Providers exist for the channel but none sends files: the caller decides what to do (the reports plugin sends links)
-        if (attachments.length > 0 && !this.supportsAttachments(channel, input.provider) && this.providersFor(channel, input.provider).length > 0) {
-            throw new MessagingError(`no ${channel} provider${input.provider ? ` named ${input.provider}` : ''} supports attachments`, 400, 'attachments', undefined, undefined, undefined, 'attachments_unsupported');
-        }
-        const attachmentInfo: AttachmentInfo[] = attachments.map(({ name, contentType, size }) => ({ name, contentType, size }));
-
-        // Suppression and the rate limit, per recipient
-        const dropped: string[] = [];
-        let kept: string[] = [];
-        let suppressedAny = false;
-        const limit = this.options.perRecipientPerHour ?? 20;
-        const exempt = priority === 'high' && category === 'transactional';
-        for (const address of all) {
-            const s = await this.store.getSuppression(channel, address);
-            if (s && (s.reason !== 'unsubscribe' || category === 'marketing')) {
-                dropped.push(`${maskAddress(address)} suppressed (${s.reason})`);
-                suppressedAny = true;
-                continue;
-            }
-            if (!exempt && limit > 0 && (await this.store.countRecent(channel, address, this.iso(new Date(now.getTime() - 3_600_000)))) >= limit) {
-                dropped.push(`${maskAddress(address)} rate limited`);
-                continue;
-            }
-            kept.push(address);
-        }
+        const prepared = await this.prepare(input);
+        if ('duplicate' in prepared) return this.idempotentAnswer(input.idempotencyKey as string, prepared.duplicate, prepared.now);
+        const { channel, category, priority, tags, language, sendAt, now, all, subject, text, html, attachments, attachmentInfo } = prepared;
+        const { kept, dropped, suppressedAny } = await this.screen(channel, all, category, priority, now);
         const createdAt = this.iso(now);
         const base: MessageRecord = {
             id: newId(now.getTime()),

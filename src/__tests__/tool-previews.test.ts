@@ -2,6 +2,7 @@
  * Previews and classes of existing tools (spec section 9): the dry run of the tools that save something (flows, custom actions, reports, jobs, messaging,
  * config) and the class `data_query` and `data_saved_run` get from their statement. A preview changes nothing, shows no secret value and never throws.
  */
+import { QD_SECRET_REFERENCE_REFUSAL } from '@qodalis/server-abstractions';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DataExplorerLanguage, DataExplorerOutputFormat, QdStoredConfigProvider, registerSecretRedaction, type CliOutputBlock, type DataExplorerProviderOptions, type IDataExplorerProvider } from '@qodalis/server-abstractions';
 import { readFileSync } from 'fs';
@@ -142,6 +143,80 @@ describe('flows previews', () => {
     });
 });
 
+describe('flows previews refuse what the call refuses', () => {
+    const user = (...permissions: string[]): McpToolCallContext => ({ ...context, auth: { userId: 'u', userName: 'ann', permissions } as never });
+    const webhook = (secret: string) => ({ schema: 1, nodes: [{ id: 'trigger', type: 'trigger.webhook', config: { secret: `{{ secrets.${secret} }}` } }, { id: 'e', type: 'end' }], edges: [{ from: 'trigger', to: 'e' }] });
+    async function rig(configure?: (b: QdFlowsBuilder, cli: QdServerResult) => void) {
+        const cli = createQdServer({ allowAnonymousAdmin: true });
+        const b = new QdFlowsBuilder().useMemory().setConsoleDir(false);
+        configure?.(b, cli);
+        const flows = b.build();
+        cli.mountPlugin(flows);
+        return {
+            tools: flows.mcpProviders[0].getTools(),
+            cli,
+            done: async () => {
+                await flows.dispose();
+                cli.eventSocketManager.dispose();
+                cli.logSocketManager.dispose();
+            },
+        };
+    }
+    const dangerOf = async (tool: McpTool, args: Record<string, unknown>, ctx: McpToolCallContext) => callouts((await tool.preview!(args, ctx)).blocks).filter((c) => c.tone === 'danger');
+
+    it('flows_save_draft: a secret the caller may not use is refused by the preview as by the call', async () => {
+        const r = await rig((b) => b.setSecretUse(() => (_caller, name) => name === 'open'));
+        try {
+            const save = toolOf(r.tools, 'flows_save_draft');
+            const args = { name: 'sneaky', definition: webhook('hidden') };
+            const ctx = user('flows:read', 'flows:edit');
+            expect((await save.call(args, ctx)).isError).toBe(true);
+            expect((await dangerOf(save, args, ctx)).length).toBe(1);
+            expect((await save.call({ name: 'fine', definition: webhook('open') }, ctx)).isError).toBe(false);
+            expect(await dangerOf(save, { name: 'fine2', definition: webhook('open') }, ctx)).toEqual([]);
+            expect((await dangerOf(save, args, ctx))[0].value).toContain(QD_SECRET_REFERENCE_REFUSAL);
+        } finally {
+            await r.done();
+        }
+    });
+
+    it('flows_publish: a guard of another plugin that refuses publishing is refused by the preview too', async () => {
+        const r = await rig();
+        try {
+            const save = toolOf(r.tools, 'flows_save_draft');
+            const publish = toolOf(r.tools, 'flows_publish');
+            const ctx = user('flows:read', 'flows:edit', 'flows:publish');
+            const yaml = 'name: hello\ntitle: Hello\ntrigger:\n  type: manual\nsteps:\n  - id: done\n    type: end\n    output:\n      greeting: hi\n';
+            expect((await save.call({ name: 'hello', yaml }, ctx)).isError).toBe(false);
+            expect(await dangerOf(publish, { name: 'hello' }, ctx)).toEqual([]);
+            r.cli.builder.pluginServices.set('flows.guards:test', { canPublish: async () => ({ message: 'not on a Friday' }) });
+            expect((await publish.call({ name: 'hello' }, ctx)).isError).toBe(true);
+            const danger = await dangerOf(publish, { name: 'hello' }, ctx);
+            expect(danger.map((c) => c.value).join()).toContain('not on a Friday');
+        } finally {
+            await r.done();
+        }
+    });
+
+    it('flows_action_save: an action that lists a permission the caller lacks is refused by the preview too', async () => {
+        const r = await rig();
+        try {
+            const save = toolOf(r.tools, 'flows_action_save');
+            const definition = { name: 'shout', title: 'Shout', permissions: ['http:request'], run: { type: 'command', commands: ['echo hi'] } };
+            const ctx = user('flows:read', 'flows:edit');
+            const called = await save.call({ definition }, ctx);
+            const danger = await dangerOf(save, { definition }, ctx);
+            // Whatever the call says about this definition, the preview says the same: refused together or allowed together
+            expect(danger.length > 0).toBe(called.isError);
+            const lacking = { ...definition, permissions: ['not:held'] };
+            expect((await save.call({ definition: lacking }, ctx)).isError).toBe(true);
+            expect((await dangerOf(save, { definition: lacking }, ctx)).length).toBe(1);
+        } finally {
+            await r.done();
+        }
+    });
+});
+
 describe('reports previews', () => {
     const open: ReportsHarness[] = [];
     afterEach(async () => {
@@ -267,6 +342,28 @@ describe('messaging_send preview', () => {
         expect(((await toolOf(tools, 'messaging_log').call({}, context)).structured as { total: number }).total).toBe(0);
     });
 
+    it('a repeated idempotency key is "already sent" in the preview, which records nothing; a bad key, tags and provider are refused like the call', async () => {
+        const h = await startMessaging('memory', { server: { allowAnonymousAdmin: true } } as never);
+        open.push(h);
+        h.plugin.service.addProvider?.call(h.plugin.service, new FakeProvider('fake', ['email']) as never);
+        const tools = h.plugin.mcpProviders[0].getTools();
+        const send = toolOf(tools, 'messaging_send');
+        const message = { channel: 'email', to: ['ana@example.com'], subject: 'Once', text: 'T', idempotencyKey: 'order-1' };
+        expect(callouts(await previewOf(send, message)).filter((c) => c.tone !== 'info' && c.tone !== 'warning')).toEqual([]);
+        const sent = await send.call(message, context);
+        expect(sent.isError).toBe(false);
+        const total = async () => ((await toolOf(tools, 'messaging_log').call({}, context)).structured as { total: number }).total;
+        const before = await total();
+        const again = callouts(await previewOf(send, message));
+        expect(again.map((c) => c.value).join('\n')).toMatch(/already sent as \S+/);
+        expect(await total()).toBe(before);
+        for (const bad of [{ idempotencyKey: 'a#b' }, { tags: ['x'.repeat(65)] }, { provider: 'p'.repeat(65) }]) {
+            const args = { ...message, idempotencyKey: 'order-2', ...bad };
+            expect((await send.call(args, context)).isError).toBe(true);
+            expect(callouts(await previewOf(send, args)).some((c) => c.tone === 'danger')).toBe(true);
+        }
+    });
+
     it('a template is rendered with the data and the unknown one is an error callout; sending needs messaging:send', async () => {
         const h = await startMessaging('memory', { server: { allowAnonymousAdmin: true } } as never);
         open.push(h);
@@ -383,7 +480,9 @@ describe('data_query and data_saved_run classes', () => {
     it('other languages: Mongo and Redis commands that write are not read, a Mongo text that does not parse is destructive', async () => {
         expect(await classOf('mongo', 'db.c.find({})')).toBe('read');
         expect(await classOf('mongo', 'db.c.insertOne({a: 1})')).toBe('change');
-        expect(await classOf('mongo', 'db.c.updateMany({}, {$set: {a: 1}})')).toBe('change');
+        expect(await classOf('mongo', 'db.c.updateMany({}, {$set: {a: 1}})')).toBe('destructive');
+        expect(await classOf('mongo', 'db.c.deleteMany({})')).toBe('destructive');
+        expect(await classOf('mongo', 'db.c.deleteMany({a: 1})')).toBe('change');
         expect(await classOf('mongo', 'db.c.drop()')).not.toBe('read');
         expect(await classOf('mongo', 'db.c.aggregate([{$out: "x"}])')).not.toBe('read');
         expect(await classOf('mongo', 'not json at all')).toBe('destructive');
