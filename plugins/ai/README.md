@@ -42,7 +42,7 @@ connection type `ai-test`) answers from a script, for tests.
 | `effort` | `medium` | for a model that reasons |
 | `models` | `[]` | models added or corrected by hand |
 | `database` | none (memory) | the SQL connection that keeps the data |
-| `instructions`, `tools`, `exclude`, `alwaysAsk`, `shell` | | what the assistant may do |
+| `instructions`, `tools`, `exclude`, `alwaysAsk`, `shell` | | what the assistant may do; `alwaysAsk` defaults to `plugins_install` and `plugins_update`, which ask every time even after a conversation grant |
 | `maxSteps`, `dailyTokensPerUser`, `monthlyTokens`, `retentionDays` | 25, 2000000, 0, 90 | limits; 0 is no limit (`retentionDays`: keep) |
 
 Billable tokens of a model call: `input + output + cacheWrite + ceil(cacheRead / 10)`.

@@ -1,6 +1,7 @@
 import {
     getQdCaller,
     isSecretReference,
+    QD_SECRET_REFERENCE_PREFIX,
     qdConfigContext,
     isQdConfigError,
     type CliOutputBlock,
@@ -51,7 +52,8 @@ function planBlocks(plan: ServerPluginPlan, from: string | undefined, notes: str
         ...notes.map((value) => ({ type: 'callout' as const, tone: 'info' as const, value })),
     ];
     if (!plan.ok) blocks.push({ type: 'callout', tone: 'danger', title: 'The plan cannot be carried out as is', value: planProblems(plan) });
-    blocks.push({ type: 'callout', tone: 'warning', title: RESTART_TITLE, value: RESTART_TEXT });
+    // A restart applies the change: not when the plan cannot be carried out, nor when an update changes nothing
+    else if (!(plan.action === 'update' && from === plan.plugin.version)) blocks.push({ type: 'callout', tone: 'warning', title: RESTART_TITLE, value: RESTART_TEXT });
     return blocks;
 }
 
@@ -77,9 +79,9 @@ function entryView(section: string, e: QdConfigEntry): Record<string, unknown> {
  */
 export function pluginsMcpProvider(
     marketplace: ServerPluginMarketplace,
-    config?: IQdConfigService,
+    config: IQdConfigService | undefined,
     /** The server's rule for anonymous callers on a server without sign-in (the one the commands and `config_set` apply). */
-    refuse: (permissions: string[]) => string | undefined = () => undefined,
+    refuse: (permissions: string[]) => string | undefined,
 ): { name: string; getTools(): AdminMcpTool[] } {
     const read = [ADMIN_ACCESS];
     const change = [ADMIN_ACCESS, PLUGINS_INSTALL_PERMISSION];
@@ -270,6 +272,8 @@ export function pluginsMcpProvider(
                         const plugin = String(args.plugin);
                         const provider = await settingsProvider(plugin, context);
                         if (!provider) return { text: `${plugin} has no settings (not installed, not loaded, or it registers none)`, isError: true };
+                        // The assistant's own settings: the provider the plugin resolves to counts, not only the name it was asked by
+                        if (/^ai(-.+)?$/i.test(provider)) return { text: 'The assistant cannot change its own settings.', isError: true };
                         const values = (args.values ?? {}) as Record<string, unknown>;
                         const ctx = configContext(context);
                         try {
@@ -288,7 +292,7 @@ export function pluginsMcpProvider(
                                 let next = value as QdConfigValue;
                                 if (entry.type === 'secret' || entry.sensitive) {
                                     if (value === null) next = null;
-                                    else if (isSecretReference(value)) next = { secretRef: (value as string).slice('secret://'.length).split('#')[0] };
+                                    else if (isSecretReference(value)) next = { secretRef: value.slice(QD_SECRET_REFERENCE_PREFIX.length) };
                                     else {
                                         problems[path] = `${key} ${SECRET_MESSAGE}`;
                                         continue;

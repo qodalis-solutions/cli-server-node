@@ -1,5 +1,5 @@
 import { Router, RequestHandler, Request, static as expressStatic } from 'express';
-import { redactUrl, type CliOutputBlock, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
+import { getQdCaller, redactUrl, type CliOutputBlock, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -773,7 +773,7 @@ export class QdAdminBuilder {
                 subscribeReload();
             },
             updates,
-            mcpProviders: [...(updates ? [updatesMcpProvider(updates)] : []), ...(serverMarketplace ? [pluginsMcpProvider(serverMarketplace, builder.config, (permissions) => builder.anonymousRefusal?.(permissions))] : [])],
+            mcpProviders: [...(updates ? [updatesMcpProvider(updates)] : []), ...(serverMarketplace ? [pluginsMcpProvider(serverMarketplace, builder.config, anonymousRefusalOf(builder))] : [])],
         };
     }
 
@@ -785,6 +785,16 @@ export class QdAdminBuilder {
         this._consoleDir = dir;
         return this;
     }
+}
+
+/**
+ * The server's rule for anonymous callers (`QdBuilder.anonymousRefusal`). A host that does not provide it gets the strict one: a call with no caller
+ * is refused, so the tools that change the server never run anonymously by default.
+ */
+export function anonymousRefusalOf(builder: { readonly anonymousRefusal?: (permissions: string[]) => string | undefined }): (permissions: string[]) => string | undefined {
+    const rule = builder.anonymousRefusal;
+    if (typeof rule === 'function') return (permissions) => rule(permissions);
+    return () => (getQdCaller() ? undefined : 'sign-in required: this server does not provide the anonymous-admin rule, so a call needs a signed-in caller');
 }
 
 // The server's MCP tool shape, repeated here so the plugin does not depend on @qodalis/server-node

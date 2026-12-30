@@ -70,7 +70,7 @@ export const settings: QdConfigSettingDefinition[] = [
     { key: 'instructions', label: 'Instructions', description: 'Text added to the instructions of the assistant', type: 'string', default: '', validation: { max: 8000 } },
     { key: 'tools', label: 'Tools', description: 'The tools the assistant may use (names, a trailing * allowed); empty: all', type: 'string[]', default: [] },
     { key: 'exclude', label: 'Excluded tools', description: 'Tools the assistant may not use (names, a trailing * allowed); applied after the allow-list', type: 'string[]', default: [] },
-    { key: 'alwaysAsk', label: 'Always ask', description: 'Tools that ask for approval even when they only read', type: 'string[]', default: [] },
+    { key: 'alwaysAsk', label: 'Always ask', description: 'Tools that ask for approval every time, even after a conversation grant (names, a trailing * allowed); by default installing and updating plugins', type: 'string[]', default: ['plugins_install', 'plugins_update'] },
     { key: 'shell', label: 'Shell', description: 'The assistant may run shell commands (each one asks for approval)', type: 'boolean', default: false },
     { key: 'maxSteps', label: 'Steps per turn', description: 'The most model calls in one turn', type: 'number', default: 25, validation: { min: 1, max: 200 } },
     { key: 'dailyTokensPerUser', label: 'Daily tokens per person', description: 'Billable tokens one person may use a UTC day; 0: no limit', type: 'number', default: 2000000, validation: { min: 0 } },
