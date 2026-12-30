@@ -1235,6 +1235,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         },
     });
     mcpFeatureProviders.push(new ShellMcpToolProvider(shellRunner));
+    // Plugins that start commands for a person (the assistant) stop them again by origin
+    builder.pluginServices.set('shell.runner', shellRunner);
     if (mcpOptions) {
         mcpFeatures.add('mcp');
         app.use(

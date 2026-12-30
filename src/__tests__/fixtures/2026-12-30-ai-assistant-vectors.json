@@ -2039,7 +2039,15 @@
       "declinedWithReason": "The person declined this call. Reason: {reason}",
       "changedArguments": "[The person changed the arguments before approving. The call ran with: {args}]\n{result}",
       "duplicateCall": "Duplicate call id: the call was not run.",
-      "duplicateCallIdRename": "<id>~2 (the second use of an id in one answer gets this id in the stored message and the events)"
+      "duplicateCallIdRename": "<id>~2 (the second use of an id in one answer gets this id in the stored message and the events)",
+      "stopped": "The turn was stopped before the call ran.",
+      "superseded": "The person wrote again before this call was decided; it did not run.",
+      "supersededDecided": "The person wrote again after deciding this call; it did not run.",
+      "identityEndedCall": "The session of the person ended before this call ran.",
+      "interrupted": "Interrupted before it finished; its outcome is unknown.",
+      "restarted": "The server restarted while this ran; check its outcome.",
+      "identityEndedMessage": "The session of the person ended. Sign in again, then continue.",
+      "interruptedTurnMessage": "The server stopped while this turn ran. Continue to go on."
     },
     "cases": [
       {

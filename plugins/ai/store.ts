@@ -78,6 +78,8 @@ export interface AiApprovalStore {
     list(conversationId: string): Promise<AiApproval[]>;
     /** Marks the pending approvals of the conversation `expired`; the count. */
     expire(conversationId: string): Promise<number>;
+    /** Marks the approved approvals of these calls `expired` (the call never ran: the decision no longer stands); the count. */
+    expireApproved(conversationId: string, callIds: string[]): Promise<number>;
 }
 
 export interface AiEventStore {

@@ -5,7 +5,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import { WebSocket } from 'ws';
 import request from 'supertest';
-import type { AuditEntry, QdCaller } from '@qodalis/server-abstractions';
+import { runAsQdCaller, type AuditEntry, type QdCaller } from '@qodalis/server-abstractions';
 import { QdShellRunner, type ShellRunAudit } from '../services/qd-shell-runner';
 import { QdShellSessionManager } from '../services/qd-shell-session-manager';
 import { buildShellEnv, type QdShellOptions } from '../services/qd-shell-options';
@@ -234,6 +234,22 @@ describe('QdShellRunner background commands', () => {
         await runner.stop(id, ann);
         expect(runner.read(id, ann).running).toBe(false);
         expect(await gone('sleep 5.07')).toBe(true);
+    });
+
+    it('stopStartedBy kills the background commands started under one origin and leaves the others (and plain starts) running', async () => {
+        const { runner } = setup({ allowAnonymous: true, maxSessionsPerUser: 10 });
+        const as = (id: string) => ({ ...ann, origin: { kind: 'ai', id } });
+        const a1 = await runAsQdCaller(as('conv-1'), () => runner.start({ command: 'sleep 5.31' }, ann));
+        const a2 = await runAsQdCaller(as('conv-1'), () => runner.start({ command: 'sleep 5.32' }, ann));
+        const other = await runAsQdCaller(as('conv-2'), () => runner.start({ command: 'sleep 5.33' }, ann));
+        const plain = await runner.start({ command: 'sleep 5.34' }, ann);
+        expect(await runner.stopStartedBy({ kind: 'ai', id: 'conv-1' })).toBe(2);
+        expect([a1, a2].map((j) => runner.read(j.id, ann).running)).toEqual([false, false]);
+        expect([other, plain].map((j) => runner.read(j.id, ann).running)).toEqual([true, true]);
+        expect(await runner.stopStartedBy({ kind: 'ai', id: 'conv-1' })).toBe(0);
+        await runner.stop(other.id, ann);
+        await runner.stop(plain.id, ann);
+        expect(await gone('sleep 5.3')).toBe(true);
     });
 
     it('refuses to read or stop the command of another person, as it does an unknown id', async () => {

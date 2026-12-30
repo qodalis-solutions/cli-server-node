@@ -12,6 +12,9 @@ import { MemoryAiStore } from './memory-store';
 import { SqlAiStore } from './sql-store';
 import { AiService } from './service';
 import type { AiStore } from './store';
+import { AiIdentity, type IQdServerAuth } from './identity';
+import { AI_EVENTS, AiLease } from './lease';
+import { AiTurnRunner, type AiSettings, type AiToolService } from './turn';
 
 export const plugin: QdPluginEntryInfo = {
     id: 'ai',
@@ -102,6 +105,9 @@ function manualFrom(raw: QdConfigValue | undefined): AiModelInfo[] {
     return Array.isArray(raw) ? (raw as unknown[]).filter((m): m is AiModelInfo => !!m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string').map((m) => ({ ...m, listed: 'manual' as const })) : [];
 }
 
+/** The context of the server's anonymous administrator: whoever reaches a server without an auth provider (all of its conversations belong to it). */
+const ANONYMOUS_ADMINISTRATOR = { userId: 'anonymous', userName: 'Anonymous administrator', permissions: ['*'] };
+
 export async function createPlugin(context: QdPluginContext): Promise<QdPluginEntryResult> {
     if (!context.connections) throw new Error('the ai plugin needs the connections of the server (a server before them cannot run it)');
     const connections = context.connections;
@@ -174,7 +180,51 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
         store = new MemoryAiStore();
     }
     await store.ready();
-    (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('ai', () => store.close());
+
+    // The conversation turns: they run as the identity the conversation stores, one copy of the server owns each, a graceful shutdown leaves them
+    // `restarting` and a crash leaves them `running` with a dead lease for another copy to take over
+    const text = (key: string): string => String(provider.value('settings', key) ?? '');
+    const number = (key: string): number => Number(provider.value('settings', key) ?? 0);
+    const list = (key: string): string[] => (Array.isArray(provider.value('settings', key)) ? (provider.value('settings', key) as unknown[]).map(String) : []);
+    const aiSettings = (): AiSettings => ({
+        model: text('model').trim(),
+        ...(['low', 'medium', 'high'].includes(text('effort')) ? { effort: text('effort') as AiSettings['effort'] } : {}),
+        models: manualModels(),
+        instructions: text('instructions'),
+        tools: list('tools'),
+        exclude: list('exclude'),
+        alwaysAsk: list('alwaysAsk'),
+        shell: provider.value('settings', 'shell') === true,
+        maxSteps: number('maxSteps') || 25,
+        dailyTokensPerUser: number('dailyTokensPerUser'),
+        monthlyTokens: number('monthlyTokens'),
+    });
+    const tools = context.services.get<AiToolService>('tools');
+    const auth = context.services.get<{ serverAuth?: IQdServerAuth }>('users')?.serverAuth;
+    const now = () => new Date();
+    const lease = new AiLease({ store, now, retentionDays: () => number('retentionDays'), logger: context.logger });
+    const runner = tools
+        ? new AiTurnRunner({
+              store,
+              tools,
+              providers: service.providers,
+              settings: aiSettings,
+              connection: () => configured(),
+              now,
+              identity: new AiIdentity({ ...(auth ? { auth } : {}), anonymous: () => ({ ...ANONYMOUS_ADMINISTRATOR }), now }),
+              lease,
+              bus: context.eventBus,
+              shell: context.services.get<{ stopStartedBy(origin: { kind: string; id: string }): Promise<number> }>('shell.runner') as never,
+              logger: context.logger,
+          })
+        : undefined;
+    if (runner) lease.start();
+    (context.restart as { onShutdown?(name: string, fn: () => unknown, timeoutMs?: number): void }).onShutdown?.('ai', async () => {
+        // The turns stop their provider calls, give the tool calls the grace and leave `restarting`; then nothing of the plugin runs
+        await lease.shutdown();
+        await runner?.dispose();
+        await store.close();
+    }, 20_000);
     return {
         prefix: AI_PREFIX,
         router: express.Router(),
@@ -185,7 +235,10 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
                     store.kind === 'memory' ? [{ id: 'ai.memory', level: 'warning' as const, title: 'AI conversations are kept in memory and are lost on restart', detail: 'Set the database setting of the ai plugin to keep conversations and usage.' }] : [],
             },
         ],
+        events: AI_EVENTS,
         store,
         service,
+        runner,
+        lease,
     } as unknown as QdPluginEntryResult;
 }

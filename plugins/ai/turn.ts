@@ -2,9 +2,11 @@
  * The conversation turn of the AI assistant (spec sections 4.3 and 5): calls the model provider, runs the server's tools in process through the tool
  * service, asks the person before a change, and writes one ordered event stream per conversation.
  *
- * What is not here: the stored identity of a turn and its revalidation, the owner and lease of a turn, restart and continue (task A6), the title, the
- * summary of a long history and the HTTP API (later tasks). The caller of a running turn is kept in one place (`Run.caller`, read through `callerOf`) so
- * that A6 can replace it with the stored identity.
+ * A turn runs as the identity the conversation stores (`identity.ts`), asked again before every model call and tool call; it is owned by one copy of the
+ * server through a lease (`lease.ts`); a graceful shutdown leaves it `restarting` and a crash leaves it `running` with a dead lease, for another copy to
+ * take over.
+ *
+ * What is not here: the title, the summary of a long history and the HTTP API (later tasks).
  */
 import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
@@ -12,6 +14,8 @@ import { argsHash, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
 import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
+import { AiIdentity, type QdServerAuthContext } from './identity';
+import { AI_STOP_EVENT, type AiLease } from './lease';
 import {
     AiProviderError,
     billableTokens,
@@ -118,6 +122,22 @@ export interface AiTurnDeps {
     audit?: (event: AiAuditEvent) => void;
     /** Where unexpected failures are logged (conversation id and the error, never message content, arguments or results). */
     logger?: { error(message: string): void; debug(message: string): void };
+    /** Who a turn runs as (default: a server without an auth provider, everything is the stored context of the request). */
+    identity?: AiIdentity;
+    /** The ownership of running conversations; without it the runner owns nothing (tests, a single process). */
+    lease?: AiLease;
+    /** The server's event bus: a `stop` on a copy that does not run the turn reaches the copy that does. */
+    bus?: AiEventBus;
+    /** The shell runner: a turn whose identity ended stops the background commands its conversation started. */
+    shell?: { stopStartedBy(origin: QdToolOrigin): Promise<number> };
+    /** How long tool calls may finish after a graceful shutdown began (default 10 s). */
+    shutdownGraceMs?: number;
+}
+
+/** The part of the server's event bus the runner uses. */
+export interface AiEventBus {
+    publish(type: string, data?: Record<string, unknown>): Promise<void>;
+    subscribe(pattern: string, handler: (event: { data: Record<string, unknown> }) => unknown): () => void;
 }
 
 export interface InstructionsInput {
@@ -164,6 +184,12 @@ const SENTENCES = {
     declined: 'The person declined this call.',
     stopped: 'The turn was stopped before the call ran.',
     superseded: 'The person wrote again before this call was decided; it did not run.',
+    supersededDecided: 'The person wrote again after deciding this call; it did not run.',
+    identityEndedCall: 'The session of the person ended before this call ran.',
+    interrupted: 'Interrupted before it finished; its outcome is unknown.',
+    restarted: 'The server restarted while this ran; check its outcome.',
+    identityEnded: 'The session of the person ended. Sign in again, then continue.',
+    interruptedTurn: 'The server stopped while this turn ran. Continue to go on.',
     budgetUser: 'You have used your daily limit of assistant tokens. It resets at midnight UTC.',
     budgetServer: 'The monthly limit of assistant tokens of this server is used up.',
     auth: 'The model provider rejected the credentials of the assistant. Ask an administrator to check the connection.',
@@ -181,16 +207,32 @@ interface Run {
     conversationId: string;
     userId: string;
     turnId: string;
-    /** The person's identity for this turn: replaced by the stored identity in task A6 (read only through `callerOf`). */
+    /** The person's identity for this turn: the stored one, read again before every call (`refresh`), read only through `callerOf`. */
     caller: QdCaller;
     controller: AbortController;
     promise: Promise<void>;
     /** Model calls made by this run. */
     steps: number;
+    /** A graceful shutdown began: no new provider call or tool call starts, the turn is left `restarting`. Tool calls keep their own signal. */
+    halt: AbortController;
+    /** The shutdown grace ran out on a tool call: its outcome is not stored (the next copy says it is unknown). */
+    abandoned: boolean;
+    /** Another copy owns the conversation now: nothing is written. */
+    lost: boolean;
+    /** Stops the renewal of the lease. */
+    release?: () => void;
+}
+
+/** The identity of the turn ended (the session, the token or the access): the turn stops with `identity_ended`. */
+class IdentityEnded extends Error {
+    constructor() {
+        super('identity_ended');
+        this.name = 'IdentityEnded';
+    }
 }
 
 type EndStatus = 'completed' | 'stopped' | 'limit' | 'error';
-type CallOutcome = { kind: 'answer' } | { kind: 'calls'; calls: PendingCall[] } | { kind: 'stopped' } | { kind: 'error'; code: string; message: string };
+type CallOutcome = { kind: 'answer' } | { kind: 'calls'; calls: PendingCall[] } | { kind: 'stopped' } | { kind: 'halted' } | { kind: 'error'; code: string; message: string };
 interface PendingCall {
     callId: string;
     name: string;
@@ -249,11 +291,31 @@ export class AiTurnRunner {
     private readonly now: () => Date;
     private readonly idleTimeoutMs: number;
     private readonly guide: readonly GuideTopic[];
+    private readonly identity: AiIdentity;
+    private readonly unsubscribe: Array<() => void> = [];
 
     constructor(private readonly deps: AiTurnDeps) {
         this.now = deps.now ?? (() => new Date());
         this.idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
         this.guide = deps.guide ?? BUNDLED_GUIDE;
+        this.identity =
+            deps.identity ?? new AiIdentity({ anonymous: () => ({ userId: 'anonymous', userName: 'Anonymous', permissions: ['*'] }), now: this.now });
+        deps.lease?.bind({
+            running: () => [...this.runs.keys()],
+            lost: (id) => this.lose(id),
+            interrupted: (conversation) => this.takenInterrupted(conversation),
+            restarted: (conversation) => this.takenRestarted(conversation),
+            halt: () => this.halt(),
+        });
+        if (deps.bus) {
+            this.unsubscribe.push(
+                deps.bus.subscribe(AI_STOP_EVENT, (event) => {
+                    const id = event.data?.conversationId;
+                    // Only the copy that runs the turn answers
+                    if (typeof id === 'string' && this.runs.has(id)) void this.stop(id).catch(() => undefined);
+                }),
+            );
+        }
     }
 
     // ---- the entry points -------------------------------------------------------------------------------------------------------------------------
@@ -276,12 +338,13 @@ export class AiTurnRunner {
                 const current = (await this.deps.store.conversations.get(conversationId))!;
                 const started = await this.deps.store.conversations.update(
                     conversationId,
-                    { status: 'running', providerType: model.provider.type, model: settings.model, updatedAt: this.stamp() },
+                    { status: 'running', providerType: model.provider.type, model: settings.model, auth: this.storedAuth(caller), ...this.deps.lease?.fields(), updatedAt: this.stamp() },
                     { status: current.status },
                 );
                 if (!started) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
-                if (current.status === 'waiting_approval') {
-                    await this.closeOpenCalls(conversationId, SENTENCES.superseded);
+                if (current.status === 'waiting_approval' || current.status === 'interrupted') {
+                    // A call decided but not run yet gets its own sentence and its approval a truthful end: it never ran
+                    await this.closeOpenCalls(conversationId, (a) => this.supersededText(a), { expireApproved: true });
                     await this.deps.store.approvals.expire(conversationId);
                 }
                 await this.deps.store.messages.append({
@@ -295,11 +358,71 @@ export class AiTurnRunner {
             });
         } catch (error) {
             this.release(run);
+            // A decision that arrived while this send held the run slot could not resume the turn: a conversation never stays waiting with nothing pending
+            await this.resumeIfSettled(conversationId, caller).catch(() => undefined);
             throw error;
         }
         const seq = await this.emit(conversationId, 'turn', { turnId: run.turnId });
         this.launch(run, false);
         return { turnId: run.turnId, seq };
+    }
+
+    /**
+     * Goes on with an interrupted conversation (the person's next request brings a fresh identity): decided approvals run, approvals still pending make it
+     * wait again, and the model is called again. The conversation is then `running` and owned by this copy.
+     */
+    async continue(conversationId: string, caller: QdCaller): Promise<{ turnId: string; seq: number }> {
+        const conversation = await this.ownedConversation(conversationId, caller);
+        if (conversation.status === 'running' || conversation.status === 'restarting') throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
+        if (conversation.status !== 'interrupted') throw new AiError('bad_request', 'The conversation has nothing to continue.', 400);
+        const settings = this.deps.settings();
+        const model = await this.resolveModel(settings);
+        const run = this.claim(conversationId, caller);
+        try {
+            const blocked = await this.budgetProblem(caller.userId);
+            if (blocked) throw new AiError(blocked.code, blocked.message, 429);
+            const started = await this.deps.store.conversations.update(
+                conversationId,
+                { status: 'running', providerType: model.provider.type, model: settings.model, auth: this.storedAuth(caller), ...this.deps.lease?.fields(), updatedAt: this.stamp() },
+                { status: 'interrupted' },
+            );
+            if (!started) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
+        } catch (error) {
+            this.release(run);
+            throw error;
+        }
+        const seq = await this.emit(conversationId, 'turn', { turnId: run.turnId });
+        this.launch(run, true);
+        return { turnId: run.turnId, seq };
+    }
+
+    /** The auth context of a request as the conversation stores it. */
+    private storedAuth(caller: QdCaller): Record<string, unknown> {
+        return this.identity.capture(caller as unknown as QdServerAuthContext) as unknown as Record<string, unknown>;
+    }
+
+    /** What a call that was waiting for a decision when the person wrote again is told, by what became of its approval. */
+    private supersededText(approval: AiApproval | undefined): string {
+        if (approval?.status === 'approved') return SENTENCES.supersededDecided;
+        if (approval?.status === 'denied') return approval.reason ? `${SENTENCES.declined} Reason: ${approval.reason}` : SENTENCES.declined;
+        return SENTENCES.superseded;
+    }
+
+    /** A `waiting_approval` conversation whose approvals are all decided and that has no run (a send took the slot and failed): resumes it. */
+    private resumeIfSettled(conversationId: string, caller: QdCaller): Promise<void> {
+        return this.locked(conversationId, async () => {
+            const conversation = await this.deps.store.conversations.get(conversationId);
+            if (conversation?.status !== 'waiting_approval' || (await this.deps.store.approvals.pending(conversationId)).length > 0) return;
+            let run: Run;
+            try {
+                run = this.claim(conversationId, caller, false);
+            } catch {
+                return;
+            }
+            const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', ...this.deps.lease?.fields(), updatedAt: this.stamp() }, { status: 'waiting_approval' });
+            if (!resumed) return this.release(run);
+            this.launch(run, true);
+        });
     }
 
     /** Decides a pending approval. When it was the last one of the batch the turn goes on (the work continues without the request). */
@@ -385,9 +508,11 @@ export class AiTurnRunner {
             userName: caller.userName,
         });
         await this.emit(conversationId, 'approval-decided', { approvalId, status: approving ? 'approved' : 'denied' });
+        // The identity of the turn is the one of the person's last request on it (the decision is one)
+        await this.deps.store.conversations.update(conversationId, { auth: this.storedAuth(caller) });
         // A run that is still busy with the batch picks the decision up when the batch ends; otherwise the last decision resumes the turn
         if (!reserved || (await this.deps.store.approvals.pending(conversationId)).length > 0) return undefined;
-        const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', updatedAt: this.stamp() }, { status: 'waiting_approval' });
+        const resumed = await this.deps.store.conversations.update(conversationId, { status: 'running', ...this.deps.lease?.fields(), updatedAt: this.stamp() }, { status: 'waiting_approval' });
         return resumed ? reserved : undefined;
     }
 
@@ -397,12 +522,20 @@ export class AiTurnRunner {
         if (run) {
             run.controller.abort();
             await run.promise;
+            // A decision that holds the slot starts its run only now: that run sees the abort, and nothing approved runs
+            await this.locks.get(conversationId);
+            if (this.runs.get(conversationId) === run) await run.promise;
             return;
         }
         await this.locked(conversationId, async () => {
             const conversation = await this.deps.store.conversations.get(conversationId);
+            if (conversation?.status === 'running' && this.deps.bus) {
+                // The turn runs on another copy: it stops it
+                await this.deps.bus.publish(AI_STOP_EVENT, { conversationId }).catch(() => undefined);
+                return;
+            }
             if (conversation?.status !== 'waiting_approval') return;
-            await this.closeOpenCalls(conversationId, SENTENCES.stopped);
+            await this.closeOpenCalls(conversationId, SENTENCES.stopped, { expireApproved: true });
             await this.deps.store.approvals.expire(conversationId);
             await this.deps.store.conversations.update(conversationId, { status: 'idle', updatedAt: this.stamp() });
             await this.emit(conversationId, 'done', { status: 'stopped' });
@@ -417,9 +550,11 @@ export class AiTurnRunner {
 
     /** Aborts every running turn and waits for them: nothing keeps running (timers, provider calls) after it. */
     async dispose(): Promise<void> {
+        for (const off of this.unsubscribe.splice(0)) off();
         const runs = [...this.runs.values()];
         for (const run of runs) run.controller.abort();
         await Promise.all(runs.map((r) => r.promise));
+        for (const run of runs) run.release?.();
     }
 
     // ---- runs --------------------------------------------------------------------------------------------------------------------------------------
@@ -428,9 +563,22 @@ export class AiTurnRunner {
         return this.now().toISOString();
     }
 
-    /** The identity a turn runs as: the one place that reads it (A6 replaces it with the stored identity, revalidated). */
+    /** The identity a turn runs as: the one place that reads it (`refresh` keeps it the person as they are now). */
     private callerOf(run: Run): QdCaller {
         return run.caller;
+    }
+
+    /**
+     * Asks the identity stored on the conversation who the person is now (permissions as they are, no request). Nothing back: the identity ended and the
+     * turn stops with `identity_ended`. Called before every model call and every tool call.
+     */
+    private async refresh(run: Run): Promise<void> {
+        const stored = (await this.deps.store.conversations.get(run.conversationId))?.auth;
+        // A conversation with no stored identity (made outside `send`) keeps the identity the run started with
+        if (!AiIdentity.isStored(stored)) return;
+        const caller = await this.identity.current(stored);
+        if (!caller) throw new IdentityEnded();
+        run.caller = caller;
     }
 
     private activeTurnsOf(userId: string): number {
@@ -444,25 +592,52 @@ export class AiTurnRunner {
     private claim(conversationId: string, caller: QdCaller, limit = true): Run {
         if (this.runs.has(conversationId)) throw new AiError('turn_running', 'The conversation is already running a turn.', 409);
         if (limit && this.activeTurnsOf(caller.userId) >= MAX_TURNS_PER_USER) throw new AiError('too_many_turns', 'You already have two turns running.', 429);
-        const run: Run = { conversationId, userId: caller.userId, turnId: randomUUID(), caller, controller: new AbortController(), promise: Promise.resolve(), steps: 0 };
+        const run: Run = {
+            conversationId,
+            userId: caller.userId,
+            turnId: randomUUID(),
+            caller,
+            controller: new AbortController(),
+            promise: Promise.resolve(),
+            steps: 0,
+            halt: new AbortController(),
+            abandoned: false,
+            lost: false,
+        };
         this.runs.set(conversationId, run);
+        run.release = this.deps.lease?.hold(conversationId);
         return run;
     }
 
+    /** The run leaves the map and its lease is no longer renewed. */
     private release(run: Run): void {
         if (this.runs.get(run.conversationId) === run) this.runs.delete(run.conversationId);
+        run.release?.();
+    }
+
+    /** The turn is not stopped or halted by anything else than itself: no new provider call or tool call may start. */
+    private halted(run: Run): boolean {
+        return run.halt.signal.aborted;
     }
 
     /** Starts the work of a registered run in the background; the run leaves the map when it ends. */
     private launch(run: Run, resume: boolean): void {
         run.promise = (async () => {
             try {
-                if (resume) await this.settleDecided(run);
+                if (resume) {
+                    await this.settleDecided(run);
+                    // Approvals still pending make the conversation wait; a call nobody will answer is closed so that the next request is valid
+                    if (!this.halted(run) && !run.controller.signal.aborted) {
+                        if (await this.endBatch(run)) return;
+                        await this.closeOpenCalls(run.conversationId, SENTENCES.interrupted);
+                    }
+                }
                 await this.loop(run);
             } catch (error) {
-                await this.crash(run, error);
+                if (error instanceof IdentityEnded) await this.endIdentity(run).catch((e) => this.crash(run, e));
+                else await this.crash(run, error);
             } finally {
-                if (this.runs.get(run.conversationId) === run) this.runs.delete(run.conversationId);
+                this.release(run);
             }
         })();
     }
@@ -522,45 +697,166 @@ export class AiTurnRunner {
 
     private async loop(run: Run): Promise<void> {
         for (;;) {
+            if (this.halted(run)) return this.suspend(run);
             if (run.controller.signal.aborted) return this.finish(run, 'stopped');
             if (run.steps >= this.deps.settings().maxSteps) return this.finish(run, 'limit');
+            await this.refresh(run);
             const used = await this.usedToday(run.userId);
             const blocked = await this.budgetProblem(run.userId, used);
             if (blocked) return this.finish(run, 'error', blocked.code, blocked.message);
             run.steps++;
             const outcome = await this.modelCall(run, used);
+            if (outcome.kind === 'halted' || this.halted(run)) return this.suspend(run);
             if (outcome.kind === 'stopped') return this.finish(run, 'stopped');
             if (outcome.kind === 'error') return this.finish(run, 'error', outcome.code, outcome.message);
             if (outcome.kind === 'answer') return this.finish(run, 'completed');
             await this.runCalls(run, outcome.calls);
+            if (this.halted(run)) return this.suspend(run);
             if (run.controller.signal.aborted) return this.finish(run, 'stopped');
             if (await this.endBatch(run)) return;
             await this.settleDecided(run);
+            if (this.halted(run)) return this.suspend(run);
         }
     }
 
     /** Ends the turn: the conversation is `idle` (written before the `done` event, so a client that reads on `done` sees it), then the event. */
     private async finish(run: Run, status: EndStatus, code?: string, message?: string): Promise<void> {
         await this.locked(run.conversationId, async () => {
+            if (await this.notOurs(run)) return;
             if (status === 'stopped' || status === 'error') {
-                await this.closeOpenCalls(run.conversationId, SENTENCES.stopped);
+                await this.closeOpenCalls(run.conversationId, SENTENCES.stopped, { expireApproved: true });
                 await this.deps.store.approvals.expire(run.conversationId);
             }
-            await this.deps.store.conversations.update(run.conversationId, { status: 'idle', updatedAt: this.stamp() });
+            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'idle', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) return this.lose(run.conversationId);
             await this.emit(run.conversationId, 'done', { status, ...(code ? { code } : {}), ...(message ? { message } : {}) });
-            this.runs.delete(run.conversationId);
+            this.release(run);
         });
+    }
+
+    /** What a write of this copy to a conversation it runs must find (its lease), and what it writes when it lets the conversation go. */
+    private owner(): { ownerId: string } | undefined {
+        return this.deps.lease?.expect();
+    }
+
+    private letGo(): { ownerId: null; leaseUntil: null } | Record<string, never> {
+        return this.deps.lease ? { ownerId: null, leaseUntil: null } : {};
+    }
+
+    /** True when another copy owns the conversation now (checked before a turn writes its end; the writes themselves expect the lease). */
+    private async notOurs(run: Run): Promise<boolean> {
+        if (run.lost) return true;
+        const lease = this.deps.lease;
+        if (!lease) return false;
+        const conversation = await this.deps.store.conversations.get(run.conversationId);
+        if (conversation && conversation.ownerId !== lease.ownerId) {
+            this.lose(run.conversationId);
+            return true;
+        }
+        return false;
+    }
+
+    /** The lease of a conversation passed to another copy: the turn stops and writes nothing more. */
+    private lose(conversationId: string): void {
+        const run = this.runs.get(conversationId);
+        if (!run) return;
+        run.lost = true;
+        run.controller.abort();
+        run.halt.abort();
+        this.release(run);
     }
 
     /** True when the turn must wait: an approval of the batch is still pending (the run ends as `waiting_approval`). */
     private endBatch(run: Run): Promise<boolean> {
         return this.locked(run.conversationId, async () => {
+            if (await this.notOurs(run)) return true;
             if ((await this.deps.store.approvals.pending(run.conversationId)).length === 0) return false;
-            await this.deps.store.conversations.update(run.conversationId, { status: 'waiting_approval', updatedAt: this.stamp() });
+            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'waiting_approval', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) {
+                this.lose(run.conversationId);
+                return true;
+            }
             await this.emit(run.conversationId, 'done', { status: 'waiting_approval' });
-            this.runs.delete(run.conversationId);
+            this.release(run);
             return true;
         });
+    }
+
+    /** The identity ended: calls that nobody decided are closed, the decided and the pending ones wait for **Continue**; the commands the conversation started stop. */
+    private async endIdentity(run: Run): Promise<void> {
+        await this.locked(run.conversationId, async () => {
+            if (await this.notOurs(run)) return;
+            await this.closeOpenCalls(run.conversationId, SENTENCES.identityEndedCall, { keep: (a) => a !== undefined });
+            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) return this.lose(run.conversationId);
+            await this.emit(run.conversationId, 'done', { status: 'error', code: 'identity_ended', message: SENTENCES.identityEnded });
+            this.release(run);
+        });
+        await this.deps.shell?.stopStartedBy({ kind: 'ai', id: run.conversationId }).catch(() => undefined);
+    }
+
+    /** A graceful shutdown: the turn is left `restarting` with its lease over, for another copy to take it. */
+    private async suspend(run: Run): Promise<void> {
+        await this.locked(run.conversationId, async () => {
+            if (await this.notOurs(run)) return;
+            const lease = this.deps.lease;
+            const patch = lease ? lease.expired() : {};
+            if (!(await this.deps.store.conversations.update(run.conversationId, { status: 'restarting', ...patch, updatedAt: this.stamp() }, this.owner()))) return this.lose(run.conversationId);
+            await this.emit(run.conversationId, 'restarting', {});
+            this.release(run);
+        });
+    }
+
+    // ---- ownership: what the lease asks of the turn -----------------------------------------------------------------------------------------------
+
+    /** Graceful shutdown: provider calls stop at once, tool calls get the grace, then every turn this copy owns is `restarting`. */
+    private async halt(): Promise<void> {
+        const runs = [...this.runs.values()];
+        for (const run of runs) run.halt.abort();
+        const grace = this.deps.shutdownGraceMs ?? 10_000;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([Promise.all(runs.map((r) => r.promise)), new Promise((resolve) => (timer = setTimeout(resolve, grace)))]);
+        clearTimeout(timer);
+        const rest = runs.filter((r) => this.runs.get(r.conversationId) === r);
+        for (const run of rest) {
+            run.abandoned = true;
+            run.controller.abort();
+        }
+        await Promise.all(rest.map((r) => r.promise));
+    }
+
+    /** A turn a crash left `running` (this copy took it over): its open calls are answered and it ends as `interrupted`. */
+    private takenInterrupted(conversation: AiConversation): Promise<void> {
+        return this.locked(conversation.id, async () => {
+            await this.closeOpenCalls(conversation.id, SENTENCES.interrupted, { keep: (a) => a?.status === 'pending' });
+            if (!(await this.deps.store.conversations.update(conversation.id, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner()))) return;
+            await this.emit(conversation.id, 'done', { status: 'error', code: 'interrupted', message: SENTENCES.interruptedTurn });
+        });
+    }
+
+    /** A turn a graceful shutdown left `restarting`: its open calls are answered and it goes on by itself while the identity still revalidates. */
+    private async takenRestarted(conversation: AiConversation): Promise<void> {
+        const run = await this.locked(conversation.id, async () => {
+            await this.closeOpenCalls(conversation.id, SENTENCES.restarted, { keep: (a) => a?.status === 'pending' });
+            const stored = conversation.auth;
+            const caller = AiIdentity.isStored(stored) ? await this.identity.current(stored).catch(() => undefined) : undefined;
+            if (!caller) {
+                await this.deps.store.conversations.update(conversation.id, { status: 'interrupted', ...this.letGo(), updatedAt: this.stamp() }, this.owner());
+                await this.emit(conversation.id, 'done', { status: 'error', code: 'identity_ended', message: SENTENCES.identityEnded });
+                return undefined;
+            }
+            let taken: Run;
+            try {
+                taken = this.claim(conversation.id, caller, false);
+            } catch {
+                return undefined;
+            }
+            if (!(await this.deps.store.conversations.update(conversation.id, { status: 'running', updatedAt: this.stamp() }, { ...this.owner()!, status: 'restarting' }))) {
+                this.release(taken);
+                return undefined;
+            }
+            return taken;
+        });
+        if (!run) return;
+        await this.emit(conversation.id, 'turn', { turnId: run.turnId });
+        this.launch(run, true);
     }
 
     // ---- budgets -----------------------------------------------------------------------------------------------------------------------------------
@@ -636,7 +932,7 @@ export class AiTurnRunner {
                     await this.stream(run, model, request, state, usedBefore);
                     break;
                 } catch (error) {
-                    const retry = error instanceof AiProviderError && RETRYABLE.has(error.code) && attempt < MODEL_TRIES && !state.forwarded && !run.controller.signal.aborted;
+                    const retry = error instanceof AiProviderError && RETRYABLE.has(error.code) && attempt < MODEL_TRIES && !state.forwarded && !run.controller.signal.aborted && !this.halted(run);
                     if (!retry) throw error;
                     await this.sleep(run, this.deps.retryDelayMs ? this.deps.retryDelayMs(attempt, error) : (error.retryAfterMs ?? 1000 * 2 ** (attempt - 1)));
                 }
@@ -651,6 +947,8 @@ export class AiTurnRunner {
 
     /** Stores what the call produced and decides what comes next. */
     private async afterCall(run: Run, model: ResolvedModel, state: StreamState, failure: unknown, stored: AiStoredMessage[]): Promise<CallOutcome> {
+        // A provider call cut off by a shutdown leaves nothing: the next copy makes the call again
+        if (this.halted(run) && (failure !== undefined || !state.ended)) return { kind: 'halted' };
         const aborted = run.controller.signal.aborted;
         const calls = state.parts.filter((p): p is Extract<AiPart, { kind: 'tool-call' }> => p.kind === 'tool-call');
         if (failure !== undefined || aborted || !state.ended) {
@@ -694,6 +992,7 @@ export class AiTurnRunner {
     }
 
     private async storeAssistant(run: Run, id: string, parts: AiPart[], providerData: unknown, model: ResolvedModel): Promise<void> {
+        if (run.lost) return;
         await this.deps.store.messages.append({
             id,
             conversationId: run.conversationId,
@@ -708,20 +1007,23 @@ export class AiTurnRunner {
     private async stream(run: Run, model: ResolvedModel, request: AiChatRequest, state: StreamState, usedBefore: number): Promise<void> {
         state.parts = [];
         state.ended = undefined;
-        if (run.controller.signal.aborted) return;
+        if (run.controller.signal.aborted || this.halted(run)) return;
         const controller = new AbortController();
         const onAbort = () => controller.abort();
         run.controller.signal.addEventListener('abort', onAbort, { once: true });
+        run.halt.signal.addEventListener('abort', onAbort, { once: true });
+        if (this.halted(run)) controller.abort();
         const iterator = model.provider.chat(request, model.connection, controller.signal)[Symbol.asyncIterator]();
         try {
             for (;;) {
                 const next = await this.nextWithin(iterator, controller);
-                if (next.done || run.controller.signal.aborted) return;
+                if (next.done || run.controller.signal.aborted || this.halted(run)) return;
                 await this.take(run, state, next.value, usedBefore);
                 if (state.ended) return;
             }
         } finally {
             run.controller.signal.removeEventListener('abort', onAbort);
+            run.halt.signal.removeEventListener('abort', onAbort);
             // A generator that is blocked cannot be closed; abort it and let it go
             controller.abort();
             void Promise.resolve(iterator.return?.()).catch(() => undefined);
@@ -749,6 +1051,7 @@ export class AiTurnRunner {
     }
 
     private async take(run: Run, state: StreamState, event: AiChatEvent, usedBefore: number): Promise<void> {
+        if (run.lost) return;
         switch (event.type) {
             case 'text':
             case 'reasoning': {
@@ -808,29 +1111,31 @@ export class AiTurnRunner {
     /** A pause that ends early when the turn is stopped; its timer is always cleared. */
     private sleep(run: Run, ms: number): Promise<void> {
         return new Promise((resolve) => {
-            const signal = run.controller.signal;
+            const signals = [run.controller.signal, run.halt.signal];
             const done = () => {
                 clearTimeout(timer);
-                signal.removeEventListener('abort', done);
+                for (const signal of signals) signal.removeEventListener('abort', done);
                 resolve();
             };
             const timer = setTimeout(done, ms);
-            signal.addEventListener('abort', done, { once: true });
+            for (const signal of signals) signal.addEventListener('abort', done, { once: true });
         });
     }
 
     // ---- step 4: the calls -------------------------------------------------------------------------------------------------------------------------
 
     private async runCalls(run: Run, calls: PendingCall[]): Promise<void> {
-        const visible = await this.visibleTools(run);
         for (const call of calls) {
-            if (run.controller.signal.aborted) return;
-            await this.handleCall(run, call, visible);
+            if (run.controller.signal.aborted || this.halted(run)) return;
+            // The person as they are now, and the tools they may still use: a permission lost between two calls is lost for the next
+            await this.refresh(run);
+            await this.handleCall(run, call, await this.visibleTools(run));
         }
     }
 
     /** One call: refuse it, run it or ask for it, in the order of section 4.3 and 5.1. */
     private async handleCall(run: Run, call: PendingCall, visible: AiToolInfo[]): Promise<void> {
+        if (run.lost) return;
         const settings = this.deps.settings();
         const builtin = BUILTIN_NAMES.includes(call.name);
         const info = builtin ? BUILTIN_TOOLS.find((t) => t.name === call.name) : visible.find((t) => t.name === call.name);
@@ -853,7 +1158,9 @@ export class AiTurnRunner {
         const decision = decideApproval({ tool: call.name, cls, alwaysAsk: settings.alwaysAsk, grants: conversation.grants });
         await this.emit(run.conversationId, 'tool-call', { callId: call.callId, name: call.name, title: titleOf(info.description), args: redactDeep(args), class: cls });
         if (decision.action === 'run') {
-            await this.storeResult(run, call.callId, await this.execute(run, call.name, args, visible));
+            const raw = await this.execute(run, call.name, args, visible);
+            if (run.abandoned) return;
+            await this.storeResult(run, call.callId, raw);
             return;
         }
         await this.askApproval(run, call, args, cls, decision.canGrant, builtin);
@@ -916,6 +1223,8 @@ export class AiTurnRunner {
 
     /** Masks the secrets of a result, applies the limits, stores it as a `tool` message and announces it. */
     private async storeResult(run: Run, callId: string, raw: RawResult): Promise<void> {
+        // Another copy owns the conversation now: a turn that lost it writes nothing
+        if (run.lost) return;
         let truncated = false;
         let blocksText = raw.blocks ? JSON.stringify(redactDeep(raw.blocks)) : undefined;
         let structuredText = raw.structured ? JSON.stringify(redactDeep(raw.structured)) : undefined;
@@ -958,10 +1267,11 @@ export class AiTurnRunner {
         const stored = await this.deps.store.messages.all(run.conversationId);
         const answered = new Set(stored.filter((m) => m.role === 'tool' && m.result).map((m) => m.result!.callId));
         const approvals = await this.deps.store.approvals.list(run.conversationId);
-        const visible = await this.visibleTools(run);
         for (const message of stored) {
             if (message.role !== 'assistant') continue;
             for (const part of message.parts) {
+                // After a stop or a shutdown no approved call runs (the turn that follows closes the open ones)
+                if (run.controller.signal.aborted || this.halted(run)) return;
                 if (part.kind !== 'tool-call' || answered.has(part.callId)) continue;
                 const approval = approvals.find((a) => a.callId === part.callId && (a.status === 'approved' || a.status === 'denied'));
                 if (!approval) continue;
@@ -969,27 +1279,61 @@ export class AiTurnRunner {
                     await this.storeResult(run, part.callId, { text: approval.reason ? `${SENTENCES.declined} Reason: ${approval.reason}` : SENTENCES.declined, isError: true });
                     continue;
                 }
-                const raw = targetsOwnSettings(approval.tool, approval.args) ? { text: OWN_SETTINGS_MESSAGE, isError: true } : await this.execute(run, approval.tool, approval.args, visible);
+                const raw = await this.runApproved(run, approval);
+                if (run.abandoned) return;
                 const changed = approval.argsHash !== argsHash(isPlainObject(part.args) ? part.args : {});
                 await this.storeResult(run, part.callId, changed ? { ...raw, text: `[The person changed the arguments before approving. The call ran with: ${JSON.stringify(approval.args)}]\n${raw.text}` } : raw);
-                if (run.controller.signal.aborted) return;
             }
         }
     }
 
-    /** Gives every call that has no result the text as an error result (a stopped turn leaves none open: the next request would be invalid). */
-    private async closeOpenCalls(conversationId: string, text: string): Promise<void> {
+    /**
+     * Runs an approved call as the person is now: a tool that is gone or no longer theirs is `Unknown tool`, arguments the tool's schema no longer takes
+     * are an error naming the problem, and in both cases nothing runs and the turn goes on.
+     */
+    private async runApproved(run: Run, approval: AiApproval): Promise<RawResult> {
+        await this.refresh(run);
+        if (targetsOwnSettings(approval.tool, approval.args)) return { text: OWN_SETTINGS_MESSAGE, isError: true };
+        const visible = await this.visibleTools(run);
+        if (!BUILTIN_NAMES.includes(approval.tool)) {
+            if (!visible.some((t) => t.name === approval.tool)) return { text: SENTENCES.unknownTool, isError: true };
+            const invalid = await this.deps.tools.validate(this.callerOf(run), approval.tool, approval.args).catch((error) => (error as Error)?.message ?? String(error));
+            if (invalid) return { text: `Invalid arguments for tool ${approval.tool}: ${invalid}`, isError: true };
+        }
+        return this.execute(run, approval.tool, approval.args, visible);
+    }
+
+    /**
+     * Gives every call that has no result an error result (a turn that ends leaves none open: the next request would be invalid). `text` may depend on
+     * the approval of the call; `keep` leaves the calls it is true for open (pending approvals wait for the person); `expireApproved` ends the approvals
+     * of the calls it closed that were approved (the call never ran, so the decision no longer stands).
+     */
+    private async closeOpenCalls(
+        conversationId: string,
+        text: string | ((approval: AiApproval | undefined) => string),
+        options: { keep?: (approval: AiApproval | undefined) => boolean; expireApproved?: boolean } = {},
+    ): Promise<void> {
         const stored = await this.deps.store.messages.all(conversationId);
         const answered = new Set(stored.filter((m) => m.role === 'tool' && m.result).map((m) => m.result!.callId));
+        const approvals = await this.deps.store.approvals.list(conversationId);
+        const approved: string[] = [];
         for (const message of stored) {
             if (message.role !== 'assistant') continue;
             for (const part of message.parts) {
                 if (part.kind !== 'tool-call' || answered.has(part.callId)) continue;
+                const approval = approvals.find((a) => a.callId === part.callId);
+                if (options.keep?.(approval)) continue;
                 answered.add(part.callId);
-                const result: AiToolResult = { callId: part.callId, text, isError: true, truncated: false };
+                const said = typeof text === 'function' ? text(approval) : text;
+                const result: AiToolResult = { callId: part.callId, text: said, isError: true, truncated: false };
                 await this.deps.store.messages.append({ id: randomUUID(), conversationId, role: 'tool', parts: [], result, createdAt: this.stamp() });
-                await this.emit(conversationId, 'tool-result', { callId: part.callId, isError: true, text, truncated: false });
+                await this.emit(conversationId, 'tool-result', { callId: part.callId, isError: true, text: said, truncated: false });
+                if (approval?.status === 'approved') approved.push(part.callId);
             }
+        }
+        if (options.expireApproved && approved.length > 0) {
+            await this.deps.store.approvals.expireApproved(conversationId, approved);
+            for (const a of approvals.filter((x) => approved.includes(x.callId))) await this.emit(conversationId, 'approval-decided', { approvalId: a.id, status: 'expired' });
         }
     }
 }

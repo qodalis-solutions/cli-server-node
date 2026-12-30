@@ -460,6 +460,14 @@ export class SqlAiStore implements AiStore {
             this.session(async ({ db, t, q }) =>
                 (await db.query<Row>(`SELECT * FROM ${t('Approvals')} WHERE ${q('ConversationId')} = ? ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [conversationId])).map(SqlAiStore.approval),
             ),
+        expireApproved: (conversationId, callIds) =>
+            this.tx(async ({ db, t, q }) => {
+                if (callIds.length === 0) return 0;
+                const where = `${q('ConversationId')} = ? AND ${q('Status')} = 'approved' AND ${q('CallId')} IN (${marks(callIds.length)})`;
+                const count = num((await db.query<Row>(`SELECT COUNT(*) AS n FROM ${t('Approvals')} WHERE ${where}`, [conversationId, ...callIds]))[0]?.n);
+                if (count) await db.query(`UPDATE ${t('Approvals')} SET ${q('Status')} = 'expired' WHERE ${where}`, [conversationId, ...callIds]);
+                return count;
+            }),
         expire: (conversationId) =>
             this.tx(async ({ db, t, q }) => {
                 const where = `${q('ConversationId')} = ? AND ${q('Status')} = 'pending'`;

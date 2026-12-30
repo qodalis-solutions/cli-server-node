@@ -11,7 +11,9 @@ import { AiProviders } from '../../plugins/ai/providers';
 import { MemoryAiStore } from '../../plugins/ai/memory-store';
 import { scriptedProvider, type ScriptStep } from '../../plugins/ai/testing/scripted-provider';
 import { AiProviderError, type AiChatEvent, type AiConversation, type AiEvent, type AiStoredMessage, type IQdAiProvider } from '../../plugins/ai/model';
-import { AiTurnRunner, type AiSettings, type AiTurnDeps } from '../../plugins/ai/turn';
+import { AiTurnRunner, type AiEventBus, type AiSettings, type AiToolService, type AiTurnDeps } from '../../plugins/ai/turn';
+import { AiLease } from '../../plugins/ai/lease';
+import type { AiIdentity } from '../../plugins/ai/identity';
 import type { GuideTopic } from '../../plugins/ai/builtin-tools';
 
 /** A value that is registered as a secret: it must never reach a provider, a message or an event. */
@@ -44,6 +46,33 @@ export interface HarnessOptions {
     audit?: AiTurnDeps['audit'];
     retryDelayMs?: AiTurnDeps['retryDelayMs'];
     logger?: AiTurnDeps['logger'];
+    /** One store for several runners (two copies of the server). */
+    store?: MemoryAiStore;
+    /** The tool service the runner gets, made from the real one (a test changes what a person may see or what a schema takes). */
+    wrapTools?: (real: QdTools) => AiToolService;
+    identity?: AiIdentity;
+    /** A lease (an owner id, a retention) for the runner: it owns the conversations it runs. */
+    lease?: { ownerId?: string; retentionDays?: number };
+    bus?: AiEventBus;
+    shell?: AiTurnDeps['shell'];
+    shutdownGraceMs?: number;
+    /** The caller the harness acts as (default u1, Ann, every permission). */
+    caller?: QdCaller;
+}
+
+/** An event bus of one process that several runners share: what a published event is to every copy of a server. */
+export class TestBus implements AiEventBus {
+    private readonly subscribers: Array<{ pattern: string; handler: (event: { data: Record<string, unknown> }) => unknown }> = [];
+    readonly published: Array<{ type: string; data: Record<string, unknown> }> = [];
+    async publish(type: string, data: Record<string, unknown> = {}): Promise<void> {
+        this.published.push({ type, data });
+        for (const s of this.subscribers) if (s.pattern === type || s.pattern === '*') await s.handler({ data });
+    }
+    subscribe(pattern: string, handler: (event: { data: Record<string, unknown> }) => unknown): () => void {
+        const entry = { pattern, handler };
+        this.subscribers.push(entry);
+        return () => void this.subscribers.splice(this.subscribers.indexOf(entry), 1);
+    }
 }
 
 /** What the fake tools saw. */
@@ -149,12 +178,13 @@ export async function aiHarness(options: HarnessOptions = {}) {
     const provider = options.provider ?? scriptedProvider(options.script ?? []);
     const providers = new AiProviders();
     providers.register(provider);
-    const store = new MemoryAiStore();
+    const store = options.store ?? new MemoryAiStore();
+    const lease = options.lease ? new AiLease({ store, now: options.now ?? (() => new Date()), ...(options.lease.ownerId ? { ownerId: options.lease.ownerId } : {}), retentionDays: () => options.lease?.retentionDays ?? 0 }) : undefined;
     const settings: AiSettings = { ...DEFAULT_SETTINGS, ...options.settings };
     const connection = () => cli.builder.connections?.resolve('main') ?? { name: 'main', type: 'ai-test', kind: 'ai', settings: {} };
     const runner = new AiTurnRunner({
         store,
-        tools,
+        tools: options.wrapTools ? options.wrapTools(tools) : tools,
         providers,
         settings: () => settings,
         connection,
@@ -164,13 +194,19 @@ export async function aiHarness(options: HarnessOptions = {}) {
         ...(options.guide ? { guide: options.guide } : {}),
         ...(options.audit ? { audit: options.audit } : {}),
         ...(options.logger ? { logger: options.logger } : {}),
+        ...(options.identity ? { identity: options.identity } : {}),
+        ...(lease ? { lease } : {}),
+        ...(options.bus ? { bus: options.bus } : {}),
+        ...(options.shell ? { shell: options.shell } : {}),
+        ...(options.shutdownGraceMs !== undefined ? { shutdownGraceMs: options.shutdownGraceMs } : {}),
     });
 
-    const caller: QdCaller = { userId: 'u1', userName: 'Ann', permissions: ['*'] };
+    const caller: QdCaller = options.caller ?? { userId: 'u1', userName: 'Ann', permissions: ['*'] };
     let counter = 0;
 
     return {
         runner,
+        lease,
         store,
         provider,
         tools,
@@ -196,6 +232,7 @@ export async function aiHarness(options: HarnessOptions = {}) {
         },
         async dispose() {
             await runner.dispose();
+            lease?.dispose();
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         },

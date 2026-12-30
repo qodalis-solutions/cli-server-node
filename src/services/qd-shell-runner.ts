@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { getQdCaller, runAsQdCaller, type QdCaller } from '@qodalis/server-abstractions';
+import { getQdCaller, runAsQdCaller, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { authHasPermission, QdServerPermissions, type QdServerAuthContext } from '../auth/qd-server-auth';
 import { hasServerAccess } from '../auth/server-access';
 import { createLogger } from '../utils/logger';
@@ -296,6 +296,21 @@ export class QdShellRunner {
         job.killed = true;
         job.kill();
         await job.done;
+    }
+
+    /**
+     * Kills the running background commands that tool calls with this origin started (the assistant's conversation whose identity ended); the number of
+     * commands stopped. A plain end of a turn does not call it: the person may still read them.
+     */
+    async stopStartedBy(origin: QdToolOrigin): Promise<number> {
+        const jobs = [...this.jobs.values()].filter((j) => j.running && j.background && j.ambient?.origin?.kind === origin.kind && j.ambient.origin.id === origin.id);
+        for (const job of jobs) {
+            this.write('shell.stop', job, { id: job.id, command: job.command, cwd: job.cwd });
+            job.killed = true;
+            job.kill();
+        }
+        await Promise.all(jobs.map((j) => j.done));
+        return jobs.length;
     }
 
     /** How many finished background commands are still readable. */
