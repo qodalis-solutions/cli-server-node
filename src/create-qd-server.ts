@@ -858,12 +858,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         );
     }
     /** Why the current caller may not use these permissions: anonymous on an unprotected server, without the opt-in. */
-    // A caller a host or a plugin runs as counts as a person, except the anonymous administrator itself (the assistant of a server without sign-in runs its tools as that one)
-    const anonymousRefusal = (permissions: string[]): string | undefined => {
-        if (allowAnonymousAdmin || serverAuth?.protectServer) return undefined;
-        const caller = getQdCaller();
-        return caller && caller.userId !== 'anonymous' ? undefined : anonymousAdminRefusal(permissions);
-    };
+    const anonymousRefusal = (permissions: string[]): string | undefined =>
+        allowAnonymousAdmin || serverAuth?.protectServer || getQdCaller() ? undefined : anonymousAdminRefusal(permissions);
     const executor = new CliCommandExecutorService(registry, { maxTableRows: options.maxTableRows, refuse: anonymousRefusal });
 
     // This copy's id: the option, else QD_INSTANCE_ID, else a UUID made now. It never goes into an event.

@@ -49,6 +49,8 @@ export interface ApiOptions {
     /** The users plugin without an auth provider (an open server): no accounts, no sign-in. */
     open?: boolean;
     allowAnonymousAdmin?: boolean;
+    /** The users plugin with `protectServer: false` (accounts and sessions, but the routes are open: the guard-only case). */
+    unprotected?: boolean;
     /** No model provider joins the plugin: it is loaded but not configured. */
     noProvider?: boolean;
     now?: () => Date;
@@ -71,7 +73,7 @@ export async function apiServer(options: ApiOptions = {}) {
         configure: (b) => {
             b.addConnectionType({ id: 'ai-test', title: 'Test model', kind: 'ai', fields: [] });
             b.addConnection('main', { type: 'ai-test' });
-            if (!options.open) b.addPlugin(usersEntry, { defaultAdminPassword: PASS, ipRateLimit: 10_000, minPasswordLength: 4, auditStore: audit });
+            if (!options.open) b.addPlugin(usersEntry, { defaultAdminPassword: PASS, ipRateLimit: 10_000, minPasswordLength: 4, auditStore: audit, ...(options.unprotected ? { protectServer: false } : {}) });
             const fake: McpToolProvider = { name: 'fake', getTools: () => fakeTools(log, startSlow, (entry) => cli.builder.auditSink?.(entry as never)) };
             b.addMcpToolProvider(fake);
             b.addPlugin(aiEntry, {

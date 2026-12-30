@@ -65,13 +65,13 @@ const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req: Reque
 const bad = (message: string, field?: string): AiError => new AiError('bad_request', message, 400, field ? { field } : undefined);
 const notFound = (): AiError => new AiError('not_found', 'Conversation not found.', 404);
 
-/** The conversation as a client sees it: never the stored identity, nor which copy of the server owns it. */
-export function viewOf(c: AiConversation): Omit<AiConversation, 'auth' | 'ownerId' | 'leaseUntil'> {
-    const { auth: _auth, ownerId: _ownerId, leaseUntil: _leaseUntil, ...rest } = c;
+/** The conversation as a client sees it: never the stored identity, nor which copy of the server owns it; the provider type and model id only with `ai:admin`. */
+export function viewOf(c: AiConversation, admin: boolean): Omit<AiConversation, 'auth' | 'ownerId' | 'leaseUntil' | 'providerType' | 'model'> & Partial<Pick<AiConversation, 'providerType' | 'model'>> {
+    const { auth: _auth, ownerId: _ownerId, leaseUntil: _leaseUntil, providerType, model, ...rest } = c;
     void _auth;
     void _ownerId;
     void _leaseUntil;
-    return rest;
+    return admin ? { ...rest, providerType, model } : rest;
 }
 
 /** A stored message as a client sees it (the provider's own data stays on the server). */
@@ -232,7 +232,7 @@ export function createAiController(deps: AiApiDeps): Router {
             }
             const q = typeof query.q === 'string' && query.q.trim() ? query.q.trim() : undefined;
             const page = await store.conversations.list(userId, paging, q);
-            res.json({ items: page.items.map(viewOf), total: page.total });
+            res.json({ items: page.items.map((c) => viewOf(c, can(context, 'ai:admin'))), total: page.total });
         }),
     );
 
@@ -263,7 +263,7 @@ export function createAiController(deps: AiApiDeps): Router {
             };
             await store.conversations.create(conversation);
             deps.announce(context.userId, conversation.id);
-            res.status(201).json(viewOf(conversation));
+            res.status(201).json(viewOf(conversation, can(context, 'ai:admin')));
         }),
     );
 
@@ -271,7 +271,7 @@ export function createAiController(deps: AiApiDeps): Router {
         '/conversations/:id',
         wrap(async (req, res) => {
             const { conversation } = await find(req, { audit: true });
-            res.json({ ...viewOf(conversation), approvals: await store.approvals.pending(conversation.id) });
+            res.json({ ...viewOf(conversation, can(asContext(req, deps), 'ai:admin')), approvals: await store.approvals.pending(conversation.id) });
         }),
     );
 
@@ -293,7 +293,7 @@ export function createAiController(deps: AiApiDeps): Router {
             if (!title) throw bad('title is required', 'title');
             await store.conversations.update(conversation.id, { title, updatedAt: deps.now().toISOString() });
             deps.announce(conversation.userId, conversation.id);
-            res.json(viewOf((await store.conversations.get(conversation.id)) ?? { ...conversation, title }));
+            res.json(viewOf((await store.conversations.get(conversation.id)) ?? { ...conversation, title }, can(asContext(req, deps), 'ai:admin')));
         }),
     );
 

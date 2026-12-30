@@ -60,6 +60,53 @@ describe('a server without sign-in and without allowAnonymousAdmin', () => {
     });
 });
 
+describe('a server with the users plugin that protects nothing (guard-only)', () => {
+    it('every request is the anonymous administrator, a turn has no person behind it: the tools get no caller, the origin reaches the audit, the identity does not end', async () => {
+        let clock = Date.parse('2026-12-30T10:00:00Z');
+        const s = await apiServer({
+            unprotected: true,
+            allowAnonymousAdmin: false,
+            now: () => new Date(clock),
+            script: [[call('c1', 't_audited', { v: 'a' }), call('c2', 'config_set', { provider: 'custom', section: 'general', changes: { a: 'b' } }), END_CALLS], [text('done'), END_STOP]],
+            config: { tools: ['t_*', 'config_*', 'server_info'] },
+        });
+        const id = await s.conversation('ann', 'Guard');
+        // the signed-in person is not known to an open route: the conversation is the anonymous administrator's
+        const stored = await s.store.conversations.get(id);
+        expect((stored!.auth as { context: { userId: string; sessionId?: string } }).context).toMatchObject({ userId: 'anonymous' });
+        expect((stored!.auth as { context: { sessionId?: string } }).context.sessionId).toBeUndefined();
+        await s.say('ann', id, 'go');
+        await s.untilSettled(id);
+        // 30 minutes later (the stored identity of a request-less caller used to expire after 15) the person decides
+        clock += 30 * 60_000;
+        const pending = (await s.get('ann', `/conversations/${id}`)).body.approvals as Array<{ id: string }>;
+        expect(pending).toHaveLength(2);
+        for (const approval of pending) await s.send('post', 'ann', `/conversations/${id}/approvals/${approval.id}`, { decision: 'approve' }).then((r) => expect(r.status).toBe(202));
+        await s.untilSettled(id);
+        expect((await s.store.conversations.get(id))!.status).toBe('idle');
+        expect((await s.store.messages.all(id)).some((m) => JSON.stringify(m).includes('identity_ended'))).toBe(false);
+        // the tool ran with no ambient caller, but with its origin
+        const audited = s.log.calls.find((c) => c.tool === 't_audited')!;
+        expect(audited.hasCaller).toBe(false);
+        expect(audited.toolOrigin).toEqual({ kind: 'ai', id });
+        const entry = (await s.audit.getEntries()).find((e) => e.event === 't_audited')!;
+        expect(entry.metadata).toMatchObject({ via: 'ai', viaId: id });
+        // and a call that needs the anonymous administrator's opt-in is refused
+        const refused = (await s.store.messages.all(id)).filter((m) => m.role === 'tool').map((m) => m.result!).find((r) => r.callId === 'c2')!;
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toMatch(/allowAnonymousAdmin|sign-in|anonymous/i);
+    });
+});
+
+describe('a protected server', () => {
+    it('an unauthenticated request is refused, and a person without ai:use too', async () => {
+        const s = await apiServer();
+        await request(s.cli.app).post(`${AI}/conversations`).send({}).expect(401);
+        await request(s.cli.app).get(`${AI}/conversations`).expect(401);
+        await s.send('post', 'cleo', '/conversations', {}).then((r) => expect(r.status).toBe(403));
+    });
+});
+
 describe('GET /status', () => {
     it('shows no provider type, model id, URL or key without ai:admin; with it the provider type, model and small model', async () => {
         const s = await apiServer({ config: { smallModel: 'tiny-model' } });
@@ -116,7 +163,11 @@ describe('conversations: ownership, paging, titles, deletion', () => {
 
     it('lists the caller\'s conversations newest first with q on the title; user=<id> needs ai:audit', async () => {
         const s = await apiServer();
-        for (const title of ['alpha', 'beta', 'alphabet']) await s.conversation('ann', title);
+        for (const title of ['alpha', 'beta', 'alphabet']) {
+            await s.conversation('ann', title);
+            // different milliseconds: the order is by creation time
+            await new Promise((r) => setTimeout(r, 5));
+        }
         await s.conversation('dan', 'dan-one');
         const all = await s.get('ann', '/conversations').expect(200);
         expect(all.body.total).toBe(3);
@@ -176,7 +227,15 @@ describe('conversations: ownership, paging, titles, deletion', () => {
         expect(res.body).toMatchObject({ id, status: 'waiting_approval', approvals: [{ tool: 't_change', status: 'pending' }] });
         const stored = await s.store.conversations.get(id);
         expect(Object.keys(stored!.auth).length).toBeGreaterThan(0);
-        for (const body of [res.text, (await s.get('ann', '/conversations')).text, (await s.send('patch', 'ann', `/conversations/${id}`, { title: 't' })).text, (await s.get('bob', `/conversations/${id}`)).text, (await s.get('ann', `/conversations/${id}/messages`)).text]) {
+        const createdNew = await s.send('post', 'ann', '/conversations', {});
+        for (const body of [res.text, createdNew.text, (await s.get('ann', '/conversations')).text, (await s.send('patch', 'ann', `/conversations/${id}`, { title: 't' })).text, (await s.get('ann', `/conversations/${id}/messages`)).text]) {
+            expect(body).not.toContain('"auth"');
+            expect(body).not.toContain('providerType');
+            expect(body).not.toContain('test-model');
+        }
+        // with ai:admin the provider type and model are there
+        expect((await s.get('bob', `/conversations/${id}`)).body).toMatchObject({ providerType: 'test', model: 'test-model' });
+        for (const body of [(await s.get('bob', `/conversations/${id}`)).text]) {
             expect(body).not.toContain('"auth"');
             expect(body).not.toContain('"permissions"');
             expect(body).not.toContain('ownerId');
@@ -336,6 +395,9 @@ describe('what the model and the events never carry', () => {
         const id = await s.conversation('ann');
         await s.say('ann', id, 'x');
         const bodies = [(await s.get('ann', '/status')).text, (await s.get('ann', `/conversations/${id}`)).text, (await s.get('ann', `/conversations/${id}/messages`)).text];
-        for (const body of bodies) expect(body).not.toContain(SECRET_VALUE);
+        for (const body of bodies) {
+            expect(body).not.toContain(SECRET_VALUE);
+            expect(body).not.toContain('test-model');
+        }
     });
 });
