@@ -4,8 +4,11 @@
  * `site-engine/vectors/npm-tarballs.json`. A package that two readers could read differently is the attack (tar smuggling), so
  * this reader refuses everything that is open to interpretation instead of choosing one reading:
  *
- * - GNU `L`/`K` entries at all; pax records `path`, `linkpath` and `size` (in an `x` or a `g` header); a repeated pax key
- *   (other keys, such as `mtime`, are read for their form and ignored);
+ * - any magic but POSIX `ustar\0` with version `00` (old GNU `ustar  \0` reads bytes 345+ as times, not as a prefix: tools differ);
+ * - GNU `L`/`K` entries at all; pax keys other than `mtime`, `atime`, `ctime`, `uid`, `gid`, `uname` and `gname` (those are read for
+ *   their form and ignored; `path`, `linkpath`, `size`, `GNU.sparse.*`, `hdrcharset`, `SCHILY.*`, `LIBARCHIVE.*` change what tools read);
+ *   a repeated pax key;
+ * - names that are not Unicode NFC (file systems fold them; duplicates are compared after NFC and case folding);
  * - links, devices, fifos, type `7`, the old NUL type: only regular files (`0`) and directories (`5`);
  * - a number that is not octal digits followed by NUL or spaces, a bad header checksum, a truncated body, a name with
  *   anything after its NUL, padding that is not zero, data after the two end blocks other than zeros, a missing end;
@@ -43,7 +46,8 @@ const fail = (code: string, message: string): never => {
 };
 
 const BLOCK = 512;
-const PAX_KEYS_REFUSED = new Set(['path', 'linkpath', 'size']);
+const PAX_KEYS_FORBIDDEN_FIRST = new Set(['path', 'linkpath', 'size']);
+const PAX_KEYS_ALLOWED = new Set(['mtime', 'atime', 'ctime', 'uid', 'gid', 'uname', 'gname']);
 const MAX_PAX_BYTES = 64 * 1024;
 
 /** A field of octal digits, then only NUL or spaces; `empty` says whether a field without digits is allowed. */
@@ -87,13 +91,17 @@ function paxKeys(data: Buffer): string[] {
         const eq = record.indexOf('=');
         if (eq < 1) return fail('bad_pax', 'a pax record has no key');
         const key = record.slice(0, eq);
-        if (PAX_KEYS_REFUSED.has(key)) return fail('pax_path', `a pax header sets ${key}: the reader takes names and sizes from the ustar header only`);
+        if (PAX_KEYS_FORBIDDEN_FIRST.has(key)) return fail('pax_path', `a pax header sets ${key}: the reader takes names and sizes from the ustar header only`);
         if (keys.includes(key)) return fail('pax_repeated', `a pax key (${key}) is repeated`);
+        if (!PAX_KEYS_ALLOWED.has(key)) return fail('pax_key', `a pax header sets ${JSON.stringify(key.slice(0, 40))}: only mtime, atime, ctime, uid, gid, uname and gname are allowed`);
         keys.push(key);
         at += length;
     }
     return keys;
 }
+
+/** The key names are compared by: NFC, then case folded. */
+const foldedPath = (path: string): string => path.normalize('NFC').toLowerCase();
 
 /** The path of a ustar header (`prefix/name`), checked: under `package/` and made of plain segments. Returns it without `package/`. */
 function pathOf(raw: string, directory: boolean): string {
@@ -101,6 +109,7 @@ function pathOf(raw: string, directory: boolean): string {
     if (Buffer.byteLength(name, 'utf8') > TARBALL_LIMITS.maxNameBytes) return fail('name_too_long', 'a name is longer than 200 bytes');
     // eslint-disable-next-line no-control-regex
     if (/[\\\u0000-\u001f\u007f-\u009f]/.test(name)) return fail('bad_path', 'a name has a backslash, NUL or a control character');
+    if (name !== name.normalize('NFC')) return fail('bad_path', 'a name is not Unicode NFC');
     if (name.startsWith('/')) return fail('bad_path', 'a name is absolute');
     const segments = name.split('/');
     if (segments.some((s) => s === '' || s === '.' || s === '..')) return fail('bad_path', 'a name has an empty, `.` or `..` segment');
@@ -167,14 +176,14 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
         if (type !== '0' && type !== '5') return fail('bad_type', `an entry of type ${JSON.stringify(type.replace(/[^\x20-\x7e]/g, '?'))} is not allowed: only files and folders`);
         if (!isZero(header, 157, 257)) return fail('bad_header', 'a file or folder has a link name');
 
-        if (!header.toString('latin1', 257, 262).startsWith('ustar')) return fail('bad_header', 'a header is not ustar');
+        if (header.toString('latin1', 257, 265) !== 'ustar\x0000') return fail('bad_header', 'a header is not POSIX ustar (magic ustar NUL, version 00)');
         const prefix = text(header, 345, 500, 'prefix');
         const raw = (prefix ? `${prefix}/` : '') + text(header, 0, 100, 'name');
         const path = pathOf(raw, type === '5');
         if (type === '5') {
             if (size !== 0) return fail('bad_header', 'a folder has a body');
             if (path !== '') {
-                const key = path.toLowerCase();
+                const key = foldedPath(path);
                 if (seen.has(key)) return fail(seen.get(key) === 'dir' ? 'duplicate' : 'conflict', 'a folder repeats a name');
                 seen.set(key, 'dir');
             }
@@ -182,7 +191,7 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
             continue;
         }
         if (path === '') return fail('bad_path', 'a file is named package');
-        const key = path.toLowerCase();
+        const key = foldedPath(path);
         if (seen.has(key)) return fail(seen.get(key) === 'file' ? 'duplicate' : 'conflict', `${path} appears twice`);
         // a file may not be a folder of another file
         const parts = key.split('/');
