@@ -363,6 +363,7 @@ describe('limits', () => {
         const gates: Array<() => void> = [];
         const provider = customProvider(async function* () {
             await new Promise<void>((resolve) => gates.push(resolve));
+            yield { type: 'text', delta: 'ok' };
             yield END_STOP;
         });
         const h = await harness({ provider });
@@ -593,6 +594,45 @@ describe('which tools the model gets', () => {
         expect((few.provider as unknown as { requests: AiChatRequest[] }).requests[0].system).not.toContain('Tools of this server by area');
     });
 
+    it('an empty answer gets one more step with a note that is not stored; its text is the answer', async () => {
+        const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [END_STOP], [{ type: 'text', delta: 'Here it is.' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
+        expect(requests).toHaveLength(3);
+        const note = requests[2].messages[requests[2].messages.length - 1];
+        expect(note).toEqual({ role: 'user', parts: [{ kind: 'text', text: 'Write your answer for the person now, from the tool results above.' }] });
+        expect(JSON.stringify(requests[1].messages)).not.toContain('Write your answer');
+        const stored = await h.messages(conv.id);
+        expect(JSON.stringify(stored)).not.toContain('Write your answer');
+        expect(stored.filter((m) => m.role === 'user')).toHaveLength(1);
+        expect(JSON.stringify(stored[stored.length - 1])).toContain('Here it is.');
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+    });
+
+    it('two empty answers end the turn with a visible text', async () => {
+        const h = await harness({ script: [[END_STOP], [END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const stored = await h.messages(conv.id);
+        const last = stored[stored.length - 1];
+        expect(last.role).toBe('assistant');
+        expect(last.parts).toEqual([{ kind: 'text', text: 'The model returned no answer. Ask again or rephrase the request.' }]);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(2);
+    });
+
+    it('the extra step counts toward maxSteps', async () => {
+        const h = await harness({ settings: { maxSteps: 1 }, script: [[END_STOP], [{ type: 'text', delta: 'x' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        expect(await doneOf(h, conv.id)).toMatchObject({ status: 'limit' });
+        expect((h.provider as unknown as { requests: unknown[] }).requests).toHaveLength(1);
+    });
+
     it('the tools of the page the person is on are listed when there are more than 40', async () => {
         const h = await harness({ extraTools: 50, script: [[END_STOP]] });
         const conv = await h.conversation();
@@ -760,6 +800,7 @@ describe('fix round 1', () => {
                 return;
             }
             await new Promise<void>((resolve) => gates.push(resolve));
+            yield { type: 'text', delta: 'ok' };
             yield END_STOP;
         });
         const h = await harness({ provider });
@@ -782,7 +823,7 @@ describe('fix round 1', () => {
     });
 
     it('3: a call id from an earlier step is renamed in the stored message and its approved call runs; later requests have one result per call', async () => {
-        const h = await harness({ script: [[call('call_0', 't_change', { v: '1' }), END_CALLS], [END_STOP], [call('call_0', 't_change', { v: '2' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const h = await harness({ script: [[call('call_0', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP], [call('call_0', 't_change', { v: '2' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
         const conv = await h.conversation();
         await h.runner.send(conv.id, h.caller, message('one'));
         await h.runner.idle(conv.id);

@@ -700,10 +700,16 @@ export class AiTurnRunner {
             if (blocked) return this.finish(run, 'error', blocked.code, blocked.message);
             run.steps++;
             const outcome = await this.modelCall(run, used);
+            run.nudging = false;
             if (outcome.kind === 'halted' || this.halted(run)) return this.suspend(run);
             if (outcome.kind === 'stopped') return this.finish(run, 'stopped');
             if (outcome.kind === 'error') return this.finish(run, 'error', outcome.code, outcome.message);
             if (outcome.kind === 'answer') return this.finish(run, 'completed');
+            if (outcome.kind === 'empty') {
+                run.nudged = true;
+                run.nudging = true;
+                continue;
+            }
             await this.runCalls(run, outcome.calls);
             if (this.halted(run)) return this.suspend(run);
             if (run.controller.signal.aborted) return this.finish(run, 'stopped');

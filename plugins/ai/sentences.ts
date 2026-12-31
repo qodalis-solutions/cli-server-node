@@ -20,6 +20,8 @@ export const SENTENCES = {
     timeout: 'The model provider did not answer in time.',
     noEnd: 'The model provider ended its answer without saying why.',
     providerError: 'The model provider reported an error.',
+    noAnswer: 'The model returned no answer. Ask again or rephrase the request.',
+    writeAnswer: 'Write your answer for the person now, from the tool results above.',
     refused: 'The model declined to answer.',
     internal: 'The assistant failed unexpectedly.',
     notConfigured: 'The assistant is not configured.',

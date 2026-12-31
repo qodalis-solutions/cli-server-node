@@ -2788,7 +2788,7 @@
     ]
   },
   "turns": {
-    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end. Fix round 1: a call id that was already used in an earlier step of the conversation gets the next free `<id>~n` too.",
+    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end. Fix round 1: a call id that was already used in an earlier step of the conversation gets the next free `<id>~n` too. Wave G: a model step that ends with reason stop, no call and no text (whitespace only) is asked once more per turn, with the user-role note `sentences.writeAnswer` appended to what is sent (never stored or shown); the extra step counts toward maxSteps; when that step is empty too the turn completes with the assistant text `sentences.noAnswer` (a text event and a stored message).",
     "fakeTools": [
       {
         "name": "t_read",
@@ -2857,7 +2857,9 @@
       "interrupted": "Interrupted before it finished; its outcome is unknown.",
       "restarted": "The server restarted while this ran; check its outcome.",
       "identityEndedMessage": "The session of the person ended. Sign in again, then continue.",
-      "interruptedTurnMessage": "The server stopped while this turn ran. Continue to go on."
+      "interruptedTurnMessage": "The server stopped while this turn ran. Continue to go on.",
+      "noAnswer": "The model returned no answer. Ask again or rephrase the request.",
+      "writeAnswer": "Write your answer for the person now, from the tool results above."
     },
     "cases": [
       {
@@ -5568,6 +5570,130 @@
           }
         ],
         "providerCalls": 3
+      },
+      {
+        "name": "an empty answer gets one more step (the model also gets the user note writeAnswer, not stored)",
+        "script": [
+          [
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Found it."
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Found it."
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Found it."
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
+      },
+      {
+        "name": "two empty answers end the turn with the sentence noAnswer as text",
+        "script": [
+          [
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ],
+          [
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Hi"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "The model returned no answer. Ask again or rephrase the request."
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Hi"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "The model returned no answer. Ask again or rephrase the request."
+              }
+            ]
+          }
+        ],
+        "providerCalls": 2
       }
     ]
   },
