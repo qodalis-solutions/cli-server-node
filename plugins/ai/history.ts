@@ -4,7 +4,7 @@
  * Messages are never deleted for this: the person still sees everything. A turn is a user message with everything up to the next one, so a tool call
  * never ends up in the summary while its result stays (or the other way round).
  */
-import { MODEL_RESULT_LIMIT } from './results';
+import { MODEL_RESULT_LIMIT, modelText } from './results';
 import type { AiMessage, AiPart, AiStoredMessage } from './model';
 import { truncateMiddle } from './truncate';
 
@@ -24,7 +24,7 @@ export function toModelMessages(stored: AiStoredMessage[], providerType?: string
         else if (m.role === 'assistant') {
             const same = providerType !== undefined && m.providerData?.type === providerType;
             out.push({ role: 'assistant', parts: same ? m.parts : m.parts.filter((p) => p.kind !== 'reasoning'), ...(same && m.providerData ? { providerData: m.providerData } : {}) });
-        } else if (m.result) out.push({ role: 'tool', callId: m.result.callId, text: truncateMiddle(m.result.text, MODEL_RESULT_LIMIT).text, isError: m.result.isError });
+        } else if (m.result) out.push({ role: 'tool', callId: m.result.callId, text: truncateMiddle(modelText(m.result), MODEL_RESULT_LIMIT).text, isError: m.result.isError });
     }
     return out;
 }
@@ -38,7 +38,7 @@ function sizeOf(part: AiPart): number {
 
 /** The characters of one stored message as the model call carries it. */
 function charsOf(m: AiStoredMessage): number {
-    if (m.role === 'tool') return Math.min(m.result?.text.length ?? 0, MODEL_RESULT_LIMIT) + 16;
+    if (m.role === 'tool') return Math.min(m.result ? modelText(m.result).length : 0, MODEL_RESULT_LIMIT) + 16;
     return m.parts.reduce((n, p) => n + sizeOf(p), 0) + 16;
 }
 
