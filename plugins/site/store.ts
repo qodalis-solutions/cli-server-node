@@ -48,8 +48,14 @@ export interface SiteStore {
     // Sites
     getSite(id: string): Promise<SiteRecord | undefined>;
     listSites(): Promise<SiteRecord[]>;
-    /** Inserts (`create`) or updates; an update with `expectedRevision` only applies when the stored revision is that one, else throws RevisionConflictError. */
-    saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }): Promise<void>;
+    /**
+     * Inserts (`create`) or updates; an update with `expectedRevision` only applies when the stored revision is that one, else throws RevisionConflictError. The record's `sourceRevision`
+     * is never written: the store keeps its own and raises it in the same transaction when the update changes a field of `SITE_FEED_FIELDS`, unless `built` says the change is already in
+     * the version being published (an address change made with a publish).
+     */
+    saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number; built?: boolean }): Promise<void>;
+    /** Raises `sourceRevision` of the sites (a change the store cannot see: a block pack switched on or off). */
+    bumpSource(siteIds: string[]): Promise<void>;
     /** Removes the site and every row it owns. */
     deleteSite(id: string): Promise<void>;
     /** The sites that have an active version, for the serving handler. */

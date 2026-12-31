@@ -15,8 +15,11 @@ import {
 import { UNLINKED_MEDIA_FOLDER } from './media-type';
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import {
+    BUNDLE_PART_KINDS,
     RevisionConflictError,
     StoreConflictError,
+    mediaPatchFeeds,
+    siteFeedsDiffer,
     toIso,
     type ActionPressRecord,
     type ActionStats,
@@ -231,6 +234,9 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteVersions', ['Kind', 'key', true]],
     ['SiteVersions', ['BaseId', 'key', true]],
     ['SiteVersions', ['Meta', 'long', true]],
+    // the counter of changes that feed the live pages, and the value a version was built from; null reads as 0 on both, which is what every site and version had when this was added
+    ['SiteSites', ['SourceRevision', 'int', true]],
+    ['SiteVersions', ['SourceRevision', 'int', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false], ['SiteActionPresses', 'SiteId_ActionId_At', ['SiteId', 'ActionId', 'At'], false]];
@@ -564,6 +570,15 @@ export class SqlSiteStore implements SiteStore {
         await db.query(`DELETE FROM ${t(base)} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')}`, where.map(([, v]) => v));
     }
 
+    /** Raises the source revision of one site (a change that feeds its live pages), inside the transaction of the change. */
+    private async raiseSite({ db, t, q }: Ctx, siteId: string) {
+        await db.query(`UPDATE ${t('SiteSites')} SET ${q('SourceRevision')} = COALESCE(${q('SourceRevision')}, 0) + 1 WHERE ${q('Id')} = ?`, [siteId]);
+    }
+    /** The same for every site that uses a theme (a theme is global). */
+    private async raiseThemeUsers({ db, t, q }: Ctx, themeId: string) {
+        await db.query(`UPDATE ${t('SiteSites')} SET ${q('SourceRevision')} = COALESCE(${q('SourceRevision')}, 0) + 1 WHERE ${q('ThemeId')} = ?`, [themeId]);
+    }
+
     private async one<T>(base: TableBase, where: Array<[string, unknown]>, map: (r: Row) => T): Promise<T | undefined> {
         return this.session(async ({ db, t, q }) => {
             const rows = await db.query<Row>(`SELECT * FROM ${t(base)} WHERE ${where.map(([n]) => `${q(n)} = ?`).join(' AND ')}`, where.map(([, v]) => v));
@@ -602,7 +617,7 @@ export class SqlSiteStore implements SiteStore {
         id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
         footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, scripts: r.Scripts ? json<SiteScript[]>(r.Scripts, []) : [], consent: r.Consent ? json<SiteConsentTexts>(r.Consent, {}) : {}, actions: r.Actions ? json<SiteAction[]>(r.Actions, []) : [], activeVersionId: str(r.ActiveVersionId),
-        revision: num(r.Revision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
+        revision: num(r.Revision), sourceRevision: num(r.SourceRevision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
     });
 
     private pageValues(p: PageRecord): Array<[string, unknown]> {
@@ -650,6 +665,7 @@ export class SqlSiteStore implements SiteStore {
         id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
         routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''), warnings: json<string[]>(r.Warnings, []),
         ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
+        ...(r.SourceRevision === null || r.SourceRevision === undefined ? {} : { sourceRevision: num(r.SourceRevision) }),
         ...(r.ThemeId === null || r.ThemeId === undefined ? {} : { themeId: String(r.ThemeId), themeVersion: String(r.ThemeVersion ?? '') }),
         ...(r.ScriptHosts ? { scriptHosts: json<string[]>(r.ScriptHosts, []) } : {}),
         ...(r.Kind === 'text' ? { kind: 'text' as const, baseId: String(r.BaseId ?? '') } : {}),
@@ -674,12 +690,21 @@ export class SqlSiteStore implements SiteStore {
     async listSites() {
         return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT * FROM ${t('SiteSites')} ORDER BY ${q('CreatedAt')}, ${q('Id')}`)).map(this.siteFrom));
     }
-    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }) {
+    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number; built?: boolean }) {
         await this.tx(async (c) => {
-            if (options.create) return this.insertNew(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site)], 'site');
+            if (options.create) return this.insertNew(c, 'SiteSites', [['Id', site.id], ...this.siteValues(site), ['SourceRevision', 0]], 'site');
             if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteSites', site.id, options.expectedRevision);
-            // An ordinary save never writes the publish state (the active version): publish and activate own it, so a save racing them cannot undo them
+            // An ordinary save never writes the publish state (the active version): publish and activate own it, so a save racing them cannot undo them. Nor the source revision:
+            // it is raised here, in this transaction, when the save changes what feeds the live pages
+            const before = (await c.db.query<Row>(`SELECT * FROM ${c.t('SiteSites')} WHERE ${c.q('Id')} = ?`, [site.id]))[0];
             await this.update(c, 'SiteSites', this.siteValues(site).filter(([n]) => n !== 'ActiveVersionId'), [['Id', site.id]]);
+            if (before && !options.built && siteFeedsDiffer(this.siteFrom(before), site)) await this.raiseSite(c, site.id);
+        });
+    }
+    async bumpSource(siteIds: string[]) {
+        if (!siteIds.length) return;
+        await this.tx(async (c) => {
+            for (const id of siteIds) await this.raiseSite(c, id);
         });
     }
     async deleteSite(id: string) {
@@ -799,10 +824,18 @@ export class SqlSiteStore implements SiteStore {
     }
     async saveMenu(menu: MenuRecord, options: { create: boolean }) {
         const values: Array<[string, unknown]> = [['SiteId', menu.siteId], ['Name', menu.name], ['Items', JSON.stringify(menu.items)], ['UpdatedAt', menu.updatedAt]];
-        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMenus', [['Id', menu.id], ...values], 'menu') : this.update(c, 'SiteMenus', values, [['Id', menu.id]])));
+        await this.tx(async (c) => {
+            if (options.create) await this.insertNew(c, 'SiteMenus', [['Id', menu.id], ...values], 'menu');
+            else await this.update(c, 'SiteMenus', values, [['Id', menu.id]]);
+            await this.raiseSite(c, menu.siteId);
+        });
     }
     async deleteMenu(id: string) {
-        await this.tx((c) => this.remove(c, 'SiteMenus', [['Id', id]]));
+        await this.tx(async (c) => {
+            const row = (await c.db.query<Row>(`SELECT ${c.q('SiteId')} FROM ${c.t('SiteMenus')} WHERE ${c.q('Id')} = ?`, [id]))[0];
+            await this.remove(c, 'SiteMenus', [['Id', id]]);
+            if (row) await this.raiseSite(c, String(row.SiteId));
+        });
     }
 
     // ------------------------------------------------------------ parts
@@ -824,13 +857,22 @@ export class SqlSiteStore implements SiteStore {
             ['CreatedBy', part.createdBy], ['UpdatedBy', part.updatedBy],
         ];
         await this.tx(async (c) => {
-            if (options.create) return this.insertNew(c, 'SiteParts', [['Id', part.id], ...values], 'part');
-            if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteParts', part.id, options.expectedRevision);
-            await this.update(c, 'SiteParts', values, [['Id', part.id]]);
+            if (options.create) {
+                await this.insertNew(c, 'SiteParts', [['Id', part.id], ...values], 'part');
+            } else {
+                if (options.expectedRevision !== undefined) await this.checkRevision(c, 'SiteParts', part.id, options.expectedRevision);
+                await this.update(c, 'SiteParts', values, [['Id', part.id]]);
+            }
+            if ((BUNDLE_PART_KINDS as readonly string[]).includes(part.kind)) await this.raiseSite(c, part.siteId);
         });
     }
     async deletePart(id: string) {
-        await this.tx((c) => this.remove(c, 'SiteParts', [['Id', id]]));
+        await this.tx(async (c) => {
+            const row = (await c.db.query<Row>(`SELECT ${c.q('SiteId')}, ${c.q('Kind')} FROM ${c.t('SiteParts')} WHERE ${c.q('Id')} = ?`, [id]))[0];
+            await this.remove(c, 'SiteParts', [['Id', id]]);
+            // only the kinds the engine renders feed pages; `snippet` and `template` are library items for the editor
+            if (row && (BUNDLE_PART_KINDS as readonly string[]).includes(String(row.Kind))) await this.raiseSite(c, String(row.SiteId));
+        });
     }
 
     // ------------------------------------------------------------ forms and submissions
@@ -1016,13 +1058,24 @@ export class SqlSiteStore implements SiteStore {
     async patchMedia(id: string, patch: MediaPatch) {
         const columns: Record<keyof MediaPatch, string> = { path: 'Path', fileName: 'FileName', contentType: 'ContentType', etag: 'Etag', size: 'Size', width: 'Width', height: 'Height' };
         const values = (Object.keys(patch) as Array<keyof MediaPatch>).filter((k) => patch[k] !== undefined).map((k): [string, unknown] => [columns[k], patch[k]]);
-        if (values.length) await this.tx((c) => this.update(c, 'SiteMedia', values, [['Id', id]]));
+        if (!values.length) return;
+        await this.tx(async (c) => {
+            const row = (await c.db.query<Row>(`SELECT * FROM ${c.t('SiteMedia')} WHERE ${c.q('Id')} = ?`, [id]))[0];
+            await this.update(c, 'SiteMedia', values, [['Id', id]]);
+            // a replaced file (other bytes) or a moved one (other address) changes the pages that show it; a new alt text or display name does not
+            if (row && mediaPatchFeeds(this.mediaFrom(row), patch)) await this.raiseSite(c, String(row.SiteId));
+        });
     }
     async saveMedia(m: MediaRecord, options: { create: boolean }) {
         const values: Array<[string, unknown]> = [
             ['SiteId', m.siteId], ['Path', m.path], ['FileName', m.fileName], ['ContentType', m.contentType], ['Etag', m.etag], ['Size', m.size], ['Width', m.width], ['Height', m.height], ['Alt', m.alt], ['Decorative', m.decorative ? 1 : 0], ['CreatedAt', m.createdAt], ['CreatedBy', m.createdBy],
         ];
-        await this.tx((c) => (options.create ? this.insertNew(c, 'SiteMedia', [['Id', m.id], ...values], 'media') : this.update(c, 'SiteMedia', values, [['Id', m.id]])));
+        await this.tx(async (c) => {
+            if (options.create) return this.insertNew(c, 'SiteMedia', [['Id', m.id], ...values], 'media');
+            const row = (await c.db.query<Row>(`SELECT * FROM ${c.t('SiteMedia')} WHERE ${c.q('Id')} = ?`, [m.id]))[0];
+            await this.update(c, 'SiteMedia', values, [['Id', m.id]]);
+            if (row && mediaPatchFeeds(this.mediaFrom(row), m)) await this.raiseSite(c, m.siteId);
+        });
     }
     async deleteMedia(id: string) {
         await this.tx((c) => this.remove(c, 'SiteMedia', [['Id', id]]));
@@ -1083,6 +1136,8 @@ export class SqlSiteStore implements SiteStore {
                 if (exists) {
                     await this.remove(c, 'SiteThemeFiles', [['ThemeId', theme.id]]);
                     await this.remove(c, 'SiteThemes', [['Id', theme.id]]);
+                    // a theme is global: the sites that use it get other files
+                    await this.raiseThemeUsers(c, theme.id);
                 }
                 await this.insert(c, 'SiteThemes', [
                     ['Id', theme.id], ['Version', theme.version], ['Name', theme.name], ['Author', theme.author], ['Description', theme.description], ['Source', theme.source], ['Package', theme.package],
@@ -1099,8 +1154,13 @@ export class SqlSiteStore implements SiteStore {
     async setThemeTrust(id: string, trust: ThemeTrust) {
         let found = false;
         await this.tx(async (c) => {
-            found = (await c.db.query<Row>(`SELECT 1 AS ${c.q('X')} FROM ${c.t('SiteThemes')} WHERE ${c.q('Id')} = ?`, [id])).length > 0;
-            if (found) await this.update(c, 'SiteThemes', [['Trust', JSON.stringify(trust)]], [['Id', id]]);
+            const row = (await c.db.query<Row>(`SELECT * FROM ${c.t('SiteThemes')} WHERE ${c.q('Id')} = ?`, [id]))[0];
+            found = !!row;
+            if (!row) return;
+            const wasTrusted = json<ThemeTrust | null>(row.Trust, null)?.trusted === true;
+            await this.update(c, 'SiteThemes', [['Trust', JSON.stringify(trust)]], [['Id', id]]);
+            // trusting or not changes whether the theme's scripts run, so the pages of the sites that use it
+            if (wasTrusted !== (trust.trusted === true) && flag(row.HasScripts)) await this.raiseThemeUsers(c, id);
         });
         return found;
     }
@@ -1172,7 +1232,7 @@ export class SqlSiteStore implements SiteStore {
                 const v = commit.version;
                 await this.insert(c, 'SiteVersions', [
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
-                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null], ['Kind', v.kind ?? null], ['BaseId', v.kind === 'text' ? (v.baseId ?? null) : null], ['Meta', SqlSiteStore.metaOf(v)],
+                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['SourceRevision', v.sourceRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null], ['Kind', v.kind ?? null], ['BaseId', v.kind === 'text' ? (v.baseId ?? null) : null], ['Meta', SqlSiteStore.metaOf(v)],
                 ]);
                 if (commit.replaceVersionId) {
                     await this.remove(c, 'SiteVersionSources', [['VersionId', commit.replaceVersionId]]);

@@ -150,8 +150,33 @@ export interface SiteRecord {
     consent?: SiteConsentTexts;
     activeVersionId: string | null;
     revision: number;
+    /**
+     * Raised by the store, in the same transaction as every change that feeds the live pages (see `siteFeedsDiffer` and the saves of menus, shared parts, media and themes),
+     * never written by a save of the site record. A version records the value it was built from: the live pages are out of date when this is higher (`rebuildNeeded`).
+     */
+    sourceRevision: number;
     createdAt: string;
     updatedAt: string;
+}
+
+/**
+ * The fields of a site record that reach the live pages (the ones the bundle carries, and the theme choice): when a save changes one of them the store raises `sourceRevision`.
+ * Not feeds: `hosts` (routing), `mediaFolder`, `maintenance`, `activeVersionId`, `revision` and the timestamps.
+ */
+export const SITE_FEED_FIELDS = [
+    'name', 'language', 'baseUrl', 'pathPrefix', 'title', 'description', 'logoMediaId', 'faviconMediaId', 'headerMenuId', 'footerMenuId', 'footerText', 'indexable', 'theme', 'homePageId',
+    'header', 'footer', 'dataCollections', 'themeId', 'themeVersion', 'themeScheme', 'texts', 'scripts', 'consent', 'actions',
+] as const;
+
+/** Whether a save from `prev` to `next` changes anything that feeds the live pages. An absent list or object is the same as an empty one. */
+export function siteFeedsDiffer(prev: SiteRecord, next: SiteRecord): boolean {
+    const norm = (value: unknown): string => JSON.stringify(value === undefined || value === null ? null : Array.isArray(value) && value.length === 0 ? null : value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0 ? null : value);
+    return SITE_FEED_FIELDS.some((f) => norm((prev as unknown as Record<string, unknown>)[f]) !== norm((next as unknown as Record<string, unknown>)[f]));
+}
+
+/** Whether a media change alters what a page shows: other bytes (`etag`, `size`, `contentType`) or another address (`path`). */
+export function mediaPatchFeeds(was: Pick<MediaRecord, 'path' | 'etag' | 'size' | 'contentType'>, patch: Partial<Pick<MediaRecord, 'path' | 'etag' | 'size' | 'contentType'>>): boolean {
+    return (patch.path !== undefined && patch.path !== was.path) || (patch.etag !== undefined && patch.etag !== was.etag) || (patch.size !== undefined && patch.size !== was.size) || (patch.contentType !== undefined && patch.contentType !== was.contentType);
 }
 
 /** What a revision keeps of a page. */
@@ -338,6 +363,8 @@ export interface VersionRecord {
     warnings: string[];
     /** The site's `revision` when the version was built; set once, never changed. Absent on a version made before the field. */
     siteRevision?: number;
+    /** The site's `sourceRevision` read before the bundle of this version was made (so a change during the build still counts). Absent on a version of before the field: it counts as 0, the value every site had then. */
+    sourceRevision?: number;
     /** The theme (id and version) the version was built with; absent for the built-in look and for a version of before themes. */
     themeId?: string;
     themeVersion?: string;

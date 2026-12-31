@@ -693,9 +693,24 @@ export class SiteService {
     async setBlockPackDisabled(id: string, disabled: boolean, caller: SiteCaller) {
         this.require(caller, SitePermissions.Admin);
         if (!/^[a-z][a-z0-9-]{1,39}$/.test(id) || !this.blocks.registered(id)) throw new SiteError('block pack not found', 404, undefined, 'not_found');
+        const was = this.blocks.isDisabled(id);
         await this.blocks.setDisabled(id, disabled);
+        // the live pages of a site that shows blocks of the pack are out of date: they have the placeholders (or the blocks) the other way round
+        if (was !== disabled) await this.store.bumpSource(await this.sitesShowingPack(id));
         await this.audit(disabled ? 'site.blockpack.disable' : 'site.blockpack.enable', caller, `blockpack:${id}`, `Block pack "${id}" ${disabled ? 'switched off' : 'switched on'}`, { packId: id });
         return this.blocks.get(id);
+    }
+
+    /** The ids of the sites whose live version has a block of the pack in its pages (read from the source it was published from). */
+    private async sitesShowingPack(packId: string): Promise<string[]> {
+        const out: string[] = [];
+        for (const site of await this.store.listSites()) {
+            const source = site.activeVersionId ? await this.store.getVersionSource(site.activeVersionId) : undefined;
+            if (!source) continue;
+            const types = blockTypesOf(parseSource(source));
+            if ([...types].some((t) => t.startsWith(`${packId}:`))) out.push(site.id);
+        }
+        return out;
     }
 
     /** `GET /block-packs`: the packs the plugins registered (`site.blocks`), by id, paged. */
@@ -732,8 +747,17 @@ export class SiteService {
 
     // ---------------------------------------------------------------- sites
 
+    /** Whether the live pages are out of date: something that feeds them changed after the source of the live version was read, and they were not built again for it. */
+    private async rebuildNeededOf(s: SiteRecord): Promise<boolean> {
+        if (!s.activeVersionId) return false;
+        const live = await this.store.getVersion(s.activeVersionId);
+        const fresh = (await this.store.getSite(s.id))?.sourceRevision ?? s.sourceRevision;
+        return !!live && fresh > (live.sourceRevision ?? 0);
+    }
+
     private async siteJson(s: SiteRecord) {
         return {
+            rebuildNeeded: await this.rebuildNeededOf(s),
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
             theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, maintenance: s.maintenance ?? null, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
@@ -910,7 +934,7 @@ export class SiteService {
             };
             const record: SiteRecord = {
                 id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
-                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.themeId : null, themeVersion: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.manifest.version : null, themeScheme: fromTheme?.scheme ?? null, activeVersionId: null, revision: 1, createdAt: now, updatedAt: now,
+                indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.themeId : null, themeVersion: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.manifest.version : null, themeScheme: fromTheme?.scheme ?? null, activeVersionId: null, revision: 1, sourceRevision: 0, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
             await this.store.savePage(home, { create: true, revision: { pageId: home.id, revision: 1, snapshot: snapshotOf(home), createdAt: now, createdBy: actorName(caller) }, keepRevisions: LIMITS.maxRevisions });
@@ -1005,9 +1029,10 @@ export class SiteService {
             if (touched.size === 0) return { site, next: site, touched, version: undefined as ReturnType<SiteService['versionJson']> | undefined, rebuildNeeded: false };
             next.revision = site.revision + 1;
             next.updatedAt = this.iso();
-            const save = async () => {
+            const save = async (built = false) => {
                 try {
-                    await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+                    // `built`: the change is part of the version published with it, so it does not make the live pages out of date
+                    await this.store.saveSite(next, { create: false, expectedRevision: site.revision, built });
                 } catch (err) {
                     if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
                     throw err;
@@ -1026,7 +1051,7 @@ export class SiteService {
                 }
                 // The same pages at the revisions published now: what "publish the site again" does, saved with the address in one step
                 const revert = async () => {
-                    await this.store.saveSite({ ...site, revision: next.revision + 1, updatedAt: next.updatedAt }, { create: false, expectedRevision: next.revision }).catch(() => undefined);
+                    await this.store.saveSite({ ...site, revision: next.revision + 1, updatedAt: next.updatedAt }, { create: false, expectedRevision: next.revision, built: true }).catch(() => undefined);
                 };
                 version = await this.publishWith(site.id, { publish: [], unpublish: [], note: ADDRESS_CHANGED_NOTE }, caller, (bundle) => this.buildOrThrow(bundle), { site: next, save, revert });
             });
@@ -1546,8 +1571,12 @@ export class SiteService {
             if (errors.length) throw new SiteError(errors[0].message, 400, 'name', errors[0].code);
             if (JSON.stringify(texts) === JSON.stringify(site.texts ?? {})) return { site, changed: false };
             const next: SiteRecord = { ...site, texts, revision: site.revision + 1, updatedAt: this.iso() };
+            // a text the live pages do not show changes nothing there: it does not make them out of date (the source the live version was published from says what it shows)
+            const liveSource = site.activeVersionId ? await this.store.getVersionSource(site.activeVersionId) : undefined;
+            const shown = !!site.activeVersionId && (!liveSource || hasTextBinding(parseSource(liveSource), name));
             try {
-                await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
+                await this.store.saveSite(next, { create: false, expectedRevision: site.revision, built: !shown });
+                if (shown) this.textPending.set(siteId, (this.textPending.get(siteId) ?? 0) + 1);
             } catch (err) {
                 if (err instanceof RevisionConflictError) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
                 throw err;
@@ -1599,6 +1628,8 @@ export class SiteService {
         return queued;
     }
 
+    /** The text changes since the live version that raised the source revision and wait for the automatic rebuild: it covers exactly these (in memory, like the rebuild itself). */
+    private readonly textPending = new Map<string, number>();
     private readonly textRebuilds = new Map<string, { last: number; timer?: NodeJS.Timeout; flowWindow: number; flowCount: number }>();
 
     /** Stops the timers of the service (scheduled text rebuilds). */
@@ -1654,6 +1685,9 @@ export class SiteService {
                     const active = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
                     const source = active ? await this.store.getVersionSource(active.id) : undefined;
                     if (!active || !source) return { rebuilt: false, reason: 'publish_needed' };
+                    // what this build covers: the text changes that raised the counter since the live version, nothing else (a title changed meanwhile stays pending)
+                    const covered = this.textPending.get(siteId) ?? 0;
+                    const sourceRevision = Math.min(site.sourceRevision, (active.sourceRevision ?? 0) + covered);
                     try {
                         const bundle = JSON.parse(source) as SiteBundle;
                         if (site.texts && Object.keys(site.texts).length) bundle.site.texts = site.texts;
@@ -1679,7 +1713,7 @@ export class SiteService {
                         const earlier = await this.store.findTextVariant(baseId);
                         const version: VersionRecord = {
                             id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
-                            routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
+                            routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }), sourceRevision,
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
                             kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource, themeTrusted: active.themeTrusted === true } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.scriptLabels ? { scriptLabels: active.scriptLabels } : {}), ...(active.packs ? { packs: active.packs } : {}),
                         };
@@ -1688,6 +1722,7 @@ export class SiteService {
                             ...(earlier ? { replaceVersionId: earlier.id } : {}),
                             files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
                         });
+                        this.textPending.delete(siteId);
                         await this.audit('site.publish', SYSTEM_CALLER, `site:${siteId}`, `Site "${site.name}" built again as version ${version.number}: ${note}`, { siteId, versionId: version.id, number: version.number, cause: 'auto' });
                         await this.emit('site:published', site, { versionId: version.id, number: version.number, note, cause: 'auto' });
                         return { rebuilt: true };
@@ -3056,7 +3091,7 @@ export class SiteService {
         caller: SiteCaller,
         produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean; scriptHosts?: string[] },
         /** An address change that is rebuilt: the site as it will be, saved right before the version is committed, and put back when the commit fails. */
-        change?: { site: SiteRecord; save: () => Promise<void>; revert: () => Promise<void> },
+        change?: { site: SiteRecord; save: (built?: boolean) => Promise<void>; revert: () => Promise<void> },
     ) {
         const publish = this.readIdList(body, 'publish');
         const unpublish = this.readIdList(body, 'unpublish');
@@ -3071,6 +3106,8 @@ export class SiteService {
         };
         const result = await this.locked(`publish:${siteId}`, async () => {
             const site = change?.site ?? (await this.requireSite(siteId));
+            // read before anything the bundle is made of: a change made while the build runs raises the counter above this value, so it still counts
+            const sourceRevision = (await this.store.getSite(siteId))?.sourceRevision ?? site.sourceRevision;
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
             const { files, routes, warnings, uploaded, scriptHosts } = produce(bundle);
             this.checkBuild(files, routes, bundle, uploaded === true);
@@ -3101,10 +3138,10 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}), ...(await this.versionMeta(bundle)) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), siteRevision: site.revision, sourceRevision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}), ...(await this.versionMeta(bundle)) };
             const byPage = bundledPages;
             const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
-            await change?.save();
+            await change?.save(true);
             try {
                 const pruned = await this.store.commitPublish({
                     siteId,
@@ -3126,6 +3163,7 @@ export class SiteService {
                 }
                 throw err;
             }
+            this.textPending.delete(siteId);
             const pathOf = new Map(routes.map((r) => [r.pageId, r.path]));
             const published = toPublish.map((id) => ({ pageId: id, title: byPage.get(id)!.title, path: pathOf.get(id) ?? null, revision: revisions.get(id)! }));
             const unpublished = unpublish.filter((id) => byPage.get(id)?.status === 'published').map((id) => ({ pageId: id, title: byPage.get(id)!.title, path: oldPath.get(id) ?? null }));

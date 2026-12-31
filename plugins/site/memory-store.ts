@@ -1,6 +1,9 @@
 import {
+    BUNDLE_PART_KINDS,
     RevisionConflictError,
     StoreConflictError,
+    mediaPatchFeeds,
+    siteFeedsDiffer,
     type ActionPressRecord,
     type ActionStats,
     type FormRecord,
@@ -56,12 +59,25 @@ export class MemorySiteStore implements SiteStore {
     async listSites() {
         return [...this.sites.values()].sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.id, b.id)).map(copy);
     }
-    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number }) {
+    async saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number; built?: boolean }) {
         const current = this.sites.get(site.id);
         if (options.create && current) throw new StoreConflictError('site');
         if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
-        // an ordinary save never writes the publish state: publish and activate own it
-        this.sites.set(site.id, copy(current && !options.create ? { ...site, activeVersionId: current.activeVersionId } : site));
+        // an ordinary save never writes the publish state (publish and activate own it) nor the source revision (the store raises it)
+        if (!current || options.create) {
+            this.sites.set(site.id, copy({ ...site, sourceRevision: 0 }));
+            return;
+        }
+        const feeds = !options.built && siteFeedsDiffer(current, site);
+        this.sites.set(site.id, copy({ ...site, activeVersionId: current.activeVersionId, sourceRevision: current.sourceRevision + (feeds ? 1 : 0) }));
+    }
+    async bumpSource(siteIds: string[]) {
+        for (const id of siteIds) this.raise(id);
+    }
+    /** Raises the source revision of a site (a change that feeds its live pages). */
+    private raise(siteId: string): void {
+        const site = this.sites.get(siteId);
+        if (site) site.sourceRevision = (site.sourceRevision ?? 0) + 1;
     }
     async deleteSite(id: string) {
         for (const p of [...this.pages.values()].filter((x) => x.siteId === id)) await this.deletePage(p.id);
@@ -172,9 +188,12 @@ export class MemorySiteStore implements SiteStore {
     async saveMenu(menu: MenuRecord, options: { create: boolean }) {
         if (options.create && this.menus.has(menu.id)) throw new StoreConflictError('menu');
         this.menus.set(menu.id, copy(menu));
+        this.raise(menu.siteId);
     }
     async deleteMenu(id: string) {
+        const menu = this.menus.get(id);
         this.menus.delete(id);
+        if (menu) this.raise(menu.siteId);
     }
 
     // Parts
@@ -190,9 +209,13 @@ export class MemorySiteStore implements SiteStore {
         if (options.create && current) throw new StoreConflictError('part');
         if (!options.create && options.expectedRevision !== undefined && current?.revision !== options.expectedRevision) throw new RevisionConflictError();
         this.parts.set(part.id, copy(part));
+        // only the kinds the engine renders feed pages; `snippet` and `template` are library items for the editor
+        if ((BUNDLE_PART_KINDS as readonly string[]).includes(part.kind)) this.raise(part.siteId);
     }
     async deletePart(id: string) {
+        const part = this.parts.get(id);
         this.parts.delete(id);
+        if (part && (BUNDLE_PART_KINDS as readonly string[]).includes(part.kind)) this.raise(part.siteId);
     }
 
     // Forms and submissions
@@ -320,7 +343,10 @@ export class MemorySiteStore implements SiteStore {
     }
     async patchMedia(id: string, patch: MediaPatch) {
         const m = this.media.get(id);
-        if (m) this.media.set(id, { ...m, ...patch });
+        if (!m) return;
+        this.media.set(id, { ...m, ...patch });
+        // a replaced file (other bytes) or a moved one (other address) changes the pages that show it; a new alt text or a rename of the display name does not
+        if (mediaPatchFeeds(m, patch)) this.raise(m.siteId);
     }
     async listMedia(siteId: string, q: string | undefined, skip: number, take: number) {
         const needle = q?.toLowerCase();
@@ -335,7 +361,9 @@ export class MemorySiteStore implements SiteStore {
     async saveMedia(media: MediaRecord, options: { create: boolean }) {
         if (options.create && this.media.has(media.id)) throw new StoreConflictError('media');
         if ([...this.media.values()].some((m) => m.id !== media.id && m.siteId === media.siteId && m.path === media.path)) throw new StoreConflictError('media path');
+        const was = this.media.get(media.id);
         this.media.set(media.id, copy(media));
+        if (was && mediaPatchFeeds(was, media)) this.raise(media.siteId);
     }
     async getDataset(id: string) {
         const d = this.datasets.get(id);
@@ -387,13 +415,22 @@ export class MemorySiteStore implements SiteStore {
     async saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], options: { replace: boolean }) {
         if (!options.replace && this.themes.has(theme.id)) throw new StoreConflictError('theme');
         if (new Set(files.map((f) => f.path)).size !== files.length) throw new StoreConflictError('theme file');
+        const replaced = this.themes.has(theme.id);
         this.themes.set(theme.id, copy(theme));
         this.themeFiles.set(theme.id, new Map(files.map((f) => [f.path, copy(f)])));
+        // a theme is global: the sites that use it get other files (its own update, an upload over it)
+        if (replaced) this.bumpThemeUsers(theme.id);
+    }
+    private bumpThemeUsers(themeId: string): void {
+        for (const s of this.sites.values()) if (s.themeId === themeId) this.raise(s.id);
     }
     async setThemeTrust(id: string, trust: ThemeTrust) {
         const t = this.themes.get(id);
         if (!t) return false;
+        const changed = (t.trust?.trusted === true) !== (trust.trusted === true);
         t.trust = { ...trust };
+        // a change of the trust changes whether the theme's scripts run, so the pages
+        if (changed && t.hasScripts) this.bumpThemeUsers(id);
         return true;
     }
     async deleteTheme(id: string, options: { unlessUsed?: boolean } = {}) {

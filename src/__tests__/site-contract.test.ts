@@ -98,7 +98,7 @@ describe.each(STORES)('site contract (%s)', (kind) => {
         const keys = (o: object) => Object.keys(o).sort();
         const sorted = (list: string[]) => [...list].sort();
         expect(keys((await a.get(`/sites/${site.id}`)).body)).toEqual(
-            sorted(['activeVersionId', 'baseUrl', 'consent', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'maintenance', 'mediaFolder', 'mediaFolderResolved', 'name', 'packWarnings', 'pageCount', 'pathPrefix', 'revision', 'scripts', 'theme', 'themeId', 'themeScheme', 'themeScripts', 'themeVersion', 'title', 'updatedAt', 'url']),
+            sorted(['activeVersionId', 'baseUrl', 'consent', 'createdAt', 'dataCollections', 'description', 'faviconMediaId', 'footer', 'footerMenuId', 'footerText', 'header', 'headerMenuId', 'hosts', 'homePageId', 'id', 'indexable', 'language', 'logoMediaId', 'maintenance', 'mediaFolder', 'mediaFolderResolved', 'name', 'packWarnings', 'pageCount', 'pathPrefix', 'rebuildNeeded', 'revision', 'scripts', 'theme', 'themeId', 'themeScheme', 'themeScripts', 'themeVersion', 'title', 'updatedAt', 'url']),
         );
         expect(keys(summary)).toEqual(sorted(['childCount', 'id', 'itemCollection', 'kind', 'layout', 'parentId', 'path', 'position', 'publishedAt', 'siteId', 'slug', 'state', 'title', 'updatedAt', 'updatedBy']));
         expect(keys((await a.get(`/pages/${page.id}`)).body)).toEqual(

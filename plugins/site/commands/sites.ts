@@ -45,7 +45,7 @@ function showSite(c: Ctx, s: Json): void {
     if (c.wantsJson) return printJson(c, s);
     c.out.keyValue({
         Id: s.id, Name: s.name, Title: s.title, Language: s.language, Address: address(s), 'Base URL': s.baseUrl || '-', Indexable: s.indexable, Pages: s.pageCount, Revision: s.revision,
-        State: s.activeVersionId ? `live (version ${s.activeVersionId})` : 'not published', 'Header part': s.header ?? '-', 'Footer part': s.footer ?? '-', 'Header menu': s.headerMenuId ?? '-', 'Footer menu': s.footerMenuId ?? '-',
+        State: s.activeVersionId ? `live (version ${s.activeVersionId})${s.rebuildNeeded ? ', out of date: publish or rebuild' : ''}` : 'not published', 'Header part': s.header ?? '-', 'Footer part': s.footer ?? '-', 'Header menu': s.headerMenuId ?? '-', 'Footer menu': s.footerMenuId ?? '-',
         'Media folder': s.mediaFolder || '(default)', 'Data collections': s.dataCollections.join(', ') || '-',
     });
 }

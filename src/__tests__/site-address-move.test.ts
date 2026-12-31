@@ -29,7 +29,7 @@ describe.each(STORES)('site: moving a live site (%s)', (kind) => {
         const res = await a.put(`/sites/${site.id}`, { pathPrefix: '' });
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ pathPrefix: '', rebuilt: true, version: { note: 'Address changed', active: true } });
-        expect(res.body.rebuildNeeded).toBeUndefined();
+        expect(res.body.rebuildNeeded).toBe(false); // rebuilt with the address: the pages are current
         const home = await a.agent.get('/');
         expect(home.status).toBe(200);
         const all = links(home.text).filter((l) => l.startsWith('/'));
