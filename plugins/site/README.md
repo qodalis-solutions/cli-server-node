@@ -184,6 +184,7 @@ GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
 GET|POST /sites/{id}/media (JSON { path, alt?, width?, height? } links a file of Files; multipart: file, alt, width?, height? uploads into the site's mediaFolder and links)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
 GET|POST /sites/{id}/redirects       DELETE /redirects/{id}
 GET    /sites/{id}/data/collections  POST /sites/{id}/data/rows       (dynamic data)
+GET    /themes/store[?q]  POST /themes/store/install  /themes/{id}/update  /themes/{id}/trust   (themes of the Plugin store, see CHOICES)
 GET    /themes[?q]  /themes/{id}  /themes/{id}/files/{path}  /themes/{id}/download     POST /themes/check|upload     DELETE /themes/{id}
 POST   /sites/{id}/theme  /sites/{id}/theme/export  /sites/{id}/preview     GET /catalog?site={id}     (themes, see below)
 GET|POST /datasets   POST /datasets/test   GET|PUT|DELETE /datasets/{id}   (site:admin, need the data explorer)
@@ -238,6 +239,8 @@ wins). On a server that does not render, the publishing commands end with 1 and 
 | `site versions rm <version> --yes`, `site versions export <version>`, `site export <site>` | deletes a version; prints the address of the zip | `site:admin` |
 | `site themes list [--q]`, `show <theme>` | installed themes; one theme (what it brings, who uses it) | `site:read` |
 | `site themes install <file in Files> [--replace] [--downgrade]`, `download <theme>`, `rm <theme> --yes` | installs a zip (needs `files:read`); prints the address of the zip; removes | `site:themes` |
+| `site themes store [q]`, `install <name>[@version] --store`, `update <theme>` | Plugin store themes: list, install, update | `site:themes` |
+| `site themes trust <theme> on\|off` | scripts of a theme without the sandbox | `site:admin` |
 | `site themes apply <site> <theme> [--scheme] [--keep-tokens] [--keep-chrome]` | puts a theme on a site (nothing is published) | `site:design` |
 | `site themes add <site> <theme> [--pages a,b] [--sections a,b]`, `apply ... --pages --sections` | adds ready pages and sections of a theme (drafts) | `site:edit` |
 | `site themes preview <site> <page> [<theme>] [--scheme]` | the page rendered with a theme, nothing changed | `site:read` |

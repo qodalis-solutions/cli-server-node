@@ -119,6 +119,17 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_themes_store_list',
+                description: 'Lists the themes of the Plugin store: package name, title, latest version, publisher (and whether it is verified), whether it brings scripts, the installed version and whether an update is there. Needs the store to be configured (otherwise `store_unavailable`)',
+                inputSchema: schema({ q: { type: 'string', description: 'Text to search' }, ...PAGING }),
+                requiredPermissions: [SitePermissions.Themes],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const result = await s.themeStore.list({ ...paging(args), ...(typeof args.q === 'string' ? { q: args.q } : {}) }, caller);
+                    return json({ ...result }, result.items.map((x) => `${String(x.name)} ${String(x.version ?? '')}${x.installed ? ` (installed ${String((x.installed as { version: string }).version)}${x.update ? ', update' : ''})` : ''}`).join('\n') || 'No themes in the store');
+                }),
+            },
+            {
                 name: 'site_theme_apply',
                 description: 'Puts an installed theme on a site: its colours and fonts and its header and footer (each can be kept as it is). Nothing is published: publish the site afterwards. The answer has `undo`, which restores the earlier look when sent as `restore`',
                 inputSchema: schema(

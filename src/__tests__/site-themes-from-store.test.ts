@@ -8,6 +8,7 @@ import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { QdSiteBuilder, type QdSitePluginResult } from '../../plugins/site/index';
 import { FakeServerNet, cleanupServerHosts, startServer, type ServerHost } from './server-marketplace-test-helpers';
 import { hasEngineThemes, themeFiles, withVersion } from './site/theme-fixtures';
+import { runCommand } from './command-test-helpers';
 import { ADMIN, startSite, api as siteApi, publish, type Harness } from './site/site-test-helpers';
 
 const d = hasEngineThemes ? describe : describe.skip;
@@ -207,6 +208,28 @@ d('trust of a store theme and its updates', () => {
         // a theme that did not come from the store
         const upload = await env.post('/themes/store/install', { name: NAME, replace: true });
         expect(upload.status).toBe(200);
+    });
+});
+
+d('site themes store commands', () => {
+    it('store, install --store, update and trust', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const env = await start(net);
+        const run = (line: string) => runCommand(env.h.cli, line, env.h.token);
+        expect((await run('site themes store')).plain).toContain(NAME);
+        expect((await run('site themes store nomatch')).plain).toMatch(/no themes/i);
+        expect((await run('site themes install --store')).plain).toMatch(/usage: site themes install/);
+        const done = await run(`site themes install ${NAME}@3.1.1 --store`);
+        expect(done.plain).toMatch(/Theme "Harbor" 3.1.1 installed from the Plugin store; its scripts run in the sandbox/);
+        expect((await run('site themes store')).plain).toMatch(/3\.1\.1/);
+        expect((await run('site themes update harbor')).plain).toMatch(/up to date \(3\.1\.1\)/);
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }, { version: '3.2.0', files: harbor('3.2.0'), hasScripts: true }] });
+        expect((await run('site themes update harbor')).plain).toMatch(/updated from 3\.1\.1 to 3\.2\.0/);
+        expect((await run('site themes trust harbor on')).plain).toMatch(/are trusted/);
+        expect((await env.get('/themes/harbor')).body.trusted).toBe(true);
+        expect((await run('site themes trust harbor maybe')).plain).toMatch(/on\|off/);
+        expect((await run('site themes trust harbor off')).plain).toMatch(/no longer trusted/);
     });
 });
 

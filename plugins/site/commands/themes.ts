@@ -87,17 +87,67 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     const install = command(service, {
         command: 'install',
         description: 'Installs a theme package (a zip of Files, needs files:read; needs site:themes). A bad package is refused with the reasons',
-        usage: 'site themes install <file> [--replace] [--downgrade]',
+        usage: 'site themes install <file> [--replace] [--downgrade]  |  site themes install <name>[@version] --store [--replace] [--downgrade]',
         example: 'site themes install /data/themes/harbor-3.1.1.zip',
         permission: SitePermissions.Themes,
-        parameters: [new CliCommandParameterDescriptor('replace', 'Replace the theme when its id is installed', false, 'boolean'), new CliCommandParameterDescriptor('downgrade', 'With --replace: allow an older version', false, 'boolean')],
+        parameters: [new CliCommandParameterDescriptor('store', 'Install the theme with this package name from the Plugin store (the argument is the name, `name@version` for one version)', false, 'boolean'), new CliCommandParameterDescriptor('replace', 'Replace the theme when its id is installed', false, 'boolean'), new CliCommandParameterDescriptor('downgrade', 'With --replace: allow an older version', false, 'boolean')],
         async run(c) {
+            if (flag(c, 'store')) {
+                const given = need(c, 0, 'site themes install <name>[@version] --store');
+                const at = given.lastIndexOf('@');
+                const name = at > 0 ? given.slice(0, at) : given;
+                const version = at > 0 ? given.slice(at + 1) : undefined;
+                const { theme, created } = await service.themeStore.install({ name, ...(version ? { version } : {}), ...(flag(c, 'replace') ? { replace: true } : {}), ...(flag(c, 'downgrade') ? { downgrade: true } : {}) }, c.caller);
+                c.out.success(`Theme "${String(theme.name)}" ${String(theme.version)} ${created ? 'installed' : `updated from ${String(theme.previousVersion)}`} from the Plugin store${theme.trusted ? '' : theme.hasScripts ? '; its scripts run in the sandbox (site themes trust to change that)' : ''}.`);
+                noteWarnings(c, theme.warnings);
+                return;
+            }
             const path = need(c, 0, 'site themes install <file>');
             const buffer = await readPackage(c, path);
             const { theme, created } = await service.themes.upload({ buffer }, c.caller, { ...(flag(c, 'replace') ? { replace: true } : {}), ...(flag(c, 'downgrade') ? { downgrade: true } : {}) });
             c.out.success(`Theme "${theme.name}" ${theme.version} ${created ? 'installed' : `updated from ${String(theme.previousVersion)}`}.`);
             noteWarnings(c, theme.warnings);
             for (const n of (theme.notes as string[] | undefined) ?? []) c.out.info(n);
+        },
+    });
+    const store = command(service, {
+        command: 'store',
+        description: 'Lists the themes of the Plugin store (needs site:themes), with the installed version and whether an update is there',
+        usage: 'site themes store [q] [--page <n>] [--size <n>]',
+        example: 'site themes store harbor',
+        permission: SitePermissions.Themes,
+        parameters: [jsonOutParam, qParam('the name, title or description'), ...pagingParams],
+        async run(c) {
+            const q = arg(c, 'q') ?? c.command.value;
+            const result = await service.themeStore.list({ ...paging(c).query, ...(q ? { q } : {}) }, c.caller);
+            printList(c, result as { items: Json[]; total: number }, 'The Plugin store has no themes.', [col.code('Name'), col.text('Title'), col.text('Latest'), col.text('Publisher'), col.text('Installed'), col.text('Update')], (t: Json) => [t.name, t.title, t.version, (t.publisher as Json | undefined)?.name ?? '-', (t.installed as Json | null)?.version ?? '-', t.update ? 'yes' : '-'], (t: Json) => `site themes install ${String(t.name)} --store`);
+        },
+    });
+    const update = command(service, {
+        command: 'update',
+        description: 'Updates an installed Plugin store theme to the newest version (needs site:themes)',
+        usage: 'site themes update <theme>',
+        example: 'site themes update harbor',
+        permission: SitePermissions.Themes,
+        async run(c) {
+            const id = need(c, 0, 'site themes update <theme>');
+            const done = await service.themeStore.update(id, c.caller);
+            if (done.updated) c.out.success(`Theme "${id}" updated from ${String(done.previousVersion)} to ${String(done.version)}.`);
+            else c.out.info(`Theme "${id}" is up to date (${String(done.version)}).`);
+        },
+    });
+    const trust = command(service, {
+        command: 'trust',
+        description: 'Lets the scripts of an installed theme run without the sandbox (on) or puts them back in it (off); needs site:admin. New builds of a site follow it',
+        usage: 'site themes trust <theme> on|off',
+        example: 'site themes trust harbor on',
+        permission: SitePermissions.Admin,
+        async run(c) {
+            const id = need(c, 0, 'site themes trust <theme> on|off');
+            const mode = need(c, 1, 'site themes trust <theme> on|off');
+            if (mode !== 'on' && mode !== 'off') throw new Error('site themes trust <theme> on|off');
+            await service.themes.setTrust(id, { trusted: mode === 'on' }, c.caller);
+            c.out.success(`Scripts of the theme "${id}" ${mode === 'on' ? 'are trusted: new builds run them without the sandbox' : 'are no longer trusted'}.`);
         },
     });
     const download = command(service, {
@@ -227,10 +277,10 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
             noteWarnings(c, theme.warnings);
         },
     });
-    return [list, show, install, download, rm, apply, add, preview, exportCmd];
+    return [list, show, install, store, update, trust, download, rm, apply, add, preview, exportCmd];
 }
 
 export const themesGroup = (service: SiteService): ICliCommandProcessor => {
     const subs = themesCommands(service);
-    return group('themes', 'Installed themes (the looks of sites): list, show, install, download, rm, apply, add, preview, export', subs, { fallback: subs[0], example: 'site themes list' });
+    return group('themes', 'Installed themes (the looks of sites): list, show, install, store, update, trust, download, rm, apply, add, preview, export', subs, { fallback: subs[0], example: 'site themes list' });
 };
