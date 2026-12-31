@@ -46,6 +46,7 @@ const fail = (code: string, message: string): never => {
 };
 
 const BLOCK = 512;
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
 const PAX_KEYS_FORBIDDEN_FIRST = new Set(['path', 'linkpath', 'size']);
 const PAX_KEYS_ALLOWED = new Set(['mtime', 'atime', 'ctime', 'uid', 'gid', 'uname', 'gname']);
 const MAX_PAX_BYTES = 64 * 1024;
@@ -74,7 +75,11 @@ function text(header: Buffer, from: number, to: number, what: string): string {
     let end = from;
     while (end < to && header[end] !== 0) end++;
     if (!isZero(header, end, to)) return fail('bad_header', `the ${what} field has data after its end`);
-    return header.toString('utf8', from, end);
+    try {
+        return UTF8.decode(header.subarray(from, end));
+    } catch {
+        return fail('bad_path', `the ${what} field is not valid UTF-8`);
+    }
 }
 
 /** The records of a pax header, which must be well formed (`<length> key=value\n`, the length exact): the keys, for the checks. */
