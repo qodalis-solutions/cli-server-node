@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { SHELL_ASK_TOOLS, argsHash, decideApproval } from '../../plugins/ai/approvals';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard';
-import { pickGuideTopic, runBuiltin } from '../../plugins/ai/builtin-tools';
+import { pickGuideTopic, preloadNames, runBuiltin } from '../../plugins/ai/builtin-tools';
 import { filterVisible, matchesList, selectTools, toolAreas, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
@@ -89,6 +89,12 @@ describe('tool list (vectors toolList)', () => {
             const out = runBuiltin('tools_search', { query: c.query, ...(c.limit ? { limit: c.limit } : {}) }, { visible, guide: [] });
             expect({ text: out.text, loaded: out.loaded }).toEqual(c.expected);
             expect(out.isError).toBe(false);
+        });
+    }
+    for (const c of vectors.toolList.preload.cases) {
+        it(`preload: ${c.name}`, () => {
+            const visible = vectors.toolList.preload.tools.map((t: { name: string; provider: string; description: string; readOnly?: boolean }) => ({ ...info(t), ...(t.readOnly ? { annotations: { readOnlyHint: true } } : {}) }));
+            expect(preloadNames(c.message, visible, vectors.toolList.preload.guide)).toEqual(c.expected);
         });
     }
     for (const c of vectors.toolList.filter) {

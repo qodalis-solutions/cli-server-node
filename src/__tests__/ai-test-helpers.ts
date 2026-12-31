@@ -42,6 +42,8 @@ export interface HarnessOptions {
     settings?: Partial<AiSettings>;
     /** Filler tools `f_01`... (read) so that more than 40 tools are visible; `f_30` mentions the lunar phase. */
     extraTools?: number;
+    /** More tool providers (their `name` is the provider id of their tools). */
+    extraProviders?: McpToolProvider[];
     idleTimeoutMs?: number;
     now?: () => Date;
     guide?: GuideTopic[];
@@ -182,6 +184,7 @@ export async function aiHarness(options: HarnessOptions = {}) {
     const fake: McpToolProvider = { name: 'fake', getTools: () => fakeTools(log, startSlow, (entry) => cli.builder.auditSink?.(entry as never)) };
     cli.builder.addMcpToolProvider(fake);
     if (options.extraTools) cli.builder.addMcpToolProvider({ name: 'filler', getTools: () => fillerTools(options.extraTools!) });
+    for (const extra of options.extraProviders ?? []) cli.builder.addMcpToolProvider(extra);
     const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
 
     const provider = options.provider ?? scriptedProvider(options.script ?? []);

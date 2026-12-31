@@ -109,6 +109,42 @@ export function pickGuideTopic(message: string, guide: readonly GuideTopic[]): G
     return best?.topic;
 }
 
+/** The most tools the turn loads from the person's message before its first step, and the most of one area. */
+export const PRELOAD_MAX = 30;
+export const PRELOAD_AREA_MAX = 20;
+/** The provider id of the tools that are commands (`CommandsMcpToolProvider.name`): they are not feature tools. */
+export const COMMANDS_PROVIDER = 'commands';
+
+/**
+ * The tools a request needs, loaded before the first step (wave T), in this order, without duplicates, at most {@link PRELOAD_MAX}:
+ * 1. every visible tool the picked guide topic names (a whole identifier `[a-z0-9_]+` of its text), in order of first appearance;
+ * 2. per area (the part of a tool name before the first `_`) a word of the message names (compared in singular form), the visible tools of that area
+ *    that are not commands, read-only first, then by name, at most {@link PRELOAD_AREA_MAX};
+ * 3. the ranked matches with a score of 3 or more, at most 8.
+ */
+export function preloadNames(message: string, visible: readonly AiToolInfo[], guide: readonly GuideTopic[]): string[] {
+    const candidates = visible.filter((t) => !BUILTIN_NAMES.includes(t.name));
+    const out: string[] = [];
+    const add = (name: string): void => {
+        if (out.length < PRELOAD_MAX && !out.includes(name)) out.push(name);
+    };
+    const byName = new Map(candidates.map((t) => [t.name, t]));
+    const topic = pickGuideTopic(message, guide);
+    for (const token of topic ? topic.text.toLowerCase().match(/[a-z0-9_]+/g) ?? [] : []) if (byName.has(token)) add(token);
+    const areaOf = (t: AiToolInfo): string => t.name.toLowerCase().split('_')[0];
+    const named = new Set<string>();
+    for (const word of singularWords(message)) {
+        if (named.has(word)) continue;
+        named.add(word);
+        const feature = candidates.filter((t) => singular(areaOf(t)) === word && t.provider !== COMMANDS_PROVIDER);
+        const readOnly = (t: AiToolInfo): number => ((t.annotations as { readOnlyHint?: boolean } | undefined)?.readOnlyHint === true ? 0 : 1);
+        feature.sort((a, b) => readOnly(a) - readOnly(b) || ordinalName(a, b));
+        for (const t of feature.slice(0, PRELOAD_AREA_MAX)) add(t.name);
+    }
+    for (const r of rankTools(message, 8, candidates)) if (r.score >= 3) add(r.tool.name);
+    return out;
+}
+
 /** The conversation's loaded tools after `found` were loaded: the newest last, the least recently used dropped past 40. */
 export function mergeLoaded(loaded: readonly string[], found: readonly string[]): string[] {
     const next = loaded.filter((n) => !found.includes(n)).concat(found);
