@@ -2803,7 +2803,7 @@
       ]
     },
     "search": {
-      "description": "Wave G, `tools_search`. Words: lower case, split on anything that is not a letter or digit, words shorter than 2 characters dropped; a word ending in `s` and longer than 3 characters is also tried without the `s`. Score of a tool = sum over the query words of 3 when the word equals a segment of the tool name (split on `_`) or the provider id, else 2 when the name contains it, else 1 when the description contains it; tools with score 0 are left out; order: score descending, then name (ordinal). Default limit 12, most 20. Text: first line `Found <n> tools; they are in your list from your next step:` then one line `name: description` per tool with the description cut to 200 characters (the first 199 and `…`); no match: `No tool matches \"<query>\". Try other words, or one word of the area (for example \"flows\").`. `loaded` are the names added to the conversation's loaded tools (empty when none).",
+      "description": "Wave G, `tools_search`. Words: lower case, split on anything that is not a letter or digit, words shorter than 2 characters dropped. Whole words only (wave T): every word is compared in its singular form (a word longer than 3 characters ending in `s` loses the `s`; applied to the query words, the name segments and the words of the description, split by the same word rule), so `sites` equals `site` and `them` equals neither `theme` nor `themes`. Score of a tool = sum over the query words of 3 when the word equals a segment of the tool name (split on `_`) or the provider id, else 1 when it equals a word of the description (nothing for a part of a word); tools with score 0 are left out; order: score descending, then name (ordinal). Default limit 12, most 20. Text: first line `Found <n> tools; they are in your list from your next step:` then one line `name: description` per tool with the description cut to 200 characters (the first 199 and `…`); no match: `No tool matches \"<query>\". Try other words, or one word of the area (for example \"flows\").`. `loaded` are the names added to the conversation's loaded tools (empty when none).",
       "tools": [
         {
           "name": "aws_iam_users",
@@ -2829,6 +2829,11 @@
           "name": "tasks_list",
           "provider": "tasks",
           "description": "Lists tasks"
+        },
+        {
+          "name": "site_themes_add",
+          "provider": "site",
+          "description": "Adds a theme to a site"
         },
         {
           "name": "users_list",
@@ -2921,6 +2926,24 @@
           "expected": {
             "text": "No tool matches \"nothing here\". Try other words, or one word of the area (for example \"flows\").",
             "loaded": []
+          }
+        },
+        {
+          "name": "a word that is only the start of a name segment matches nothing",
+          "query": "them",
+          "expected": {
+            "text": "No tool matches \"them\". Try other words, or one word of the area (for example \"flows\").",
+            "loaded": []
+          }
+        },
+        {
+          "name": "plural query words equal singular segments",
+          "query": "sites themes",
+          "expected": {
+            "text": "Found 1 tools; they are in your list from your next step:\nsite_themes_add: Adds a theme to a site",
+            "loaded": [
+              "site_themes_add"
+            ]
           }
         }
       ]
@@ -15034,7 +15057,7 @@
     }
   },
   "guidePick": {
-    "description": "Wave H, `pickGuideTopic(message, guide)`: the words of the message as in tools_search (lower case, split on non letters and digits, 2+ characters, a word of 4+ characters ending in `s` is also tried without it); per word 3 when it equals the topic id or a word of its title (both compared without a final `s` when the word is longer than 3 characters), else 1 when the lower-cased topic text contains it; the best topic with a score of 3 or more, ties by topic id (ordinal); never `overview`; `expected` is the topic id or null.",
+    "description": "Wave H, `pickGuideTopic(message, guide)`: the words of the message as in tools_search (lower case, split on non letters and digits, 2+ characters); per word 3 when it equals the topic id or a word of its title (everything compared in singular form: a word longer than 3 characters loses a final `s`), else 1 when it equals a word of the topic text (whole words only, wave T; all compared in singular form); the best topic with a score of 3 or more, ties by topic id (ordinal); never `overview`; `expected` is the topic id or null.",
     "guide": [
       {
         "topic": "overview",
@@ -15093,6 +15116,10 @@
       },
       {
         "message": "the text of it",
+        "expected": null
+      },
+      {
+        "message": "the metadata of it",
         "expected": null
       }
     ]

@@ -53,21 +53,20 @@ const guideWords = (text: string): string[] => text.toLowerCase().split(/\s+/).f
 
 const ordinalName = (a: AiToolInfo, b: AiToolInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-/** The forms a query word is looked for in: itself, and without its final `s` when it is longer than 3 characters. */
-const forms = (word: string): string[] => (word.length > 3 && word.endsWith('s') ? [word, word.slice(0, -1)] : [word]);
+/** A word in its singular form: without its final `s` when it is longer than 3 characters (`sites` is `site`, `them` stays `them`). */
+const singular = (w: string): string => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
+/** The singular words of a text (the word rule of the query and of the descriptions). */
+const singularWords = (text: string): string[] => words(text).map(singular);
 
-/** The score of a tool for the words: per word 3 for a segment of the name (split on `_`) or the provider id, else 2 for the name, else 1 for the description. */
+/** The score of a tool for the words: per word 3 when it equals a segment of the name (split on `_`) or the provider id, else 1 when it equals a word of the description; whole words only, both sides singular. */
 function scoreOf(tool: AiToolInfo, wanted: readonly string[]): number {
-    const name = tool.name.toLowerCase();
-    const segments = name.split('_');
-    const provider = tool.provider.toLowerCase();
-    const description = tool.description.toLowerCase();
+    const segments = tool.name.toLowerCase().split('_').map(singular);
+    const provider = singular(tool.provider.toLowerCase());
+    const description = singularWords(tool.description);
     let score = 0;
-    for (const word of wanted) {
-        const f = forms(word);
-        if (f.some((x) => segments.includes(x) || x === provider)) score += 3;
-        else if (f.some((x) => name.includes(x))) score += 2;
-        else if (f.some((x) => description.includes(x))) score += 1;
+    for (const word of wanted.map(singular)) {
+        if (segments.includes(word) || word === provider) score += 3;
+        else if (description.includes(word)) score += 1;
     }
     return score;
 }
@@ -87,9 +86,6 @@ export function searchTools(query: string, limit: number, visible: readonly AiTo
     return rankTools(query, limit, visible).map((s) => s.tool);
 }
 
-/** A word without its plural `s` (longer than 3 characters), so `report` finds the topic `reports` and the other way round. */
-const stem = (w: string): string => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
-
 /**
  * The guide topic that fits the person's message best: per word of the message (same word rules as {@link rankTools}) 3 when it equals the topic id or a
  * word of its title, else 1 when the topic text contains it; the best topic with a score of 3 or more (ties: topic id, ordinal), never `overview`.
@@ -99,14 +95,13 @@ export function pickGuideTopic(message: string, guide: readonly GuideTopic[]): G
     let best: { topic: GuideTopic; score: number } | undefined;
     for (const topic of guide) {
         if (topic.topic === 'overview') continue;
-        const id = stem(topic.topic.toLowerCase());
-        const title = words(topic.title).map(stem);
-        const text = topic.text.toLowerCase();
+        const id = singular(topic.topic.toLowerCase());
+        const title = singularWords(topic.title);
+        const text = singularWords(topic.text);
         let score = 0;
-        for (const word of wanted) {
-            const f = forms(word);
-            if (f.some((x) => stem(x) === id || title.includes(stem(x)))) score += 3;
-            else if (f.some((x) => text.includes(x))) score += 1;
+        for (const word of wanted.map(singular)) {
+            if (word === id || title.includes(word)) score += 3;
+            else if (text.includes(word)) score += 1;
         }
         if (score < 3) continue;
         if (!best || score > best.score || (score === best.score && topic.topic < best.topic.topic)) best = { topic, score };
