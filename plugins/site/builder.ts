@@ -343,6 +343,16 @@ export class QdSiteBuilder {
         // A bundled theme that cannot be installed is an error in the log and an entry in the health list (`site`); the handle exists once the server hands its services over
         let health: QdPluginHealthHandle | undefined;
         let bundledFailure: string | undefined;
+        let isolationFailure: string | undefined;
+        const report = (): void => {
+            const problems = [bundledFailure, isolationFailure].filter((x): x is string => !!x);
+            if (problems.length) health?.failing(problems.join('; '));
+            else health?.ok();
+        };
+        service.options.isolationHealth = (problem) => {
+            isolationFailure = problem;
+            report();
+        };
         const bundledProblem = (message: string): void => {
             bundledFailure = message;
             health?.failing(message);

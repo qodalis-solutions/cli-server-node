@@ -243,3 +243,48 @@ describe.each(STORES)('sharesConsoleAddress and scriptsShareConsole (%s store)',
         expect((await a.get(`/sites/${site.id}`)).body).toMatchObject({ sharesConsoleAddress: true, scriptsShareConsole: true });
     });
 });
+
+describe.each(STORES)('the site-only gate when the site database cannot be read (%s store)', (kind) => {
+    it('the last good table stays in force, an unknown table passes (nothing is known), the Console and the health probes are never taken down, and the health list says so', async () => {
+        const problems: Array<string | undefined> = [];
+        const h = await startSite(kind, { server: { allowedHosts: ['*'] }, configure: (b) => void 0 });
+        harnesses.push(h);
+        (h.plugin.service.options as { isolationHealth?: (p: string | undefined) => void }).isolationHealth = (p) => void problems.push(p);
+        const a = api(h);
+        const site = await a.site({ name: 'Shop', pathPrefix: '', hosts: [SHOP] });
+        await publish(a, site.id, [site.homePageId]);
+        const get = (host: string, path: string) => request(h.cli.app).get(path).set({ Host: host, Accept: 'text/html' });
+        expect((await request(h.cli.app).put(`/api/v1/qd/site/sites/${site.id}`).set({ Host: CONSOLE }).send({ isolateHost: true })).status).toBe(200);
+        expect((await get(SHOP, '/api/v1/qd/version')).status).toBe(404);
+        // the database goes away: the table is asked again once the cache has run out
+        const store = h.plugin.store as { isolatedHosts: () => Promise<unknown> };
+        const real = store.isolatedHosts.bind(store);
+        store.isolatedHosts = async () => {
+            throw new Error('connection lost');
+        };
+        h.plugin.service.invalidateRouting();
+        // known isolated host: still isolated (fail closed); every other host and the probes: answered as ever
+        expect((await get(SHOP, '/api/v1/qd/version')).status).toBe(404);
+        expect((await get(CONSOLE, '/api/v1/qd/version')).status).toBe(200);
+        expect((await get(CONSOLE, '/api/v1/qd/status/live')).status).toBeLessThan(500);
+        expect(problems).toEqual([expect.stringContaining('cannot be read')]);
+        // it comes back: reported once
+        store.isolatedHosts = real;
+        h.plugin.service.invalidateRouting();
+        expect((await get(SHOP, '/api/v1/qd/version')).status).toBe(404);
+        expect(problems).toEqual([expect.stringContaining('cannot be read'), undefined]);
+    });
+
+    it('with no table ever read nothing is known: requests pass as not isolated (and the failure is reported)', async () => {
+        const problems: Array<string | undefined> = [];
+        const h = await startSite(kind, { server: { allowedHosts: ['*'] } });
+        harnesses.push(h);
+        (h.plugin.service.options as { isolationHealth?: (p: string | undefined) => void }).isolationHealth = (p) => void problems.push(p);
+        (h.plugin.store as { isolatedHosts: () => Promise<unknown> }).isolatedHosts = async () => {
+            throw new Error('down');
+        };
+        h.plugin.service.invalidateRouting();
+        expect((await request(h.cli.app).get('/api/v1/qd/version').set({ Host: SHOP })).status).toBe(200);
+        expect(problems).toHaveLength(1);
+    });
+});

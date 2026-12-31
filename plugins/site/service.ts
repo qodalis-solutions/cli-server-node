@@ -142,6 +142,8 @@ export interface SiteServiceOptions {
     maxUploadMb?: number;
     /** Setting `cacheSeconds` (default 60). */
     cacheSeconds?: number;
+    /** Told when the table of site-only hosts cannot be read (a message) and when it can be read again (undefined): the health list. */
+    isolationHealth?: (problem: string | undefined) => void;
     /** Setting `submissionsPerHour` (default 10). */
     submissionsPerHour?: number;
     /** The most form posts per hour to one form from everyone (default 200); a post over it stores nothing and starts nothing. */
@@ -564,12 +566,31 @@ export class SiteService {
     }
 
     private isolated?: { at: number; table: Array<{ siteId: string; hosts: string[] }> };
+    /** The last table that was read: used when a reload fails, so a site database that is down never takes the Console down (hosts known to be isolated stay isolated; with no table ever read nothing is known). */
+    private lastIsolated: Array<{ siteId: string; hosts: string[] }> = [];
+    private isolationDown = false;
 
     /** The site whose hosts answer only the site, for the host names a request carries (the `Host` header and the host Express derived), at most 5 seconds old; undefined when none is isolated. */
     async isolatedSiteOf(hostNames: string[]): Promise<{ siteId: string; hosts: string[] } | undefined> {
         const cached = this.isolated;
         if (!cached || Date.now() - cached.at >= ROUTING_TTL_MS) {
-            this.isolated = { at: Date.now(), table: await this.store.isolatedHosts() };
+            try {
+                const table = await this.store.isolatedHosts();
+                this.isolated = { at: Date.now(), table };
+                this.lastIsolated = table;
+                if (this.isolationDown) {
+                    this.isolationDown = false;
+                    this.options.isolationHealth?.(undefined);
+                }
+            } catch (err) {
+                // keep the last good table and ask again in a few seconds, not on every request; the first failure of an episode is logged and reported
+                this.isolated = { at: Date.now(), table: this.lastIsolated };
+                if (!this.isolationDown) {
+                    this.isolationDown = true;
+                    this.options.logger?.warn(`site: the hosts that answer only a site could not be read, the last known ones are used: ${err instanceof Error ? err.message : String(err)}`);
+                    this.options.isolationHealth?.('the site database cannot be read: the last known site-only hosts are used');
+                }
+            }
         }
         const wanted = hostNames.map(normalizeHost).filter(Boolean);
         return this.isolated!.table.find((e) => e.hosts.some((h) => wanted.includes(normalizeHost(h))));
