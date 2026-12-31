@@ -348,6 +348,8 @@ A site holds the owner's own scripts (analytics presets such as Google Analytics
 
 A button can start a flow ("Request a callback", "Notify me"): the site owns **actions** (`site.actions`, at most 50) that name a flow; a button's link is `{ type: 'action', actionId }`, and the engine writes it as a small form that posts to `/api/qd/site/public/sites/{siteId}/actions/{actionId}`. A visitor never names a flow. The press is checked (origin, honeypot, time, fields, limits per visitor and per site), counted, and published as the event `site:action-pressed`; the flow starts from it like from any event and never answers the visitor. Nobody has to know what that means: `GET /action-recipes` and `POST /sites/{id}/actions/from-recipe` make the action and its flow in one step (recipes `email-me`, `notify-me`, `create-task`, `call-url`, `run-flow`), `GET /sites/{id}/automations` lists everything the site does as sentences, and `site actions …` does the same from a terminal. Needs the flows plugin. See `CHOICES.md`, "Site actions rules".
 
+> **MIGRATION STEP 7 IS FROZEN AT THE FIRST RELEASE.** It was edited in place while unreleased (themes, texts, scripts, actions and their tables); after release any change to the tables is a new step. See `CHOICES.md`.
+
 ## Console
 
 The Site page (`@qodalis/console-module-site`) is copied into the package at build time (`npm run copy-console`, looking in

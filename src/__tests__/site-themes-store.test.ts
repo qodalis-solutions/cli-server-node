@@ -67,6 +67,26 @@ describe('site migration step 7: themes', () => {
         }
     });
 
+    it('STEP 7 IS FROZEN AT RELEASE: a database of step 6 reaches exactly this shape in one run (every table and column it makes)', async () => {
+        const old = await open(6);
+        old.db.exec(OLD_SITE);
+        await old.connection.session((s: any) => old.steps[6].up(s));
+        const shaped = shape(old.db);
+        const names = (table: string) => shaped[table].columns.map((c: any) => c[0]);
+        expect(Object.keys(shaped).filter((t) => ['QdSiteThemes', 'QdSiteThemeFiles', 'QdSiteActionPresses', 'QdSiteActionCounters', 'QdSiteVersionSources'].includes(t)).sort()).toEqual(['QdSiteActionCounters', 'QdSiteActionPresses', 'QdSiteThemeFiles', 'QdSiteThemes', 'QdSiteVersionSources']);
+        expect(names('QdSiteActionCounters')).toEqual(['ActionId', 'LastPressedAt', 'LastRefusedAt', 'LastRefusedReason', 'Pressed', 'Refused', 'SiteId']);
+        expect(names('QdSiteActionPresses')).toEqual(['ActionId', 'At', 'Id', 'IpHash', 'SiteId']);
+        expect(names('QdSiteVersionSources')).toEqual(['Source', 'VersionId']);
+        const added = (table: string, wanted: string[]) => expect(names(table)).toEqual(expect.arrayContaining(wanted));
+        added('QdSiteSites', ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Maintenance', 'Texts', 'Scripts', 'Consent', 'Actions']);
+        added('QdSiteVersions', ['ThemeId', 'ThemeVersion', 'ScriptHosts']);
+        added('QdSiteVersionFiles', ['Encoding']);
+        added('QdSiteMedia', ['Decorative']);
+        added('QdSiteForms', ['Moderation']);
+        expect(shaped.QdSiteActionPresses.indexes.map((i: any) => i[0])).toEqual(['IX_QdSiteActionPresses_SiteId_ActionId_At']);
+        old.db.close();
+    });
+
     it('down drops the tables, columns and index and keeps the rows; up brings them back', async () => {
         const old = await open(6);
         try {
