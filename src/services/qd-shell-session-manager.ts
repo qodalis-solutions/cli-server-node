@@ -22,6 +22,7 @@ import {
     resolveShellAuthMode,
     tokensEqual,
 } from './qd-shell-options';
+import { QdShellTickets } from './qd-shell-tickets';
 import { newShellId, SHELL_ID_ENV, terminateProcessTree } from './process-tree';
 import { hostTokenRefusal } from '../auth/ws-upgrade-auth';
 import { hasServerAccess, SERVER_ACCESS_REFUSED } from '../auth/server-access';
@@ -126,6 +127,9 @@ export class QdShellSessionManager {
     private _checkTimer?: NodeJS.Timeout;
 
     private _trustProxy: boolean | number;
+
+    /** Single-use socket tickets of token mode (`POST /sessions/ws-ticket` without the users plugin). */
+    readonly tickets = new QdShellTickets();
 
     constructor(options: { enabled?: boolean; shell?: QdShellOptions; trustProxy?: boolean | number } = {}) {
         this._enabled = options.enabled ?? false;
@@ -314,7 +318,13 @@ export class QdShellSessionManager {
         }
 
         // Every configured check among token/authorize must pass, whatever the mode.
-        if (o.token) {
+        const ticket = authMode === 'token' ? url.searchParams.get('ticket') : null;
+        if (ticket) {
+            // A ticket decides alone: it stands for a correct bearer token, issued by the core route
+            if (!this.tickets.consume(ticket)) {
+                return { ok: false, code: ShellCloseCodes.LoginRequired, reason: 'login required' };
+            }
+        } else if (o.token) {
             const presented = readBearerToken(request, url);
             if (!presented) {
                 return { ok: false, code: ShellCloseCodes.LoginRequired, reason: 'login required' };
