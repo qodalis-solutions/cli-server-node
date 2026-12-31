@@ -573,9 +573,20 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
                 expect(res.body.code, JSON.stringify(name)).toBe('invalid_name');
             }
             expect((await request(app()).post('/fs/rename').send({ path: h.p('a.txt') }).expect(400)).body.code).toBe('invalid_request');
-            for (const name of ['x'.repeat(255), '😀'.repeat(100), 'with space.txt', '.dotfile', 'ünï.txt']) {
+            for (const name of ['x'.repeat(255), 'with space.txt', '.dotfile', 'ünï.txt']) {
                 await request(app()).post('/fs/rename').send({ path: h.p('a.txt'), name }).expect(200);
                 await request(app()).post('/fs/rename').send({ path: `${h.p()}/${name}`.replace('//', '/'), name: 'a.txt' }).expect(200);
+            }
+            // 100 emoji are 100 code points (within the contract) and 400 bytes: Linux refuses that name as too long (255 BYTES), macOS takes it. The OS storage answers 200 or the 400 of an invalid
+            // name, never a 500, and a refused rename leaves the file where it was; the other storages take it
+            const long = '😀'.repeat(100);
+            const res = await request(app()).post('/fs/rename').send({ path: h.p('a.txt'), name: long });
+            if (kind === 'os' && res.status === 400) {
+                expect(res.body.code).toBe('invalid_name');
+                expect(fs.existsSync(path.join(h.dir!, 'a.txt'))).toBe(true);
+            } else {
+                expect(res.status).toBe(200);
+                await request(app()).post('/fs/rename').send({ path: `${h.p()}/${long}`.replace('//', '/'), name: 'a.txt' }).expect(200);
             }
         });
     });

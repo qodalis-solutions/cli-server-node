@@ -17,7 +17,7 @@ Every error is JSON `{ "error": <message>, "code": <code>, ...extra }`, `Content
 | `code` | Status | Meaning |
 |---|---|---|
 | `invalid_request` | 400 | missing or malformed parameter or body field (extra: `field`), a bad `page`/`size`/`sort`/`dir`/`kind`/`hidden`/`conflict`, a malformed multipart body, a `GET /download` with a `ticket` and not exactly one of `inline=1` / `attachment=1` (§3 ticket) |
-| `invalid_name` | 400 | name rules (§1 Name rules); also an upload whose multipart part header is malformed because a file name has a raw control character (busboy refuses the header: the name cannot be read back, so the whole request is refused) |
+| `invalid_name` | 400 | name rules (§1 Name rules); also a name the underlying OS storage refuses as too long (Linux counts 255 bytes per name, the contract 255 code points: `ENAMETOOLONG`, `PathTooLongException`, the .NET "File name too long" IOException), for every operation that creates a name, with the message "Invalid name: the storage does not take a name this long", nothing half done; also an upload whose multipart part header is malformed because a file name has a raw control character (busboy refuses the header: the name cannot be read back, so the whole request is refused) |
 | `invalid_target` | 400 | move/copy of a folder into itself or below itself (also through a symbolic link or a case variant the storage resolves); move/copy with `overwrite` where the destination **is, or contains, the source** (§3 move); zip of the root `/` or of a symbolic link; move/copy/delete of the root |
 | `not_a_directory` | 400 | a folder was needed, a file was given |
 | `is_a_directory` | 400 | a file was needed, a folder was given; or a non-recursive delete of a folder with content |
