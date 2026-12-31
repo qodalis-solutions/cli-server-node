@@ -21,8 +21,10 @@ export interface ExportInput {
     current?: { manifest: ThemeManifest; files: PackageFile[] };
     header?: { name: string; document: PageDocument };
     footer?: { name: string; document: PageDocument };
-    pages: Array<{ id: string; name: string; description: string; slug: string; seo: { title: string; description: string }; document: PageDocument }>;
+    pages: Array<{ id: string; /** The id of the page in the site (links in documents hold it). */ siteId?: string; name: string; description: string; slug: string; seo: { title: string; description: string }; document: PageDocument }>;
     sections: Array<{ id: string; name: string; document: PageDocument }>;
+    /** Every page of the site by id with its title: a link to one that is not exported is reported with it. */
+    pageTitles?: ReadonlyMap<string, string>;
     media: ReadonlyMap<string, ExportMedia>;
     /** The documents of every shared part of the site by id: a `shared` block is replaced by a copy of its part (a theme has no shared parts). */
     sharedParts?: ReadonlyMap<string, PageDocument>;
@@ -131,7 +133,9 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
     };
 
     const byType = new Map(input.catalog.blocks.map((b) => [b.type, b]));
-    const pageIdOf = new Map(input.pages.map((p) => [p.id, p.id]));
+    // links in the documents hold the SITE's page ids: they map to the ids of the exported pages (a page that is not exported is named in the warning `link_left_out`)
+    const pageIdOf = new Map(input.pages.map((p) => [p.siteId ?? p.id, p.id]));
+    const leftOut = new Map<string, string>();
     const dropped = { menus: 0, shared: 0, pictures: 0 };
     let inlined = 0;
     let idCounter = 0;
@@ -145,6 +149,11 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
             const value = values[f.name];
             if (value === undefined) continue;
             if (f.type === 'media') {
+                // only a set picture counts as left out: an empty value was never a picture
+                if (value === '' || value === null) {
+                    delete out[f.name];
+                    continue;
+                }
                 const path = typeof value === 'string' ? bringPicture(value) : undefined;
                 if (path) {
                     out[f.name] = path;
@@ -156,8 +165,10 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
             } else if (f.type === 'form') {
                 delete out[f.name];
             } else if (f.type === 'link' && value && typeof value === 'object' && (value as { type?: unknown }).type === 'page') {
-                const id = pageIdOf.get(String((value as { pageId?: unknown }).pageId));
-                out[f.name] = id ? { type: 'page', pageId: id } : { type: 'url', url: '#' };
+                const siteId = String((value as { pageId?: unknown }).pageId);
+                const id = pageIdOf.get(siteId);
+                if (!id) leftOut.set(siteId, input.pageTitles?.get(siteId) ?? siteId);
+                out[f.name] = id ? { ...(value as object), type: 'page', pageId: id } : { type: 'url', url: '#' };
             } else if (f.type === 'list' && Array.isArray(value)) {
                 out[f.name] = value.map((row) => (row && typeof row === 'object' ? settingsOf(f.itemFields ?? [], row as Record<string, unknown>) : row));
             }
@@ -220,6 +231,7 @@ export function buildExport(input: ExportInput): { files: PackageFile[]; warning
     if (dropped.menus) warnings.push(warning('menu_left_out', `${dropped.menus} menu block(s) of other menus than the site's header and footer menu were left out`, { count: dropped.menus }));
     if (inlined) warnings.push(warning('shared_inlined', `${inlined} shared block(s) were replaced by a copy of their part (a theme has no shared parts)`, { count: inlined }));
     if (dropped.shared) warnings.push(warning('shared_left_out', `${dropped.shared} shared block(s) were left out (the part is gone or nested too deeply)`, { count: dropped.shared }));
+    if (leftOut.size) warnings.push(warning('link_left_out', `${leftOut.size} page link(s) go to pages that are not part of the export (${[...leftOut.values()].slice(0, 5).map((t) => `"${t}"`).join(', ')}${leftOut.size > 5 ? ', ...' : ''}): they became "#"`, { count: leftOut.size, pages: [...leftOut.values()].slice(0, 20) }));
     if (dropped.pictures) warnings.push(warning('picture_left_out', `${dropped.pictures} picture(s) were left out (a type a package does not take, or a file that is gone)`, { count: dropped.pictures }));
 
     // tokens: as edited. A package keeps its fonts in `fonts`, not in `tokens.fonts.custom`: the site's own fonts the tokens use become `fonts/site-<id>.woff2`, an `@font-face` in the

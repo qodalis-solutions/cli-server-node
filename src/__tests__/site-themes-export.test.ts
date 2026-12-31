@@ -115,3 +115,68 @@ d.each(STORES)('export a site as a theme (%s store)', (kind: StoreKind) => {
         }
     });
 });
+
+d.each(STORES)('export: links, pictures and restore (%s store)', (kind: StoreKind) => {
+    const start = async () => {
+        h = await startSite(kind);
+        const a = api(h);
+        await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' });
+        return a;
+    };
+    const link = (pageId: string) => ({ type: 'page', pageId });
+    const pagesOf = (files: Array<{ path: string; content: Uint8Array | string }>) => Object.fromEntries(files.filter((f) => f.path.startsWith('pages/')).map((f) => [f.path, JSON.parse(Buffer.from(f.content as Uint8Array).toString('utf8'))]));
+
+    it('page links hold the exported page ids (buttons, cards, list rows), a link to a page that is not exported is `#` with the warning link_left_out naming it, and the installed copy links to its own pages', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const about = await a.page(site.id, { title: 'About us' });
+        const secret = await a.page(site.id, { title: 'Secret page' });
+        const set = async (pageId: string, blocks: unknown[]) => {
+            const cur = (await a.get(`/pages/${pageId}`)).body;
+            const res = await a.put(`/pages/${pageId}`, { revision: cur.revision, document: { version: 1, blocks } });
+            expect([res.status, res.body.error]).toEqual([200, undefined]);
+        };
+        await set(site.homePageId, [
+            { id: 'hero', type: 'hero', settings: { title: 'Welcome', primaryLabel: 'About', primaryLink: link(about.id), secondaryLabel: 'Secret', secondaryLink: link(secret.id) } },
+            { id: 'cta', type: 'cta', settings: { title: 'More', primaryLabel: 'Read', primaryLink: link(about.id) } },
+        ]);
+        const res = await a.post(`/sites/${site.id}/theme/export`, { id: 'linked', name: 'Linked', version: '1.0.0', author: 'Me', pages: [site.homePageId, about.id] });
+        expect([res.status, res.body.error]).toEqual([201, undefined]);
+        const warnings = (res.body.warnings as Array<{ code: string; message: string; params?: any }>).filter((w) => w.code === 'link_left_out');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].message).toContain('Secret page');
+        const download = await a.agent.get(`${ADMIN}/themes/linked/download`).buffer(true).parse(raw);
+        const pages = pagesOf(readArchive(download.body).files);
+        const home = pages['pages/home.json'].document.blocks;
+        expect(home[0].settings.primaryLink).toEqual({ type: 'page', pageId: 'about-us' });
+        expect(home[0].settings.secondaryLink).toEqual({ type: 'url', url: '#' });
+        expect(home[1].settings.primaryLink).toEqual({ type: 'page', pageId: 'about-us' });
+        // installed on another site, the link goes to that site's own page
+        const fresh = await a.agent.post(`${ADMIN}/sites`).send({ name: 'Copy', pathPrefix: '/copy', themeId: 'linked', pages: ['home', 'about-us'] });
+        expect([fresh.status, fresh.body.error]).toEqual([201, undefined]);
+        const list = (await a.get(`/sites/${fresh.body.id}/pages?size=50`)).body.items;
+        const aboutCopy = list.find((p: any) => p.title === 'About us');
+        const homeCopy = (await a.get(`/pages/${fresh.body.homePageId}`)).body;
+        expect(homeCopy.document.blocks[0].settings.primaryLink).toEqual({ type: 'page', pageId: aboutCopy.id });
+    });
+
+    it('an empty picture value is not a dropped picture', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const cur = (await a.get(`/pages/${site.homePageId}`)).body;
+        await a.put(`/pages/${site.homePageId}`, { revision: cur.revision, document: { version: 1, blocks: [{ id: 'hero', type: 'hero', settings: { title: 'Hi', image: '' } }] } });
+        const res = await a.post(`/sites/${site.id}/theme/export`, { id: 'empty-pic', name: 'Empty pic', version: '1.0.0', author: 'Me', pages: [site.homePageId] });
+        expect(res.status).toBe(201);
+        expect((res.body.warnings as Array<{ code: string }>).some((w) => w.code === 'picture_left_out')).toBe(false);
+    });
+
+    it('every way a restore can be wrong is 400 invalid_restore, the tokens too', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/demo' });
+        const done = (await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor' })).body;
+        const badTokens = await a.post(`/sites/${site.id}/theme`, { restore: { ...done.undo, tokens: { colors: { primary: 'not-a-colour' } } } });
+        expect([badTokens.status, badTokens.body.code]).toEqual([400, 'invalid_restore']);
+        const noTokens = await a.post(`/sites/${site.id}/theme`, { restore: { ...done.undo, tokens: undefined } });
+        expect([noTokens.status, noTokens.body.code]).toEqual([400, 'invalid_restore']);
+    });
+});

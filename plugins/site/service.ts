@@ -13,6 +13,7 @@ import {
     buildSite,
     catalog,
     catalogFor,
+    placeholderActionLinks,
     type BlockPack,
     checkBuiltScripts,
     siteBuiltPlan,
@@ -1367,7 +1368,11 @@ export class SiteService {
                 if (!r || typeof r.themeId !== 'string') throw new SiteError('restore must be the undo of an earlier answer', 400, 'restore', 'invalid_restore');
                 const record = r.themeId === BASE_THEME_ID ? undefined : await this.store.getTheme(r.themeId);
                 if (r.themeId !== BASE_THEME_ID && !record) throw new SiteError(`the theme "${r.themeId}" is not installed any more`, 409, 'restore', 'theme_missing');
-                const tokens = await this.readTheme({ theme: r.tokens }, site.id);
+                // every way a restore can be wrong is `invalid_restore`, the tokens' too
+                const tokens = await this.readTheme({ theme: r.tokens }, site.id).catch((err) => {
+                    if (err instanceof SiteError && err.code === 'invalid_theme') throw new SiteError(`restore.tokens: ${(err.extra as { errors?: Array<{ message?: string }> } | undefined)?.errors?.[0]?.message ?? 'the tokens are not valid'}`, 400, 'restore', 'invalid_restore');
+                    throw err;
+                });
                 if (!tokens) throw new SiteError('restore needs the tokens of the earlier look', 400, 'restore', 'invalid_restore');
                 next.themeId = r.themeId === BASE_THEME_ID ? null : r.themeId;
                 next.themeVersion = record?.version ?? null;
@@ -2008,6 +2013,8 @@ export class SiteService {
         const catalog = await this.catalogOf(siteId);
         const paths = this.pathsOf(pages);
         const chosenPages = pageIds.map((pageId) => pages.find((p) => p.id === pageId)!);
+        // an exported document carries no action of the site: its action links become placeholders named after the actions
+        const clean = (d: PageDocument) => placeholderActionLinks(normalizeDocument(d, catalog), site.actions ?? []);
         const ids = uniqueIds(chosenPages.map((p) => (p.id === site.homePageId ? 'home' : p.slug || p.title)), 'page', 40);
         const sections = sectionIds.map((partId) => parts.find((p) => p.id === partId)!);
         const sectionNames = uniqueIds(sections.map((p) => p.name), 'section', 40);
@@ -2040,13 +2047,14 @@ export class SiteService {
             tokens: site.theme,
             menus: { header: site.headerMenuId, footer: site.footerMenuId },
             current,
-            ...(header ? { header: { name: header.name, document: normalizeDocument(header.document, catalog) } } : {}),
-            ...(footer ? { footer: { name: footer.name, document: normalizeDocument(footer.document, catalog) } } : {}),
+            ...(header ? { header: { name: header.name, document: clean(header.document) } } : {}),
+            ...(footer ? { footer: { name: footer.name, document: clean(footer.document) } } : {}),
             pages: chosenPages.map((p, i) => ({
-                id: ids[i], name: p.title, description: '', slug: p.id === site.homePageId ? '/' : (paths.get(p.id) ?? `/${p.slug}`).slice(1).replace(/\//g, '-'),
-                seo: { title: p.seoTitle, description: p.seoDescription }, document: normalizeDocument(p.document, catalog),
+                id: ids[i], siteId: p.id, name: p.title, description: '', slug: p.id === site.homePageId ? '/' : (paths.get(p.id) ?? `/${p.slug}`).slice(1).replace(/\//g, '-'),
+                seo: { title: p.seoTitle, description: p.seoDescription }, document: clean(p.document),
             })),
-            sections: sections.map((p, i) => ({ id: sectionNames[i], name: p.name, document: normalizeDocument(p.document, catalog) })),
+            sections: sections.map((p, i) => ({ id: sectionNames[i], name: p.name, document: clean(p.document) })),
+            pageTitles: new Map(pages.map((p) => [p.id, p.title])),
             media,
             sharedParts,
             customFonts,
