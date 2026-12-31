@@ -22,12 +22,17 @@ export function folderFiles(dir: string, prefix = ''): PackageFile[] {
 
 /** A theme of the engine repo as a packed `.zip`, optionally changed: `edit` may change the files (and the manifest through `manifest`) before packing. */
 export function packTheme(id: string, edit?: (files: PackageFile[], manifest: Record<string, any>) => void): Buffer {
+    return writeArchive(themeFiles(id, edit));
+}
+
+/** The files of a theme of the engine repo, optionally changed (what a tarball of the theme holds below `package/`). */
+export function themeFiles(id: string, edit?: (files: PackageFile[], manifest: Record<string, any>) => void): PackageFile[] {
     const files = folderFiles(join(THEMES_DIR, id));
     const manifest = JSON.parse(Buffer.from(files.find((f) => f.path === 'theme.json')!.content as Uint8Array).toString('utf8'));
     edit?.(files, manifest);
     const at = files.findIndex((f) => f.path === 'theme.json');
     files[at] = { path: 'theme.json', content: JSON.stringify(manifest, null, 2) };
-    return writeArchive(files);
+    return files;
 }
 
 /** Changes the version in both `theme.json` and `package.json`, as the engine wants them to agree. */

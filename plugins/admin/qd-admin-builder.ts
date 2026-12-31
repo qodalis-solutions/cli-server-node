@@ -762,7 +762,8 @@ export class QdAdminBuilder {
                 icon: '🛠️',
                 processors: [adminCommand, new AttentionProcessor(() => builder.attention)],
             },
-            shared: [{ name: 'logs.remote', value: (entry: LogEntry) => logBuffer.push(entry) }],
+            // `plugin-store`: the Plugin store client for other plugins (the site plugin installs themes from the store with it)
+            shared: [{ name: 'logs.remote', value: (entry: LogEntry) => logBuffer.push(entry) }, ...(serverMarketplace ? [{ name: 'plugin-store', value: serverMarketplace.storeApi() }] : [])],
             marketplace,
             serverMarketplace,
             assetRoutes: marketplace ? [{ prefix: CONSOLE_MODULES_PREFIX, handler: marketplace.handler }] : [],

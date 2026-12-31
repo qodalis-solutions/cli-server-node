@@ -1,0 +1,226 @@
+/**
+ * Themes from the Plugin store (kind `site-theme`): browsing, installing and updating. It uses the one Plugin store client of the server (the admin plugin's, shared as the
+ * service `plugin-store`): its address, fetch, timeouts, download host list and size cap; there is no second client. An install is an upload in every way that matters: the
+ * tarball is downloaded from the address the store resolved (an allowed host only), its integrity is checked **before** it is unpacked, its folder becomes a theme package and goes
+ * through the same checks and rules as an uploaded one; `source: 'store'` is set here, never by a client. Rules a port copies: "Themes from the Plugin store" in CHOICES.md.
+ */
+import type { PackageFile } from '@qodalis/site-engine';
+import { SiteError, SitePermissions, type ThemeRecord, type ThemeTrust } from './model';
+import { compareVersions, MAX_THEME_UPLOAD_BYTES, type SiteThemes } from './themes';
+import * as v from './validation';
+import type { SiteCaller } from './service';
+
+/** What the site plugin uses of the Plugin store client (`services.get('plugin-store')`, shared by the admin plugin). */
+export interface PluginStoreApi {
+    readonly url: string;
+    json(path: string): Promise<unknown>;
+    download(url: string, maxBytes: number): Promise<Uint8Array>;
+    integrity(bytes: Uint8Array): string;
+    unpack(bytes: Uint8Array, maxBytes: number): { root: string; files: Map<string, Buffer> };
+}
+
+/** The most the unpacked tarball may be (the engine's limit for an unpacked package is 40 MB). */
+const MAX_UNPACKED_BYTES = 40 * 1024 * 1024;
+const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+/** Files npm or a build tool leaves in a folder that a theme package never has. */
+const NOT_PART_OF_A_THEME = [/^\./, /(^|\/)node_modules\//, /\.(zip|tgz)$/i, /^package-lock\.json$/, /^npm-shrinkwrap\.json$/, /^yarn\.lock$/, /^pnpm-lock\.yaml$/];
+/** How long the newest version the store knows of a theme is kept (an update is looked for at most this often per theme). */
+const UPDATE_TTL_MS = 10 * 60_000;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
+
+export class SiteThemeStore {
+    private readonly latest = new Map<string, { at: number; version: string | null }>();
+    private readonly refreshing = new Set<string>();
+
+    constructor(
+        private readonly o: {
+            api: () => PluginStoreApi | undefined;
+            themes: SiteThemes;
+            now: () => number;
+            warn: (message: string) => void;
+        },
+    ) {}
+
+    // ------------------------------------------------------------------ talking to the store
+
+    private storeUnavailable(reason: 'not_configured' | 'unreachable', detail?: string): SiteError {
+        return new SiteError(reason === 'not_configured' ? 'no Plugin store is configured on this server' : `the Plugin store cannot be reached${detail ? ` (${detail})` : ''}`, 503, undefined, 'store_unavailable', { reason });
+    }
+
+    private api(): PluginStoreApi {
+        const api = this.o.api();
+        if (!api) throw this.storeUnavailable('not_configured');
+        return api;
+    }
+
+    /** A call to the store: any failure of the client is `store_unavailable` (503), a 404 is undefined. */
+    private async ask(path: string): Promise<unknown> {
+        const api = this.api();
+        try {
+            return await api.json(path);
+        } catch (err) {
+            void err;
+            throw this.storeUnavailable('unreachable');
+        }
+    }
+
+    // ------------------------------------------------------------------ browsing
+
+    /**
+     * `GET /themes/store?page=&size=&q=`: the store's themes, passed through (paged) and marked with what this server has of each: `installed: { version } | null` and `update: boolean`.
+     */
+    async list(query: Record<string, unknown>, caller: SiteCaller): Promise<{ items: Array<Record<string, unknown>>; total: number; page: number; size: number }> {
+        this.o.themes.requireThemes(caller);
+        const { page, size } = v.pageParams(query);
+        const q = typeof query.q === 'string' ? query.q.trim().slice(0, 200) : '';
+        const qs = new URLSearchParams({ kind: 'site-theme', siteThemeApi: '1', page: String(page), pageSize: String(size) });
+        if (q) qs.set('query', q);
+        const body = await this.ask(`/plugins?${qs}`);
+        if (!isObject(body) || !Array.isArray(body.items)) throw this.storeUnavailable('unreachable', 'unexpected answer');
+        const installed = await this.o.themes.allRecords();
+        const items = body.items.filter(isObject).filter((i) => typeof i.name === 'string' && NPM_NAME.test(i.name)).map((i) => {
+            const name = i.name as string;
+            const themeId = text(i.themeId, 40);
+            const have = installed.find((t: ThemeRecord) => t.package === name) ?? (themeId ? installed.find((t: ThemeRecord) => t.id === themeId && t.source === 'store') : undefined);
+            const version = text(i.latest, 64) ?? text(i.version, 64);
+            return { ...i, name, installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
+        });
+        return {
+            items,
+            total: typeof body.total === 'number' ? body.total : items.length,
+            page: typeof body.page === 'number' ? body.page : page,
+            size: typeof body.pageSize === 'number' ? body.pageSize : size,
+        };
+    }
+
+    // ------------------------------------------------------------------ installing
+
+    /** What the store answers for a name (and version): where the tarball is, its integrity and who published it. */
+    private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed?: boolean; publisher?: string }> {
+        const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
+        if (version) qs.set('version', version);
+        const body = await this.ask(`/resolve?${qs}`);
+        if (body === undefined || body === null) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
+        if (!isObject(body)) throw this.storeUnavailable('unreachable', 'unexpected answer');
+        const publisher = isObject(body.publisher) ? body.publisher : undefined;
+        const resolved = {
+            name: text(body.name, 214) ?? '',
+            version: text(body.version, 64) ?? '',
+            tarball: text(body.tarball, 2000) ?? '',
+            integrity: text(body.integrity, 200) ?? '',
+            verified: body.verified === true || publisher?.verified === true,
+            ...(typeof body.reviewed === 'boolean' ? { reviewed: body.reviewed } : {}),
+            ...(text(publisher?.name, 100) ? { publisher: text(publisher?.name, 100) } : {}),
+        };
+        if (resolved.name !== name || !SEMVER.test(resolved.version) || !resolved.tarball || !SHA512.test(resolved.integrity)) {
+            throw new SiteError('the Plugin store answered with a theme that cannot be installed (no tarball, version or sha512 integrity, or another name)', 502, undefined, 'store_invalid');
+        }
+        if (version && resolved.version !== version) throw new SiteError(`the Plugin store answered version ${resolved.version}, not ${version}`, 502, undefined, 'store_invalid');
+        return resolved;
+    }
+
+    /**
+     * `POST /themes/store/install { name, version?, replace?, downgrade? }`: resolve, download (the resolved address only, an allowed host, size capped), verify the integrity,
+     * unpack, and install through the path of an upload (`source: 'store'`, set here). The store's word about the publisher is recorded; the scripts of the theme are trusted
+     * only when the publisher is verified and the theme was not marked unreviewed.
+     */
+    async install(body: unknown, caller: SiteCaller, options: { forceReplace?: boolean } = {}): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        this.o.themes.requireThemes(caller);
+        if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
+        const name = v.text(body, 'name', 214, { required: true })!;
+        if (!NPM_NAME.test(name)) throw new SiteError('name must be an npm package name', 400, 'name', 'invalid_name');
+        const wanted = v.text(body, 'version', 64) ?? undefined;
+        if (wanted !== undefined && !SEMVER.test(wanted)) throw new SiteError('version must be x.y.z', 400, 'version', 'invalid_version');
+        const resolved = await this.resolve(name, wanted ?? undefined);
+        const api = this.api();
+        let bytes: Uint8Array;
+        try {
+            bytes = await api.download(resolved.tarball, MAX_THEME_UPLOAD_BYTES);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (/too large/.test(message)) throw new SiteError(`the theme's tarball is larger than ${MAX_THEME_UPLOAD_BYTES / 1024 / 1024} MB`, 413, undefined, 'too_large');
+            if (/download refused/.test(message)) throw new SiteError(`the Plugin store sent the tarball to an address this server does not download from: ${message.replace(/^download refused: /, '')}`, 502, undefined, 'download_refused');
+            throw this.storeUnavailable('unreachable', 'the tarball could not be downloaded');
+        }
+        // before anything is unpacked
+        if (api.integrity(bytes) !== resolved.integrity) throw new SiteError(`the tarball of ${name}@${resolved.version} is not the one the Plugin store described (integrity mismatch)`, 502, undefined, 'integrity_mismatch');
+        const files = this.packageOf(api, bytes, name, resolved.version);
+        const previous = (await this.o.themes.allRecords()).find((t: ThemeRecord) => t.package === name);
+        const storeTrusted = resolved.verified && resolved.reviewed !== false;
+        // an administrator's decision about this theme survives an update (the store's word is only about the new version)
+        const kept = previous?.trust?.admin && previous.trust.trusted;
+        const trust: ThemeTrust = { trusted: storeTrusted || !!kept, verified: resolved.verified, ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }), ...(resolved.publisher ? { publisher: resolved.publisher } : {}), ...(kept && !storeTrusted ? { admin: true } : {}), by: caller.name ?? null, at: new Date(this.o.now()).toISOString() };
+        const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trust };
+        const done = await this.o.themes.installPackage(files, caller, flagsOf);
+        return { theme: { ...done.theme, store: { name, version: resolved.version, verified: resolved.verified, ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }), trusted: trust.trusted } }, created: done.created };
+    }
+
+    /** The files of a verified tarball as a theme package: refuses an archive that is not a theme or has a path that could leave its folder. */
+    private packageOf(api: PluginStoreApi, bytes: Uint8Array, name: string, version: string): PackageFile[] {
+        let unpacked: { root: string; files: Map<string, Buffer> };
+        try {
+            unpacked = api.unpack(bytes, MAX_UNPACKED_BYTES);
+        } catch (err) {
+            throw new SiteError(`the tarball of ${name} cannot be read: ${err instanceof Error ? err.message.slice(0, 200) : 'invalid tarball'}`, 400, undefined, 'invalid_package');
+        }
+        const files: PackageFile[] = [];
+        for (const [path, content] of unpacked.files) {
+            if (path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').some((s) => s === '..' || s === '.' || s === '')) {
+                throw new SiteError(`the tarball of ${name} has a path that is not allowed: ${path.slice(0, 100)}`, 400, undefined, 'invalid_package');
+            }
+            if (NOT_PART_OF_A_THEME.some((re) => re.test(path))) continue;
+            files.push({ path, content: new Uint8Array(content) });
+        }
+        const pkg = files.find((f) => f.path === 'package.json');
+        let json: { version?: unknown; qodalis?: { kind?: unknown } } | undefined;
+        try {
+            json = pkg ? (JSON.parse(Buffer.from(pkg.content as Uint8Array).toString('utf8').replace(/^\uFEFF/, '')) as typeof json) : undefined;
+        } catch {
+            json = undefined;
+        }
+        if (!files.some((f) => f.path === 'theme.json') || json?.qodalis?.kind !== 'site-theme') throw new SiteError(`${name} is not a site theme package (it needs theme.json and "qodalis": { "kind": "site-theme" } in package.json)`, 400, undefined, 'not_a_theme');
+        if (json.version !== version) throw new SiteError(`the tarball is version ${String(json.version)}, not ${version}`, 502, undefined, 'integrity_mismatch');
+        return files;
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    /** The newest version the store has of a store theme, from what was kept (never waits for the store); a refresh starts when it is old. */
+    peekUpdate(theme: ThemeRecord): { version: string } | null {
+        if (theme.source !== 'store' || !theme.package) return null;
+        const kept = this.latest.get(theme.package);
+        if (!kept || this.o.now() - kept.at > UPDATE_TTL_MS) this.refresh(theme.package);
+        return kept?.version && SEMVER.test(kept.version) && SEMVER.test(theme.version) && compareVersions(kept.version, theme.version) > 0 ? { version: kept.version } : null;
+    }
+
+    private refresh(name: string): void {
+        if (this.refreshing.has(name) || !this.o.api()) return;
+        this.refreshing.add(name);
+        void this.resolve(name)
+            .then((r) => this.latest.set(name, { at: this.o.now(), version: r.version }))
+            .catch((err) => {
+                // remembered as "nothing known" for the interval, so a store that is down is not asked at every listing
+                this.latest.set(name, { at: this.o.now(), version: this.latest.get(name)?.version ?? null });
+                if (!(err instanceof SiteError && err.code === 'store_unavailable')) this.o.warn(`site: looking for an update of the theme ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
+            })
+            .finally(() => this.refreshing.delete(name));
+    }
+
+    /** `POST /themes/{id}/update`: installs the newest version the store has of a theme that came from it (a version it already has is `updated: false`). */
+    async update(id: string, caller: SiteCaller): Promise<Record<string, unknown>> {
+        this.o.themes.requireThemes(caller);
+        const record = await this.o.themes.record(id);
+        if (record.source !== 'store' || !record.package) throw new SiteError(`the theme "${id}" did not come from the Plugin store`, 409, undefined, 'not_a_store_theme');
+        const newest = await this.resolve(record.package);
+        this.latest.set(record.package, { at: this.o.now(), version: newest.version });
+        if (compareVersions(newest.version, record.version) <= 0) return { updated: false, version: record.version, latest: newest.version };
+        const done = await this.install({ name: record.package, version: newest.version }, caller, { forceReplace: true });
+        return { updated: true, previousVersion: record.version, ...done.theme };
+    }
+}
+
+export const THEME_STORE_PERMISSION = SitePermissions.Themes;

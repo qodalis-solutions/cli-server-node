@@ -35,6 +35,7 @@ import {
     type SubmissionStatus,
     type ThemeFileRecord,
     type ThemeRecord,
+    type ThemeTrust,
     type VersionFileRecord,
     type VersionRecord,
 } from './model';
@@ -130,7 +131,7 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     SiteThemes: {
         cols: [
             ['Id', 'tid'], ['Version', 'ctype'], ['Name', 'short'], ['Author', 'short'], ['Description', 'title'], ['Source', 'key'], ['Package', 'short', true], ['Integrity', 'ctype'],
-            ['Manifest', 'long'], ['HasScripts', 'int'], ['Size', 'int'], ['InstalledAt', 'time'], ['InstalledBy', 'short', true],
+            ['Manifest', 'long'], ['HasScripts', 'int'], ['Size', 'int'], ['InstalledAt', 'time'], ['InstalledBy', 'short', true], ['Trust', 'long', true],
         ],
         pk: ['Id'],
         since: 7,
@@ -641,7 +642,7 @@ export class SqlSiteStore implements SiteStore {
     });
     /** What a version carries besides its columns, as JSON (null when nothing). */
     private static metaOf(v: VersionRecord): string | null {
-        const meta = { ...(v.themeSource ? { themeSource: v.themeSource } : {}), ...(v.themeScripts?.length ? { themeScripts: v.themeScripts } : {}), ...(v.scriptIds?.length ? { scriptIds: v.scriptIds } : {}), ...(v.scriptLabels ? { scriptLabels: v.scriptLabels } : {}), ...(v.packs?.length ? { packs: v.packs } : {}) };
+        const meta = { ...(v.themeSource ? { themeSource: v.themeSource, themeTrusted: v.themeTrusted === true } : {}), ...(v.themeScripts?.length ? { themeScripts: v.themeScripts } : {}), ...(v.scriptIds?.length ? { scriptIds: v.scriptIds } : {}), ...(v.scriptLabels ? { scriptLabels: v.scriptLabels } : {}), ...(v.packs?.length ? { packs: v.packs } : {}) };
         return Object.keys(meta).length ? JSON.stringify(meta) : null;
     }
 
@@ -1030,11 +1031,11 @@ export class SqlSiteStore implements SiteStore {
     // ------------------------------------------------------------ themes
 
     /** The columns of a listing: everything but the packed file. */
-    private static readonly THEME_COLUMNS = ['Id', 'Version', 'Name', 'Author', 'Description', 'Source', 'Package', 'Integrity', 'Manifest', 'HasScripts', 'Size', 'InstalledAt', 'InstalledBy'];
+    private static readonly THEME_COLUMNS = ['Id', 'Version', 'Name', 'Author', 'Description', 'Source', 'Package', 'Integrity', 'Manifest', 'HasScripts', 'Size', 'InstalledAt', 'InstalledBy', 'Trust'];
     private themeFrom = (r: Row): ThemeRecord => ({
         id: String(r.Id), version: String(r.Version), name: String(r.Name), author: String(r.Author ?? ''), description: String(r.Description ?? ''), source: String(r.Source) as ThemeRecord['source'],
         package: str(r.Package), integrity: String(r.Integrity ?? ''), manifest: json(r.Manifest, {} as ThemeRecord['manifest']), hasScripts: flag(r.HasScripts), size: num(r.Size),
-        installedAt: toIso(r.InstalledAt) ?? '', installedBy: str(r.InstalledBy),
+        installedAt: toIso(r.InstalledAt) ?? '', installedBy: str(r.InstalledBy), ...(r.Trust ? { trust: json<ThemeTrust>(r.Trust, { trusted: false }) } : {}),
     });
     private themeFileFrom = (r: Row): ThemeFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), size: num(r.Size), hash: String(r.Hash), content: String(r.Content ?? '') });
 
@@ -1085,7 +1086,7 @@ export class SqlSiteStore implements SiteStore {
                 }
                 await this.insert(c, 'SiteThemes', [
                     ['Id', theme.id], ['Version', theme.version], ['Name', theme.name], ['Author', theme.author], ['Description', theme.description], ['Source', theme.source], ['Package', theme.package],
-                    ['Integrity', theme.integrity], ['Manifest', JSON.stringify(theme.manifest)], ['HasScripts', theme.hasScripts ? 1 : 0], ['Size', theme.size], ['InstalledAt', theme.installedAt], ['InstalledBy', theme.installedBy],
+                    ['Integrity', theme.integrity], ['Manifest', JSON.stringify(theme.manifest)], ['HasScripts', theme.hasScripts ? 1 : 0], ['Size', theme.size], ['InstalledAt', theme.installedAt], ['InstalledBy', theme.installedBy], ['Trust', theme.trust ? JSON.stringify(theme.trust) : null],
                 ]);
                 // One file per insert: a file is up to 5 MB of text, never batch them
                 for (const f of files) await this.insert(c, 'SiteThemeFiles', [['ThemeId', theme.id], ['Path', f.path], ['ContentType', f.contentType], ['Size', f.size], ['Hash', f.hash], ['Content', f.content]]);
@@ -1094,6 +1095,14 @@ export class SqlSiteStore implements SiteStore {
             if (isUniqueViolation(err)) throw new StoreConflictError('theme');
             throw err;
         }
+    }
+    async setThemeTrust(id: string, trust: ThemeTrust) {
+        let found = false;
+        await this.tx(async (c) => {
+            found = (await c.db.query<Row>(`SELECT 1 AS ${c.q('X')} FROM ${c.t('SiteThemes')} WHERE ${c.q('Id')} = ?`, [id])).length > 0;
+            if (found) await this.update(c, 'SiteThemes', [['Trust', JSON.stringify(trust)]], [['Id', id]]);
+        });
+        return found;
     }
     async deleteTheme(id: string, options: { unlessUsed?: boolean } = {}) {
         let removed = true;

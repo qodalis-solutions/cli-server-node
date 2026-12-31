@@ -56,7 +56,7 @@ describe('site migration step 7: themes', () => {
             expect(shape(old.db)).toEqual(shape(fresh.db));
             const s = shape(old.db);
             expect(s.QdSiteThemes.columns.map((c: any) => [c[0], c[2], c[4]])).toEqual(
-                [['Author', 1, 0], ['Description', 1, 0], ['HasScripts', 1, 0], ['Id', 1, 1], ['InstalledAt', 1, 0], ['InstalledBy', 0, 0], ['Integrity', 1, 0], ['Manifest', 1, 0], ['Name', 1, 0], ['Package', 0, 0], ['Size', 1, 0], ['Source', 1, 0], ['Version', 1, 0]],
+                [['Author', 1, 0], ['Description', 1, 0], ['HasScripts', 1, 0], ['Id', 1, 1], ['InstalledAt', 1, 0], ['InstalledBy', 0, 0], ['Integrity', 1, 0], ['Manifest', 1, 0], ['Name', 1, 0], ['Package', 0, 0], ['Size', 1, 0], ['Source', 1, 0], ['Trust', 0, 0], ['Version', 1, 0]],
             );
             expect(s.QdSiteThemeFiles.columns.filter((c: any) => c[4] > 0).map((c: any) => [c[0], c[4]]).sort()).toEqual([['Path', 2], ['ThemeId', 1]]);
             expect(s.QdSiteSites.indexes.map((i: any) => i[0])).toContain('IX_QdSiteSites_ThemeId');

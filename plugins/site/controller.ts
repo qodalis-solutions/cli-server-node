@@ -359,6 +359,20 @@ export function createSiteController(service: SiteService): Router {
         const { theme, created } = await service.themes.upload(req.file, caller(req), { replace: flag(req, 'replace'), downgrade: flag(req, 'downgrade') });
         res.status(created ? 201 : 200).json(theme);
     }));
+    // Themes from the Plugin store
+    router.get('/themes/store', wrap(async (req, res) => {
+        res.json(await service.themeStore.list(q(req), caller(req)));
+    }));
+    router.post('/themes/store/install', wrap(async (req, res) => {
+        const { theme, created } = await service.themeStore.install(req.body, caller(req));
+        res.status(created ? 201 : 200).json(theme);
+    }));
+    router.post('/themes/:id/update', wrap(async (req, res) => {
+        res.json(await service.themeStore.update(req.params.id, caller(req)));
+    }));
+    router.post('/themes/:id/trust', wrap(async (req, res) => {
+        res.json(await service.themes.setTrust(req.params.id, req.body, caller(req)));
+    }));
     // Buttons that start a flow: recipes, actions, what the site does
     router.get('/action-recipes', wrap(async (req, res) => {
         res.json(service.actions.recipes(caller(req)));

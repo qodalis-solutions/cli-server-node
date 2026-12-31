@@ -59,6 +59,20 @@ export const SERVER_CORE_PACKAGES: readonly string[] = ['@qodalis/server-node', 
 /** Published when a server plugin is installed, updated or removed (audience `admin:access`). */
 export const SERVER_PLUGINS_CHANGED_EVENT = 'server:plugins-changed';
 
+/** What the Plugin store client offers other plugins (`services.get('plugin-store')`). */
+export interface PluginStoreApi {
+    readonly url: string;
+    readonly install: ConsoleInstallPolicy;
+    /** `GET <store>/api/v1/qd/marketplace<path>`: the JSON, undefined for a 404; throws `ConsoleMarketplaceError` (502 `plugin store unreachable`) otherwise. */
+    json(path: string): Promise<unknown>;
+    /** The bytes of a tarball: only from an allowed host, at most `maxBytes`. */
+    download(url: string, maxBytes: number): Promise<Uint8Array>;
+    /** `sha512-<base64>` of bytes, as npm and the store write an integrity. */
+    integrity(bytes: Uint8Array): string;
+    /** The files of an npm tarball below its top folder (`package/`), at most `maxBytes` unpacked; a file outside the folder or an unreadable archive throws. */
+    unpack(bytes: Uint8Array, maxBytes: number): { root: string; files: Map<string, Buffer> };
+}
+
 /** The server marketplace's options (the admin plugin's `setMarketplace`, shared with Console plugins). */
 export interface ServerPluginMarketplaceOptions {
     url?: string;
@@ -71,6 +85,8 @@ export interface ServerPluginMarketplaceOptions {
     trustedDependencies?: string[];
     /** The version of a package the server resolves (default {@link defaultHostPackageVersion}). */
     hostPackageVersion?: (name: string) => string | undefined;
+    /** Hosts a download for another plugin (a site theme's tarball) may come from, besides the plugin store's and the npm registry's. */
+    downloadHosts?: string[];
 }
 
 /** A dependency the marketplace pins for a version: exactly this version, this tarball (npm's sha512). */
@@ -514,10 +530,10 @@ export function readTarballFiles(tgz: Uint8Array, limit = 200 * 1024 * 1024): Ma
  * `tarballPackageJson` reads `<top>/package.json` and `unpackTarball` writes the folder's content, so another top
  * folder could replace it.
  */
-function tarballPackageFiles(tgz: Uint8Array): { files: Map<string, Buffer>; root: string } {
+function tarballPackageFiles(tgz: Uint8Array, limit?: number): { files: Map<string, Buffer>; root: string } {
     let files: Map<string, Buffer>;
     try {
-        files = readTarballFiles(tgz);
+        files = readTarballFiles(tgz, limit);
     } catch {
         throw new ConsoleMarketplaceError(502, 'invalid tarball');
     }
@@ -635,6 +651,7 @@ export class ServerPluginMarketplace {
     private readonly fetchFn: MarketplaceFetch;
     private readonly timeoutMs: number;
     readonly trustedDependencies: readonly string[];
+    private readonly downloadHosts: Set<string>;
     private readonly hostPackageVersion: (name: string) => string | undefined;
     private queue: Promise<unknown> = Promise.resolve();
 
@@ -657,6 +674,26 @@ export class ServerPluginMarketplace {
         this.timeoutMs = options.timeoutMs ?? 15_000;
         this.trustedDependencies = (options.trustedDependencies ?? []).filter((t) => typeof t === 'string' && t.trim());
         this.hostPackageVersion = options.hostPackageVersion ?? defaultHostPackageVersion;
+        this.downloadHosts = new Set([new URL(url).host, new URL(registry).host, ...(options.downloadHosts ?? [])].map((h) => h.toLowerCase()));
+    }
+
+    /**
+     * What other plugins use of the Plugin store's client (the site plugin's themes): its public API, the downloads under the same rules as a server plugin's (an address on the
+     * store's, the npm registry's or a configured host, `https` unless the store itself is `http`; the size capped while it is read) and the tarball reader. The one client: the
+     * address, the fetch, the timeouts and the install policy are the admin plugin's `setMarketplace`.
+     */
+    storeApi(): PluginStoreApi {
+        return {
+            url: this.url,
+            install: this.install,
+            json: (path) => this.getJson(`${this.url}${MARKETPLACE_API_PATH}${path}`),
+            download: (url, maxBytes) => this.downloadFrom(url, maxBytes),
+            integrity: sha512Integrity,
+            unpack: (bytes, maxBytes) => {
+                const { files, root } = tarballPackageFiles(bytes, maxBytes);
+                return { root, files: new Map([...files].map(([name, content]) => [name.slice(root.length), content] as [string, Buffer]).filter(([name]) => name)) };
+            },
+        };
     }
 
     /** The running server's version (`@qodalis/server-node`). */
@@ -1653,6 +1690,24 @@ export class ServerPluginMarketplace {
     }
 
     private async download(url: string): Promise<Uint8Array> {
+        return this.fetchBytes(url, SERVER_PLUGIN_MAX_TARBALL_BYTES);
+    }
+
+    /** A download for another plugin: only from an allowed host (and `https`, unless the store is `http`), at most `maxBytes`. */
+    private async downloadFrom(url: string, maxBytes: number): Promise<Uint8Array> {
+        let parsed: URL;
+        try {
+            parsed = new URL(url);
+        } catch {
+            throw new ConsoleMarketplaceError(502, 'download refused: not an address');
+        }
+        const secure = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && this.url.startsWith('http:'));
+        if (!secure || !this.downloadHosts.has(parsed.host.toLowerCase()) || parsed.username || parsed.password) throw new ConsoleMarketplaceError(502, `download refused: ${parsed.host.slice(0, 100)} is not a host the plugin store's downloads may come from`);
+        return this.fetchBytes(url, maxBytes);
+    }
+
+    /** The bytes of a URL, at most `maxBytes`: refused by `content-length` before anything is read, and again while the body streams. */
+    private async fetchBytes(url: string, maxBytes: number): Promise<Uint8Array> {
         let res: MarketplaceFetchResponse;
         try {
             res = await this.fetchFn(url, { signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60_000)) });
@@ -1661,9 +1716,26 @@ export class ServerPluginMarketplace {
         }
         if (!res.ok) throw new ConsoleMarketplaceError(502, `download failed: tarball (${res.status})`);
         const length = Number(res.headers.get('content-length'));
-        if (Number.isFinite(length) && length > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new ConsoleMarketplaceError(502, 'tarball too large');
+        if (Number.isFinite(length) && length > maxBytes) throw new ConsoleMarketplaceError(502, 'tarball too large');
+        const reader = res.body?.getReader?.();
+        if (reader) {
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    await reader.cancel().catch(() => undefined);
+                    throw new ConsoleMarketplaceError(502, 'tarball too large');
+                }
+                chunks.push(value);
+            }
+            return Buffer.concat(chunks);
+        }
         const bytes = new Uint8Array(await res.arrayBuffer());
-        if (bytes.byteLength > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new ConsoleMarketplaceError(502, 'tarball too large');
+        if (bytes.byteLength > maxBytes) throw new ConsoleMarketplaceError(502, 'tarball too large');
         return bytes;
     }
 

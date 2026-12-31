@@ -18,6 +18,7 @@ import {
     type SubmissionStatus,
     type ThemeFileRecord,
     type ThemeRecord,
+    type ThemeTrust,
     type VersionFileRecord,
     type VersionRecord,
 } from './model';
@@ -388,6 +389,12 @@ export class MemorySiteStore implements SiteStore {
         if (new Set(files.map((f) => f.path)).size !== files.length) throw new StoreConflictError('theme file');
         this.themes.set(theme.id, copy(theme));
         this.themeFiles.set(theme.id, new Map(files.map((f) => [f.path, copy(f)])));
+    }
+    async setThemeTrust(id: string, trust: ThemeTrust) {
+        const t = this.themes.get(id);
+        if (!t) return false;
+        t.trust = { ...trust };
+        return true;
     }
     async deleteTheme(id: string, options: { unlessUsed?: boolean } = {}) {
         if (options.unlessUsed && [...this.sites.values()].some((s) => s.themeId === id)) return false;

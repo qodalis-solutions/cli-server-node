@@ -69,6 +69,8 @@ export interface MarketplaceFetchResponse {
     headers: { get(name: string): string | null };
     json(): Promise<unknown>;
     arrayBuffer(): Promise<ArrayBuffer>;
+    /** The body as a stream, when the fetch has one (read with a running size cap; absent: the whole body is read and checked after). */
+    body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null;
 }
 
 /** `fetch` as the marketplace client calls it (the global one by default; tests pass a fake). */

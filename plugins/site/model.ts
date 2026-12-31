@@ -349,6 +349,8 @@ export interface VersionRecord {
     baseId?: string;
     /** What the build was made of, recorded at build time (trust and activation checks read these, never what is installed now). */
     themeSource?: string;
+    /** Whether that theme's scripts were trusted when the version was built (bundled, or marked trusted): the page policy never trusts more than this. */
+    themeTrusted?: boolean;
     /** The hashes (20 hex characters of SHA-256) of the theme's script files in the build. */
     themeScripts?: string[];
     /** The identity hash of each owner script (enabled) in the build: `site.<hash>.js` for code and presets, the whole entry for an external one. */
@@ -363,6 +365,20 @@ export const THEME_SOURCES = ['bundled', 'store', 'upload', 'export'] as const;
 export type ThemeSource = (typeof THEME_SOURCES)[number];
 
 /** An installed theme package (one version per id per server). The files and the archive are kept next to it. */
+/** Where a theme's scripts stand: `trusted` themes run unsandboxed, the others in the sandbox. A store theme is trusted when the Plugin store says its publisher is verified and it was reviewed; an administrator may mark any theme. */
+export interface ThemeTrust {
+    trusted: boolean;
+    /** What the Plugin store said at install (a store theme only). */
+    publisher?: string;
+    verified?: boolean;
+    reviewed?: boolean;
+    /** Who set `trusted` last and when (the installer for a store theme, the administrator who marked it). */
+    by?: string | null;
+    at?: string;
+    /** The administrator decided (`POST /themes/{id}/trust`): an update from the store keeps it. */
+    admin?: boolean;
+}
+
 export interface ThemeRecord {
     /** `[a-z][a-z0-9-]{1,39}` and never `base`. */
     id: string;
@@ -381,7 +397,12 @@ export interface ThemeRecord {
     size: number;
     installedAt: string;
     installedBy: string | null;
+    /** Trust of the scripts; absent: not trusted (a bundled theme is always trusted, see `isTrustedTheme`). */
+    trust?: ThemeTrust;
 }
+
+/** Whether the scripts of a theme run without the sandbox: bundled with the server, or marked trusted (by the store's word at install or by an administrator). */
+export const isTrustedTheme = (t: Pick<ThemeRecord, 'source' | 'trust'> | undefined | null): boolean => !!t && (t.source === 'bundled' || t.trust?.trusted === true);
 
 /** A file of an installed theme, as stored: the bytes are base64 text so every database holds them the same way. */
 export interface ThemeFileRecord {

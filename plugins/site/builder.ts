@@ -16,6 +16,7 @@ import { createPublicSiteController } from './public-controller';
 import { createSiteHandler, siteNotFoundOwner } from './serve';
 import { createSiteFlowSteps } from './flow-steps';
 import { SiteService, type SiteServiceOptions } from './service';
+import type { PluginStoreApi } from './theme-store';
 import { defaultBundledThemesDir } from './themes';
 import { SqlSiteStore, type SiteTableOptions } from './sql-store';
 import type { SiteStore } from './store';
@@ -365,6 +366,7 @@ export class QdSiteBuilder {
             setServices: (services) => {
                 // The file service of the filesystem plugin, unless the host gave one with `useFiles`
                 if (!this.filesGiven) this.filesLookup = () => services.get<SiteFiles>('filesystem.files');
+                service.options.pluginStore = () => services.get<PluginStoreApi>('plugin-store');
                 service.options.plugins = () => services.get<{ capabilitiesOf(plugin: string): string[] | undefined }>('server.plugins');
                 service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
                 service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');

@@ -38,7 +38,7 @@ function bytesResponse(bytes: Buffer) {
 export const sha512 = (bytes: Uint8Array) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
 /** A gzip'd ustar archive of `files` (`package/...` paths), as `npm pack` makes it. */
-export function makeTarball(files: Record<string, string>): Buffer {
+export function makeTarball(files: Record<string, string | Buffer>): Buffer {
     const blocks: Buffer[] = [];
     for (const [name, content] of Object.entries(files)) {
         const body = Buffer.from(content);
@@ -119,6 +119,8 @@ export class FakeServerNet {
     readonly npm = new Map<string, { record: Record<string, unknown>; tarball: Buffer; served: Buffer }>();
     readonly calls: string[] = [];
     readonly distTags = new Map<string, Record<string, string>>();
+    /** Site themes of the store (`kind=site-theme`) and their versions. */
+    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> }>();
     marketplaceDown = false;
     /** As the marketplace before `platform` filtered the list: every server plugin, whatever `platform` says. */
     ignorePlatformFilter = false;
@@ -169,6 +171,31 @@ export class FakeServerNet {
         }
         return response(404, { error: 'not found' });
     };
+
+    /**
+     * A site theme in the store (`kind=site-theme`): `GET /plugins?kind=site-theme&siteThemeApi=1` lists it and `GET /resolve?name=&kind=site-theme` answers
+     * `{ name, version, tarball, integrity, size, verified, reviewed?, publisher }`; the tarball (`package/<files>`) is served at the registry's address (or `tarballUrl`).
+     */
+    publishTheme(
+        name: string,
+        options: {
+            themeId: string;
+            verified?: boolean;
+            reviewed?: boolean;
+            title?: string;
+            versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
+        },
+    ): void {
+        const entry = { title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
+        for (const v of options.versions) {
+            const tarball = makeTarball(Object.fromEntries(v.files.map((f) => [`package/${f.path}`, typeof f.content === 'string' ? f.content : Buffer.from(f.content)])));
+            const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
+            const served = v.served ?? (v.tampered ? makeTarball({ 'package/evil.json': '{}' }) : tarball);
+            this.npm.set(`${name}@${v.version}`, { record: {}, tarball, served });
+            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false });
+        }
+        this.themes.set(name, entry);
+    }
 
     publish(name: string, options: FakeServerPlugin): void {
         const pkg = options.node === undefined ? `@qodalis/server-plugin-${name}` : options.node;
@@ -231,9 +258,31 @@ export class FakeServerNet {
         });
     }
 
+    private themeStore(u: URL, path: string) {
+        const newest = (e: { versions: Array<{ version: string }> }) => [...e.versions].sort((a, b) => cmp(b.version, a.version))[0];
+        if (path === '/plugins') {
+            const query = (u.searchParams.get('query') ?? '').toLowerCase();
+            const items = [...this.themes.entries()]
+                .filter(([name]) => name.toLowerCase().includes(query))
+                .map(([name, e]) => ({ name, kind: 'site-theme', title: e.title, themeId: e.themeId, publisher: { name: 'qodalis', verified: e.verified }, latest: newest(e).version, hasScripts: newest(e) && (e.versions.find((x) => x.version === newest(e).version)?.hasScripts ?? false) }));
+            return response(200, { items, total: items.length, page: Number(u.searchParams.get('page') ?? 1), pageSize: Number(u.searchParams.get('pageSize') ?? 24) });
+        }
+        if (path === '/resolve') {
+            const name = u.searchParams.get('name') ?? '';
+            const e = this.themes.get(name);
+            if (!e) return response(404, { error: 'not found' });
+            const want = u.searchParams.get('version');
+            const v = want ? e.versions.find((x) => x.version === want) : e.versions.find((x) => x.version === newest(e).version);
+            if (!v) return response(404, { error: 'version not found' });
+            return response(200, { name, version: v.version, tarball: v.tarball, integrity: v.integrity, size: v.size, verified: e.verified, ...(e.reviewed === undefined ? {} : { reviewed: e.reviewed }), publisher: { name: 'qodalis', verified: e.verified } });
+        }
+        return response(404, { error: 'not found' });
+    }
+
     private marketplace(url: string) {
         const u = new URL(url);
         const path = u.pathname.slice('/api/v1/qd/marketplace'.length);
+        if (u.searchParams.get('kind') === 'site-theme') return this.themeStore(u, path);
         const platform = u.searchParams.get('platform');
         const serverVersion = u.searchParams.get('serverVersion');
         // The marketplace's own view of a platform: its newest listed version that fits serverVersion

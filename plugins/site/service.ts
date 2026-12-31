@@ -103,6 +103,8 @@ import { zip } from './zip';
 import * as v from './validation';
 import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
 import { SiteBlockPacks, packHash } from './block-packs';
+import { SiteThemeStore, type PluginStoreApi } from './theme-store';
+import { isTrustedTheme } from './model';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
 import { PRESS_KEEP_DAYS, SiteActions, type FlowsPort } from './actions';
 
@@ -154,6 +156,8 @@ export interface SiteServiceOptions {
     themeScripts?: ThemeScriptsMode;
     /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds). */
     textRebuildSeconds?: number;
+    /** The Plugin store client the admin plugin shares (`plugin-store`); absent when the server has no store configured. */
+    pluginStore?: () => PluginStoreApi | undefined;
     /** What the loader knows of loaded plugins (`server.plugins`), for the capabilities a block pack needs. */
     plugins?: () => { capabilitiesOf(plugin: string): string[] | undefined } | undefined;
     /** The block packs the administrator switched off (setting `disabledBlockPacks`): read on every use, and how to save a change. Absent: kept in memory. */
@@ -407,6 +411,9 @@ export class SiteService {
     /** Installed themes: upload, check, list, files, download, remove. */
     readonly themes: SiteThemes;
 
+    /** Themes from the Plugin store (browse, install, update). */
+    readonly themeStore: SiteThemeStore;
+
     /** Blocks that other plugins add (`site.blocks`): `register(pack)` and `unregister(id)`. */
     readonly blocks: SiteBlockPacks;
 
@@ -423,6 +430,7 @@ export class SiteService {
             }
         };
         this.themes = new SiteThemes({
+            updateOf: (theme) => this.themeStore.peekUpdate(theme),
             hasPack: (id) => this.blocks.registered(id),
             store: options.store,
             require: (caller, permission) => this.require(caller, permission),
@@ -440,6 +448,7 @@ export class SiteService {
                 }
             },
         });
+        this.themeStore = new SiteThemeStore({ api: () => this.options.pluginStore?.(), themes: this.themes, now: () => Date.now(), warn: (m) => this.options.logger?.warn(m) });
         this.data = new SiteData({
             store: options.store,
             sources: options.sources ?? (() => []),
@@ -1651,7 +1660,7 @@ export class SiteService {
                             id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
                             routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
-                            kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.scriptLabels ? { scriptLabels: active.scriptLabels } : {}), ...(active.packs ? { packs: active.packs } : {}),
+                            kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource, themeTrusted: active.themeTrusted === true } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.scriptLabels ? { scriptLabels: active.scriptLabels } : {}), ...(active.packs ? { packs: active.packs } : {}),
                         };
                         await this.store.commitPublish({
                             siteId, version, source: JSON.stringify({ ...bundle, theme: undefined, packs: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
@@ -2773,7 +2782,7 @@ export class SiteService {
         });
     }
 
-    private readonly versionBuilds = new Map<string, { themeId: string | null; source: string | null; scripts: string[]; hosts: string[] }>();
+    private readonly versionBuilds = new Map<string, { themeId: string | null; trusted: boolean; scripts: string[]; hosts: string[] }>();
 
     /** Runs `fn` holding the lock of a theme id (nothing for the built-in look): the lock `remove` takes. */
     private async withThemeLock<T>(themeId: string | undefined, fn: () => Promise<T>): Promise<T> {
@@ -2819,7 +2828,7 @@ export class SiteService {
         let built = this.versionBuilds.get(versionId);
         if (!built) {
             const version = await this.store.getVersion(versionId);
-            built = { themeId: version?.themeId ?? null, source: version?.themeSource ?? null, scripts: version?.themeScripts ?? [], hosts: version?.scriptHosts ?? [] };
+            built = { themeId: version?.themeId ?? null, trusted: version?.themeTrusted === true, scripts: version?.themeScripts ?? [], hosts: version?.scriptHosts ?? [] };
             if (this.versionBuilds.size > 500) this.versionBuilds.clear();
             this.versionBuilds.set(versionId, built);
         }
@@ -2828,8 +2837,8 @@ export class SiteService {
         const themeRuns = mode !== 'deny' && !!record && this.themes.scriptsActive(record);
         // A theme script is trusted (no sandbox) only if the version was built with a bundled or Plugin store theme AND the installed theme with that id is still one AND still has
         // exactly that script; any other theme script of the version runs sandboxed (it is one the version knows), and one the version does not know is left out
-        const installed = themeRuns && record && (record.source === 'bundled' || record.source === 'store') ? new Set((await this.themes.bundleTheme(record.id))?.theme.js.map((j) => scriptHash(j.content)) ?? []) : new Set<string>();
-        const builtTrusted = built.source === 'bundled' || built.source === 'store';
+        const installed = themeRuns && record && isTrustedTheme(record) ? new Set((await this.themes.bundleTheme(record.id))?.theme.js.map((j) => scriptHash(j.content)) ?? []) : new Set<string>();
+        const builtTrusted = built.trusted;
         const hashOf = (address: string) => /\/assets\/theme\.([0-9a-f]{20})\.js$/.exec(address)?.[1] ?? '';
         const trustedThemed = themed.filter((a) => themeRuns && builtTrusted && installed.has(hashOf(a)));
         const sandboxedThemed = themed.filter((a) => themeRuns && !trustedThemed.includes(a) && built!.scripts.includes(hashOf(a)));
@@ -2863,7 +2872,7 @@ export class SiteService {
      */
     private async originWarnings(themeId: string | null | undefined, scripts: SiteScript[] | undefined, documents: string): Promise<Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }>> {
         const record = themeId ? await this.store.getTheme(themeId) : undefined;
-        if (!record || !record.hasScripts || !this.themes.scriptsActive(record) || record.source === 'bundled' || record.source === 'store') return [];
+        if (!record || !record.hasScripts || !this.themes.scriptsActive(record) || isTrustedTheme(record)) return [];
         if ((scripts ?? []).some((x) => x.enabled)) return [];
         const out: Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }> = [];
         for (const pack of this.blocks.bundlePacks()) {
@@ -2892,7 +2901,7 @@ export class SiteService {
         if (!record?.hasScripts) return { runs: false, reason: 'none' };
         if (!this.themes.scriptsActive(record)) return { runs: false, reason: 'policy' };
         const ownOn = (site.scripts ?? []).some((s) => s.enabled);
-        if (ownOn && record.source !== 'bundled' && record.source !== 'store') return { runs: false, reason: 'site_scripts' };
+        if (ownOn && !isTrustedTheme(record)) return { runs: false, reason: 'site_scripts' };
         return { runs: true, reason: null };
     }
 
@@ -3077,14 +3086,16 @@ export class SiteService {
     }
 
     /** What the build is made of, recorded on the version: the theme's source and script hashes, the identity of each owner script, the block packs the pages use (id and hash). */
-    private async versionMeta(bundle: SiteBundle): Promise<Pick<VersionRecord, 'themeSource' | 'themeScripts' | 'scriptIds' | 'scriptLabels' | 'packs'>> {
-        const themeSource = bundle.theme ? (await this.store.getTheme(bundle.theme.id))?.source : undefined;
+    private async versionMeta(bundle: SiteBundle): Promise<Pick<VersionRecord, 'themeSource' | 'themeTrusted' | 'themeScripts' | 'scriptIds' | 'scriptLabels' | 'packs'>> {
+        const themeRecord = bundle.theme ? await this.store.getTheme(bundle.theme.id) : undefined;
+        const themeSource = themeRecord?.source;
+        const themeTrusted = isTrustedTheme(themeRecord);
         const themeScripts = (bundle.theme?.js ?? []).map((j) => createHash('sha256').update(j.content, 'utf8').digest('hex').slice(0, 20));
         const scriptIds = enabledScriptIds(bundle.site.scripts);
         const scriptLabels = Object.fromEntries((bundle.site.scripts ?? []).filter((x) => x.enabled).map((x) => [scriptIdentity(x), { id: x.id, name: x.name, kind: x.kind }]));
         const documents = JSON.stringify([bundle.pages, bundle.parts ?? []]);
         const packs = (bundle.packs ?? []).filter((p) => documents.includes(`"type":"${p.id}:`)).map((p) => ({ id: p.id, hash: packHash(p) }));
-        return { ...(themeSource ? { themeSource } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds, scriptLabels } : {}), ...(packs.length ? { packs } : {}) };
+        return { ...(themeSource ? { themeSource, themeTrusted } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds, scriptLabels } : {}), ...(packs.length ? { packs } : {}) };
     }
 
     private versionJson(v: VersionRecord, activeId: string | null) {

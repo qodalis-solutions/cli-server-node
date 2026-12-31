@@ -17,6 +17,7 @@ import type {
     ThemeFileRecord,
     ThemeRecord,
     VersionFileRecord,
+    ThemeTrust,
     VersionRecord,
 } from './model';
 
@@ -161,6 +162,8 @@ export interface SiteStore {
     readThemeFiles(themeId: string): Promise<ThemeFileRecord[]>;
     /** Installs or replaces (the old files go in the same transaction). Without `replace`, an id that exists throws StoreConflictError('theme'). */
     saveTheme(theme: ThemeRecord, files: ThemeFileRecord[], options: { replace: boolean }): Promise<void>;
+    /** Sets the trust of an installed theme without touching its files; false when it is not installed. */
+    setThemeTrust(id: string, trust: ThemeTrust): Promise<boolean>;
     /** Removes the theme and its files. With `unlessUsed` nothing is removed (false) when a site uses it, decided in the same transaction as the delete. */
     deleteTheme(id: string, options?: { unlessUsed?: boolean }): Promise<boolean>;
     /** The sites that have this theme (id and name), by name. */

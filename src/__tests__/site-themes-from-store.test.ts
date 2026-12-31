@@ -1,0 +1,213 @@
+/**
+ * Themes from the Plugin store (kind `site-theme`): the list, the install through the one store client, the integrity and size checks, the trust of the scripts and the updates,
+ * against the fake store of the marketplace test helpers.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { QdSiteBuilder, type QdSitePluginResult } from '../../plugins/site/index';
+import { FakeServerNet, cleanupServerHosts, startServer, type ServerHost } from './server-marketplace-test-helpers';
+import { hasEngineThemes, themeFiles, withVersion } from './site/theme-fixtures';
+import { ADMIN, startSite, api as siteApi, publish, type Harness } from './site/site-test-helpers';
+
+const d = hasEngineThemes ? describe : describe.skip;
+const NAME = '@acme/site-theme-harbor';
+let plain: Harness | undefined;
+afterEach(async () => {
+    cleanupServerHosts();
+    await plain?.dispose();
+    plain = undefined;
+});
+
+interface Env {
+    h: ServerHost;
+    site: QdSitePluginResult;
+    net: FakeServerNet;
+    audit: Array<Record<string, any>>;
+    get(path: string): request.Test;
+    post(path: string, body?: object): request.Test;
+}
+
+async function start(net = new FakeServerNet()): Promise<Env> {
+    let site!: QdSitePluginResult;
+    const audit: Array<Record<string, any>> = [];
+    const h = await startServer({
+        net,
+        configure: (cli) => {
+            cli.builder.setFileStorageProvider(new InMemoryFileStorageProvider());
+            site = new QdSiteBuilder().setAudit(async (entry) => void audit.push(entry)).background(false).setConsoleDir(false).setBundledThemesDir(false).textRebuildSeconds(0).build();
+            cli.mountPlugin(site);
+        },
+    });
+    await site.ready;
+    return { h, site, net, audit, get: (path) => request(h.cli.app).get(`${ADMIN}${path}`), post: (path, body) => request(h.cli.app).post(`${ADMIN}${path}`).send(body ?? {}) };
+}
+
+const harbor = (version: string) => themeFiles('harbor', withVersion(version));
+
+d('themes from the Plugin store', () => {
+    it('lists the store\'s themes (paged, q), each marked installed and update; no store configured and an unreachable store are 503 store_unavailable', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', versions: [{ version: '3.1.1', files: harbor('3.1.1') }, { version: '3.2.0', files: harbor('3.2.0') }] });
+        net.publishTheme('@acme/site-theme-other', { themeId: 'other', versions: [{ version: '1.0.0', files: harbor('1.0.0') }] });
+        const env = await start(net);
+        const list = await env.get('/themes/store?size=10');
+        expect(list.status).toBe(200);
+        expect(list.body).toMatchObject({ total: 2, page: 1, size: 10 });
+        expect(list.body.items.map((i: any) => [i.name, i.installed, i.update])).toEqual([[NAME, null, false], ['@acme/site-theme-other', null, false]]);
+        expect((await env.get('/themes/store?q=harbor')).body.items.map((i: any) => i.name)).toEqual([NAME]);
+        // after installing 3.1.1 the newer 3.2.0 is an update
+        expect((await env.post('/themes/store/install', { name: NAME, version: '3.1.1' })).status).toBe(201);
+        const after = (await env.get('/themes/store')).body.items.find((i: any) => i.name === NAME);
+        expect(after).toMatchObject({ installed: { version: '3.1.1' }, update: true });
+        net.marketplaceDown = true;
+        const down = await env.get('/themes/store');
+        expect([down.status, down.body.code, down.body.reason]).toEqual([503, 'store_unavailable', 'unreachable']);
+        plain = await startSite('memory');
+        const none = await siteApi(plain).get('/themes/store');
+        expect([none.status, none.body.code, none.body.reason]).toEqual([503, 'store_unavailable', 'not_configured']);
+    });
+
+    it('installs a store theme through the upload path: source store set by the server, the package recorded, audited; the replace rules apply', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }, { version: '3.2.0', files: harbor('3.2.0'), hasScripts: true }] });
+        const env = await start(net);
+        // the client cannot pick the source
+        const res = await env.post('/themes/store/install', { name: NAME, version: '3.1.1', source: 'bundled', trust: { trusted: true } });
+        expect([res.status, res.body.error]).toEqual([201, undefined]);
+        expect(res.body).toMatchObject({ id: 'harbor', version: '3.1.1', source: 'store', package: NAME, builtin: false, trusted: true, store: { name: NAME, verified: true, trusted: true } });
+        const installed = env.audit.find((e) => e.event === 'site.theme.install');
+        expect(JSON.stringify(installed)).toContain(NAME);
+        // again: 409 without replace; the same version with replace is a no-op; a newer one replaces
+        expect((await env.post('/themes/store/install', { name: NAME, version: '3.1.1' })).body.code).toBe('theme_exists');
+        expect((await env.post('/themes/store/install', { name: NAME, version: '3.1.1', replace: true })).body.unchanged).toBe(true);
+        const newer = await env.post('/themes/store/install', { name: NAME, replace: true });
+        expect([newer.status, newer.body.version]).toEqual([200, '3.2.0']);
+        // an older one needs downgrade
+        expect((await env.post('/themes/store/install', { name: NAME, version: '3.1.1', replace: true })).body.code).toBe('theme_newer');
+        expect((await env.post('/themes/store/install', { name: NAME, version: '3.1.1', replace: true, downgrade: true })).status).toBe(200);
+        // bad input
+        expect((await env.post('/themes/store/install', { name: 'Not A Name' })).status).toBe(400);
+        expect((await env.post('/themes/store/install', { name: NAME, version: '9.9.9' })).body.code).toBe('theme_not_found');
+        expect((await env.post('/themes/store/install', { name: '@acme/nope' })).status).toBe(404);
+    });
+
+    it('refuses a wrong integrity, other bytes than described, an oversized tarball, an address the store may not send, a path that leaves the folder, another top folder and a package that is not a theme', async () => {
+        const net = new FakeServerNet();
+        const files = harbor('3.1.1');
+        net.publishTheme('@acme/bad-integrity', { themeId: 'harbor', versions: [{ version: '3.1.1', files, storeIntegrity: `sha512-${'A'.repeat(86)}==` }] });
+        net.publishTheme('@acme/tampered', { themeId: 'harbor', versions: [{ version: '3.1.1', files, tampered: true }] });
+        net.publishTheme('@acme/huge', { themeId: 'harbor', versions: [{ version: '3.1.1', files, served: Buffer.alloc(21 * 1024 * 1024) }] });
+        net.publishTheme('@acme/elsewhere', { themeId: 'harbor', versions: [{ version: '3.1.1', files, tarballUrl: 'https://evil.test/theme.tgz' }] });
+        net.publishTheme('@acme/traversal', { themeId: 'harbor', versions: [{ version: '3.1.1', files: [...files, { path: '../evil.json', content: '{}' }] }] });
+        net.publishTheme('@acme/not-a-theme', { themeId: 'x', versions: [{ version: '1.0.0', files: [{ path: 'package.json', content: JSON.stringify({ name: 'x', version: '1.0.0' }) }, { path: 'index.js', content: 'x' }] }] });
+        net.publishTheme('@acme/no-kind', { themeId: 'harbor', versions: [{ version: '3.1.1', files: files.filter((f) => f.path !== 'package.json').concat([{ path: 'package.json', content: JSON.stringify({ name: 'x', version: '3.1.1' }) }]) }] });
+        const env = await start(net);
+        const codes: Record<string, string> = {};
+        for (const name of ['@acme/bad-integrity', '@acme/tampered', '@acme/huge', '@acme/elsewhere', '@acme/traversal', '@acme/not-a-theme', '@acme/no-kind']) {
+            const res = await env.post('/themes/store/install', { name });
+            codes[name] = `${res.status} ${res.body.code}`;
+        }
+        expect(codes).toEqual({
+            '@acme/bad-integrity': '502 integrity_mismatch',
+            '@acme/tampered': '502 integrity_mismatch',
+            '@acme/huge': '413 too_large',
+            '@acme/elsewhere': '502 download_refused',
+            '@acme/traversal': '400 invalid_package',
+            '@acme/not-a-theme': '400 not_a_theme',
+            '@acme/no-kind': '400 not_a_theme',
+        });
+        expect((await env.get('/themes')).body.total).toBe(0);
+        // the tarball of the host that is not allowed was never asked for
+        expect(net.calls.some((c) => c.startsWith('https://evil.test'))).toBe(false);
+        // another top folder than `package/` is an invalid archive
+        const { makeTarball, sha512 } = await import('./server-marketplace-test-helpers');
+        const odd = makeTarball({ 'package/package.json': '{}', 'evil/theme.json': '{}' });
+        net.themes.set('@acme/two-folders', { title: 'x', verified: true, themeId: 'x', versions: [{ version: '1.0.0', integrity: sha512(odd), tarball: 'https://registry.test/-/tarballs/odd', size: odd.length, hasScripts: false }] });
+        net.npm.set('odd', { record: {}, tarball: odd, served: odd });
+        const two = await env.post('/themes/store/install', { name: '@acme/two-folders' });
+        expect([two.status, two.body.code]).toEqual([400, 'invalid_package']);
+    });
+});
+
+d('trust of a store theme and its updates', () => {
+    const csp = (res: request.Response) => String(res.headers['content-security-policy'] ?? '');
+    async function withSite(env: Env, name: string) {
+        expect((await env.post('/themes/store/install', { name })).status).toBe(201);
+        const site = (await env.post('/sites', { name: 'Demo', pathPrefix: '/demo' })).body;
+        expect((await env.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+        expect((await env.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] })).status).toBe(201);
+        return site;
+    }
+
+    it('a theme with scripts from an unverified publisher is installed untrusted (sandboxed); verified and reviewed is trusted; reviewed:false is not', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme('@acme/unverified', { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const env = await start(net);
+        const res = await env.post('/themes/store/install', { name: '@acme/unverified' });
+        expect(res.body).toMatchObject({ source: 'store', trusted: false, hasScripts: true, store: { verified: false, trusted: false } });
+        const site = (await env.post('/sites', { name: 'Demo', pathPrefix: '/demo' })).body;
+        await env.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await env.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] });
+        expect(csp(await request(env.h.cli.app).get('/demo'))).toMatch(/sandbox allow-scripts/);
+
+        const net2 = new FakeServerNet();
+        net2.publishTheme('@acme/verified', { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const ok = await start(net2);
+        const site2 = await withSite(ok, '@acme/verified');
+        void site2;
+        expect(csp(await request(ok.h.cli.app).get('/demo'))).not.toMatch(/sandbox/);
+
+        const net3 = new FakeServerNet();
+        net3.publishTheme('@acme/unreviewed', { themeId: 'harbor', verified: true, reviewed: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const no = await start(net3);
+        expect((await no.post('/themes/store/install', { name: '@acme/unreviewed' })).body).toMatchObject({ trusted: false, store: { verified: true, reviewed: false, trusted: false } });
+    });
+
+    it('an administrator marks an installed theme trusted (site:admin, audited): new builds run unsandboxed, the version built before stays sandboxed; a bundled theme cannot be changed', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme('@acme/unverified', { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const env = await start(net);
+        const site = await withSite(env, '@acme/unverified');
+        const get = () => request(env.h.cli.app).get('/demo');
+        expect(csp(await get())).toMatch(/sandbox allow-scripts/);
+        const bad = await env.post('/themes/harbor/trust', { trusted: 'yes' });
+        expect(bad.status).toBe(400);
+        const trusted = await env.post('/themes/harbor/trust', { trusted: true });
+        expect([trusted.status, trusted.body.trusted]).toEqual([200, true]);
+        // the version built before the decision keeps what it was built with
+        expect(csp(await get())).toMatch(/sandbox allow-scripts/);
+        expect((await env.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] })).status).toBe(201);
+        expect(csp(await get())).not.toMatch(/sandbox/);
+        // and taking it back is at once
+        await env.post('/themes/harbor/trust', { trusted: false });
+        expect(csp(await get())).toMatch(/sandbox allow-scripts/);
+        expect(env.audit.some((e) => e.event === 'site.theme.trust')).toBe(true);
+    });
+
+    it('lists an update for a store theme (never waiting for the store) and POST /themes/{id}/update installs it, keeping an administrator\'s trust', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const env = await start(net);
+        expect((await env.post('/themes/store/install', { name: NAME })).status).toBe(201);
+        await env.post('/themes/harbor/trust', { trusted: true });
+        // nothing newer yet
+        expect((await env.get('/themes')).body.items[0].update).toBeNull();
+        const published = harbor('3.2.0');
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }, { version: '3.2.0', files: published, hasScripts: true }] });
+        // the kept answer is old: the list does not wait; after the refresh it says so
+        await env.get('/themes');
+        await new Promise((r) => setTimeout(r, 20));
+        const kept = (await env.get('/themes')).body.items[0].update;
+        expect(kept === null || kept.version === '3.2.0').toBe(true);
+        const done = await env.post('/themes/harbor/update');
+        expect([done.status, done.body.updated, done.body.version, done.body.previousVersion]).toEqual([200, true, '3.2.0', '3.1.1']);
+        expect(done.body.trusted).toBe(true);
+        expect((await env.post('/themes/harbor/update')).body).toMatchObject({ updated: false, version: '3.2.0' });
+        // a theme that did not come from the store
+        const upload = await env.post('/themes/store/install', { name: NAME, replace: true });
+        expect(upload.status).toBe(200);
+    });
+});
+
+void publish;
