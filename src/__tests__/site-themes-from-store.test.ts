@@ -416,7 +416,7 @@ d('trust the store gave is not a snapshot (review M2)', () => {
         // the store is healthy again: confirmed, the note is gone, the trust never left
         net.resolveAnswer = undefined;
         await store.checkTrust();
-        expect([(await trustOf(env)).trusted, (await trustOf(env)).trust.unconfirmedSince]).toEqual([true, null]);
+        expect([(await trustOf(env)).trusted, (await trustOf(env)).trust.unconfirmedSince]).toEqual([true, undefined]);
         expect(env.audit.filter((e) => e.event === 'site.theme.trust').map((e) => String(e.details))).toEqual([expect.stringMatching(/cannot confirm it .*kept for 7 days/), expect.stringMatching(/confirmed it again/)]);
         // nothing but unknown answers for seven days: withdrawn
         net.resolveAnswer = () => ({ status: 200, body: { matches: [{ name: '@other/pkg', version: '1.0.0' }] } });
@@ -681,14 +681,15 @@ d('what the routes send of a store theme (the Console needs integrity and who ga
         let { list, one } = await shapes();
         for (const item of [list, one]) {
             expect(item.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
-            expect(item).toMatchObject({ trusted: false, source: 'store', package: NAME, trust: { givenBy: 'store', at: expect.any(String), verified: false, storeReviewed: false } });
-            expect(Object.keys(item.trust)).toContain('by');
+            expect(item).toMatchObject({ trusted: false, source: 'store', package: NAME, trust: { verified: false, storeReviewed: false } });
+            // an install that ends untrusted has made no decision: nobody vouched, nobody is named
+            expect(Object.keys(item.trust)).not.toEqual(expect.arrayContaining(['givenBy']));
+            expect(Object.keys(item.trust).filter((k) => ['givenBy', 'by', 'at'].includes(k))).toEqual([]);
         }
         expect(list.integrity).toBe(one.integrity);
         expect((await env.post('/themes/harbor/trust', { trusted: true, version: one.version })).status).toBe(400);
         expect((await env.post('/themes/harbor/trust', { trusted: true, version: one.version, integrity: one.integrity })).status).toBe(200);
         ({ list, one } = await shapes());
-        for (const item of [list, one]) expect(Object.keys(item.trust)).toContain('by');
         for (const item of [list, one]) expect(item).toMatchObject({ trusted: true, integrity: one.integrity, trust: { givenBy: 'admin', at: expect.any(String) } });
     });
 });
@@ -876,7 +877,9 @@ d('review 4: trust record fields, installed lookup, exact pictures, first grant'
         expect(typeof (await theme(env)).trust.unconfirmedSince).toBe('string');
         const t = await theme(env);
         expect((await env.post('/themes/harbor/trust', { trusted: true, version: t.version, integrity: t.integrity })).status).toBe(200);
-        expect((await theme(env)).trust).toMatchObject({ givenBy: 'admin', unconfirmedSince: null, withdrawnAt: null, verified: true, storeReviewed: true });
+        expect((await theme(env)).trust).toMatchObject({ givenBy: 'admin', verified: true, storeReviewed: true });
+        expect(Object.keys((await theme(env)).trust)).not.toEqual(expect.arrayContaining(['unconfirmedSince']));
+        expect(Object.keys((await theme(env)).trust)).not.toEqual(expect.arrayContaining(['withdrawnAt']));
         expect(Object.keys((await theme(env)).trust)).not.toContain('reviewed');
     });
 
@@ -913,7 +916,8 @@ d('review 4: trust record fields, installed lookup, exact pictures, first grant'
         const env = await start(net);
         await env.post('/themes/store/install', { name: NAME });
         const t = await theme(env);
-        expect(t).toMatchObject({ trusted: false, trust: { givenBy: 'store', storeReviewed: true } });
+        expect(t).toMatchObject({ trusted: false, trust: { storeReviewed: true } });
+        expect(Object.keys(t.trust)).not.toContain('givenBy');
         expect(Object.keys(t.trust)).not.toContain('reviewed');
     });
 
@@ -935,6 +939,61 @@ d('review 4: trust record fields, installed lookup, exact pictures, first grant'
         publish(net, true);
         await store.checkTrust();
         expect(String(env.audit.at(-1)!.details)).toMatch(/given back/);
-        expect((await theme(env)).trust.withdrawnAt).toBeNull();
+        expect(Object.keys((await theme(env)).trust)).not.toContain('withdrawnAt');
+    });
+});
+
+d('the exact trust record the routes send, in every state', () => {
+    const publish = (net: FakeServerNet, reviewed: boolean) =>
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+    const trustOf = async (env: Env) => (await env.get('/themes/harbor')).body;
+    const keys = (t: any) => Object.keys(t.trust).sort();
+
+    it('untrusted install over http: no decision (no givenBy, by, at); trusted install over https: the store\'s; withdrawal; give-back; admin yes and no; nothing is sent as null', async () => {
+        // http: reviewed item, but the server does not take the word
+        const http = new FakeServerNet();
+        publish(http, true);
+        http.storeBase = 'http://market.test';
+        const e1 = await start(http);
+        await e1.post('/themes/store/install', { name: NAME });
+        let t = await trustOf(e1);
+        expect(t.trusted).toBe(false);
+        expect(keys(t)).toEqual(['publisher', 'storeReviewed', 'verified']);
+        expect(t.trust).toMatchObject({ verified: true, storeReviewed: true });
+
+        // https: trusted by the store's review
+        const net = new FakeServerNet();
+        publish(net, true);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        t = await trustOf(env);
+        expect(t).toMatchObject({ trusted: true, trust: { givenBy: 'store', verified: true, storeReviewed: true, at: expect.any(String) } });
+        expect(Object.keys(t.trust)).not.toContain('by');
+        // the store withdraws
+        publish(net, false);
+        const store = (env.site as any).service.themeStore;
+        await store.checkTrust();
+        t = await trustOf(env);
+        expect(t).toMatchObject({ trusted: false, trust: { givenBy: 'store', storeReviewed: false, withdrawnAt: expect.any(String), at: expect.any(String) } });
+        expect(JSON.stringify(t.trust)).not.toContain('null');
+        // given back
+        publish(net, true);
+        await store.checkTrust();
+        t = await trustOf(env);
+        expect(t).toMatchObject({ trusted: true, trust: { givenBy: 'store', storeReviewed: true } });
+        expect(JSON.stringify(t.trust)).not.toContain('null');
+        expect(Object.keys(t.trust)).not.toContain('withdrawnAt');
+        // an administrator's yes (here over a theme the store no longer vouches for) and no
+        publish(net, false);
+        await store.checkTrust();
+        t = await trustOf(env);
+        await env.post('/themes/harbor/trust', { trusted: true, version: t.version, integrity: t.integrity });
+        t = await trustOf(env);
+        expect([t.trusted, t.trust.givenBy, typeof t.trust.at]).toEqual([true, 'admin', 'string']);
+        expect(Object.keys(t.trust)).not.toContain('withdrawnAt');
+        await env.post('/themes/harbor/trust', { trusted: false, version: t.version, integrity: t.integrity });
+        t = await trustOf(env);
+        expect([t.trusted, t.trust.givenBy]).toEqual([false, 'admin']);
+        expect(JSON.stringify(t.trust)).not.toContain('null');
     });
 });

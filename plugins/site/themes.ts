@@ -157,6 +157,9 @@ export function defaultBundledThemesDir(from: string): string | undefined {
 const issue = (i: PackageIssue) => ({ path: i.path, code: i.code, message: i.message, ...(i.field ? { field: i.field } : {}), ...(i.line ? { line: i.line } : {}) });
 const bytesOf = (c: Uint8Array | string): Buffer => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c));
 
+/** The trust record as the routes show it: only the fields that are set (nothing is sent as null). */
+const trustView = (t: ThemeTrust): Record<string, unknown> => Object.fromEntries(['givenBy', 'unconfirmedSince', 'withdrawnAt', 'publisher', 'verified', 'storeReviewed', 'by', 'at'].map((k) => [k, (t as unknown as Record<string, unknown>)[k]]).filter(([, x]) => x !== undefined && x !== null));
+
 export class SiteThemes {
     constructor(private readonly o: SiteThemesOptions) {}
 
@@ -471,7 +474,7 @@ export class SiteThemes {
                 const colors = { ...(theme.manifest.tokens.colors as unknown as Record<string, string>), ...((s.tokens as { colors?: Record<string, string> }).colors ?? {}) };
                 return { id: s.id, name: s.name, primary: colors.primary ?? null, background: colors.background ?? null };
             }),
-            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, unconfirmedSince: theme.trust.unconfirmedSince ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, storeReviewed: theme.trust.storeReviewed ?? null, withdrawnAt: theme.trust.withdrawnAt ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
+            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: trustView(theme.trust) } : {}), size: theme.size, installedAt: theme.installedAt,
         };
     }
 
@@ -537,7 +540,7 @@ export class SiteThemes {
     async changeStoreTrust(id: string, checked: { version: string; integrity: string }, change: (trust: ThemeTrust) => { trust: ThemeTrust; note: string } | undefined, caller: SiteCaller): Promise<boolean> {
         return this.o.locked(`theme:${id}`, async () => {
             const theme = await this.store.getTheme(id);
-            if (!theme || theme.source !== 'store' || theme.trust?.givenBy !== 'store' || theme.version !== checked.version || theme.integrity !== checked.integrity) return false;
+            if (!theme || theme.source !== 'store' || !theme.trust || theme.trust.givenBy === 'admin' || theme.version !== checked.version || theme.integrity !== checked.integrity) return false;
             const next = change(theme.trust);
             if (!next) return false;
             await this.store.setThemeTrust(id, next.trust);

@@ -334,7 +334,8 @@ export class SiteThemeStore {
                 note = `Trust of theme "${previous!.name}" dropped: scripts changed`;
             }
             const trusted = storeWordCounts(httpsStore, resolved.reviewed, resolved.scripts) && scripts.length > 0 && sameScripts(resolved.scripts, scripts);
-            return { trust: { ...base, trusted, givenBy: 'store', scripts, by: caller.name ?? null, at }, ...(note ? { note } : {}) };
+            // `givenBy` names who made the current decision: the store when its review made the scripts trusted; an install that ends untrusted has no decision (and no by/at: `installedBy` and `installedAt` are the theme's)
+            return { trust: trusted ? { ...base, trusted, givenBy: 'store', scripts, at } : { ...base, trusted, scripts }, ...(note ? { note } : {}) };
         };
         const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trustFor };
         const done = await this.o.themes.installPackage(files, caller, flagsOf);
@@ -479,7 +480,7 @@ export class SiteThemeStore {
         this.checking ??= (async () => {
             if (!this.o.api()) return;
             for (const theme of await this.o.themes.allRecords()) {
-                if (theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.package) continue;
+                if (theme.source !== 'store' || !theme.trust || theme.trust.givenBy === 'admin' || !theme.package) continue;
                 await this.recheckTrust(theme).catch((err) => this.o.warn(`site: checking the trust of the theme ${theme.id} failed: ${err instanceof Error ? err.message : String(err)}`));
             }
         })().finally(() => {
@@ -533,14 +534,14 @@ export class SiteThemeStore {
             if (verdict.is === 'positive') {
                 if (trust.unconfirmedSince) await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t) }, note: 'the Plugin store confirmed it again' } : undefined));
             } else if (verdict.is === 'negative') {
-                await change((t) => (t.trusted ? { trust: { ...omitUnconfirmed(t), trusted: false, storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: ${verdict.why}` } : undefined));
+                await change((t) => (t.trusted ? { trust: { ...omitUnconfirmed(t), trusted: false, givenBy: 'store', storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: ${verdict.why}` } : undefined));
             } else if (!trust.unconfirmedSince) {
                 await change((t) => (t.trusted && !t.unconfirmedSince ? { trust: { ...t, unconfirmedSince: now }, note: `the Plugin store cannot confirm it (${verdict.why}); kept for ${UNCONFIRMED_DAYS} days` } : undefined));
             } else if (new Date(now).getTime() - new Date(trust.unconfirmedSince).getTime() >= UNCONFIRMED_DAYS * 86_400_000) {
-                await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t), trusted: false, storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: the Plugin store could not confirm it for ${UNCONFIRMED_DAYS} days (${verdict.why})` } : undefined));
+                await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t), trusted: false, givenBy: 'store', storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: the Plugin store could not confirm it for ${UNCONFIRMED_DAYS} days (${verdict.why})` } : undefined));
             }
         } else if (verdict.is === 'positive' && httpsStore) {
-            await change((t) => (!t.trusted && t.scripts && t.scripts.length > 0 ? { trust: { ...omitWithdrawn(omitUnconfirmed(t)), trusted: true, storeReviewed: true, at: now }, note: t.withdrawnAt ? 'given back: the Plugin store lists and reviews exactly the installed scripts' : 'granted: the Plugin store lists and reviews exactly the installed scripts' } : undefined));
+            await change((t) => (!t.trusted && t.scripts && t.scripts.length > 0 ? { trust: { ...omitWithdrawn(omitUnconfirmed(t)), trusted: true, givenBy: 'store', storeReviewed: true, at: now }, note: t.withdrawnAt ? 'given back: the Plugin store lists and reviews exactly the installed scripts' : 'granted: the Plugin store lists and reviews exactly the installed scripts' } : undefined));
         }
     }
 
