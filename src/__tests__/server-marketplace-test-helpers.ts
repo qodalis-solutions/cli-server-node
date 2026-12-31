@@ -291,7 +291,9 @@ export class FakeServerNet {
     }
 
     /** The store's site theme item (`summaryView` + `themeView` of the real store) for `v`; `compatible: false` has no `version` (compat.version is null). */
-    private themeItem(name: string, e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>, v: NonNullable<ReturnType<FakeServerNet['themes']['get']>>['versions'][number], newest: string) {
+    private themeItem(name: string, e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>, asked: NonNullable<ReturnType<FakeServerNet['themes']['get']>>['versions'][number], newest: string) {
+        // as the real `themeView`: where no version fits (`compatible: false`, `version: null`) the theme, tarball and integrity are the newest listed version's, not the asked one's
+        const v = e.incompatible ? e.versions.find((x) => x.version === newest) ?? asked : asked;
         return {
             name,
             shortName: e.themeId,
