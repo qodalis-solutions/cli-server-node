@@ -213,6 +213,8 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         const a = await start();
         const site = await a.site();
         await allow(a, site.id);
+        // a site script puts a script in every page, the 404 design included: the 404 and 503 of an item page carry the page policy too
+        expect((await a.put(`/sites/${site.id}`, { scripts: [{ id: 'hello', name: 'Hello', enabled: true, kind: 'code', code: 'window.__hello = 1;', placement: 'bodyEnd', pages: 'all', consent: 'none' }] })).status).toBe(200);
         const blog = await a.page(site.id, { title: 'Blog', slug: 'blog' });
         await a.page(site.id, { title: 'About', slug: 'about', parentId: blog.id });
         const item = await a.page(site.id, {
@@ -232,7 +234,9 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         expect(ok.text).toContain('<strong>of</strong>');
         expect(ok.headers['cache-control']).toBe('public, max-age=0');
         expect(f.state.getCalls).toBeGreaterThan(0);
-        expect((await get('/demo/blog/none')).status).toBe(404);
+        const none = await get('/demo/blog/none');
+        expect(none.status).toBe(404);
+        expect([/<script/.test(none.text), /script-src/.test(String(none.headers['content-security-policy']))]).toEqual([true, true]);
         // the parent page is a page of its own; the item page's slug is in no address
         expect((await get('/demo/blog')).status).toBe(200);
         expect((await get('/demo/blog/')).status).toBe(301);
@@ -244,6 +248,7 @@ describe.each(STORES)('site contract: dynamic data (%s)', (kind) => {
         f.state.down = true;
         const down = await get('/demo/blog/alpha');
         expect([down.status, down.headers['retry-after'], down.headers['cache-control']]).toEqual([503, '30', 'no-store']);
+        expect([/<script/.test(down.text), /script-src/.test(String(down.headers['content-security-policy']))]).toEqual([true, true]);
         f.state.down = false;
         // not allowed any more: the item answers 503 (the site cannot tell a row from a missing source)
         await allow(a, site.id, []);
