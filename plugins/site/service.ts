@@ -2782,6 +2782,15 @@ export class SiteService {
         return { bundle, pageIds: new Set(chosen.keys()), revisions, pages: new Map(pages.map((p) => [p.id, p])) };
     }
 
+    /**
+     * The stamp the server gives a bundle: the engine's stamp of its content and the `sourceRevision` read before it was made. A client sends it back with its build and never
+     * supplies the value a version records: the server reads the counter again before it makes the bundle again at the upload, and the stamp only matches while nothing that
+     * feeds the pages changed in between (the content of the bundle, or a feed it does not carry: the counter says).
+     */
+    private stampOf(bundle: SiteBundle, sourceRevision: number): string {
+        return sha256(`${stampOf(bundle)}:${sourceRevision}`);
+    }
+
     /** `POST /sites/{id}/bundle`: the bundle a client renders (with its stamp), or with `draft` the whole site at the current revisions (no stamp). */
     async bundle(siteId: string, body: unknown, caller: SiteCaller) {
         const b: Json = v.isObject(body) ? body : {};
@@ -2791,8 +2800,10 @@ export class SiteService {
             return { bundle: wireBundle((await this.makeBundle(site, { publish: [], unpublish: [], draft: true })).bundle) };
         }
         this.require(caller, SitePermissions.Publish);
+        // the counter is read before the bundle is made, and goes into the stamp: a change that feeds the pages after this, whatever it is, makes the stamp stale
+        const sourceRevision = (await this.store.getSite(siteId))?.sourceRevision ?? site.sourceRevision;
         const { bundle } = await this.makeBundle(site, { publish: this.readIdList(b, 'publish'), unpublish: this.readIdList(b, 'unpublish'), draft: false });
-        return { bundle: wireBundle(bundle), stamp: stampOf(bundle) };
+        return { bundle: wireBundle(bundle), stamp: this.stampOf(bundle, sourceRevision) };
     }
 
     /** `POST /sites/{id}/publish` (server render): makes the bundle, builds it with the engine and publishes the result. */
@@ -2809,8 +2820,8 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Publish);
         const stamp = v.text(body, 'stamp', 100, { required: true })!;
-        return this.publishWith(siteId, body, caller, (bundle) => {
-            if (stampOf(bundle) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
+        return this.publishWith(siteId, body, caller, (bundle, sourceRevision) => {
+            if (this.stampOf(bundle, sourceRevision) !== stamp) throw new SiteError('the site changed since the bundle was made; make the bundle again', 409, 'stamp', 'stale');
             return { files: this.readUploadedFiles(body.files), routes: this.readUploadedRoutes(body.routes), warnings: this.readUploadedWarnings(body.warnings), uploaded: true, scriptHosts: this.readUploadedHosts(body.scriptHosts, bundle) };
         });
     }
@@ -3089,7 +3100,7 @@ export class SiteService {
         siteId: string,
         body: Json,
         caller: SiteCaller,
-        produce: (bundle: SiteBundle) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean; scriptHosts?: string[] },
+        produce: (bundle: SiteBundle, sourceRevision: number) => { files: SiteFile[]; routes: Array<{ pageId: string; path: string }>; warnings: string[]; uploaded?: boolean; scriptHosts?: string[] },
         /** An address change that is rebuilt: the site as it will be, saved right before the version is committed, and put back when the commit fails. */
         change?: { site: SiteRecord; save: (built?: boolean) => Promise<void>; revert: () => Promise<void> },
     ) {
@@ -3109,7 +3120,7 @@ export class SiteService {
             // read before anything the bundle is made of: a change made while the build runs raises the counter above this value, so it still counts
             const sourceRevision = (await this.store.getSite(siteId))?.sourceRevision ?? site.sourceRevision;
             const { bundle, pageIds, revisions, pages: bundledPages } = await this.makeBundle(site, { publish, unpublish, draft: false });
-            const { files, routes, warnings, uploaded, scriptHosts } = produce(bundle);
+            const { files, routes, warnings, uploaded, scriptHosts } = produce(bundle, sourceRevision);
             this.checkBuild(files, routes, bundle, uploaded === true);
             const now = this.iso();
             const previous = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;

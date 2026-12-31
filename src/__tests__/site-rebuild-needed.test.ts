@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BlockPack } from '@qodalis/site-engine';
-import { STORES, api, publish, publishOnClient, startSite, type Harness, type StoreKind } from './site/site-test-helpers';
+import { STORES, api, engine, publish, publishOnClient, reviveBundle, startSite, type Harness, type StoreKind } from './site/site-test-helpers';
 import { hasEngineThemes, packTheme, withVersion } from './site/theme-fixtures';
 import { ADMIN } from './site/site-test-helpers';
 
@@ -235,6 +235,47 @@ describe.each(STORES)('rebuildNeeded (%s store)', (kind) => {
         expect(JSON.stringify(await runCommand(h.cli, `site sites show ${site.id}`))).toMatch(/out of date/i);
         // what show prints is what set accepts: the read-only field is ignored
         expect((await a.put(`/sites/${site.id}`, { title: 'Back', rebuildNeeded: false })).status).toBe(200);
+    });
+});
+
+describe.each(STORES)('a client upload never records a value the server did not read (%s store)', (kind) => {
+    /** The bundle a client gets, a change, then the client's upload with the stamp it was given. */
+    const staleUpload = async (change: (ctx: Awaited<ReturnType<typeof start>>) => Promise<void>) => {
+        const ctx = await start(kind, () => undefined, { render: 'client' });
+        const { a, site, page } = ctx;
+        await publishOnClient(a, site.id, [site.homePageId, page.id]);
+        const pages = [site.homePageId, page.id];
+        const { bundle, stamp } = (await a.post(`/sites/${site.id}/bundle`, { publish: pages, unpublish: [] })).body;
+        const built = engine.buildSite(reviveBundle(bundle));
+        await change(ctx);
+        const res = await a.post(`/sites/${site.id}/versions`, { stamp, publish: pages, unpublish: [], files: built.files, routes: built.routes });
+        return { ...ctx, res };
+    };
+    const feeds: Record<string, (c: Awaited<ReturnType<typeof start>>) => Promise<void>> = {
+        'a site setting': async ({ a, site }) => void (await a.put(`/sites/${site.id}`, { title: 'Between' })),
+        'a menu': async ({ a, site }) => void (await a.post(`/sites/${site.id}/menus`, { name: 'Between', items: [] })),
+        'a shared part': async ({ a, site }) => void (await a.post(`/sites/${site.id}/parts`, { kind: 'shared', name: 'Between' })),
+        'a media link whose file changed (not in the bundle)': async ({ a, h, site }) => {
+            const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+            const up = await a.agent.post(`${ADMIN}/sites/${site.id}/media`).field('alt', 'x').attach('file', png, { filename: 'b.png', contentType: 'application/octet-stream' });
+            await h.plugin.store.patchMedia(up.body.id ?? up.body.item?.id, { etag: '"between"', size: 7 });
+        },
+    };
+    for (const [what, change] of Object.entries(feeds)) {
+        it(`${what} between the bundle and the upload is never lost: the stamp is stale (409), or the version is out of date`, async () => {
+            const { res, needed } = await staleUpload(change);
+            if (res.status === 201) expect(await needed()).toBe(true);
+            else expect([res.status, res.body.code]).toEqual([409, 'stale']);
+        });
+    }
+
+    it('with nothing changed the upload is accepted and current; a change that feeds nothing (a snippet part) does not make it stale', async () => {
+        const quiet = await staleUpload(async () => undefined);
+        expect(quiet.res.status).toBe(201);
+        expect(await quiet.needed()).toBe(false);
+        const snippet = await staleUpload(async ({ a, site }) => void (await a.post(`/sites/${site.id}/parts`, { kind: 'snippet', name: 'Between' })));
+        expect(snippet.res.status).toBe(201);
+        expect(await snippet.needed()).toBe(false);
     });
 });
 
