@@ -665,7 +665,8 @@ export class SiteActions {
         const lastRun = async (flow: any) => {
             if (!flow?.lastRun?.id) return null;
             let error: unknown = null;
-            if (flow.lastRun.status === 'failed' && flows) error = (await flows.run(SYSTEM_FLOWS, flow.lastRun.id).catch(() => undefined))?.error ?? null;
+            // the text of an error can hold addresses and provider answers: only someone who may read flows sees it
+            if (flow.lastRun.status === 'failed' && flows && caller.can('flows:read')) error = (await flows.run(SYSTEM_FLOWS, flow.lastRun.id).catch(() => undefined))?.error ?? null;
             return { id: flow.lastRun.id, status: flow.lastRun.status, error };
         };
         const usedFlows = new Set<string>();

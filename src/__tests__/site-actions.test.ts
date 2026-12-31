@@ -446,4 +446,21 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const again = (await w.notifyRecipe()).body;
         expect(again.action.id).not.toBe(id);
     });
+
+    it('the last error of a flow is shown only to someone who may read flows', async () => {
+        const w = await world(kind);
+        const sys = { userId: 'system', userName: 'system', can: () => true };
+        const definition = { schema: 1, permissions: ['site:read'], scope: { plugin: 'site', id: w.site.id }, nodes: [{ id: 'trigger', type: 'trigger.event', config: { event: 'site:page-published', filter: `data.siteId == '${w.site.id}'` } }, { id: 'boom', type: 'control.fail', config: { message: 'secret provider answer' } }], edges: [{ id: 'e', from: 'trigger', to: 'boom', port: 'out' }] };
+        const flow = await flows!.service.create(sys, { name: 'fails', definition });
+        await flows!.service.publish(sys, flow.id, {});
+        await flows!.service.setEnabled(sys, flow.id, true);
+        const { runId } = await flows!.service.startRun(flow.id, {}, sys);
+        await flows!.service.waitForRun(sys, runId, { pollMs: 10, timeoutMs: 10_000 });
+        const service = (h!.plugin as any).service;
+        const row = (rows: any) => rows.items.find((r: any) => r.flow.name === 'fails');
+        const seen = row(await service.actions.automations(w.site.id, {}, { signedIn: true, can: () => true }));
+        expect(seen.stats.lastRun).toMatchObject({ status: 'failed', error: expect.objectContaining({ message: expect.stringContaining('secret provider answer') }) });
+        const hidden = row(await service.actions.automations(w.site.id, {}, { signedIn: true, can: (p: string) => p === 'site:read' }));
+        expect(hidden.stats.lastRun).toMatchObject({ status: 'failed', error: null });
+    });
 });
