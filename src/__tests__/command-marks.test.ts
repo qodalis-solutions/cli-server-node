@@ -1,5 +1,7 @@
 /** `readOnly` and `destructive` on a command processor: the commands tool's annotations, inheritance, validation, and the blocks of a result. */
 import { describe, it, expect, afterEach } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import type { QdCaller } from '@qodalis/server-abstractions';
 import { CliCommandProcessor, type CliProcessCommand, type ICliOutput, type ICliCommandProcessor } from '../abstractions';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
@@ -31,6 +33,10 @@ class Leaf extends CliCommandProcessor {
     }
 }
 
+const marksVectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8')).commandMarks as {
+    cases: Array<{ name: string; parent: { readOnly?: boolean; destructive?: boolean }; child: { readOnly?: boolean; destructive?: boolean }; expected: unknown }>;
+};
+
 async function annotationsOf(root: ICliCommandProcessor): Promise<Record<string, unknown>> {
     const cli = createQdServer({ allowAnonymousAdmin: true });
     running.push(cli);
@@ -56,6 +62,13 @@ describe('command marks', () => {
             mk2_b_d: { readOnlyHint: true },
         });
     });
+
+    for (const c of marksVectors.cases) {
+        it(`vectors commandMarks: ${c.name}`, async () => {
+            const got = await annotationsOf(new Leaf('mkv', c.parent, [new Leaf('sub', c.child)]));
+            expect(got.mkv_sub ?? null).toEqual(c.expected);
+        });
+    }
 
     it('refuses a processor that is both readOnly and destructive, naming its path', () => {
         const cli = createQdServer({ allowAnonymousAdmin: true });

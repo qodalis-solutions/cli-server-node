@@ -24,7 +24,7 @@ const FAMILIES: Record<string, TableCapabilities> = {
     'llama3.3': T,
     qwen3: TR,
     'gpt-oss': TR,
-    gemma4: I,
+    gemma4: TIR,
     // tools and thinking in the library filters, with vision where the vision filter lists them
     'bonsai-2': TIR,
     'deepseek-v4.1-flash': TIR,
@@ -44,12 +44,12 @@ const FAMILIES: Record<string, TableCapabilities> = {
     'nemotron-3.5-lightning': TR,
     'ornith-1.5': TIR,
     'qwen3.8': TIR,
+    'qwen3.8-flash-next': TIR,
     qwen4: TIR,
     'ripple-preview': TR,
     // vision only
     molmo3: I,
     molmoweb2: I,
-    'qwen3.8-flash-next': I,
 };
 
 /** The family name of a model name: no namespace, no tag (`hf.co/someone/gpt-oss:20b` is `gpt-oss`). */

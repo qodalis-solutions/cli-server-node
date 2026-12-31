@@ -202,9 +202,13 @@ describe('ai plugin entry', () => {
     });
 });
 
+const pageVectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8')).consolePage as { title: string; titles: Record<string, string> };
+
 describe('the Console and permissions of the plugin', () => {
     it('declares the Console module ai: group operations, panel and palette widgets, permission ai:use', () => {
         expect(AI_CONSOLE_MODULE).toMatchObject({ id: 'ai', group: 'operations', widgets: ['panel', 'palette'], permission: 'ai:use' });
+        expect(AI_CONSOLE_MODULE.title).toBe(pageVectors.title);
+        expect(AI_CONSOLE_MODULE.titles).toEqual(pageVectors.titles);
         const dir = mkdtempSync(join(tmpdir(), 'ai-console-'));
         dirs.push(dir);
         writeFileSync(join(dir, 'extension.js'), '// built');
