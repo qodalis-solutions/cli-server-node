@@ -194,8 +194,8 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
                 const status = String(ctx.config.status ?? '');
                 if (!id) throw new FlowStepError('config_error', 'the submission is required');
                 if (!(['read', 'spam', 'approved'] as readonly string[]).includes(status) || !(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new FlowStepError('config_error', 'status must be read, spam or approved');
-                await inScope(ctx, await service.submissionSiteId(id));
                 return run(async () => {
+                    await inScope(ctx, await service.submissionSiteId(id));
                     await service.updateSubmission(id, { status }, callerOf(ctx));
                     return { port: 'out', output: { submissionId: id, status } };
                 });

@@ -605,6 +605,16 @@ export class SiteService {
         return result;
     }
 
+    /**
+     * Runs `work` (an event) once the staged change has succeeded: inside one it waits with the audits and is dropped when the change is taken back; outside one it runs now.
+     * Never awaited by the change, and never throws.
+     */
+    private afterCommit(work: () => Promise<void>): void {
+        const stage = this.staging.getStore();
+        if (stage) stage.audits.push(async () => void (await work().catch(() => undefined)));
+        else void work().catch(() => undefined);
+    }
+
     /** What to do to take back a write when the staged change fails (nothing outside one). */
     private onUndo(undo: () => Promise<void>): void {
         this.staging.getStore()?.undo.push(undo);
@@ -1736,10 +1746,13 @@ export class SiteService {
      */
     async reportNotFound(site: { siteId: string }, path: string, referrer: string): Promise<void> {
         if (/\.[A-Za-z0-9]{1,6}$/.test(path) || path.length > 300) return;
-        const now = Date.now();
+        const now = this.now().getTime();
         const key = `${site.siteId}\n${path}`;
-        if ((this.notFoundSeen.get(key) ?? 0) > now - 60_000) return;
-        const recent = [...this.notFoundSeen.entries()].filter(([k, at]) => k.startsWith(`${site.siteId}\n`) && at > now - 60_000).length;
+        // a real window of the last minute: what was raised longer ago counts for nothing (and is forgotten)
+        for (const [k, at] of this.notFoundSeen) if (at <= now - 60_000) this.notFoundSeen.delete(k);
+        if (this.notFoundSeen.has(key)) return;
+        let recent = 0;
+        for (const k of this.notFoundSeen.keys()) if (k.startsWith(`${site.siteId}\n`)) recent++;
         if (recent >= 10) return;
         if (this.notFoundSeen.size > 2000) this.notFoundSeen.clear();
         this.notFoundSeen.set(key, now);
@@ -4202,7 +4215,8 @@ export class SiteService {
             await this.store.saveMedia(media, { create: true });
             this.onUndo(() => this.store.deleteMedia(media.id));
             await this.audit('site.media.link', caller, `media:${media.id}`, `File "${path}" linked`, { siteId });
-            void this.emit('site:media-added', { id: siteId, name: (await this.store.getSite(siteId))?.name ?? '' }, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'link' });
+            const siteName = (await this.store.getSite(siteId))?.name ?? '';
+            this.afterCommit(() => this.emit('site:media-added', { id: siteId, name: siteName }, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'link' }));
             return { item: this.mediaJson(media, 'ok'), created: true };
         });
     }
@@ -4262,7 +4276,7 @@ export class SiteService {
                 await this.fileApi().remove?.(media.path);
             });
             await this.audit('site.media.upload', caller, `media:${media.id}`, `File "${media.fileName}" uploaded`, { siteId });
-            void this.emit('site:media-added', site, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'upload' });
+            this.afterCommit(() => this.emit('site:media-added', site, { mediaId: media.id, path: media.path, name: media.fileName, contentType: media.contentType, how: 'upload' }));
             return { item: this.mediaJson(media, 'ok'), created: true };
         });
     }
