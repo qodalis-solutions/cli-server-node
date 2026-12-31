@@ -146,7 +146,8 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
             const id = need(c, 0, 'site themes trust <theme> on|off');
             const mode = need(c, 1, 'site themes trust <theme> on|off');
             if (mode !== 'on' && mode !== 'off') throw new Error('site themes trust <theme> on|off');
-            await service.themes.setTrust(id, { trusted: mode === 'on' }, c.caller);
+            const seen = await service.themes.get(id);
+            await service.themes.setTrust(id, { trusted: mode === 'on', version: String(seen.version) }, c.caller);
             c.out.success(`Scripts of the theme "${id}" ${mode === 'on' ? 'are trusted: new builds run them without the sandbox' : 'are no longer trusted'}.`);
         },
     });

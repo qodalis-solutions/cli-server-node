@@ -120,7 +120,7 @@ export class FakeServerNet {
     readonly calls: string[] = [];
     readonly distTags = new Map<string, Record<string, string>>();
     /** Site themes of the store (`kind=site-theme`) and their versions. */
-    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> }>();
+    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> }> }>();
     marketplaceDown = false;
     /** As the marketplace before `platform` filtered the list: every server plugin, whatever `platform` says. */
     ignorePlatformFilter = false;
@@ -145,9 +145,12 @@ export class FakeServerNet {
         return integrity;
     }
 
+    /** The store's address as the server is configured with it (`MARKET`, or an `http://` one to test that nothing is trusted over it). */
+    storeBase = MARKET;
+
     readonly fetch: MarketplaceFetch = async (url) => {
         this.calls.push(url);
-        if (url.startsWith(MARKET)) {
+        if (url.startsWith(MARKET) || url.startsWith(this.storeBase)) {
             if (this.marketplaceDown) throw new TypeError('fetch failed');
             return this.marketplace(url);
         }
@@ -184,7 +187,7 @@ export class FakeServerNet {
             reviewed?: boolean;
             incompatible?: string;
             title?: string;
-            versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
+            versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> | 'omit'; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
         },
     ): void {
         const entry = { title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
@@ -193,7 +196,7 @@ export class FakeServerNet {
             const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
             const served = v.served ?? (v.tampered ? makeTarball({ 'package/evil.json': '{}' }) : tarball);
             this.npm.set(`${name}@${v.version}`, { record: {}, tarball, served });
-            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false });
+            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false, ...(v.scripts === 'omit' ? {} : { scripts: v.scripts ?? v.files.filter((f) => f.path.startsWith('js/') && f.path.endsWith('.js')).map((f) => { const b = Buffer.from(f.content); return { path: f.path, sha256: createHash('sha256').update(b).digest('hex'), size: b.length }; }) }) });
         }
         this.themes.set(name, entry);
     }
@@ -281,7 +284,7 @@ export class FakeServerNet {
             ...(e.incompatible ? { reason: e.incompatible } : {}),
             updatedAt: '2026-12-30T00:00:00.000Z',
             siteThemeApi: 1,
-            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, schemes: ['light'], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
+            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: ['light'], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
             tarball: v.tarball,
             integrity: v.integrity,
             size: v.size,
@@ -414,7 +417,7 @@ export async function startServer(
     options.configure?.(cli);
     const hostPackages = options.hostPackages ?? {};
     const marketplace = {
-        url: MARKET,
+        url: net.storeBase,
         dir: join(dataDir, 'console-plugins'),
         fetch: net.fetch,
         npmRegistry: REGISTRY,

@@ -5,8 +5,8 @@
  * through the same checks and rules as an uploaded one; `source: 'store'` is set here, never by a client. Rules a port copies: "Themes from the Plugin store" in CHOICES.md.
  */
 import type { PackageFile } from '@qodalis/site-engine';
-import { SiteError, SitePermissions, type ThemeRecord, type ThemeTrust } from './model';
-import { compareVersions, MAX_THEME_UPLOAD_BYTES, type SiteThemes } from './themes';
+import { SiteError, SitePermissions, type ThemeRecord, type ThemeScriptHash, type ThemeTrust } from './model';
+import { compareVersions, MAX_THEME_UPLOAD_BYTES, sameScripts, type SiteThemes } from './themes';
 import * as v from './validation';
 import type { SiteCaller } from './service';
 
@@ -29,6 +29,17 @@ const NOT_PART_OF_A_THEME = [/^\./, /(^|\/)node_modules\//, /\.(zip|tgz)$/i, /^p
 /** How long the newest version the store knows of a theme is kept (an update is looked for at most this often per theme). */
 const UPDATE_TTL_MS = 10 * 60_000;
 
+/** `theme.scripts` of a store item: `[{ path, sha256 }]` of the scripts the store reviewed for that version; undefined when missing or malformed (then no trust). */
+function scriptsOf(value: unknown): ThemeScriptHash[] | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const out: ThemeScriptHash[] = [];
+    for (const e of value) {
+        if (!isObject(e) || typeof e.path !== 'string' || typeof e.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.sha256) || !e.path || e.path.length > 200) return undefined;
+        out.push({ path: e.path, sha256: e.sha256 });
+    }
+    return out;
+}
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -42,6 +53,8 @@ export class SiteThemeStore {
             themes: SiteThemes;
             now: () => number;
             warn: (message: string) => void;
+            /** The caller of what the server does by itself (withdrawing a trust). */
+            system: SiteCaller;
         },
     ) {}
 
@@ -100,7 +113,7 @@ export class SiteThemeStore {
     // ------------------------------------------------------------------ installing
 
     /** What the store answers for a name (and version): where the tarball is, its integrity and who published it. */
-    private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed: boolean; publisher?: string }> {
+    private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed: boolean; scripts?: ThemeScriptHash[]; publisher?: string }> {
         const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
         if (version) qs.set('version', version);
         const answer = await this.ask(`/resolve?${qs}`);
@@ -122,6 +135,7 @@ export class SiteThemeStore {
             verified: publisher?.verified === true,
             // the store's review of the scripts of exactly this version; a missing field is not reviewed
             reviewed: info?.scriptsReviewed === true,
+            ...(scriptsOf(info?.scripts) ? { scripts: scriptsOf(info?.scripts)! } : {}),
             ...(text(publisher?.name, 100) ? { publisher: text(publisher?.name, 100) } : {}),
         };
         if (resolved.name !== name || !SEMVER.test(resolved.version) || !resolved.tarball || !SHA512.test(resolved.integrity)) {
@@ -156,14 +170,26 @@ export class SiteThemeStore {
         // before anything is unpacked
         if (api.integrity(bytes) !== resolved.integrity) throw new SiteError(`the tarball of ${name}@${resolved.version} is not the one the Plugin store described (integrity mismatch)`, 502, undefined, 'integrity_mismatch');
         const files = this.packageOf(api, bytes, name, resolved.version);
-        const previous = (await this.o.themes.allRecords()).find((t: ThemeRecord) => t.package === name);
-        const storeTrusted = resolved.reviewed;
-        // an administrator's decision about this theme survives an update (the store's word is only about the new version)
-        const kept = previous?.trust?.admin && previous.trust.trusted;
-        const trust: ThemeTrust = { trusted: storeTrusted || !!kept, verified: resolved.verified, reviewed: resolved.reviewed, ...(resolved.publisher ? { publisher: resolved.publisher } : {}), ...(kept && !storeTrusted ? { admin: true } : {}), by: caller.name ?? null, at: new Date(this.o.now()).toISOString() };
-        const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trust };
+        // Trust (decided under the lock of the theme id, from the record it replaces): the store's word counts only over https, only with `scriptsReviewed` for exactly this
+        // version, and only when the `js` files installed are exactly the ones the store lists (path and hash); an administrator's "yes" holds only for the same scripts, an
+        // administrator's "no" until an administrator changes it.
+        const httpsStore = api.url.startsWith('https://');
+        const at = new Date(this.o.now()).toISOString();
+        const trustFor = (previous: ThemeRecord | undefined, scripts: ThemeScriptHash[]): { trust: ThemeTrust; note?: string } => {
+            const base = { verified: resolved.verified, reviewed: resolved.reviewed, ...(resolved.publisher ? { publisher: resolved.publisher } : {}) };
+            const prev = previous?.trust;
+            let note: string | undefined;
+            if (prev?.givenBy === 'admin') {
+                if (!prev.trusted) return { trust: { ...prev, ...base } };
+                if (sameScripts(prev.scripts, scripts)) return { trust: { ...prev, ...base } };
+                note = `Trust of theme "${previous!.name}" dropped: scripts changed`;
+            }
+            const trusted = httpsStore && resolved.reviewed && scripts.length > 0 && sameScripts(resolved.scripts, scripts);
+            return { trust: { ...base, trusted, givenBy: 'store', scripts, by: caller.name ?? null, at }, ...(note ? { note } : {}) };
+        };
+        const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trustFor };
         const done = await this.o.themes.installPackage(files, caller, flagsOf);
-        return { theme: { ...done.theme, store: { name, version: resolved.version, verified: resolved.verified, reviewed: resolved.reviewed, trusted: trust.trusted } }, created: done.created };
+        return { theme: { ...done.theme, store: { name, version: resolved.version, verified: resolved.verified, reviewed: resolved.reviewed, trusted: done.theme.trusted === true } }, created: done.created };
     }
 
     /** The files of a verified tarball as a theme package: refuses an archive that is not a theme or has a path that could leave its folder. */

@@ -43,3 +43,10 @@ export const withVersion = (version: string) => (files: PackageFile[], manifest:
     pkg.version = version;
     files[at] = { path: 'package.json', content: JSON.stringify(pkg, null, 2) };
 };
+
+/** Like `withVersion`, and the theme's script (`js/harbor.js`) gets other bytes: the hash the store listed for the reviewed one no longer matches. */
+export const withVersionAndScript = (version: string, extra: string) => (files: PackageFile[], manifest: Record<string, any>) => {
+    withVersion(version)(files, manifest);
+    const at = files.findIndex((f) => f.path === 'js/harbor.js');
+    files[at] = { path: 'js/harbor.js', content: `${Buffer.from(files[at].content as Uint8Array).toString('utf8')}\n/* ${extra} */\n` };
+};

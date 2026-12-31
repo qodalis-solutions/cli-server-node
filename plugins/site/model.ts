@@ -366,8 +366,19 @@ export type ThemeSource = (typeof THEME_SOURCES)[number];
 
 /** An installed theme package (one version per id per server). The files and the archive are kept next to it. */
 /** Where a theme's scripts stand: `trusted` themes run unsandboxed, the others in the sandbox. A store theme is trusted when the Plugin store says its publisher is verified and it was reviewed; an administrator may mark any theme. */
+export interface ThemeScriptHash {
+    /** Path in the package (`js/main.js`). */
+    path: string;
+    /** SHA-256 of the bytes, 64 lowercase hex characters. */
+    sha256: string;
+}
+
 export interface ThemeTrust {
     trusted: boolean;
+    /** Who gave this decision: the Plugin store (its review of exactly these scripts) or an administrator. An administrator's "no" stays until an administrator changes it. */
+    givenBy?: 'store' | 'admin';
+    /** The scripts (path and hash) the decision is for: it holds only while the installed `js` files are exactly these. */
+    scripts?: ThemeScriptHash[];
     /** What the Plugin store said at install (a store theme only). */
     publisher?: string;
     verified?: boolean;
@@ -375,8 +386,6 @@ export interface ThemeTrust {
     /** Who set `trusted` last and when (the installer for a store theme, the administrator who marked it). */
     by?: string | null;
     at?: string;
-    /** The administrator decided (`POST /themes/{id}/trust`): an update from the store keeps it. */
-    admin?: boolean;
 }
 
 export interface ThemeRecord {

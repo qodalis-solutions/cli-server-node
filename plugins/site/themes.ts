@@ -9,7 +9,7 @@ import { join } from 'path';
 import { baseTheme, readThemePackage, sha256Hex, type BundleTheme, type PackageFile, type PackageIssue, type ThemeManifest } from '@qodalis/site-engine';
 import { readArchive, writeArchive } from './theme-archive';
 import { isReservedAddress, reservedTargets } from './theme-apply';
-import { isTrustedTheme, type ThemeTrust, SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
+import { isTrustedTheme, type ThemeScriptHash, type ThemeTrust, SiteError, SitePermissions, StoreConflictError, type ThemeFileRecord, type ThemeRecord, type ThemeSource } from './model';
 import * as v from './validation';
 import type { SiteStore } from './store';
 import type { SiteCaller } from './service';
@@ -106,7 +106,25 @@ export interface InstallFlags {
     held?: boolean;
     /** What the Plugin store said of the publisher and whether the scripts are trusted (a store install). */
     trust?: ThemeTrust;
+    /**
+     * Decides the trust of a store install from the record it replaces (read under the lock of the theme id) and the scripts it installs; the audit note is written when
+     * a decision was dropped. Takes the place of `trust` for a store install.
+     */
+    trustFor?: (previous: ThemeRecord | undefined, scripts: ThemeScriptHash[]) => { trust: ThemeTrust; note?: string };
 }
+
+/** The `js` files of a package (the manifest's `js` and every `js/*.js`) with their hashes, sorted by path: what a script trust is for. */
+export function themeScripts(manifestJs: readonly string[] | undefined, files: ReadonlyArray<{ path: string; hash: string }>): ThemeScriptHash[] {
+    const named = new Set(manifestJs ?? []);
+    return files.filter((f) => named.has(f.path) || (f.path.startsWith('js/') && f.path.endsWith('.js'))).map((f) => ({ path: f.path, sha256: f.hash })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+export const sameScripts = (a: readonly ThemeScriptHash[] | undefined, b: readonly ThemeScriptHash[] | undefined): boolean => {
+    if (!a || !b || a.length !== b.length) return false;
+    const key = (x: ThemeScriptHash) => `${x.path}\0${x.sha256}`;
+    const have = new Set(a.map(key));
+    return b.every((x) => have.has(key(x)));
+};
 
 export interface ThemeCheckResult {
     ok: boolean;
@@ -317,10 +335,25 @@ export class SiteThemes {
             installedAt: this.o.now().toISOString(), installedBy: caller.name ?? null,
             ...(flags.trust ? { trust: flags.trust } : {}),
         };
+        const scripts = themeScripts(manifest.js, stored);
+        let trustNote: string | undefined;
         const { created, previous, same } = await (flags.held ? (fn: () => Promise<any>) => fn() : (fn: () => Promise<any>) => this.o.locked(`theme:${manifest.id}`, fn))(async () => {
             const { installed, refusal, same } = await this.conflictOf(manifest, flags, record.integrity);
             if (refusal) throw refusal;
-            if (same) return { created: false, previous: installed, same: true };
+            if (flags.trustFor) {
+                const decided = flags.trustFor(installed, scripts);
+                record.trust = decided.trust;
+                trustNote = decided.note;
+            }
+            if (same) {
+                // The same bytes again: the trust is still refreshed from what the store said now
+                if (installed && flags.trustFor && JSON.stringify(installed.trust ?? null) !== JSON.stringify(record.trust)) {
+                    await this.store.setThemeTrust(installed.id, record.trust!);
+                    installed.trust = record.trust;
+                    this.built.delete(installed.id);
+                }
+                return { created: false, previous: installed, same: true };
+            }
             try {
                 await this.store.saveTheme(record, stored, { replace: !!installed });
                 this.knownIds.add(record.id);
@@ -330,6 +363,7 @@ export class SiteThemes {
             }
             return { created: !installed, previous: installed, same: false };
         });
+        if (trustNote) await this.o.audit('site.theme.trust', caller, `theme:${record.id}`, trustNote, { themeId: record.id, trusted: record.trust?.trusted === true });
         // The same package again changes nothing
         if (same) return { theme: { ...(await this.item(previous!)), previousVersion: previous!.version, warnings: warnings.map(issue), unchanged: true }, created: false };
         if (!flags.silent) await this.o.audit(created ? 'site.theme.install' : 'site.theme.update', caller, `theme:${record.id}`, created ? `Theme "${record.name}" ${record.version} installed${record.package ? ` from the Plugin store (${record.package})` : ''}` : `Theme "${record.name}" updated from ${previous!.version} to ${record.version}`, {
@@ -434,21 +468,40 @@ export class SiteThemes {
     }
 
     /**
-     * `POST /themes/{id}/trust { trusted }` (`site:admin`, audited): the administrator vouches for the scripts of an installed theme (they run without the sandbox) or takes it
-     * back. A bundled theme is always trusted (409 `theme_builtin`). The decision is the administrator's: an update from the store keeps it.
+     * `POST /themes/{id}/trust { trusted, version }` (`site:admin`, audited): the administrator vouches for the scripts of the installed version they saw (they run without the
+     * sandbox) or takes it back. `version` is the one the administrator looked at: when another one is installed by now (read again under the lock) the answer is 409
+     * `theme_changed`. The decision is for the `js` files installed now (path and hash): an update with other scripts drops a "yes" (audited); a "no" stays until an
+     * administrator changes it. A bundled theme is always trusted (409 `theme_builtin`).
      */
     async setTrust(id: string, body: unknown, caller: SiteCaller): Promise<Record<string, unknown>> {
         this.o.require(caller, SitePermissions.Admin);
         if (!v.isObject(body) || typeof body.trusted !== 'boolean') throw new SiteError('trusted must be true or false', 400, 'trusted');
-        const theme = await this.require(id);
-        if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server: its scripts are always trusted`, 409, undefined, 'theme_builtin');
-        await this.o.locked(`theme:${id}`, async () => {
-            const trust: ThemeTrust = { ...(theme.trust ?? { trusted: false }), trusted: body.trusted as boolean, admin: true, by: caller.name ?? null, at: this.o.now().toISOString() };
+        if (typeof body.version !== 'string' || !body.version) throw new SiteError('version is required: the version of the theme you looked at', 400, 'version');
+        const wanted = body.version;
+        const name = await this.o.locked(`theme:${id}`, async () => {
+            const theme = await this.require(id);
+            if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server: its scripts are always trusted`, 409, undefined, 'theme_builtin');
+            if (theme.version !== wanted) throw new SiteError(`the theme "${id}" is version ${theme.version} now, not ${wanted}: look at it again`, 409, 'version', 'theme_changed');
+            const scripts = themeScripts(theme.manifest.js, await this.store.listThemeFiles(id));
+            const trust: ThemeTrust = { ...(theme.trust ?? {}), trusted: body.trusted as boolean, givenBy: 'admin', scripts, by: caller.name ?? null, at: this.o.now().toISOString() };
             if (!(await this.store.setThemeTrust(id, trust))) throw new SiteError('theme not found', 404, undefined, 'not_found');
             this.built.delete(id);
+            return theme.name;
         });
-        await this.o.audit('site.theme.trust', caller, `theme:${id}`, `Scripts of theme "${theme.name}" ${body.trusted ? 'marked trusted' : 'no longer trusted'}`, { themeId: id, trusted: body.trusted });
+        await this.o.audit('site.theme.trust', caller, `theme:${id}`, `Scripts of theme "${name}" ${body.trusted ? 'marked trusted' : 'no longer trusted'}`, { themeId: id, trusted: body.trusted, version: wanted });
         return this.item(await this.require(id));
+    }
+
+    /** Takes back a trust the Plugin store gave (it no longer stands behind those scripts); audited with the reason. An administrator's decision is never touched here. */
+    async dropStoreTrust(id: string, reason: string, caller: SiteCaller): Promise<boolean> {
+        return this.o.locked(`theme:${id}`, async () => {
+            const theme = await this.store.getTheme(id);
+            if (!theme || theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.trust.trusted) return false;
+            await this.store.setThemeTrust(id, { ...theme.trust, trusted: false, reviewed: false, at: this.o.now().toISOString() });
+            this.built.delete(id);
+            await this.o.audit('site.theme.trust', caller, `theme:${id}`, `Trust of theme "${theme.name}" withdrawn: ${reason}`, { themeId: id, trusted: false, version: theme.version });
+            return true;
+        });
     }
 
     private async require(id: string): Promise<ThemeRecord> {
