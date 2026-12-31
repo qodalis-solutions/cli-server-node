@@ -365,11 +365,17 @@ export class SiteActions {
         throw new SiteError('success must be { type: "message", text } or { type: "page", pageId }', 400, 'success', 'invalid_success');
     }
 
+    /** A flow as the site reads it: its recipe marker counts only while the draft is what was published (a draft changed since is not what the recipe made). */
+    private async flowOf(flows: FlowsPort, id: string): Promise<any> {
+        const f = await flows.get(SYSTEM_FLOWS, id);
+        return f && f.hasDraftChanges === true ? { ...f, recipe: undefined } : f;
+    }
+
     private async flowState(flows: FlowsPort | undefined, flowId: string | null | undefined) {
         if (!flowId) return { id: null, name: null, title: null, state: 'unbound' as const, recipe: null as null | { id: string; params: Json } };
         if (!flows) return { id: flowId, name: null, title: null, state: 'no_flows' as const, recipe: null };
         try {
-            const f = await flows.get(SYSTEM_FLOWS, flowId);
+            const f = await this.flowOf(flows, flowId);
             const state = f.publishedVersion === null ? 'unpublished' : f.enabled ? 'on' : 'off';
             return { id: f.id as string, name: f.name as string, title: f.title as string, state, recipe: f.recipe ? { id: f.recipe.recipe as string, params: f.recipe.params as Json } : null };
         } catch {
@@ -500,7 +506,7 @@ export class SiteActions {
         if (wantsFlow && flowId) {
             const flows = this.port();
             if (flows) {
-                const flow = await flows.get(SYSTEM_FLOWS, flowId).catch(() => undefined);
+                const flow = await this.flowOf(flows, flowId).catch(() => undefined);
                 // only a flow a recipe made, of this site, goes with it; needs flows:edit as for any flow
                 const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
                 if (flow?.recipe && scope?.plugin === 'site' && scope.id === siteId) {
@@ -522,7 +528,7 @@ export class SiteActions {
         const site = await this.host.requireSite(siteId);
         const action = (site.actions ?? []).find((a) => a.id === actionId);
         if (!action) throw new SiteError('action not found', 404);
-        const flow = action.flowId ? await flows.get(SYSTEM_FLOWS, action.flowId).catch(() => undefined) : undefined;
+        const flow = action.flowId ? await this.flowOf(flows, action.flowId).catch(() => undefined) : undefined;
         if (!flow?.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
         const checked = checkParams(flow.recipe.recipe, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
@@ -555,7 +561,7 @@ export class SiteActions {
         if (!isObject(body)) throw new SiteError('the body must be a JSON object');
         const flows = this.flowsOrThrow();
         const site = await this.host.requireSite(siteId);
-        const flow = await flows.get(SYSTEM_FLOWS, ref).catch(() => undefined);
+        const flow = await this.flowOf(flows, ref).catch(() => undefined);
         const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
         if (!flow || scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('automation not found', 404);
         if (!flow.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
@@ -645,7 +651,7 @@ export class SiteActions {
         };
         const usedFlows = new Set<string>();
         for (const a of site.actions ?? []) {
-            const flow = a.flowId && flows ? await flows.get(SYSTEM_FLOWS, a.flowId).catch(() => undefined) : undefined;
+            const flow = a.flowId && flows ? await this.flowOf(flows, a.flowId).catch(() => undefined) : undefined;
             if (a.flowId) usedFlows.add(a.flowId);
             const stats = await this.statsOf(siteId, a.id, week);
             const recipe = flow?.recipe ? { id: flow.recipe.recipe, params: flow.recipe.params } : null;
@@ -663,7 +669,8 @@ export class SiteActions {
         }
         if (flows) {
             const scoped = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100 });
-            for (const row of scoped.items) {
+            for (const raw of scoped.items) {
+                const row = raw.hasDraftChanges === true ? { ...raw, recipe: undefined } : raw;
                 if (usedFlows.has(row.id)) continue;
                 const event: string | undefined = row.trigger?.event;
                 const filter: string = row.trigger?.filter ?? '';
@@ -703,7 +710,7 @@ export class SiteActions {
         if (kind !== 'flow') throw new SiteError('automation not found', 404);
         const flows = this.flowsOrThrow();
         await this.host.requireSite(siteId);
-        const flow = await flows.get(SYSTEM_FLOWS, ref).catch(() => undefined);
+        const flow = await this.flowOf(flows, ref).catch(() => undefined);
         const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
         if (!flow || scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('automation not found', 404);
         if (!flow.recipe) throw new SiteError('only a flow a recipe made can be removed here: remove it in Flows', 409, undefined, 'not_recipe_made');
@@ -788,7 +795,7 @@ export class SiteActions {
         if (!this.limiter.hit(`${siteId}:${actionId}:s`, limits.perSite, now)) return refuse('limit_site', 429, text.failure);
         // the flow must be there, published and on
         const flows = this.port();
-        const flow = flows ? await flows.get(SYSTEM_FLOWS, action.flowId).catch(() => undefined) : undefined;
+        const flow = flows ? await this.flowOf(flows, action.flowId).catch(() => undefined) : undefined;
         if (!flow || !flow.enabled || flow.publishedVersion === null) return refuse('flow_unavailable', 503, text.failure);
         await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), ipHash: ipHash || null });
         const route = pagePath && site.activeVersionId ? (await this.host.store.getVersion(site.activeVersionId))?.routes.find((r) => r.path === pagePath) : undefined;

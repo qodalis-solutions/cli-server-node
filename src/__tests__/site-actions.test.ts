@@ -402,4 +402,18 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const raised = await w.a.put(`/sites/${w.site.id}/actions/${made.action.id}`, { ...made.action, limit: { perVisitor: 5000 } });
         expect([raised.status, raised.body.code]).toEqual([400, 'invalid_action']);
     });
+
+    it('the recipe marker cannot be set through the flows HTTP API: a forged one is dropped, and the site does not offer to edit or remove such a flow', async () => {
+        const w = await world(kind);
+        const definition = { schema: 1, permissions: ['site:edit'], scope: { plugin: 'site', id: w.site.id }, nodes: [{ id: 'trigger', type: 'trigger.event', config: { event: 'site:action-pressed', filter: `data.siteId == '${w.site.id}'` } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e', from: 'trigger', to: 'done', port: 'out' }] };
+        const forged = (await request(h!.cli.app).post('/api/v1/qd/flows').send({ name: 'forged', definition, recipe: { recipe: 'email-me', params: { to: 'owner@example.com' } } })).body;
+        expect(forged.name).toBe('forged');
+        expect(forged.recipe).toBeUndefined();
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${forged.id}`)).body.recipe).toBeUndefined();
+        const made = (await w.notifyRecipe()).body;
+        const flow = (await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).body;
+        const changed = (await request(h!.cli.app).put(`/api/v1/qd/flows/${made.flow.id}`).send({ definition: { ...flow.definition, variables: { x: 1 } }, expectedRevision: flow.draftRevision, recipe: flow.recipe })).body;
+        expect(changed.recipe).toBeUndefined();
+        expect((await w.a.del(`/sites/${w.site.id}/automations/flow:${forged.id}`)).status).toBe(409);
+    });
 });

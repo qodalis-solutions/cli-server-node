@@ -15,6 +15,12 @@ const MAX_YAML_BODY_BYTES = 256 * 1024;
 type AuthLike = { userId?: string; userName?: string; permissions?: string[]; groups?: string[]; tokenId?: string };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
+/** The recipe marker is set by the plugin that made the flow, in this process, never by a request: whatever a body says about it is dropped. */
+const withoutRecipe = <T extends Record<string, unknown>>(b: T): Omit<T, 'recipe'> => {
+    const { recipe: _recipe, ...rest } = b;
+    return rest;
+};
+
 export function callerOf(req: Request): FlowsCaller {
     return callerFromAuth((req as Request & { qdServerAuth?: AuthLike }).qdServerAuth);
 }
@@ -161,7 +167,7 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
     router.post('/runs/:id/retry', wrap(async (req, res) => void res.json(await service.retry(callerOf(req), req.params.id))));
 
     router.get('/', wrap(async (req, res) => void res.json(await service.list(callerOf(req), req.query as Record<string, unknown>))));
-    router.post('/', wrap(async (req, res) => void res.status(201).json(await service.create(callerOf(req), body(req)))));
+    router.post('/', wrap(async (req, res) => void res.status(201).json(await service.create(callerOf(req), withoutRecipe(body(req))))));
     if (webhooks) {
         // The token of the flow's webhook trigger: only for who may edit the flow (it is the credential)
         const hook = async (req: Request, rotate: boolean) => {
@@ -178,7 +184,7 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
         router.post('/:id/webhook/rotate', wrap(async (req, res) => void res.json(await hook(req, true))));
     }
     router.get('/:id', wrap(async (req, res) => void res.json(await service.get(callerOf(req), req.params.id))));
-    router.put('/:id', wrap(async (req, res) => void res.json(await service.saveDraft(callerOf(req), req.params.id, body(req)))));
+    router.put('/:id', wrap(async (req, res) => void res.json(await service.saveDraft(callerOf(req), req.params.id, withoutRecipe(body(req))))));
     router.delete(
         '/:id',
         wrap(async (req, res) => {
