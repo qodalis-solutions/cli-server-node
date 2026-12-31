@@ -106,6 +106,15 @@ const colorsOf = (m: Record<string, any>): { primary?: string; background?: stri
     return { ...(hex(colors.primary) ? { primary: hex(colors.primary) } : {}), ...(hex(colors.background) ? { background: hex(colors.background) } : {}) };
 };
 
+/** The real store's `theme.schemes`: `{ id, name, primary, background }` of each scheme (its light colours, the theme's own where the scheme does not set them). */
+const schemesOf = (m: Record<string, any>): Array<{ id: string; name: string; primary: string; background: string }> => {
+    const base = colorsOf(m);
+    const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : undefined);
+    return (Array.isArray(m.schemes) ? m.schemes : [])
+        .filter((x: any) => x && typeof x === 'object' && typeof x.id === 'string')
+        .map((x: any) => ({ id: x.id, name: String(x.name ?? x.id), primary: hex(x.tokens?.colors?.primary) ?? base.primary ?? '#000000', background: hex(x.tokens?.colors?.background) ?? base.background ?? '#ffffff' }));
+};
+
 /** Pages, sections and blocks of the packed theme, counted from its files. */
 const countsOf = (files: DemoFile[]) => {
     let blocks = 0;
@@ -138,7 +147,7 @@ function item(t: DemoTheme, base: string) {
         ...(t.incompatible ? { reason: t.incompatible } : {}),
         updatedAt: '2026-12-31T00:00:00.000Z',
         siteThemeApi: 1,
-        theme: { id: t.themeId, name: t.title, description: t.description, api: 1, engine: String(manifest.engine ?? '1.0.0'), hasScripts: t.scripts.length > 0, schemes: Array.isArray(manifest.schemes) ? manifest.schemes.map((x: any) => (typeof x === 'string' ? x : x?.id ?? x?.name)).filter(Boolean) : ['light'], colors: colorsOf(manifest), counts: countsOf(t.files), validatedBy: 'engine', scriptsReviewed: t.scripts.length > 0 && t.scriptsReviewed, scripts: t.scripts },
+        theme: { id: t.themeId, name: t.title, description: t.description, api: 1, engine: String(manifest.engine ?? '1.0.0'), hasScripts: t.scripts.length > 0, schemes: schemesOf(manifest), colors: colorsOf(manifest), counts: countsOf(t.files), validatedBy: 'engine', scriptsReviewed: t.scripts.length > 0 && t.scriptsReviewed, scripts: t.scripts },
         tarball: `${base}/tarballs/${encodeURIComponent(t.name)}-${t.version}.tgz`,
         integrity: t.integrity,
         size: t.tarball.length,
