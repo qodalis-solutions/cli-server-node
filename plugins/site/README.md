@@ -134,7 +134,7 @@ an accepted type), `changed` (overwritten outside Files' API: the link was refre
 uses a missing file fails validation as an unknown media. Moves, renames and overwrites made through Files' API are followed (the
 plugin registers a usage provider: where a file is used, `Site <name>: <n> pages`), and Files asks before deleting a linked file.
 Unlinking (`DELETE /media/{id}`) never deletes the file; deleting a site removes only its links. Linking needs `site:edit` and
-`files:read`; an upload `site:edit`. The Python and .NET rules are in `CHOICES.md`, "Media on Files rules".
+`files:read`; an upload `site:edit`. **Linking a file from Files to a site publishes it at the site's public media address at once** (anyone with the address can read it; decision: kept, the Console says so when linking); a person without `site:read` sees only "Used by a site" for a linked file in Files. The Python and .NET rules are in `CHOICES.md`, "Media on Files rules".
 
 ## Security, in plain words
 
