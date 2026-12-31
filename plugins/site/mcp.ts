@@ -184,10 +184,21 @@ export class SiteMcpToolProvider {
             {
                 name: 'site_blocks_catalog',
                 description: 'The block catalogue: every block type with its category, whether it holds other blocks, and its settings (name, type, required, limits, options). A page document is `{ version: 1, blocks: [{ id, type, settings, children? }] }`',
-                inputSchema: schema({}),
+                inputSchema: schema({ site: { type: 'string', description: 'A site id: its catalogue also has the block styles of its theme and the blocks of the plugins (block packs); without it the engine\'s own catalogue' } }),
                 requiredPermissions: [SitePermissions.Read],
                 annotations: { readOnlyHint: true },
-                call: guarded(async () => json({ ...s.catalog() })),
+                call: guarded(async (args) => json({ ...(typeof args.site === 'string' && args.site ? await s.catalogOfSite(args.site) : s.catalog()) })),
+            },
+            {
+                name: 'site_block_packs_list',
+                description: 'The block packs other plugins added to the builder (for example `weather`): each pack with its blocks (`<plugin>:<name>`), whether it has a script and the public routes the script may call. Use a pack block in a page like any block',
+                inputSchema: schema({ ...PAGING }),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args) => {
+                    const result = s.listBlockPacks(paging(args));
+                    return json({ ...result }, result.items.map((p) => `${p.id}: ${p.blocks.map((b) => b.type).join(', ')}`).join('\n') || 'No block packs');
+                }),
             },
             {
                 name: 'site_page_create',

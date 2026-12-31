@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type request from 'supertest';
 import type { BlockPack } from '@qodalis/site-engine';
 import { ADMIN, api, publish, publishOnClient, startSite, type Harness } from './site/site-test-helpers';
+import { runCommand } from './command-test-helpers';
 import { hasEngineThemes, packTheme } from './site/theme-fixtures';
 
 const harnesses: Harness[] = [];
@@ -226,5 +227,31 @@ describe('the page policy of scripts (truth table)', () => {
         expect(policy).not.toMatch(/theme\.[0-9a-f]{20}\.js/);
         expect(policy).toMatch(/pack\.shop/);
         expect(policy).not.toMatch(/sandbox/);
+    });
+});
+
+describe('commands and MCP', () => {
+    it('`site blocks list` lists the packs and their blocks (and says so when there are none)', async () => {
+        const { h, blocks } = await start();
+        expect(JSON.stringify(await runCommand(h.cli, 'site blocks list'))).toMatch(/No block packs/);
+        blocks.register(shop());
+        const text = JSON.stringify(await runCommand(h.cli, 'site blocks list'));
+        expect(text).toContain('shop:grid');
+        const json = JSON.stringify(await runCommand(h.cli, 'site blocks list --json'));
+        expect(json).toContain('publicRoutes');
+    });
+
+    it('the MCP tools: site_block_packs_list, and site_blocks_catalog with a site has the pack blocks', async () => {
+        const { h, site, blocks } = await start();
+        blocks.register(shop());
+        const tools = h.plugin.mcpProviders[0].getTools();
+        const ctx = {} as any;
+        const packs = await tools.find((t) => t.name === 'site_block_packs_list')!.call({}, ctx);
+        expect(packs.isError).toBe(false);
+        expect(packs.structured).toMatchObject({ total: 1, items: [{ id: 'shop' }] });
+        const withSite = await tools.find((t) => t.name === 'site_blocks_catalog')!.call({ site: site.id }, ctx);
+        expect((withSite.structured as any).blocks.some((b: any) => b.type === 'shop:grid')).toBe(true);
+        const plain = await tools.find((t) => t.name === 'site_blocks_catalog')!.call({}, ctx);
+        expect((plain.structured as any).blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
     });
 });

@@ -350,6 +350,22 @@ A button can start a flow ("Request a callback", "Notify me"): the site owns **a
 
 > **MIGRATION STEP 7 IS FROZEN AT THE FIRST RELEASE.** It was edited in place while unreleased (themes, texts, scripts, actions and their tables); after release any change to the tables is a new step. See `CHOICES.md`.
 
+## Blocks from other plugins
+
+Any server plugin can add blocks to the builder, and those blocks may run JavaScript for visitors. The site plugin shares the service `site.blocks` (`services.get('site.blocks')`; a plugin that finds none goes on without blocks):
+
+```ts
+const result = context.services.get<{ register(pack: BlockPack): { ok: boolean; errors: unknown[] }; unregister(id: string): boolean }>('site.blocks')?.register({
+    id: 'weather', name: 'Weather',
+    blocks: [{ type: 'weather:forecast', name: 'Weather forecast', category: 'content', template: 'blocks/forecast.html', fields: [{ name: 'city', label: 'City', type: 'string' }] }],
+    css: ['css/weather.css'], js: ['js/weather.js'],
+    files: [{ path: 'blocks/forecast.html', content: '<div class="weather-forecast" data-city="{{city}}"></div>' } /* , css and js files */],
+    publicRoutes: ['/api/qd/weather/public/'], // the only routes of its own the script may call
+});
+```
+
+The pack is checked with the engine (`checkBlockPack`); a bad pack is refused (`ok: false`, the errors and one line in the log) and never throws. Packs live in memory and die with their plugin (`unregister`, or the server stopping). The Console reads them with `GET /block-packs` (paged), `GET /block-packs/{id}` and `GET /block-packs/{id}/files/{path}`; `GET /catalog?site=` has their blocks, each with `pack: { id, name }`. A pack's script runs while its plugin is registered, whatever the `themeScripts` setting says; the page policy rules for every mix of scripts (pack, uploaded theme, trusted theme, the owner's) are the table in CHOICES.md. The weather plugin is the example (`weather:forecast`, with the public route `GET /api/qd/weather/public/forecast`). `site blocks list` and the MCP tool `site_block_packs_list` show what is registered.
+
 ## Console
 
 The Site page (`@qodalis/console-module-site`) is copied into the package at build time (`npm run copy-console`, looking in
