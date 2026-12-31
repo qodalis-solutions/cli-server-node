@@ -647,6 +647,39 @@ describe('which tools the model gets', () => {
         expect((await room.store.conversations.get(c2.id))!.loadedTools).toEqual([...loadedTools.slice(0, 38), 'f_30']);
     });
 
+    it('a tool that is hidden (by the exclude setting, or by a permission the person lacks) is never preloaded, by a message or by a guide topic, and a call of it is an unknown tool', async () => {
+        const mk = (name: string, requiredPermissions: string[]): McpTool => ({ name, description: `The ${name} of the vault secret`, inputSchema: mcpObjectSchema({}, []), requiredPermissions, annotations: { readOnlyHint: true }, call: async () => ({ text: 'ran' }) });
+        const extraProviders: McpToolProvider[] = [{ name: 'vault', getTools: () => [mk('vault_peek', ['vault:read']), mk('secret_list', []), mk('vault_names', [])] }];
+        const guide = [{ topic: 'vault', title: 'Vault', text: 'Call vault_peek, secret_list and vault_names.' }];
+        const h = await harness({
+            extraTools: 50,
+            extraProviders,
+            guide,
+            // the person lacks the permission of vault_peek: the tool service does not list it (this test server is not protected, so the wrapper does what a protected one does)
+            wrapTools: (real) => ({
+                list: async (caller) => (await real.list(caller)).filter((t) => t.name !== 'vault_peek'),
+                classify: (caller, name, args) => real.classify(caller, name, args),
+                validate: (caller, name, args) => real.validate(caller, name, args),
+                preview: (caller, name, args, signal) => real.preview(caller, name, args, signal),
+                call: (caller, name, args, options) => real.call(caller, name, args, options),
+            }),
+            settings: { tools: ['f_*', 'vault_*', 'secret_*', 'server_info'], exclude: ['secret_list'] },
+            script: [[call('c1', 'secret_list'), call('c2', 'vault_peek'), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]],
+        });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('Look in the vault for the secret'));
+        await h.runner.idle(conv.id);
+        // the visible tool of the area and of the guide topic is preloaded; the two hidden ones are not
+        const loaded = (await h.store.conversations.get(conv.id))!.loadedTools;
+        expect(loaded).toContain('vault_names');
+        expect(loaded).not.toContain('secret_list');
+        expect(loaded).not.toContain('vault_peek');
+        for (const n of names(h, 1)) expect(['secret_list', 'vault_peek']).not.toContain(n);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result);
+        expect(results.map((r) => [r!.callId, r!.isError, r!.text])).toEqual([['c1', true, 'Unknown tool'], ['c2', true, 'Unknown tool']]);
+        expect((await h.store.conversations.get(conv.id))!.loadedTools).toEqual(loaded);
+    });
+
     it('the tools the guide topic names and the feature tools of an area the message names are loaded before the first step; "them" loads nothing by itself', async () => {
         const mk = (name: string, description: string, readOnly: boolean): McpTool => ({ name, description, inputSchema: mcpObjectSchema({}, []), requiredPermissions: [], annotations: readOnly ? { readOnlyHint: true } : {}, call: async () => ({ text: 'ok' }) });
         const extraProviders: McpToolProvider[] = [
