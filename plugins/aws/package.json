@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-aws",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "AWS cloud resource management plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

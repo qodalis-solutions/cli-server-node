@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-messaging-resend",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "Resend email (API and delivery webhooks) for the Qodalis server messaging plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

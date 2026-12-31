@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-reports",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "Reports for the Qodalis server: define a report once (datasets from the data explorer or code, parameters, stats, tables and charts), view it in the Console, export it (CSV, JSON, HTML, SVG, and XLSX/PDF with the store plugins) and send it on a schedule",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

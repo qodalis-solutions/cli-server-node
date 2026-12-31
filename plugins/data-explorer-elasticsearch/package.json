@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-data-explorer-elasticsearch",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "Elasticsearch data explorer provider plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
