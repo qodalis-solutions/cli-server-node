@@ -7,6 +7,10 @@ import {
 } from '@qodalis/server-node';
 import { DemoModule } from './demo-module';
 import { demoAiScripted } from './demo-ai-scripted';
+import * as aiPluginEntry from '../../plugins/ai/plugin';
+import * as ollamaPluginEntry from '../../plugins/ai-ollama/plugin';
+import * as anthropicPluginEntry from '../../plugins/ai-anthropic/plugin';
+import * as openAiPluginEntry from '../../plugins/ai-openai/plugin';
 import { registerDemoEvents } from './demo-events';
 import { weatherPluginEntry } from '@qodalis/server-plugin-weather';
 import { dockerPluginEntry } from '@qodalis/server-plugin-docker';
@@ -181,6 +185,11 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         builder.addPlugin(weatherPluginEntry);
         // The assistant with a scripted model (no network): only when QD_AI_SCRIPTED=1, to try its API by hand
         if (process.env.QD_AI_SCRIPTED === '1') demoAiScripted.configure(builder);
+        // The assistant with a real model: QD_AI_CONNECTION names a stored connection of kind ai (Ollama, Anthropic, OpenAI) and QD_AI_MODEL a model of it
+        else if (process.env.QD_AI_CONNECTION && process.env.QD_AI_MODEL) {
+            builder.addPlugin(aiPluginEntry, { connection: process.env.QD_AI_CONNECTION, model: process.env.QD_AI_MODEL, ...(process.env.QD_DEMO_AI_CONSOLE_DIST ? { consoleDir: process.env.QD_DEMO_AI_CONSOLE_DIST } : {}) });
+            for (const entry of [ollamaPluginEntry, anthropicPluginEntry, openAiPluginEntry]) builder.addPlugin(entry);
+        }
         // A backend a mount can attach (`secrets mount-add`); it mounts nothing by itself
         builder.addPlugin(hashicorpSecretsPluginEntry);
         builder.addPlugin(azureSecretsPluginEntry);

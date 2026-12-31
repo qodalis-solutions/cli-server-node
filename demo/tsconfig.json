@@ -11,6 +11,7 @@
         "resolveJsonModule": true,
         "paths": {
             "@qodalis/server-node": ["../src/index.ts"],
+            "@qodalis/server-plugin-ai": ["../plugins/ai/index.ts"],
             "@qodalis/server-abstractions": ["../packages/abstractions/src/index.ts"],
             "@qodalis/server-plugin-filesystem": ["../plugins/filesystem/index.ts"],
             "@qodalis/server-plugin-filesystem-json": ["../plugins/filesystem-json/index.ts"],

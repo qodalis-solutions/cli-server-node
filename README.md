@@ -99,6 +99,8 @@ npx -p @qodalis/server-node qodalis-server
 | `QD_DEMO_EVENTS` | `memory` | Demo: `database` runs the events over the demo database, `rabbitmq` over RabbitMQ (with `QD_RABBITMQ_URL` and `QD_EVENTS_SECRET`); see [Try the services with the demo](#try-the-services-with-the-demo) |
 | `QD_DEMO_EVENTS_DB` | `sqlite` | Demo: `postgres` keeps the database transport's tables in the PostgreSQL database of `QD_DEMO_POSTGRES` |
 | `QD_DEMO_POSTGRES` / `QD_DEMO_REDIS_URL` / `QD_DEMO_CHROMIUM` | none | Demo: a PostgreSQL connection string for a second database, a Redis url for the demo's settings, the path of a Chromium for the PDF reports |
+| `QD_AI_CONNECTION` / `QD_AI_MODEL` | none | Demo: both set, the demo mounts the assistant (`ai`) and the Ollama, Anthropic and OpenAI provider plugins with this stored connection (kind `ai`) and this model; `QD_DEMO_AI_CONSOLE_DIST` points the assistant's page at a local Console build |
+| `QD_AI_SCRIPTED` | none | Demo: `1` mounts the assistant with a scripted model (no network), to try its API by hand; wins over `QD_AI_CONNECTION` |
 | `QD_SHELL_ID` | set by the server | Marker in the environment of every remote shell, used to collect processes that escaped it on cleanup; not a setting |
 
 Plugin authors who only need the base types can depend on [`@qodalis/server-abstractions`](packages/abstractions/README.md) (zero dependencies).
