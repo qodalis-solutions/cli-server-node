@@ -878,7 +878,10 @@ export class SiteActions {
             return { ok: false, status, code: 'refused', message, redirect: null, site, pagePath };
         };
         // a site in maintenance, or never published, takes no presses
-        if (site.maintenance || !site.activeVersionId) return refuse('unavailable', 503, text.failure);
+        if (site.maintenance || !site.activeVersionId) {
+            pagePath = ''; // nothing is live: no page of the visitor's choosing is a target
+            return refuse('unavailable', 503, text.failure);
+        }
         // the page the visitor is sent back to (and the event's page) is a page of this site that is live, else the site's root: never a path the visitor made up
         if (pagePath) {
             const live = await this.host.store.getVersion(site.activeVersionId);
@@ -894,7 +897,8 @@ export class SiteActions {
                 return undefined;
             }
         })();
-        const requestPort = asked?.port ?? '';
+        // the port is read from the Host header itself: `new URL` drops a port that is the default of `http` (`shop:80`), which is not the default of `https`
+        const requestPort = asked ? (/:(\d{1,5})$/.exec((req.host ?? '').trim())?.[1] ?? '') : '';
         const schemes = new Set(['https', ...(req.scheme === 'http' ? ['http'] : [])]);
         const allowedOrigins = new Set<string>();
         const hostsOf = site.hosts.map((h) => h.toLowerCase());

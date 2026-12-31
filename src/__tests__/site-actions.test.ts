@@ -174,6 +174,25 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await press('http://www.shop.example.org')).body.code).toBe('refused');
     });
 
+    it('a press for a site that is not published sends a browser back to the root, never to the visitor\'s page; a Host that names the default port of http still compares with its port', async () => {
+        const w = await world(kind);
+        const other = await w.a.site({ name: 'Draft', pathPrefix: '/draft' });
+        const otherPage = await w.a.page(other.id, { title: 'P', slug: 'p' });
+        const made = await w.a.post(`/sites/${other.id}/actions/from-recipe`, { recipe: 'notify-me', params: { message: 'x' }, target: { kind: 'button', pageId: otherPage.id, blockId: 'cta', field: 'primaryLink' }, name: 'Draft action' });
+        expect(made.status).toBeLessThan(300);
+        const res = await w.a.agent.post(`/api/qd/site/public/sites/${other.id}/actions/${made.body.action.id}`).set({ Host: HOST, Origin: `https://${HOST}`, Accept: 'text/html' }).type('form').send({ _page: '/evil/path' });
+        expect(res.status).toBe(303);
+        expect(res.headers.location).toBe('/draft');
+        // `shop:80` is the port 80, which is not the default of https: https://shop.example.com is another origin than https://shop.example.com:80
+        const created = (await w.notifyRecipe()).body;
+        await w.a.put(`/sites/${w.site.id}`, { hosts: [HOST] });
+        await publish(w.a, w.site.id, [w.site.homePageId]);
+        const at80 = `${HOST}:80`;
+        expect((await w.press(created.action.id, {}, { Origin: `https://${HOST}`, Host: at80 })).body.code).toBe('refused');
+        expect((await w.press(created.action.id, {}, { Origin: `https://${HOST}:80`, Host: at80 })).body.ok).toBe(true);
+        expect((await w.press(created.action.id, {}, { Origin: `http://${HOST}`, Host: at80 })).body.ok).toBe(true);
+    });
+
     it('a press refused because the flow is not there or is off does not use the visitor\'s budget', async () => {
         const w = await world(kind);
         const created = (await w.notifyRecipe()).body;
