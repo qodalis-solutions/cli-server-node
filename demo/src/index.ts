@@ -28,6 +28,7 @@ import { QdAdminBuilder } from '@qodalis/server-plugin-admin';
 import { QdContentBuilder, SYSTEM_CALLER as SYSTEM_CONTENT_CALLER } from '@qodalis/server-plugin-content';
 import { aboutDocument, homeDocument, landingDocument } from './demo-site';
 import { seedSiteInteractions } from './demo-site-interactions';
+import { startDemoThemeStore } from './demo-theme-store';
 import { QdSiteBuilder, SYSTEM_CALLER as SITE_SYSTEM_CALLER } from '@qodalis/server-plugin-site';
 import { QdMessagingBuilder } from '@qodalis/server-plugin-messaging';
 import { QdReportsBuilder } from '@qodalis/server-plugin-reports';
@@ -507,6 +508,16 @@ void usersPlugin.ready.then(async () => {
 // QD_DEMO_CONSOLE_DIST: a local build of the Console (its dist folder, with index.html) for the admin plugin; unset: the embedded or sibling build.
 const adminBuilder = new QdAdminBuilder().setAuthProvider(usersPlugin.serverAuth).setRegisteredJobs(1); // number of registered jobs above
 if (process.env.QD_DEMO_CONSOLE_DIST?.trim()) adminBuilder.setConsoleDir(process.env.QD_DEMO_CONSOLE_DIST.trim());
+// QD_DEMO_THEME_STORE=1: a stand-in Plugin store with a few site themes (QD_DEMO_THEME_STORE_PORT, default 18147, 127.0.0.1 only), so the Themes page's Store tab has something to show.
+// It is plain http, so nothing from it is trusted by the rule: a theme with scripts installs sandboxed (the administrator's trust switch can be tried).
+if (process.env.QD_DEMO_THEME_STORE === '1') {
+    const storePort = Number(process.env.QD_DEMO_THEME_STORE_PORT ?? 18147);
+    startDemoThemeStore(storePort, path.join(__dirname, '..', '..', 'plugins', 'site', 'bundled-themes')).then(
+        (store) => console.log(`Demo theme store on ${store.url}`),
+        (err) => console.error(`Demo theme store did not start: ${String(err)}`),
+    );
+    adminBuilder.setMarketplace({ url: `http://localhost:${storePort}` });
+}
 const adminPlugin = adminBuilder.build({
         registry,
         eventSocketManager,
