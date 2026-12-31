@@ -14,7 +14,7 @@ import type { SiteCaller } from './service';
 export interface PluginStoreApi {
     readonly url: string;
     json(path: string): Promise<unknown>;
-    download(url: string, maxBytes: number): Promise<Uint8Array>;
+    download(url: string, maxBytes: number, options?: { extraHosts?: readonly string[] }): Promise<Uint8Array>;
     integrity(bytes: Uint8Array): string;
     unpack(bytes: Uint8Array, maxBytes: number): { root: string; files: Map<string, Buffer> };
 }
@@ -113,6 +113,28 @@ function storeItem(i: Record<string, unknown>): Record<string, unknown> {
  */
 export const storeWordCounts = (httpsStore: boolean, reviewed: boolean, listed: readonly ThemeScriptHash[] | undefined): boolean => httpsStore && reviewed && !!listed && listed.length > 0;
 
+const PICTURE_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:png|jpe?g|webp|avif)$/i;
+const MAX_PICTURE_BYTES = 2 * 1024 * 1024;
+const PICTURE_CACHE_ENTRIES = 24;
+/** Hosts besides the store's, the registry's and `downloadHosts` a picture may come from: the CDN the store serves its files through. */
+const PICTURE_HOSTS: readonly string[] = ['cdn.jsdelivr.net'];
+const lastSegment = (address: string): string => {
+    try {
+        return decodeURIComponent(new URL(address).pathname.split('/').pop() ?? '');
+    } catch {
+        return '';
+    }
+};
+
+/** PNG, JPEG, WebP or AVIF by the first bytes; anything else (SVG, HTML, text) is not a picture here. */
+function sniffPicture(b: Buffer): string | undefined {
+    if (b.length > 12 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG' && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return 'image/png';
+    if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+    if (b.length > 12 && b.toString('latin1', 4, 8) === 'ftyp' && /^(?:avif|avis)$/.test(b.toString('latin1', 8, 12))) return 'image/avif';
+    return undefined;
+}
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -138,6 +160,8 @@ export class SiteThemeStore {
             mono?: () => number;
             /** The caller of what the server does by itself (withdrawing a trust). */
             system: SiteCaller;
+            /** The address of the site API (`/api/v1/qd/site`): the pictures of the store's themes are sent from it. */
+            prefix: string;
         },
     ) {}
 
@@ -185,7 +209,11 @@ export class SiteThemeStore {
             const have = installed.find((t: ThemeRecord) => t.package === name) ?? (themeId ? installed.find((t: ThemeRecord) => t.id === themeId && t.source === 'store') : undefined);
             const version = text(i.latest, 64) ?? text(i.version, 64);
             const info = isObject(i.theme) ? i.theme : undefined;
-            return { ...storeItem(i), name, willTrustScripts: storeWordCounts(httpsStore, info?.scriptsReviewed === true, scriptsOf(info?.scripts)), installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
+            const picked = storeItem(i);
+            const themeInfo = isObject(i.theme) ? i.theme : undefined;
+            const pics = this.pictureAddresses(name, text(i.version, 64) ?? text(i.latest, 64), themeInfo);
+            if (isObject(picked.theme)) picked.theme = { ...picked.theme, ...(pics.cover ? { cover: pics.cover } : {}), screenshots: pics.screenshots };
+            return { ...picked, name, willTrustScripts: storeWordCounts(httpsStore, info?.scriptsReviewed === true, scriptsOf(info?.scripts)), installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
         });
         return {
             items,
@@ -198,6 +226,18 @@ export class SiteThemeStore {
     // ------------------------------------------------------------------ installing
 
     /** What the store answers for a name (and version): where the tarball is, its integrity and who published it. */
+    private async askItem(name: string, version?: string): Promise<Record<string, unknown>> {
+        const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
+        if (version) qs.set('version', version);
+        const answer = await this.ask(`/resolve?${qs}`);
+        if (answer === undefined) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
+        const matches = isObject(answer) && Array.isArray(answer.matches) ? answer.matches.filter(isObject) : undefined;
+        if (!matches) throw this.storeUnavailable('unreachable', 'unexpected answer');
+        const item = matches.find((m) => m.name === name);
+        if (!item || item.listed === false) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
+        return item;
+    }
+
     private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed: boolean; scripts?: ThemeScriptHash[]; publisher?: string }> {
         const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
         if (version) qs.set('version', version);
@@ -317,6 +357,55 @@ export class SiteThemeStore {
         if (!files.some((f) => f.path === 'theme.json') || json?.qodalis?.kind !== 'site-theme') throw new SiteError(`${name} is not a site theme package (it needs theme.json and "qodalis": { "kind": "site-theme" } in package.json)`, 400, undefined, 'not_a_theme');
         if (json.version !== version) throw new SiteError(`the tarball is version ${String(json.version)}, not ${version}`, 502, undefined, 'integrity_mismatch');
         return files;
+    }
+
+    // ------------------------------------------------------------------ pictures
+
+    private readonly pictures = new Map<string, { bytes: Buffer; type: string }>();
+
+    /**
+     * `GET /themes/store/pictures?name=<package>&version=<v>&file=cover|<screenshot name>`: a picture of a store theme, fetched by the server (the Console's own policy lets
+     * a page show only pictures from the server itself). The address is the one in the store's answer for that theme, never one the client names; the download has the guards of
+     * every download here (the store's host, jsDelivr and `downloadHosts`, checked redirects, no private address) and at most 2 MB; only what the first bytes say is a PNG, JPEG,
+     * WebP or AVIF is sent (never SVG). A small cache keeps the last ones.
+     */
+    async picture(query: Record<string, unknown>, caller: SiteCaller): Promise<{ bytes: Buffer; type: string }> {
+        this.o.themes.requireRead(caller);
+        const name = typeof query.name === 'string' ? query.name : '';
+        const version = typeof query.version === 'string' && query.version ? query.version : undefined;
+        const file = typeof query.file === 'string' ? query.file : '';
+        if (!NPM_NAME.test(name)) throw new SiteError('name must be an npm package name', 400, 'name', 'invalid_name');
+        if (version !== undefined && !SEMVER.test(version)) throw new SiteError('version must be x.y.z', 400, 'version', 'invalid_version');
+        if (file !== 'cover' && !PICTURE_FILE.test(file)) throw new SiteError('file must be cover or the name of a screenshot', 400, 'file', 'invalid_file');
+        const key = `${name}\n${version ?? ''}\n${file}`;
+        const kept = this.pictures.get(key);
+        if (kept) return kept;
+        const info = (await this.askItem(name, version)).theme;
+        const theme = isObject(info) ? info : undefined;
+        const address = file === 'cover' ? text(theme?.cover, 2000) : (Array.isArray(theme?.screenshots) ? theme.screenshots : []).filter((x): x is string => typeof x === 'string').find((x) => lastSegment(x) === file);
+        if (!address) throw new SiteError('the Plugin store has no such picture', 404, 'file', 'picture_not_found');
+        let bytes: Uint8Array;
+        try {
+            bytes = await this.api().download(address, MAX_PICTURE_BYTES, { extraHosts: PICTURE_HOSTS });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (/too large/.test(message)) throw new SiteError('the picture is larger than 2 MB', 413, undefined, 'too_large');
+            if (/download refused/.test(message)) throw new SiteError('the Plugin store sent this picture to an address this server does not download from', 502, undefined, 'download_refused');
+            throw this.storeUnavailable('unreachable', 'the picture could not be downloaded');
+        }
+        const buffer = Buffer.from(bytes);
+        const type = sniffPicture(buffer);
+        if (!type) throw new SiteError('the file is not a PNG, JPEG, WebP or AVIF picture', 415, undefined, 'not_an_image');
+        if (this.pictures.size >= PICTURE_CACHE_ENTRIES) this.pictures.delete(this.pictures.keys().next().value as string);
+        this.pictures.set(key, { bytes: buffer, type });
+        return { bytes: buffer, type };
+    }
+
+    /** The addresses of a store item's pictures on this server (the store's own addresses never reach the client). */
+    private pictureAddresses(name: string, version: string | undefined, theme: Record<string, unknown> | undefined): { cover?: string; screenshots: string[] } {
+        const address = (file: string) => `${this.o.prefix}/themes/store/pictures?${new URLSearchParams({ name, ...(version ? { version } : {}), file })}`;
+        const shots = (Array.isArray(theme?.screenshots) ? theme.screenshots : []).filter((x): x is string => typeof x === 'string').map(lastSegment).filter((f) => PICTURE_FILE.test(f) && f !== 'cover');
+        return { ...(typeof theme?.cover === 'string' && theme.cover ? { cover: address('cover') } : {}), screenshots: [...new Set(shots)].slice(0, 10).map(address) };
     }
 
     // ------------------------------------------------------------------ updates

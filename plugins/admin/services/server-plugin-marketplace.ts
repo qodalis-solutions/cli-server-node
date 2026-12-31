@@ -71,7 +71,7 @@ export interface PluginStoreApi {
     /** `GET <store>/api/v1/qd/marketplace<path>`: the JSON, undefined for a 404; throws `ConsoleMarketplaceError` (502 `plugin store unreachable`) otherwise. */
     json(path: string): Promise<unknown>;
     /** The bytes of a tarball: only from an allowed host, at most `maxBytes`. */
-    download(url: string, maxBytes: number): Promise<Uint8Array>;
+    download(url: string, maxBytes: number, options?: { extraHosts?: readonly string[] }): Promise<Uint8Array>;
     /** `sha512-<base64>` of bytes, as npm and the store write an integrity. */
     integrity(bytes: Uint8Array): string;
     /** The files of an npm tarball below its top folder (`package/`), at most `maxBytes` unpacked; a file outside the folder or an unreadable archive throws. */
@@ -783,7 +783,7 @@ export class ServerPluginMarketplace {
             url: this.url,
             install: this.install,
             json: (path) => this.getJson(`${this.url}${MARKETPLACE_API_PATH}${path}`),
-            download: (url, maxBytes) => this.downloadFrom(url, maxBytes),
+            download: (url, maxBytes, options) => this.downloadFrom(url, maxBytes, options?.extraHosts),
             integrity: sha512Integrity,
             unpack: (bytes, maxBytes) => {
                 // The one strict reader (npm-tarball.ts, a byte-for-byte copy of the store's), used for theme installs: whatever it is open to interpretation about, it refuses
@@ -1796,7 +1796,7 @@ export class ServerPluginMarketplace {
      * a name that resolves to a private, loopback or link-local address is refused (the store's own host excepted: an operator may run it locally). An error never carries what the
      * other side answered.
      */
-    private async downloadFrom(url: string, maxBytes: number): Promise<Uint8Array> {
+    private async downloadFrom(url: string, maxBytes: number, extraHosts: readonly string[] = []): Promise<Uint8Array> {
         let current = url;
         for (let hop = 0; hop <= 3; hop++) {
             let parsed: URL;
@@ -1807,7 +1807,7 @@ export class ServerPluginMarketplace {
             }
             const secure = parsed.protocol === 'https:' || (hop === 0 && parsed.protocol === 'http:' && this.url.startsWith('http:'));
             const bare = parsed.hostname.replace(/^\[|\]$/g, '');
-            if (!secure || !this.downloadHosts.has(parsed.host.toLowerCase()) || parsed.username || parsed.password || isIP(bare)) {
+            if (!secure || !(this.downloadHosts.has(parsed.host.toLowerCase()) || extraHosts.includes(parsed.host.toLowerCase())) || parsed.username || parsed.password || isIP(bare)) {
                 throw new ConsoleMarketplaceError(502, `download refused: ${parsed.host.slice(0, 100)} is not a host the plugin store's downloads may come from`);
             }
             let res: MarketplaceFetchResponse;

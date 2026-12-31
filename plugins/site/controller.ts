@@ -364,6 +364,11 @@ export function createSiteController(service: SiteService): Router {
     router.get('/themes/store', wrap(async (req, res) => {
         res.json(await service.themeStore.list(q(req), caller(req)));
     }));
+    router.get('/themes/store/pictures', wrap(async (req, res) => {
+        const { bytes, type } = await service.themeStore.picture(q(req), caller(req));
+        // a picture, whatever else it might be taken for: sniffing off, no script, no frame, kept by the browser of this person only
+        res.set({ 'Content-Type': type, 'Content-Length': String(bytes.length), 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'" }).send(bytes);
+    }));
     router.post('/themes/store/install', wrap(async (req, res) => {
         const { theme, created } = await service.themeStore.install(req.body, caller(req));
         res.status(created ? 201 : 200).json(theme);

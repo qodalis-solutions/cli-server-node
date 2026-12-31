@@ -604,6 +604,79 @@ d('what the routes send of a store theme (the Console needs integrity and who ga
     });
 });
 
+d('pictures of store themes are sent by this server', () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
+    const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 2)]);
+    const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(20)]);
+    const AVIF = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypavif'), Buffer.alloc(20)]);
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const pic = (env: Env, query: string) => request(env.h.cli.app).get(`${ADMIN}/themes/store/pictures?${query}`).buffer(true).parse((res, cb) => { const c: Buffer[] = []; res.on('data', (x: Buffer) => c.push(x)); res.on('end', () => cb(null, Buffer.concat(c))); });
+    const q = (o: Record<string, string>) => new URLSearchParams({ name: NAME, ...o }).toString();
+
+    it('the list sends the addresses of this route, never the store\'s own; the route sends the bytes with the headers of a picture; the CDN and the store host are allowed', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, {
+            themeId: 'harbor', versions: [{ version: '1.0.0', files: harbor('1.0.0') }],
+            cover: { url: 'https://cdn.jsdelivr.net/npm/@acme/site-theme-harbor@1.0.0/screenshots/cover.png', bytes: PNG },
+            screenshots: [{ url: 'https://market.test/files/home.jpg', bytes: JPEG }, { url: 'https://cdn.jsdelivr.net/x/pricing.webp', bytes: WEBP }, { url: 'https://cdn.jsdelivr.net/x/photo.avif', bytes: AVIF }],
+        });
+        const env = await start(net);
+        const item = (await env.get('/themes/store')).body.items[0];
+        expect(item.theme.cover).toBe(`/api/v1/qd/site/themes/store/pictures?name=${encodeURIComponent(NAME)}&version=1.0.0&file=cover`);
+        expect(item.theme.screenshots).toEqual(['home.jpg', 'pricing.webp', 'photo.avif'].map((f) => `/api/v1/qd/site/themes/store/pictures?name=${encodeURIComponent(NAME)}&version=1.0.0&file=${f}`));
+        expect(JSON.stringify(item)).not.toMatch(/jsdelivr|market\.test\/files/);
+        for (const [file, bytes, type] of [['cover', PNG, 'image/png'], ['home.jpg', JPEG, 'image/jpeg'], ['pricing.webp', WEBP, 'image/webp'], ['photo.avif', AVIF, 'image/avif']] as const) {
+            const res = await pic(env, q({ version: '1.0.0', file }));
+            expect([file, res.status, res.headers['content-type']]).toEqual([file, 200, type]);
+            expect(Buffer.compare(res.body as Buffer, bytes)).toBe(0);
+            expect(res.headers['cache-control']).toBe('private, max-age=3600');
+            expect(res.headers['x-content-type-options']).toBe('nosniff');
+            expect(res.headers['content-security-policy']).toMatch(/^sandbox; default-src 'none'/);
+        }
+        // the second request for a picture is served from the cache: the store is not asked again
+        const calls = net.calls.length;
+        expect((await pic(env, q({ version: '1.0.0', file: 'cover' }))).status).toBe(200);
+        expect(net.calls.length).toBe(calls);
+    });
+
+    it('refuses: an address the store sent that is not an allowed host, a file that is not an image, one larger than 2 MB, an SVG, a picture the store does not list, a client\'s own address, bad input', async () => {
+        const net = new FakeServerNet();
+        const files = harbor('1.0.0');
+        net.publishTheme('@acme/elsewhere', { themeId: 'harbor', versions: [{ version: '1.0.0', files }], cover: { url: 'https://evil.test/cover.png', bytes: PNG } });
+        net.publishTheme('@acme/text', { themeId: 'harbor', versions: [{ version: '1.0.0', files }], cover: { url: 'https://market.test/files/cover.png', bytes: Buffer.from('<html>not a picture</html>') } });
+        net.publishTheme('@acme/huge', { themeId: 'harbor', versions: [{ version: '1.0.0', files }], cover: { url: 'https://market.test/files/huge.png', bytes: Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]) } });
+        net.publishTheme('@acme/svg', { themeId: 'harbor', versions: [{ version: '1.0.0', files }], cover: { url: 'https://market.test/files/cover.svg', bytes: SVG }, screenshots: [{ url: 'https://market.test/files/art.png', bytes: SVG }] });
+        net.publishTheme('@acme/none', { themeId: 'harbor', versions: [{ version: '1.0.0', files }] });
+        const env = await start(net);
+        const code = async (name: string, extra: Record<string, string> = { file: 'cover' }) => {
+            const res = await pic(env, new URLSearchParams({ name, ...extra }).toString());
+            return [res.status, (JSON.parse(Buffer.from(res.body as Buffer).toString('utf8') || '{}') as { code?: string }).code];
+        };
+        expect(await code('@acme/elsewhere')).toEqual([502, 'download_refused']);
+        expect(net.calls.some((c) => c.startsWith('https://evil.test'))).toBe(false);
+        expect(await code('@acme/text')).toEqual([415, 'not_an_image']);
+        expect(await code('@acme/huge')).toEqual([413, 'too_large']);
+        expect(await code('@acme/svg')).toEqual([415, 'not_an_image']);
+        expect(await code('@acme/svg', { file: 'art.png' })).toEqual([415, 'not_an_image']);
+        expect(await code('@acme/none')).toEqual([404, 'picture_not_found']);
+        expect(await code(NAME)).toEqual([404, 'theme_not_found']);
+        // an address of the client's is not looked at; the file name must be one the store lists
+        expect(await code('@acme/none', { file: 'https://evil.test/x.png' })).toEqual([400, 'invalid_file']);
+        expect(await code('@acme/none', { file: '../x.png' })).toEqual([400, 'invalid_file']);
+        expect(await code('@acme/none', { file: 'secret.png' })).toEqual([404, 'picture_not_found']);
+        expect(await code('Not A Name')).toEqual([400, 'invalid_name']);
+        expect(await code('@acme/none', { file: 'cover', version: '1' })).toEqual([400, 'invalid_version']);
+    });
+
+    it('needs site:read', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', versions: [{ version: '1.0.0', files: harbor('1.0.0') }], cover: { url: 'https://market.test/files/cover.png', bytes: PNG } });
+        const env = await start(net);
+        const caller = { name: 'nobody', can: () => false } as any;
+        await expect((env.site as any).service.themeStore.picture({ name: NAME, file: 'cover' }, caller)).rejects.toMatchObject({ status: 403 });
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();

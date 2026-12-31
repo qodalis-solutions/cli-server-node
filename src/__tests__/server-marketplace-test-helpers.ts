@@ -120,7 +120,7 @@ export class FakeServerNet {
     readonly calls: string[] = [];
     readonly distTags = new Map<string, Record<string, string>>();
     /** Site themes of the store (`kind=site-theme`) and their versions. */
-    readonly themes = new Map<string, { status?: string; title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ status?: string; version: string; integrity: string; tarball: string; size: number; hasScripts: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> }> }>();
+    readonly themes = new Map<string, { cover?: string; screenshots?: string[]; status?: string; title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ status?: string; version: string; integrity: string; tarball: string; size: number; hasScripts: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> }> }>();
     marketplaceDown = false;
     /** As the marketplace before `platform` filtered the list: every server plugin, whatever `platform` says. */
     ignorePlatformFilter = false;
@@ -151,12 +151,16 @@ export class FakeServerNet {
     /** Addresses that answer a redirect (302 with this location, whatever else is said): for the download hop checks. */
     readonly redirects = new Map<string, string>();
 
+    /** Files the fake serves by address (pictures of themes): `{ bytes }`. */
+    readonly pictureFiles = new Map<string, Buffer>();
+
     /** The `redirect` mode each request was made with (by address). */
     readonly redirectModes = new Map<string, string | undefined>();
 
     readonly fetch: MarketplaceFetch = async (url, init) => {
         this.calls.push(url);
         this.redirectModes.set(url, init?.redirect);
+        if (this.pictureFiles.has(url)) return bytesResponse(this.pictureFiles.get(url)!);
         if (this.redirects.has(url)) return { ok: false, status: 302, headers: { get: (n: string) => (n.toLowerCase() === 'location' ? this.redirects.get(url)! : null) }, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
         if (url.startsWith(MARKET) || url.startsWith(this.storeBase)) {
             if (this.marketplaceDown) throw new TypeError('fetch failed');
@@ -196,10 +200,14 @@ export class FakeServerNet {
             incompatible?: string;
             title?: string;
             status?: string;
+            /** The pictures the store lists for the theme, by address (the bytes are served at it). */
+            cover?: { url: string; bytes: Buffer };
+            screenshots?: Array<{ url: string; bytes: Buffer }>;
             versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; status?: string; scripts?: Array<{ path: string; sha256: string; size?: number }> | 'omit'; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
         },
     ): void {
-        const entry = { ...(options.status ? { status: options.status } : {}), title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
+        for (const p of [...(options.cover ? [options.cover] : []), ...(options.screenshots ?? [])]) this.pictureFiles.set(p.url, p.bytes);
+        const entry = { ...(options.cover ? { cover: options.cover.url } : {}), ...(options.screenshots ? { screenshots: options.screenshots.map((x) => x.url) } : {}), ...(options.status ? { status: options.status } : {}), title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
         for (const v of options.versions) {
             const tarball = makeTarball(Object.fromEntries(v.files.map((f) => [`package/${f.path}`, typeof f.content === 'string' ? f.content : Buffer.from(f.content)])));
             const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
@@ -303,7 +311,7 @@ export class FakeServerNet {
             updatedAt: '2026-12-30T00:00:00.000Z',
             adminNote: 'not for clients',
             siteThemeApi: 1,
-            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: [{ id: 'light', name: 'Light', primary: '#17456f', background: '#fbfaf6' }, { id: 'pine', name: 'Pine', primary: '#1f5a47', background: '#fbfbf6' }], colors: { primary: '#17456f', background: '#fbfaf6' }, validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
+            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: [{ id: 'light', name: 'Light', primary: '#17456f', background: '#fbfaf6' }, { id: 'pine', name: 'Pine', primary: '#1f5a47', background: '#fbfbf6' }], colors: { primary: '#17456f', background: '#fbfaf6' }, ...(e.cover ? { cover: e.cover } : {}), screenshots: e.screenshots ?? [], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
             tarball: v.tarball,
             integrity: v.integrity,
             size: v.size,

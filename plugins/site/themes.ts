@@ -461,6 +461,10 @@ export class SiteThemes {
     }
 
     /** `site:themes` for the store routes. */
+    requireRead(caller: SiteCaller): void {
+        this.o.require(caller, SitePermissions.Read);
+    }
+
     requireThemes(caller: SiteCaller): void {
         this.o.require(caller, SitePermissions.Themes);
     }
