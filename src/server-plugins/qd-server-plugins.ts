@@ -399,6 +399,24 @@ export class QdServerPlugins implements IQdServerPlugins {
     private authWaiters: Array<() => void> = [];
     /** The host's packages (installed without an entry) at this start: loaded plugins for the dependencies. */
     private hostPackages: QdPluginGraphHost[] = [];
+    /**
+     * The one rule for sharing a service (`context.provide`, `services.set`, also for a plugin the host mounts in code): a service the host or another plugin already shares is not
+     * replaced (an error naming both; the plugin fails to load); a plugin may always replace its own; one its provider declared `replaceable` may be replaced by any plugin.
+     */
+    claimService(services: { has(name: string): boolean; set(name: string, value: unknown): void }, plugin: string, name: string, value: unknown, replaceable: boolean, logger?: QdPluginLogger): void {
+        if (services.has(name)) {
+            const previous = this.providers.get(name);
+            if (previous !== plugin && !(previous !== undefined && this.replaceable.has(name))) {
+                throw new Error(`the plugin "${plugin}" cannot provide the service "${name}": it is already provided by ${previous === undefined ? 'the host' : `the plugin "${previous}"`}`);
+            }
+            if (previous !== undefined && previous !== plugin) logger?.warn(`replaces the service ${name} provided by ${previous}`);
+        }
+        services.set(name, value);
+        this.providers.set(name, plugin);
+        if (replaceable) this.replaceable.add(name);
+        else this.replaceable.delete(name);
+    }
+
     /** A service the host mounted for a plugin (`shared` of its result) belongs to that plugin: another plugin cannot replace it. */
     noteProvider(name: string, plugin: string): void {
         if (!this.providers.has(name)) this.providers.set(name, plugin);
@@ -845,22 +863,7 @@ export class QdServerPlugins implements IQdServerPlugins {
                 : undefined;
         /** The settings providers this plugin registered: `connections.forSetting` reads their `connection` settings. */
         const ownProviders: QdStoredConfigProvider[] = [];
-        // A service already shared (by the host or by another plugin) is not replaced: the plugin fails to load, naming both. A plugin may replace its own, and a service whose
-        // provider declared it replaceable (an override point it designed) may be replaced by any plugin.
-        const claim = (name: string, value: unknown, replaceable: boolean): void => {
-            const services = host.builder.pluginServices;
-            if (services.has(name)) {
-                const previous = this.providers.get(name);
-                if (previous !== candidate.name && !(previous !== undefined && this.replaceable.has(name))) {
-                    throw new Error(`the plugin "${candidate.name}" cannot provide the service "${name}": it is already provided by ${previous === undefined ? 'the host' : `the plugin "${previous}"`}`);
-                }
-                if (previous !== undefined && previous !== candidate.name) logger.warn(`replaces the service ${name} provided by ${previous}`);
-            }
-            services.set(name, value);
-            this.providers.set(name, candidate.name);
-            if (replaceable) this.replaceable.add(name);
-            else this.replaceable.delete(name);
-        };
+        const claim = (name: string, value: unknown, replaceable: boolean): void => this.claimService(host.builder.pluginServices, candidate.name, name, value, replaceable, logger);
         const context: QdPluginContext = {
             pluginId: candidate.name,
             packageName: candidate.package,

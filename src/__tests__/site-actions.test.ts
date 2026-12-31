@@ -314,6 +314,11 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect([pressed.status, pressed.headers['retry-after'], pressed.body.code]).toEqual([503, '300', 'maintenance']);
         expect((await w.a.get(`/forms/${form.id}/submissions`)).body.total).toBe(0);
         expect(await w.runsOf(created.flow.id)).toHaveLength(0);
+        // the body is not read first: a body no parser could read is still answered 503 (a parser first would have answered 400)
+        const broken = await w.a.agent.post(`/api/qd/site/public/forms/${form.id}`).set('Content-Type', 'application/json').send('{not json');
+        expect([broken.status, broken.body.code]).toEqual([503, 'maintenance']);
+        const brokenPress = await w.a.agent.post(`/api/qd/site/public/sites/${w.site.id}/actions/${created.action.id}`).set({ Host: HOST, Origin: `https://${HOST}`, 'Content-Type': 'application/json' }).send('{not json');
+        expect([brokenPress.status, brokenPress.body.code]).toEqual([503, 'maintenance']);
         expect((await w.a.post(`/sites/${w.site.id}/maintenance`, { on: false })).status).toBe(200);
         expect((await post('application/json')).status).toBeLessThan(400);
         expect((await w.press(created.action.id)).body.ok).toBe(true);

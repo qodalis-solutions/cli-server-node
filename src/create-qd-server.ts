@@ -737,7 +737,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     // The tasks router reads its own body (2 MB, after authentication) and answers a body that is not JSON in its own error shape (`invalid_json`, `too_large`)
     const tasksOwnBody = (req: express.Request) => /^\/api\/v1\/qd\/tasks(\/|$)/.test(req.path);
     // An uploaded site build (client rendering: every file of the site, up to 20 MB) is read by the site router itself (26 MB), after authentication
-    const siteOwnBody = (req: express.Request) => req.method === 'POST' && /^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/.test(req.path);
+    // A public form post or button press (64 KB) is read by the site router itself, after it asked whether the site is in maintenance and refused a body that declares more: no 1 MB parse first
+    const siteOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/.test(req.path) || /^\/api\/qd\/site\/public\/(forms\/[^/]+|sites\/[^/]+\/actions\/[^/]+)\/?$/.test(req.path));
     app.use((req, res, next) => {
         if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req) || siteOwnBody(req)) {
             next();
@@ -1793,7 +1794,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         const pages = (plugin.consolePages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
         // a plugin the loader initialised gets the services bound to its own identity (`site.blocks` registers as that plugin); a plugin mounted in code gets them as they are
-        plugin.setServices?.(owner ? boundPluginServices(builder.pluginServices, owner) : builder.pluginServices);
+        plugin.setServices?.(owner ? boundPluginServices(builder.pluginServices, owner, (n, v) => builder.serverPlugins.claimService(builder.pluginServices, owner, n, v, false)) : builder.pluginServices);
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) {
             if (builder.pluginServices.has(share.name)) continue;

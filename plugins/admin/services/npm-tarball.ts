@@ -27,6 +27,9 @@
  *        `bad_gzip`, so "garbage, then zeros" is `bad_gzip`). A zero byte ends the gzip stream: only zero bytes may follow,
  *        at most `maxTrailingZeros` (1024; real `npm pack` output has none), else `trailing_data` (so "zeros, then another
  *        valid member" is `trailing_data`, and zeros then garbage too).
+ *     f. At most `maxGzipMembers` members (4; real `npm pack` output has exactly one). Checked when a member would start, before its
+ *        header is read: starting the member number `maxGzipMembers + 1` (a byte that is not zero after the last allowed member) is
+ *        `too_many_members`, whatever follows. The members are collected and joined once at the end (linear in the input).
  *     e. The inflated tar is limited to `maxInflatedBytes` over all members (exactly that many is fine, one more is `too_large`),
  *        enforced while inflating. Which fault wins when a member is broken AND the limit is exceeded: the one met first in
  *        stream order, the limit being met at the byte that makes the output one over. So a bad CRC, a bad ISIZE, a cut trailer,
@@ -59,8 +62,24 @@
  * 10. A root other than `package/`, `.`, `..`, empty segments, a leading `/`, a name that is just `package` for a file: refused.
  *     Folder entries need size 0 and may end in one `/`.
  * 11. Limits: `maxFiles` files, `maxFileBytes` for one, `maxTotalBytes` for all (a number equal to the limit is fine, one more is
- *     refused), `maxNameBytes` for a name. `options` (the second argument; the same six names `maxInflatedBytes`, `maxTotalBytes`,
- *     `maxFiles`, `maxFileBytes`, `maxNameBytes`, `maxTrailingZeros`) can only lower them: a number greater than 0 and below the default
+ *     refused), `maxNameBytes` for a name, `maxEntries` tar entries (default 1600, 4 x `maxFiles`: room for a folder entry and a pax
+ *     header per file; real `npm pack` output has files only), `maxDepth` path segments below `package/` (default 32),
+ *     `maxGzipMembers` (rule 1f, default 4). Each refuses with its own code: `too_many_files`, `file_too_large`, `too_large`,
+ *     `name_too_long`, `too_many_entries`, `too_deep`, `too_many_members` (and `too_large` / `trailing_data` for the gzip ones).
+ *     When each is checked, in this order, so the first one crossed in stream order wins and inside one entry the order below decides:
+ *       a. `maxGzipMembers`: when a member would start (rule 1f); `maxInflatedBytes` while inflating (rule 1e).
+ *       b. `maxEntries`: the moment a header block that is not all zero is read, BEFORE any other check of that header (checksum,
+ *          type, pax, name): every entry counts, files, folder entries, pax headers (`x`, `g`), and also the ones that are refused
+ *          later; the two end blocks do not. The entry number `maxEntries + 1` is `too_many_entries`, whatever else is wrong with it.
+ *       c. Within one file or folder entry, after the checks of rules 2, 7 and 10 on its name: `maxNameBytes` (as part of the name
+ *          checks, rule 2 order: length first), then `maxDepth` (`too_deep`: more than `maxDepth` segments after `package/`), then the
+ *          conflicts of rule 4, then (files) `maxFiles`, `maxFileBytes`, `maxTotalBytes`.
+ *     Parent-path bookkeeping is linear: a path claims its proper ancestors by slicing the one path string at each `/` (no split, no
+ *     join, no array of prefixes). At most `maxEntries` x `maxDepth` ancestor strings of at most `maxNameBytes` bytes each are ever
+ *     held (1600 x 32 x 200 = 10 MB worst case with the defaults), because the depth and entry limits are checked before a path is
+ *     claimed. A port may use any structure with that bound (a trie of segments is fine).
+ *     `options` (the second argument; the same nine names `maxInflatedBytes`, `maxTotalBytes`,
+ *     `maxFiles`, `maxFileBytes`, `maxNameBytes`, `maxTrailingZeros`, `maxEntries`, `maxDepth`, `maxGzipMembers`) can only lower them: a number greater than 0 and below the default
  *     replaces the default for that one limit, anything else (zero, negative, not a number, equal or above the default) is ignored.
  *     Every use of a limit reads the effective value, so each lowered limit refuses with its own code (rule 1d and 1e for the gzip
  *     ones). A corpus case may carry such an `options` object. Check order only matters for the code of an input with
@@ -102,6 +121,12 @@ export const TARBALL_LIMITS = {
     maxNameBytes: 200,
     /** Zero bytes allowed after the last gzip member. */
     maxTrailingZeros: 1024,
+    /** Every tar entry: files, folder entries and pax headers. Real `npm pack` output has files only. */
+    maxEntries: 1600,
+    /** Path segments below `package/`. */
+    maxDepth: 32,
+    /** Gzip members; real `npm pack` output has exactly one. */
+    maxGzipMembers: 4,
 };
 
 export class TarballError extends Error {
@@ -178,7 +203,7 @@ function paxKeys(data: Buffer): string[] {
 const foldedPath = (path: string): string => path.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 /** The path of a ustar header (`prefix/name`), checked: under `package/` and made of plain segments. Returns it without `package/`. */
-function pathOf(raw: string, directory: boolean, maxNameBytes: number): string {
+function pathOf(raw: string, directory: boolean, maxNameBytes: number, maxDepth: number): string {
     const name = directory && raw.endsWith('/') ? raw.slice(0, -1) : raw;
     if (name.length > maxNameBytes) return fail('name_too_long', `a name is longer than ${maxNameBytes} bytes`);
     if (name.includes('\\')) return fail('bad_path', 'a name has a backslash');
@@ -186,6 +211,7 @@ function pathOf(raw: string, directory: boolean, maxNameBytes: number): string {
     const segments = name.split('/');
     if (segments.some((s) => s === '' || s === '.' || s === '..')) return fail('bad_path', 'a name has an empty, `.` or `..` segment');
     if (segments[0] !== 'package') return fail('bad_root', 'every entry must be under package/');
+    if (segments.length - 1 > maxDepth) return fail('too_deep', `a path is deeper than ${maxDepth} folders`);
     return segments.slice(1).join('/');
 }
 
@@ -195,7 +221,9 @@ function gunzipMembers(bytes: Buffer, limits: typeof TARBALL_LIMITS): Buffer {
     const parts: Buffer[] = [];
     let total = 0;
     let at = 0;
+    let members = 0;
     do {
+        if (++members > limits.maxGzipMembers) return fail('too_many_members', `the package has more than ${limits.maxGzipMembers} gzip members`);
         if (at + 10 > bytes.length) bad('cut header');
         if (bytes[at] !== 0x1f || bytes[at + 1] !== 0x8b) bad('no gzip magic');
         if (bytes[at + 2] !== 8) bad('compression method is not deflate');
@@ -266,20 +294,18 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
     const claim = (key: string, kind: 'file' | 'dir'): void => {
         const same = seen.get(key);
         if (same) return fail(same === kind ? 'duplicate' : 'conflict', `${key} appears twice`);
-        const parts = key.split('/');
-        const above: string[] = [];
-        for (let i = 1; i < parts.length; i++) {
-            const parent = parts.slice(0, i).join('/');
-            if (seen.get(parent) === 'file') return fail('conflict', `${key} is inside a file`);
-            above.push(parent);
-        }
         if (kind === 'file' && parents.has(key)) return fail('conflict', `${key} is also a folder`);
-        for (const parent of above) parents.add(parent);
+        // the proper ancestors are slices of this one string, at most maxDepth of them (checked before the claim)
+        for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
+            if (seen.get(key.slice(0, slash)) === 'file') return fail('conflict', `${key} is inside a file`);
+        }
+        for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) parents.add(key.slice(0, slash));
         seen.set(key, kind);
     };
     let at = 0;
     let afterPax = false;
     let ended = false;
+    let entries = 0;
     while (at < tar.length) {
         if (at + BLOCK > tar.length) return fail('truncated', 'the archive ends inside a header');
         const header = tar.subarray(at, at + BLOCK);
@@ -290,6 +316,7 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
             ended = true;
             break;
         }
+        if (++entries > limits.maxEntries) return fail('too_many_entries', `the package has more than ${limits.maxEntries} tar entries`);
         if (octal(header, 148, 156, 'checksum', false) !== checksumOf(header)) return fail('bad_checksum', 'a header checksum is wrong');
         const type = String.fromCharCode(header[156]);
         const size = octal(header, 124, 136, 'size', false);
@@ -319,7 +346,7 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
 
         const prefix = text(header, 345, 500, 'prefix');
         const raw = (prefix ? `${prefix}/` : '') + text(header, 0, 100, 'name');
-        const path = pathOf(raw, type === '5', limits.maxNameBytes);
+        const path = pathOf(raw, type === '5', limits.maxNameBytes, limits.maxDepth);
         if (type === '5') {
             if (size !== 0) return fail('bad_header', 'a folder has a body');
             if (path !== '') {

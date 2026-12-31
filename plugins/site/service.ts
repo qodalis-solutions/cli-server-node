@@ -1459,11 +1459,9 @@ export class SiteService {
                 if (site.themeId && site.themeId !== next.themeId) {
                     const own = (await this.themes.manifestOf(site.themeId))?.blocks?.map((b) => b.type) ?? [];
                     if (own.length) {
-                        const cat = await this.catalogOf(site.id);
                         let count = 0;
                         for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) forEachBlock(doc, (b) => { if (own.includes(b.type)) count++; });
                         if (count) warnings.push(warning('blocks_unavailable', `${count} block(s) of the earlier theme "${site.themeId}" are not in "${themeId}"; they show a placeholder and are left out of the built pages`, { count, from: site.themeId!, to: themeId }));
-                        void cat;
                     }
                 }
             }

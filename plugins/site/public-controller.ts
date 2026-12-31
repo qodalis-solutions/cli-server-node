@@ -13,6 +13,21 @@ const refuseMaintenance = (res: Response, retryAfter: number): void => {
     res.set('Retry-After', String(retryAfter)).status(503).json({ error: 'the site is in maintenance; try again later', code: 'maintenance' });
 };
 
+/** A site in maintenance takes no body: asked before any parser reads it (the handlers ask again, for a site that goes into maintenance in between). */
+const maintenanceFirst = (siteOf: (req: Request) => Promise<string | undefined | null>, inMaintenance: (siteId: string) => Promise<{ retryAfter: number } | undefined>) =>
+    (req: Request, res: Response, next: (err?: unknown) => void): void => {
+        void (async () => {
+            const siteId = await siteOf(req);
+            const maintenance = siteId ? await inMaintenance(siteId) : undefined;
+            if (maintenance) {
+                res.setHeader('Cache-Control', 'no-store');
+                res.setHeader('Connection', 'close');
+                return refuseMaintenance(res, maintenance.retryAfter);
+            }
+            next();
+        })().catch(next);
+    };
+
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
 /**
@@ -97,7 +112,7 @@ export function createPublicSiteController(service: SiteService): Router {
     router.post('/sites/:siteId/actions/:actionId', (req, _res, next) => {
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+    }, maintenanceFirst(async (req) => req.params.siteId, (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const pressing = await service.inMaintenance(req.params.siteId);
         if (pressing) return void refuseMaintenance(res, pressing.retryAfter);
@@ -125,7 +140,7 @@ export function createPublicSiteController(service: SiteService): Router {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
         const formSite = await service.siteOfForm(req.params.formId);

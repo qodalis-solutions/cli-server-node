@@ -84,6 +84,8 @@ export interface ServerPluginMarketplaceOptions {
     install?: ConsoleInstallPolicy;
     fetch?: MarketplaceFetch;
     timeoutMs?: number;
+    /** The deadline of one whole download (default: the longer of `timeoutMs` and 60 s). */
+    downloadTimeoutMs?: number;
     /** The npm registry (default `https://registry.npmjs.org`). */
     npmRegistry?: string;
     /** The dependencies a plugin may bring when the marketplace pins none: names, `@scope/*` or `prefix*` (default none). */
@@ -749,6 +751,8 @@ export class ServerPluginMarketplace {
     /** No fetch was passed: downloads for other plugins go out through a guarded `https` request (the address is checked when it is resolved, and that address is the one connected to). A passed fetch is used as it is. */
     private readonly realNetwork: boolean;
     private readonly timeoutMs: number;
+    /** The whole of one download (every hop and the body); `downloadTimeoutMs` of the options, else the longer of the request timeout and 60 s. */
+    private readonly downloadDeadlineMs: number;
     readonly trustedDependencies: readonly string[];
     private readonly downloadHosts: Set<string>;
     private readonly hostPackageVersion: (name: string) => string | undefined;
@@ -772,6 +776,7 @@ export class ServerPluginMarketplace {
         this.fetchFn = fetchFn;
         this.realNetwork = !options.fetch;
         this.timeoutMs = options.timeoutMs ?? 15_000;
+        this.downloadDeadlineMs = options.downloadTimeoutMs ?? Math.max(this.timeoutMs, 60_000);
         this.trustedDependencies = (options.trustedDependencies ?? []).filter((t) => typeof t === 'string' && t.trim());
         this.hostPackageVersion = options.hostPackageVersion ?? defaultHostPackageVersion;
         this.downloadHosts = new Set([new URL(url).host, new URL(registry).host, ...(options.downloadHosts ?? [])].map((h) => h.toLowerCase()));
@@ -1802,6 +1807,8 @@ export class ServerPluginMarketplace {
      */
     private async downloadFrom(url: string, maxBytes: number, extraHosts: readonly string[] = []): Promise<Uint8Array> {
         let current = url;
+        // one deadline for the whole download (every hop and the body): a server that sends a byte at a time cannot hold it open
+        const signal = AbortSignal.timeout(this.downloadDeadlineMs);
         for (let hop = 0; hop <= 3; hop++) {
             let parsed: URL;
             try {
@@ -1816,7 +1823,6 @@ export class ServerPluginMarketplace {
             }
             let res: MarketplaceFetchResponse;
             try {
-                const signal = AbortSignal.timeout(Math.max(this.timeoutMs, 60_000));
                 res = this.realNetwork && parsed.protocol === 'https:' ? await guardedGet(parsed, signal, parsed.host.toLowerCase() === new URL(this.url).host.toLowerCase()) : await this.fetchFn(current, { signal, redirect: 'manual' });
             } catch (err) {
                 if (err instanceof ConsoleMarketplaceError) throw err;
@@ -1833,24 +1839,25 @@ export class ServerPluginMarketplace {
                 }
                 continue;
             }
-            return this.readBytes(res, maxBytes);
+            return this.readBytes(res, maxBytes, signal);
         }
         throw new ConsoleMarketplaceError(502, 'download refused: too many redirects');
     }
 
     /** The bytes of a URL, at most `maxBytes`: refused by `content-length` before anything is read, and again while the body streams. */
     private async fetchBytes(url: string, maxBytes: number): Promise<Uint8Array> {
+        const signal = AbortSignal.timeout(this.downloadDeadlineMs);
         let res: MarketplaceFetchResponse;
         try {
-            res = await this.fetchFn(url, { signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60_000)) });
+            res = await this.fetchFn(url, { signal });
         } catch {
             throw new ConsoleMarketplaceError(502, 'download failed: tarball');
         }
-        return this.readBytes(res, maxBytes);
+        return this.readBytes(res, maxBytes, signal);
     }
 
     /** The body of a download answer, at most `maxBytes`: refused by `content-length` before anything is read, and again while the body streams. */
-    private async readBytes(res: MarketplaceFetchResponse, maxBytes: number): Promise<Uint8Array> {
+    private async readBytes(res: MarketplaceFetchResponse, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
         if (!res.ok) throw new ConsoleMarketplaceError(502, 'download failed: tarball');
         const length = Number(res.headers.get('content-length'));
         if (Number.isFinite(length) && length > maxBytes) throw new ConsoleMarketplaceError(502, 'tarball too large');
@@ -1858,16 +1865,25 @@ export class ServerPluginMarketplace {
         if (reader) {
             const chunks: Uint8Array[] = [];
             let total = 0;
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (!value) continue;
-                total += value.byteLength;
-                if (total > maxBytes) {
-                    await reader.cancel().catch(() => undefined);
-                    throw new ConsoleMarketplaceError(502, 'tarball too large');
+            // the deadline also ends a body that is still arriving (a real fetch aborts its body with the signal; an injected one may not)
+            const expired = signal ? new Promise<never>((_, reject) => {
+                const stop = (): void => reject(new ConsoleMarketplaceError(502, 'download failed: tarball (too slow)'));
+                if (signal.aborted) stop();
+                else signal.addEventListener('abort', stop, { once: true });
+            }) : undefined;
+            expired?.catch(() => undefined);
+            try {
+                for (;;) {
+                    const { done, value } = expired ? await Promise.race([reader.read(), expired]) : await reader.read();
+                    if (done) break;
+                    if (!value) continue;
+                    total += value.byteLength;
+                    if (total > maxBytes) throw new ConsoleMarketplaceError(502, 'tarball too large');
+                    chunks.push(value);
                 }
-                chunks.push(value);
+            } catch (err) {
+                await reader.cancel().catch(() => undefined);
+                throw err;
             }
             return Buffer.concat(chunks);
         }
