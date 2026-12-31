@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-events-database",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Events over a database for the Qodalis server: broadcast between copies and delivery groups with retries and dead letters, on the databases plugin's SQLite, PostgreSQL, MySQL or SQL Server database",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

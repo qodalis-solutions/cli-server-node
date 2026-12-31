@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-data-explorer",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Data explorer plugin for Qodalis server — query and browse data sources",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

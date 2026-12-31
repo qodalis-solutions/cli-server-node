@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-docker",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Docker for the Qodalis server: containers, images, compose stacks, volumes and networks through the Docker Engine API, from the Console, the terminal, MCP and a REST API, with an interactive exec socket",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

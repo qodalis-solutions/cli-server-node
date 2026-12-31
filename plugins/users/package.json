@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-users",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "User management plugin for Qodalis server — authentication, sessions, groups and API tokens; records its events in the audit plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

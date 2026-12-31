@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-cache-redis",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Redis cache store for the Qodalis server: every copy of the server shares one cache, in Redis alone or with a small memory in front kept in step by the event cache:invalidated",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

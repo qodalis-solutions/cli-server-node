@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-data-explorer-sql",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "SQLite data explorer provider plugin for Qodalis server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

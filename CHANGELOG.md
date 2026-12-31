@@ -3,6 +3,27 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.4.0
+
+### Added
+
+- **The site builder** (`@qodalis/server-plugin-site`, plugin id `site`; it needs the filesystem plugin): build and publish websites from the Console, a terminal or an AI client. Pages are documents of blocks (text, images, lists of data, forms, buttons, plus blocks other plugins bring, such as the weather forecast), with shared header, footer, menus, redirects, texts per language, a sitemap and `robots.txt`. A site has its own address (a path prefix and/or host names, also at the root of the server); published versions are kept and can be activated, exported or restored. Pages can be published on the server or built by a client with the site engine and uploaded (`POST /versions`, the server checks every file). Media are links to files of Files, never copies. Themes: ten ship with the plugin, more come from the Plugin store or an upload; a theme's scripts run only when you allow them, and a theme from the store runs unsandboxed only while it is reviewed and trusted. Your own scripts (analytics presets, an external address or code) are added per site, need their own permission (`site:scripts`) and a consent banner is built in. Forms collect submissions (moderation, spam trap, limits, CSV export); buttons and forms can start flows through ready-made recipes. Data lists read data sets (data explorer queries), forms and plugin sources, as the server keeps them for you. A site can be **site-only on its host** (`isolateHost`): then that host answers the site and nothing else (no Console, API or sockets). Commands (`site ...`), MCP tools, flow steps and events are included.
+- **Files**: files are used by other plugins and the filesystem plugin tells them who asks (a site's name is shown only to accounts that may read the site); a write to a path whose folders are missing creates them on every storage; the JSON and SQLite storages never repeat an etag; the S3 copy source is encoded per key segment; zip limits and entry names are checked.
+- **Flows**: a flow can carry a scope (`GET /flows?scope=<plugin>:<id>`), a recipe marker and test runs; plugins can add steps with dotted names.
+- **Server**: own error pages (404, 403, 500, 503) and a maintenance mode (`admin maintenance`, `admin error-pages`); an unknown path under `/api` or `/ws` answers 404 JSON; an unexpected error answers JSON with no detail; plugin capabilities (a closed list a plugin declares and the loader records and shows); `server.mounts`.
+- **Plugin installs**: a plugin cannot replace a service the host or another plugin provided (it fails to load, naming both); a plugin the loader starts sees the builder and the shared services through one bound view; the plugin store download refuses private, link-local and special-purpose addresses (IPv4 and IPv6, with embedded addresses checked again).
+- The weather plugin has a block for the site builder and a public, rate-limited forecast route.
+
+### Security
+
+A final review of the site builder found and fixed, among others: an upload could carry a non-page file with script or region markers (now only pages are filled, every other file is sent sandboxed, and the only XML a site holds is the sitemap); built files under `/assets/` must hold the hash of their bytes in their name, so a name already cached cannot be taken by other content; public form posts and button presses are limited to 64 KB while they stream, with a per-form total per hour; a site-only host never serves another site, refuses with `no-store`, and keeps its last known table when the site database cannot be read; the lock-out check sees every forwarded host name; a plugin could reach the shared services and block registry through the builder; the data set test and previews run as the person asking; deleting a version cannot leave a site pointing at a deleted version; request paths in capitals no longer reach the global body parser.
+
+### Upgrading
+
+- The first start migrates the site tables (step 7) and the flows tables (step 13, a column for the recipe marker); both can be run again after an interruption. Back up the database first.
+- New setting `submissionsPerFormPerHour` (plugin `site`, default 200): the most submissions one form accepts per hour; `submissionsPerHour` (per address) is unchanged.
+- The site plugin depends on `@qodalis/server-abstractions` 3.4.0 (new exports `ipKey`, `ipWideKey`, `SITE_DATA_CHANGED_EVENT`, `SITE_FIELD_NAME_PATTERN`, `SiteDataSource`); install the same version of every `@qodalis/server-*` package.
+
 ## 3.3.0
 
 ### Added

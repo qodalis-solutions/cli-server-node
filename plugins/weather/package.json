@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-weather",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Weather information plugin for Qodalis server — current weather and forecast commands, a REST API and a Qodalis Console page",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-reports-xlsx",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "Excel (XLSX) export for the Qodalis server reports plugin: a Summary sheet and a sheet per dataset with typed cells, number formats, a frozen header and an autofilter (exceljs)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

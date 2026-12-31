@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-reports-pdf",
-    "version": "3.3.0",
+    "version": "3.4.0",
     "description": "PDF and PNG export for the Qodalis server reports plugin: the HTML export printed by headless Chromium (playwright-core), and a chart block as a PNG",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
