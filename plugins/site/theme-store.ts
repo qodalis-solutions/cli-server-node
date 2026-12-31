@@ -4,7 +4,7 @@
  * tarball is downloaded from the address the store resolved (an allowed host only), its integrity is checked **before** it is unpacked, its folder becomes a theme package and goes
  * through the same checks and rules as an uploaded one; `source: 'store'` is set here, never by a client. Rules a port copies: "Themes from the Plugin store" in CHOICES.md.
  */
-import type { PackageFile } from '@qodalis/site-engine';
+import { PACKAGE_LIMITS, type PackageFile } from '@qodalis/site-engine';
 import { SiteError, SitePermissions, type ThemeRecord, type ThemeScriptHash, type ThemeTrust } from './model';
 import { compareVersions, MAX_THEME_UPLOAD_BYTES, sameScripts, type SiteThemes } from './themes';
 import * as v from './validation';
@@ -40,12 +40,63 @@ function scriptsOf(value: unknown): ThemeScriptHash[] | undefined {
     return out;
 }
 
+const STR = (v: unknown, max = 500): string | undefined => (typeof v === 'string' ? v.slice(0, max) : undefined);
+const strings = (v: unknown, max = 30): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 200)) : undefined);
+const defined = <T extends Record<string, unknown>>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, x]) => x !== undefined)) as Partial<T>;
+
+/** What a store item passes through to the Console and the MCP tool: named fields only (what the store adds later does not reach a client unseen). */
+function storeItem(i: Record<string, unknown>): Record<string, unknown> {
+    const p = isObject(i.publisher) ? i.publisher : {};
+    const t = isObject(i.theme) ? i.theme : undefined;
+    return defined({
+        shortName: STR(i.shortName, 100),
+        kind: 'site-theme',
+        title: STR(i.title, 200),
+        description: STR(i.description, 1000),
+        category: STR(i.category, 100),
+        tags: strings(i.tags),
+        publisher: defined({ id: STR(p.id, 200), name: STR(p.name, 200), verified: p.verified === true }),
+        official: i.official === true,
+        featured: i.featured === true,
+        downloads: isObject(i.downloads) && typeof i.downloads.weekly === 'number' ? { weekly: i.downloads.weekly } : undefined,
+        latest: STR(i.latest, 64) ?? null,
+        version: STR(i.version, 64) ?? null,
+        compatible: i.compatible !== false,
+        reason: STR(i.reason, 300),
+        updatedAt: STR(i.updatedAt, 40),
+        siteThemeApi: typeof i.siteThemeApi === 'number' ? i.siteThemeApi : undefined,
+        size: typeof i.size === 'number' ? i.size : undefined,
+        theme: t
+            ? defined({
+                  id: STR(t.id, 60),
+                  name: STR(t.name, 200),
+                  description: STR(t.description, 1000),
+                  api: typeof t.api === 'number' ? t.api : undefined,
+                  engine: STR(t.engine, 40),
+                  hasScripts: t.hasScripts === true,
+                  schemes: strings(t.schemes, 8),
+                  colors: isObject(t.colors) ? defined({ primary: STR(t.colors.primary, 20), background: STR(t.colors.background, 20) }) : undefined,
+                  cover: STR(t.cover, 500),
+                  screenshots: strings(t.screenshots, 10),
+                  demo: STR(t.demo, 500),
+                  counts: isObject(t.counts) ? defined({ pages: typeof t.counts.pages === 'number' ? t.counts.pages : undefined, sections: typeof t.counts.sections === 'number' ? t.counts.sections : undefined, blocks: typeof t.counts.blocks === 'number' ? t.counts.blocks : undefined }) : undefined,
+                  license: STR(t.license, 100),
+                  validatedBy: t.validatedBy === 'engine' ? 'engine' : 'basic',
+                  scriptsReviewed: t.scriptsReviewed === true,
+                  scripts: scriptsOf(t.scripts),
+              })
+            : undefined,
+    });
+}
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
 export class SiteThemeStore {
     private readonly latest = new Map<string, { at: number; version: string | null }>();
     private readonly refreshing = new Set<string>();
+    /** Installs from the store go one at a time: one holds up to about 150 MB while it is unpacked. */
+    private queue: Promise<unknown> = Promise.resolve();
 
     constructor(
         private readonly o: {
@@ -100,7 +151,7 @@ export class SiteThemeStore {
             const themeId = text(i.themeId, 40);
             const have = installed.find((t: ThemeRecord) => t.package === name) ?? (themeId ? installed.find((t: ThemeRecord) => t.id === themeId && t.source === 'store') : undefined);
             const version = text(i.latest, 64) ?? text(i.version, 64);
-            return { ...i, name, installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
+            return { ...storeItem(i), name, installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
         });
         return {
             items,
@@ -138,6 +189,7 @@ export class SiteThemeStore {
             ...(scriptsOf(info?.scripts) ? { scripts: scriptsOf(info?.scripts)! } : {}),
             ...(text(publisher?.name, 100) ? { publisher: text(publisher?.name, 100) } : {}),
         };
+        if (/^sha(?:1|256|384)-/.test(resolved.integrity)) throw new SiteError(`the Plugin store lists "${name}" with a ${resolved.integrity.split('-')[0]} integrity: only sha512 can be installed`, 502, undefined, 'integrity_unsupported');
         if (resolved.name !== name || !SEMVER.test(resolved.version) || !resolved.tarball || !SHA512.test(resolved.integrity)) {
             throw new SiteError('the Plugin store answered with a theme that cannot be installed (no tarball, version or sha512 integrity, or another name)', 502, undefined, 'store_invalid');
         }
@@ -151,6 +203,12 @@ export class SiteThemeStore {
      */
     async install(body: unknown, caller: SiteCaller, options: { forceReplace?: boolean } = {}): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         this.o.themes.requireThemes(caller);
+        const turn = this.queue.then(() => this.installNow(body, caller, options));
+        this.queue = turn.catch(() => undefined);
+        return turn;
+    }
+
+    private async installNow(body: unknown, caller: SiteCaller, options: { forceReplace?: boolean }): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         const name = v.text(body, 'name', 214, { required: true })!;
         if (!NPM_NAME.test(name)) throw new SiteError('name must be an npm package name', 400, 'name', 'invalid_name');
@@ -200,6 +258,8 @@ export class SiteThemeStore {
         } catch (err) {
             throw new SiteError(`the tarball of ${name} cannot be read: ${err instanceof Error ? err.message.slice(0, 200) : 'invalid tarball'}`, 400, undefined, 'invalid_package');
         }
+        // the engine's own limit (twice, as its folder reader) is checked later; this one keeps a tarball of countless tiny files from being copied first
+        if (unpacked.files.size > PACKAGE_LIMITS.files * 2) throw new SiteError(`the tarball of ${name} holds too many files`, 400, undefined, 'invalid_package');
         const files: PackageFile[] = [];
         for (const [path, content] of unpacked.files) {
             if (path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').some((s) => s === '..' || s === '.' || s === '')) {

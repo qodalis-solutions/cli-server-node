@@ -114,24 +114,28 @@ export function trustedPageCsp(scripts: string[], hosts: string[], connect: { se
 const PLAIN_HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?$/;
 
 /**
- * The origin (`scheme://host[:port]`) a page or preview names in its policy, from the request: only a plain host (a name or an IP literal with an optional port, checked
- * by pattern) is taken from the `Host` header. Anything else (`a.com; script-src *`, spaces, `;`, `,`) would add directives to the policy, so the origin of the site's own
- * `baseUrl` is used, and without one `fallback` ('' for a page: the sandboxed page then loads no script rather than one from a stranger's address).
+ * The origin (`scheme://host[:port]`) a page or preview names in its policy, from the request: only a plain host (a name or IP literal with an optional port, checked
+ * by pattern) is taken from the `Host` header, and when the site has hosts only one of them (any host when the site has none and no `baseUrl`). Anything else (`a.com; script-src *`,
+ * or a host that is not the site's) is replaced by the site's own address: its `baseUrl`, else its first host, else `fallback` ('' for a page: the sandboxed page then loads no
+ * script rather than one from a stranger's address).
  */
-export function requestOrigin(req: { protocol: string; get(name: string): string | undefined }, baseUrl?: string, fallback = ''): string {
+export function requestOrigin(req: { protocol: string; get(name: string): string | undefined }, site?: { hosts?: string[]; baseUrl?: string }, fallback = ''): string {
+    const scheme = req.protocol === 'https' ? 'https' : 'http';
     const host = req.get('host') ?? '';
-    if (PLAIN_HOST.test(host)) return `${req.protocol === 'https' ? 'https' : 'http'}://${host}`;
+    const hosts = (site?.hosts ?? []).map((h) => h.toLowerCase());
+    const own = !hosts.length ? !site?.baseUrl : hosts.includes(host.toLowerCase().replace(/:\d{1,5}$/, ''));
+    if (PLAIN_HOST.test(host) && own) return `${scheme}://${host}`;
     try {
-        const u = new URL(baseUrl ?? '');
+        const u = new URL(site?.baseUrl ?? '');
         if ((u.protocol === 'http:' || u.protocol === 'https:') && PLAIN_HOST.test(u.host)) return u.origin;
     } catch {
         /* no usable baseUrl */
     }
-    return fallback;
+    return hosts[0] && PLAIN_HOST.test(hosts[0]) ? `${scheme}://${hosts[0]}` : fallback;
 }
 
 async function applyPagePolicy(service: SiteService, site: RoutingEntry, versionId: string, html: string, req: import('express').Request, res: Response): Promise<void> {
-    const policy = await service.pagePolicy(site, versionId, html, requestOrigin(req));
+    const policy = await service.pagePolicy(site, versionId, html, requestOrigin(req, site));
     if (policy) res.set('Content-Security-Policy', policy.csp);
 }
 

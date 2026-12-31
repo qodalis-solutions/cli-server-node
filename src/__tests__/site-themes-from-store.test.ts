@@ -386,6 +386,68 @@ d('downloads follow at most three checked hops (review M3)', () => {
     });
 });
 
+d('lows of the review (L1 to L4, L6)', () => {
+    it('L1: an integrity that is not sha512 is a clear error', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', versions: [{ version: '1.0.0', files: harbor('1.0.0'), storeIntegrity: `sha256-${'A'.repeat(43)}=` }] });
+        const res = await (await start(net)).post('/themes/store/install', { name: NAME });
+        expect([res.status, res.body.code]).toEqual([502, 'integrity_unsupported']);
+        expect(res.body.error ?? res.body.message).toMatch(/only sha512/);
+    });
+
+    it('L2: installs go one at a time and still all succeed; a tarball of far too many files is refused before it is copied', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme('@acme/one', { themeId: 'harbor', versions: [{ version: '1.0.0', files: harbor('1.0.0') }] });
+        net.publishTheme('@acme/two', { themeId: 'atlas', versions: [{ version: '1.0.0', files: themeFiles('atlas', withVersion('1.0.0')) }] });
+        const many = harbor('1.0.0').concat(Array.from({ length: 5000 }, (_, i) => ({ path: `assets/f${i}.txt`, content: 'x' })));
+        net.publishTheme('@acme/many', { themeId: 'harbor', versions: [{ version: '1.0.0', files: many }] });
+        const env = await start(net);
+        const [a, b] = await Promise.all([env.post('/themes/store/install', { name: '@acme/one' }), env.post('/themes/store/install', { name: '@acme/two' })]);
+        expect([a.status, b.status]).toEqual([201, 201]);
+        const big = await env.post('/themes/store/install', { name: '@acme/many', replace: true });
+        expect([big.status, big.body.code]).toEqual([400, 'invalid_package']);
+    });
+
+    it('L3: a theme cannot take the id store, check or upload (check, upload and install)', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme('@acme/sneaky', { themeId: 'store', versions: [{ version: '1.0.0', files: themeFiles('harbor', (f, m) => { m.id = 'store'; withVersion('1.0.0')(f, m); }) }] });
+        const env = await start(net);
+        const res = await env.post('/themes/store/install', { name: '@acme/sneaky' });
+        expect([400, 409]).toContain(res.status);
+        expect(JSON.stringify(res.body)).toMatch(/reserved_id/);
+        expect((await env.get('/themes/store')).status).toBe(200);
+        const { packTheme } = await import('./site/theme-fixtures');
+        const check = await request(env.h.cli.app).post(`${ADMIN}/themes/check`).attach('file', packTheme('harbor', (_f, m) => { m.id = 'upload'; }), 'x.zip');
+        expect(check.body.ok).toBe(false);
+        expect(JSON.stringify(check.body.errors)).toMatch(/reserved_id/);
+    });
+
+    it('L4: the store list passes named fields only (adminNote, tarball and integrity do not reach the client; theme.scripts and scriptsReviewed do)', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        const env = await start(net);
+        const item = (await env.get('/themes/store')).body.items[0];
+        expect(item).not.toHaveProperty('adminNote');
+        expect(item).not.toHaveProperty('tarball');
+        expect(item).not.toHaveProperty('integrity');
+        expect(item).toMatchObject({ name: NAME, shortName: 'harbor', publisher: { verified: true }, theme: { id: 'harbor', hasScripts: true, validatedBy: 'engine', scriptsReviewed: true, scripts: [{ path: 'js/harbor.js' }] }, installed: null, update: false });
+    });
+
+    it('L6: the page origin is the request host only when it is a host of the site; else the site\'s own address', async () => {
+        const { requestOrigin } = await import('../../plugins/site/serve');
+        const req = (host: string) => ({ protocol: 'https', get: () => host });
+        const site = { hosts: ['shop.example.com'] };
+        expect(requestOrigin(req('shop.example.com'), site)).toBe('https://shop.example.com');
+        expect(requestOrigin(req('shop.example.com:8443'), site)).toBe('https://shop.example.com:8443');
+        expect(requestOrigin(req('evil.example.net'), site)).toBe('https://shop.example.com');
+        expect(requestOrigin(req('evil.example.net'), { hosts: ['shop.example.com'], baseUrl: 'https://www.shop.example.com/' })).toBe('https://www.shop.example.com');
+        expect(requestOrigin(req('evil.example.net'), { hosts: [], baseUrl: 'https://own.example.org' })).toBe('https://own.example.org');
+        // no hosts and no baseUrl: the server's own address, whatever plain host the request names
+        expect(requestOrigin(req('server.local:8047'), { hosts: [] })).toBe('https://server.local:8047');
+        expect(requestOrigin(req('a.com; script-src *'), site)).toBe('https://shop.example.com');
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();
@@ -416,7 +478,7 @@ d('origin of the page policy and the 404 page (findings of the Python port)', ()
         expect(requestOrigin(req('127.0.0.1:8047', 'http'))).toBe('http://127.0.0.1:8047');
         expect(requestOrigin(req('[::1]:8047', 'http'))).toBe('http://[::1]:8047');
         for (const bad of ['a.com; script-src *', 'a.com script-src', 'a.com,b.com', "a.com'", 'a.com/x', '', undefined, 'a..com:99999x']) expect(requestOrigin(req(bad as string))).toBe('');
-        expect(requestOrigin(req('x y'), 'https://site.example/')).toBe('https://site.example');
+        expect(requestOrigin(req('x y'), { baseUrl: 'https://site.example/' })).toBe('https://site.example');
         expect(requestOrigin(req('x;y'), undefined, 'http://localhost')).toBe('http://localhost');
 
         const net = new FakeServerNet();

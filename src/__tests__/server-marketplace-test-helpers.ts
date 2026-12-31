@@ -287,6 +287,7 @@ export class FakeServerNet {
             version: v.version,
             ...(e.incompatible ? { reason: e.incompatible } : {}),
             updatedAt: '2026-12-30T00:00:00.000Z',
+            adminNote: 'not for clients',
             siteThemeApi: 1,
             theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: ['light'], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
             tarball: v.tarball,

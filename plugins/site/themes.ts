@@ -16,6 +16,8 @@ import type { SiteCaller } from './service';
 
 /** The built-in look: no files, never removed, never stored. */
 export const BASE_THEME_ID = 'base';
+/** Ids a theme cannot take: `GET /themes/store`, `/themes/check` and `/themes/upload` are routes before `/themes/{id}`. */
+export const RESERVED_THEME_IDS: ReadonlySet<string> = new Set(['store', 'check', 'upload']);
 export const THEME_ID_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
 /** The most a packed theme may be (the engine's limit, 20 MB); the upload route reads at most this. */
 export const MAX_THEME_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -225,7 +227,8 @@ export class SiteThemes {
             throw err;
         }
         const result = readThemePackage(archive.files, { packedSize: archive.packedSize });
-        const errors = result.errors.length ? result.errors : this.reservedProblems(archive.files);
+        const reservedId: PackageIssue[] = result.manifest && RESERVED_THEME_IDS.has(result.manifest.id) ? [{ path: 'theme.json', code: 'reserved_id', field: 'id', message: `The id "${result.manifest.id}" is reserved by the server (a route of /themes has it)` }] : [];
+        const errors = result.errors.length ? [...result.errors, ...reservedId] : [...this.reservedProblems(archive.files), ...reservedId];
         return { files: archive.files, manifest: result.manifest, errors, warnings: result.warnings };
     }
 
@@ -322,6 +325,7 @@ export class SiteThemes {
 
     /** Stores a checked package. Also used by the export of a site and by the bundled themes. */
     async install(manifest: ThemeManifest, files: PackageFile[], packed: Uint8Array, caller: SiteCaller, flags: InstallFlags, warnings: PackageIssue[] = []): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        if (RESERVED_THEME_IDS.has(manifest.id)) throw new SiteError(`the id "${manifest.id}" is reserved by the server`, 400, 'id', 'reserved_id');
         if (this.o.hasPack?.(manifest.id)) throw new SiteError(`the id "${manifest.id}" is taken by a block pack of a plugin: a theme cannot have it`, 409, undefined, 'pack_id');
         const source = flags.source ?? 'upload';
         const stored: ThemeFileRecord[] = files.map((f) => {

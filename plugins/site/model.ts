@@ -449,6 +449,8 @@ export interface RoutingEntry {
     siteId: string;
     pathPrefix: string;
     hosts: string[];
+    /** The site's own address (`baseUrl`), '' when none: the origin of a page whose request host is not one of the site's. */
+    baseUrl?: string;
     activeVersionId: string;
     /** The message of the site's maintenance page while it is in maintenance; undefined: it is not. */
     maintenance?: string;
