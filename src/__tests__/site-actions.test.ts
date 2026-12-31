@@ -584,6 +584,26 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await members()).some((m) => m.subjectId === made.body.flow.id)).toBe(false);
     });
 
+    it('moving a recipe to another project takes the flow out of the old one as the person asking, never as the system', async () => {
+        const w = await world(kind);
+        const service = (h!.plugin as any).service;
+        const real = service.options.tasks;
+        const calls: Array<{ op: string; project: string; can: boolean }> = [];
+        service.options.tasks = () => ({
+            getMembers: async (tc: any, project: string) => (calls.push({ op: 'get', project, can: tc.can('anything') }), { items: [{ kind: 'flow', subjectId: 'f1', role: 'member' }] }),
+            setMembers: async (tc: any, project: string) => (calls.push({ op: 'set', project, can: tc.can('anything') }), {}),
+        });
+        try {
+            await service.actions.moveProject('f1', 'OLD', 'NEW', { signedIn: true, userId: 'u1', name: 'ann', can: () => false });
+        } finally {
+            service.options.tasks = real;
+        }
+        const old = calls.filter((c) => c.project === 'OLD');
+        expect(old.map((c) => c.op)).toEqual(['get', 'set']);
+        expect(old.every((c) => c.can === false)).toBe(true);
+        expect(w.site.id).toBeTruthy();
+    });
+
     it('the recipe of an event flow or a form flow is edited through the automation (409 recipe_detached once changed elsewhere; 404 for a flow of another kind)', async () => {
         const w = await world(kind);
         const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Contact', fields: [{ name: 'email', label: 'Email', type: 'email', required: true }] })).body;

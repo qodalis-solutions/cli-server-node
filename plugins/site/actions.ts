@@ -359,8 +359,10 @@ export class SiteActions {
         const tasks = this.host.tasks?.();
         if (!tasks || !before || before === after) return;
         try {
-            const current = (await tasks.getMembers({ userId: caller.userId, userName: caller.name, can: () => true }, before)).items;
-            if (current.some((m) => m.kind === 'flow' && m.subjectId === flowId)) await tasks.setMembers({ userId: caller.userId, userName: caller.name, can: () => true }, before, { members: current.filter((m) => !(m.kind === 'flow' && m.subjectId === flowId)).map((m) => ({ kind: m.kind, subjectId: m.subjectId, role: m.role })) });
+            // as the person, not as the system: taking a flow out of a project is theirs to do only where they may manage that project
+            const tc = { userId: caller.userId, userName: caller.name, can: (p: string) => caller.can(p) };
+            const current = (await tasks.getMembers(tc, before)).items;
+            if (current.some((m) => m.kind === 'flow' && m.subjectId === flowId)) await tasks.setMembers(tc, before, { members: current.filter((m) => !(m.kind === 'flow' && m.subjectId === flowId)).map((m) => ({ kind: m.kind, subjectId: m.subjectId, role: m.role })) });
         } catch {
             // the old project is gone or has no admin left: nothing to take the flow out of
         }
