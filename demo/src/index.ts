@@ -740,6 +740,9 @@ async function seedDemoParts(siteId: string, options: { chrome?: boolean } = {})
 }
 
 /** The demo site: named after the product its pages are about (see demo-site.ts), at the server's root (`/`); a database made when it was at `/site` is moved to `/` once. */
+/** The public address of the demo site (its sitemap and canonical links): the demo's own host and port, or QD_DEMO_BASE_URL (a wildcard host is localhost). */
+const DEMO_BASE_URL = (process.env.QD_DEMO_BASE_URL?.trim() || `http://localhost:${port}`).replace(/\/+$/, '');
+
 const DEMO_SITE = {
     name: 'Harbor',
     title: 'Harbor · Shared inbox for small teams',
@@ -756,6 +759,11 @@ const siteSeeded = sitePlugin.ready
                 await sitePlugin.service.updateSite(existing.id, { pathPrefix: '', revision: existing.revision }, SITE_SYSTEM_CALLER);
                 existing = await sitePlugin.store.getSite(existing.id);
             }
+            // A demo database made before the site had a public address gets it once (the live version is built again with it)
+            if (existing && !existing.baseUrl) {
+                await sitePlugin.service.updateSite(existing.id, { baseUrl: DEMO_BASE_URL, revision: existing.revision }, SITE_SYSTEM_CALLER);
+                existing = await sitePlugin.store.getSite(existing.id);
+            }
             // A demo database made when the site was still called "Demo site" gets the name, title and description of the product its pages are about
             if (existing && existing.name === 'Demo site') {
                 await sitePlugin.service.updateSite(existing.id, { name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, revision: existing.revision }, SITE_SYSTEM_CALLER);
@@ -766,7 +774,7 @@ const siteSeeded = sitePlugin.ready
             return;
         }
         const service = sitePlugin.service;
-        const site = await service.createSite({ name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, pathPrefix: '' }, SITE_SYSTEM_CALLER);
+        const site = await service.createSite({ name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, pathPrefix: '', baseUrl: DEMO_BASE_URL }, SITE_SYSTEM_CALLER);
         // The demo's pages are about a made-up product (see demo-site.ts); the home page is written once the Blog page exists, because it links to it
         const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', document: landingDocument({ home: site.homePageId, landing: '', about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
         const about = await service.createPage(site.id, { title: 'About', slug: 'about', document: aboutDocument({ home: site.homePageId, landing: landing.id, about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
