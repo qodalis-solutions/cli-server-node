@@ -8,6 +8,20 @@ type Services = { get<T = unknown>(name: string): T | undefined; set(name: strin
 
 type Fn = (...args: unknown[]) => unknown;
 
+/** A deep copy that cannot be changed: what the facade hands out of the registry, so a plugin never holds the registry's own object. */
+const frozenCopy = (value: unknown): unknown => {
+    if (value === undefined || value === null || typeof value !== 'object') return value;
+    const copy = structuredClone(value);
+    const freeze = (v: unknown): void => {
+        if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+            Object.freeze(v);
+            for (const k of Object.keys(v)) freeze((v as Record<string, unknown>)[k]);
+        }
+    };
+    freeze(copy);
+    return copy;
+};
+
 /** What a plugin may do with the block registry: register and remove its own packs, ask what is registered, and gate its public routes. */
 const bindBlocks = (blocks: object, owner: string): object => {
     const target = blocks as Record<string, Fn>;
@@ -17,8 +31,8 @@ const bindBlocks = (blocks: object, owner: string): object => {
         unregister: (id: unknown) => target.unregister(id, owner),
         has: call('has'),
         registered: call('registered'),
-        pack: call('pack'),
-        get: call('get'),
+        pack: (...args: unknown[]) => frozenCopy(target.pack(...args)),
+        get: (...args: unknown[]) => frozenCopy(target.get(...args)),
         gate: call('gate'),
     });
 };

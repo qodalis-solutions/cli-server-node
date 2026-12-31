@@ -211,6 +211,37 @@ describe('capabilities', () => {
         expect(seen.whole).toBeUndefined();
     });
 
+    it('the site.blocks facade hands out frozen copies: pack() and get() are never the registry\'s own objects', async () => {
+        const seen: Record<string, any> = {};
+        const outcome: any = {};
+        const cli = await boot((b) => {
+            b.addPlugin(siteEntry);
+            b.addPlugin({
+                plugin: { id: 'copier', package: '@test/copier', title: 'copier', capabilities: ['site-blocks'] },
+                order: 80,
+                createPlugin: async () => ({
+                    prefix: '/api/v1/qd/copier',
+                    router: Router(),
+                    setServices: (services: any) => {
+                        const blocks = services.get('site.blocks');
+                        blocks.register(pack('copier', false));
+                        seen.pack = blocks.pack('copier');
+                        seen.info = blocks.get('copier');
+                        seen.again = blocks.pack('copier');
+                    },
+                }),
+            });
+        });
+        expect(cli.serverPlugins.states().find((x) => x.name === 'copier')?.status).toBe('loaded');
+        expect(outcome).toEqual({});
+        expect(Object.isFrozen(seen.pack)).toBe(true);
+        expect(Object.isFrozen(seen.pack.blocks)).toBe(true);
+        expect(Object.isFrozen(seen.info)).toBe(true);
+        expect(seen.pack).not.toBe(seen.again);
+        expect(() => { 'use strict'; seen.pack.name = 'changed'; }).toThrow();
+        expect((cli.builder.pluginServices.get('site.blocks') as any).pack('copier').name).toBe('copier');
+    });
+
     it('a plugin may not replace a service the host or another plugin provided (it fails to load, naming both); replaceable and its own are allowed; site.blocks cannot be replaced', async () => {
         const provider = (id: string, order: number, run: (context: any) => void) => ({
             plugin: { id, package: `@test/${id}`, title: id },
