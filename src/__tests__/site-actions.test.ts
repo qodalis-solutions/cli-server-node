@@ -193,6 +193,52 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await w.press(created.action.id, {}, { Origin: `http://${HOST}`, Host: at80 })).body.ok).toBe(true);
     });
 
+    it('the robot trap works the same for urlencoded and multipart bodies, with and without Accept json: the answer looks like success, nothing is stored, no flow runs', async () => {
+        const w = await world(kind);
+        const created = (await w.notifyRecipe()).body;
+        const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Guestbook', fields: [{ name: 'who', label: 'Who', type: 'text', required: true }] })).body;
+        const base = async () => ({ runs: (await w.runsOf(created.flow.id)).length, subs: (await h!.plugin.store.listSubmissions(form.id, ['new', 'read', 'approved', 'done'], 0, 500)).total, spam: (await h!.plugin.store.listSubmissions(form.id, 'spam', 0, 500)).total, events: h!.events.filter((e) => e.type === 'site:form-submitted').length });
+        const start = await base();
+        let cleanRuns = 0;
+        let cleanSubs = 0;
+        let trapPosts = 0;
+        for (const target of ['press', 'form'] as const) {
+            for (const encoding of ['urlencoded', 'multipart'] as const) {
+                for (const accept of ['application/json', 'text/html']) {
+                    for (const trap of [true, false]) {
+                        const fields: Record<string, string> = { ...(target === 'form' ? { who: 'Ada' } : {}), _page: '/', _block: 'cb', _t: '2214', website: trap ? 'bot' : '' };
+                        const url = target === 'press' ? `/api/qd/site/public/sites/${w.site.id}/actions/${created.action.id}` : `/api/qd/site/public/forms/${form.id}`;
+                        let req = w.a.agent.post(url).set({ Host: HOST, Origin: `https://${HOST}`, Accept: accept });
+                        if (encoding === 'urlencoded') req = req.type('form').send(fields);
+                        else for (const [k, val] of Object.entries(fields)) req = req.field(k, val);
+                        const eventsBefore = (await base()).events;
+                        const res = await req;
+                        const label = [target, encoding, accept, trap ? 'trap' : 'clean'].join(' ');
+                        // success-looking in every case: JSON 200/201 ok:true, a browser form 303
+                        if (accept === 'application/json') expect([label, res.status < 300, res.body.ok]).toEqual([label, true, true]);
+                        else expect([label, res.status]).toEqual([label, 303]);
+                        await new Promise((r) => setTimeout(r, 40));
+                        const now = await base();
+                        const wantRuns = start.runs + (target === 'press' && !trap ? 1 : 0);
+                        const wantSubs = start.subs + (target === 'form' && !trap ? 1 : 0);
+                        // the clean ones count up; compare the delta only for the trapped ones (a clean press or post is stored)
+                        if (trap) {
+                            // nothing real is stored and no flow, event or notification starts; a trapped form post is kept apart as `spam` (the same for both encodings)
+                            if (target === 'form') trapPosts++;
+                            expect([label, now.runs, now.subs, now.events - eventsBefore, now.spam]).toEqual([label, start.runs + cleanRuns, start.subs + cleanSubs, 0, start.spam + trapPosts]);
+                        } else {
+                            if (target === 'press') cleanRuns++;
+                            else cleanSubs++;
+                            expect([label, now.runs >= wantRuns, now.subs >= wantSubs]).toEqual([label, true, true]);
+                        }
+                    }
+                }
+            }
+        }
+        expect(cleanRuns).toBeGreaterThan(0);
+        expect(cleanSubs).toBeGreaterThan(0);
+    });
+
     it('a press refused because the flow is not there or is off does not use the visitor\'s budget', async () => {
         const w = await world(kind);
         const created = (await w.notifyRecipe()).body;

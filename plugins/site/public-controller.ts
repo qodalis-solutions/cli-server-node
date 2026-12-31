@@ -1,4 +1,5 @@
 import { Router, json, urlencoded, type Request, type Response } from 'express';
+import multer from 'multer';
 import { siteErrorHandler, wrap } from './controller';
 import { LIMITS, SiteError } from './model';
 import { etagPrefix, type SiteService } from './service';
@@ -27,6 +28,12 @@ const maintenanceFirst = (siteOf: (req: Request) => Promise<string | undefined |
             next();
         })().catch(next);
     };
+
+/**
+ * The page's own script sends a form post and a press as `multipart/form-data` (`fetch` with `FormData`); the other parsers read JSON and urlencoded only, so without this the fields
+ * of a multipart body (the robot trap `website`, `_t`, `_page`, `_block` and the form's values) never reached the checks. Fields only: a file is refused.
+ */
+const multipartFields = multer({ storage: multer.memoryStorage(), limits: { fieldSize: LIMITS.maxFormBodyBytes, fields: 200, files: 0, parts: 210 } }).none();
 
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
@@ -112,7 +119,7 @@ export function createPublicSiteController(service: SiteService): Router {
     router.post('/sites/:siteId/actions/:actionId', (req, _res, next) => {
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, maintenanceFirst(async (req) => req.params.siteId, (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+    }, maintenanceFirst(async (req) => req.params.siteId, (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const pressing = await service.inMaintenance(req.params.siteId);
         if (pressing) return void refuseMaintenance(res, pressing.retryAfter);
@@ -140,7 +147,7 @@ export function createPublicSiteController(service: SiteService): Router {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
+    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
         const formSite = await service.siteOfForm(req.params.formId);
