@@ -71,6 +71,7 @@ export interface ActionsHost {
     requireSite(id: string): Promise<SiteRecord>;
     /** `perVisitor` and `perSite` defaults can be changed by the server's settings. */
     limits?: () => { perVisitor?: number; perSite?: number };
+    warn?: (message: string) => void;
 }
 
 export interface PressRequest {
@@ -80,6 +81,8 @@ export interface PressRequest {
     host?: string;
     userAgent?: string;
     language?: string;
+    /** The request has `X-Forwarded-For` but the server does not trust a proxy: every visitor looks like the proxy. */
+    forwardedUntrusted?: boolean;
 }
 
 export interface PressOutcome {
@@ -96,6 +99,20 @@ export interface PressOutcome {
 const iso = (ms: number) => new Date(ms).toISOString();
 const ACTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The address a limit counts: an IPv6 address by its /64 (one person holds billions of them), an IPv4-mapped one as IPv4. */
+export function ipKey(ip: string | undefined): string | undefined {
+    if (!ip) return ip;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+    if (mapped) return mapped[1];
+    if (!ip.includes(':')) return ip;
+    const [head] = ip.split('%');
+    const [left, right = ''] = head.split('::');
+    const groups = left ? left.split(':') : [];
+    const tail = right ? right.split(':') : [];
+    const full = head.includes('::') ? [...groups, ...Array(Math.max(0, 8 - groups.length - tail.length)).fill('0'), ...tail] : groups;
+    return full.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
 
 /** A value as one line of text: control characters (CR, LF, NUL, ...) are removed, so it can be put in a subject or a header. */
 const oneLine = (value: string): string => value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
@@ -132,6 +149,7 @@ function* blocksOf(blocks: unknown): Generator<{ id: string; settings: unknown }
 /** The actions of a site: the things its buttons start, their flows made from recipes, the public press, the counters. */
 export class SiteActions {
     private readonly limiter = new HourLimiter();
+    private warnedForwarded = false;
     /** Refusals not yet written to the counter rows: per action, flushed at most once a second. */
     private readonly refusals = new Map<string, { siteId: string; actionId: string; count: number; reason: string; at: number; flushedAt: number }>();
 
@@ -306,6 +324,19 @@ export class SiteActions {
             if (e.status === 404) throw new SiteError(`there is no project "${project}" you can use`, 400, 'project', 'invalid_params', { errors: [{ field: 'project', message: `There is no project "${project}"` }] });
             const need = { plugin: 'tasks', installed: true, permission: `admin of the project ${project}`, allowed: false, hint: e.status === 403 ? `Only an admin of the project ${project} can let a flow add tasks to it: ask one to make this, or to make you an admin.` : `The flow could not be added to the project ${project}: ${e.message ?? 'the project refused it'}.` };
             throw new SiteError(need.hint, 409, undefined, 'recipe_needs', { needs: [need] });
+        }
+    }
+
+    /** The recipe moved to another project (or to none): the flow is a member of the new one and no longer of the old one. */
+    private async moveProject(flowId: string, before: string | undefined, after: string | undefined, caller: SiteCaller): Promise<void> {
+        await this.grantProject(flowId, after, caller);
+        const tasks = this.host.tasks?.();
+        if (!tasks || !before || before === after) return;
+        try {
+            const current = (await tasks.getMembers({ userId: caller.userId, userName: caller.name, can: () => true }, before)).items;
+            if (current.some((m) => m.kind === 'flow' && m.subjectId === flowId)) await tasks.setMembers({ userId: caller.userId, userName: caller.name, can: () => true }, before, { members: current.filter((m) => !(m.kind === 'flow' && m.subjectId === flowId)).map((m) => ({ kind: m.kind, subjectId: m.subjectId, role: m.role })) });
+        } catch {
+            // the old project is gone or has no admin left: nothing to take the flow out of
         }
     }
 
@@ -508,8 +539,13 @@ export class SiteActions {
         // the flows that start from this action: a recipe-made one goes with it, any other one is switched off (an action that is gone starts nothing)
         const listening: Array<{ id: string; name: string; recipe: boolean; enabled: boolean }> = [];
         if (flows) {
-            const scoped = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100 });
-            for (const row of scoped.items) {
+            const scopedAll: any[] = [];
+            for (let page = 1; ; page++) {
+                const part = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100, page });
+                scopedAll.push(...part.items);
+                if (page * 100 >= part.total || !part.items.length) break;
+            }
+            for (const row of scopedAll) {
                 const filter: string = row.trigger?.filter ?? '';
                 if (row.trigger?.event !== 'site:action-pressed' || !filter.includes(`'${actionId}'`)) continue;
                 listening.push({ id: row.id, name: row.name, recipe: !!row.recipe && row.hasDraftChanges !== true, enabled: row.enabled === true });
@@ -561,7 +597,7 @@ export class SiteActions {
         } catch (err) {
             throw this.flowError(err);
         }
-        await this.grantProject(flow.id, this.projectOf(flow.recipe.recipe, checked.values), caller);
+        await this.moveProject(flow.id, this.projectOf(flow.recipe.recipe, flow.recipe.params as Record<string, string>), this.projectOf(flow.recipe.recipe, checked.values), caller);
         await this.host.audit('site.action.recipe', caller, `site:${siteId}`, `Recipe of action "${action.name}" changed`, { siteId, actionId, flowId: flow.id });
         return this.view(site, action, flows);
     }
@@ -605,7 +641,7 @@ export class SiteActions {
         } catch (err) {
             throw this.flowError(err);
         }
-        await this.grantProject(flow.id, this.projectOf(recipeId, checked.values), caller);
+        await this.moveProject(flow.id, this.projectOf(recipeId, flow.recipe.params as Record<string, string>), this.projectOf(recipeId, checked.values), caller);
         await this.host.audit('site.automation.recipe', caller, `site:${siteId}`, `Recipe of flow "${flow.name}" changed`, { siteId, flowId: flow.id });
         void site;
         return { flow: { id: flow.id, name: flow.name }, recipe: { id: recipeId, params: checked.values } };
@@ -688,8 +724,13 @@ export class SiteActions {
             });
         }
         if (flows) {
-            const scoped = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100 });
-            for (const raw of scoped.items) {
+            const scopedItems: any[] = [];
+            for (let page = 1; ; page++) {
+                const part = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100, page });
+                scopedItems.push(...part.items);
+                if (page * 100 >= part.total || !part.items.length) break;
+            }
+            for (const raw of scopedItems) {
                 const row = raw.hasDraftChanges === true ? { ...raw, recipe: undefined } : raw;
                 if (usedFlows.has(row.id)) continue;
                 const event: string | undefined = row.trigger?.event;
@@ -755,7 +796,11 @@ export class SiteActions {
         const action = site?.actions?.find((a) => a.id === actionId);
         if (!site || !action || !action.enabled || !action.flowId) throw new SiteError('not found', 404);
         const text = this.messages(action);
-        const ipHash = this.host.hashIp(req.ip);
+        const ipHash = this.host.hashIp(ipKey(req.ip));
+        if (req.forwardedUntrusted && !this.warnedForwarded) {
+            this.warnedForwarded = true;
+            this.host.warn?.('site: presses arrive with X-Forwarded-For but the server does not trust a proxy (trustProxy): every visitor shares one address and the per-visitor limit applies to all of them');
+        }
         const one = (name: string) => (typeof body[name] === 'string' ? (body[name] as string) : undefined);
         let page = one('_page') ?? '';
         // the engine's action form has no hidden `_page`: the page is the one the request came from (Referer, then Origin has no path), taken from the site's own addresses only

@@ -6,6 +6,7 @@ import { QdMessagingBuilder } from '../../plugins/messaging/index';
 import { QdTasksBuilder, SYSTEM_CALLER as TASKS_CALLER } from '../../plugins/tasks/index';
 import { api, publish, startSite, type Harness } from './site/site-test-helpers';
 import { runCommand } from './command-test-helpers';
+import { ipKey } from '../../plugins/site/actions';
 
 let h: Harness | undefined;
 let flows: ReturnType<QdFlowsBuilder['build']> | undefined;
@@ -462,5 +463,23 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect(seen.stats.lastRun).toMatchObject({ status: 'failed', error: expect.objectContaining({ message: expect.stringContaining('secret provider answer') }) });
         const hidden = row(await service.actions.automations(w.site.id, {}, { signedIn: true, can: (p: string) => p === 'site:read' }));
         expect(hidden.stats.lastRun).toMatchObject({ status: 'failed', error: null });
+    });
+
+    it('the limits count an IPv6 visitor by its /64; a recipe moved to another project leaves the old one', async () => {
+        const w = await world(kind);
+        expect(ipKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe(ipKey('2001:db8:1:2::1'));
+        expect(ipKey('2001:db8:1:2::1')).not.toBe(ipKey('2001:db8:1:3::1'));
+        expect(ipKey('::ffff:10.0.0.1')).toBe('10.0.0.1');
+        expect(ipKey('192.0.2.7')).toBe('192.0.2.7');
+        // two projects, the flow follows the recipe
+        await tasks!.service.createProject(TASKS_CALLER, { key: 'OTHER', name: 'Other' });
+        const other = await tasks!.store.getProject({ key: 'OTHER' });
+        await tasks!.store.replaceMembers(other.id, [{ projectId: other.id, kind: 'user', subjectId: 'owner', role: 'admin' }], new Date().toISOString());
+        const made = (await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'create-task', params: { project: 'DEMO', title: 'T' }, target: { kind: 'button', pageId: w.page.id, blockId: 'b', field: 'primaryLink' }, name: 'Move me' })).body;
+        const members = async (key: string) => ((await tasks!.service.getMembers(TASKS_CALLER, key)) as any).items as Array<{ kind: string; subjectId: string }>;
+        expect((await members('DEMO')).some((m) => m.subjectId === made.flow.id)).toBe(true);
+        expect((await w.a.put(`/sites/${w.site.id}/automations/action:${made.action.id}/recipe`, { params: { project: 'OTHER', title: 'T' } })).status).toBe(200);
+        expect((await members('OTHER')).some((m) => m.subjectId === made.flow.id)).toBe(true);
+        expect((await members('DEMO')).some((m) => m.subjectId === made.flow.id)).toBe(false);
     });
 });

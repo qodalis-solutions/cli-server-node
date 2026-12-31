@@ -32,13 +32,18 @@ describe('flow recipe marker', () => {
         expect((await flows.create(SYSTEM_CALLER, { name: 'plain', definition: def('a') })).recipe).toBeUndefined();
     });
 
-    it('a test run carries test: true in its input and ignores the flow limits', async () => {
+    it('a test run carries test: true in its input and ignores overlap (maxQueued still holds)', async () => {
         const flows = make();
-        const flow = await flows.create(SYSTEM_CALLER, { name: 't1', definition: { ...def('a'), limits: { maxQueued: 1, overlap: 'skip', maxConcurrentRuns: 1 } } });
+        const flow = await flows.create(SYSTEM_CALLER, { name: 't1', definition: { ...def('a'), limits: { maxQueued: 5, overlap: 'skip', maxConcurrentRuns: 1 } } });
         await flows.publish(SYSTEM_CALLER, flow.id, {});
         const first = await flows.startRun(flow.id, { input: { a: 1 }, test: true });
         const second = await flows.startRun(flow.id, { input: { a: 2 }, test: true });
         expect(first.runId).not.toBe(second.runId);
+        // a test really does the work: the queue limit still holds
+        const full = await flows.create(SYSTEM_CALLER, { name: 't2', definition: { ...def('a'), limits: { maxQueued: 1, overlap: 'queue', maxConcurrentRuns: 1 } } });
+        await flows.publish(SYSTEM_CALLER, full.id, {});
+        await flows.startRun(full.id, { input: {}, test: true });
+        await expect(flows.startRun(full.id, { input: {}, test: true })).rejects.toMatchObject({ code: 'flow_busy' });
         const run = await flows.run(SYSTEM_CALLER, first.runId);
         expect(run.input).toEqual({ a: 1, test: true });
         expect((run.trigger as any).data).toEqual({ a: 1, test: true });

@@ -102,13 +102,14 @@ export function createPublicSiteController(service: SiteService): Router {
             host: req.get('host') ?? undefined,
             userAgent: req.get('user-agent') ?? undefined,
             language: req.get('accept-language') ?? undefined,
+            forwardedUntrusted: !!req.get('x-forwarded-for') && !req.app.get('trust proxy'),
         });
         if (acceptsJson(req)) {
             res.status(outcome.status).json({ ok: outcome.ok, message: outcome.message, redirect: outcome.redirect, ...(outcome.ok ? {} : { code: outcome.code }) });
             return;
         }
         // without a script the message travels in a cookie the page may show (30 seconds, the site's own path)
-        res.append('Set-Cookie', `qs_action=${outcome.ok ? 'ok' : 'fail'}:${encodeURIComponent(outcome.message)}; Path=${outcome.site.pathPrefix || '/'}; Max-Age=30; SameSite=Lax`);
+        res.append('Set-Cookie', `qs_action=${outcome.ok ? 'ok' : 'fail'}:${encodeURIComponent(outcome.message)}; Path=${outcome.site.pathPrefix || '/'}; Max-Age=30; SameSite=Lax${req.secure ? '; Secure' : ''}`);
         res.redirect(303, outcome.ok && outcome.redirect ? outcome.redirect : service.actions.backTo(outcome));
     }));
 

@@ -181,7 +181,7 @@ export interface FlowStartBody {
     version?: number | 'draft';
     /** A run whose input and trigger payload are used instead of `input`. */
     fromRun?: string;
-    /** A test run: the payload carries `test: true` (the input is an object that has it), the limits of the flow (`overlap`, `maxQueued`) are not applied; the caller still needs `flows:run`. */
+    /** A test run: the payload carries `test: true` (the input is an object that has it), `overlap` is not applied (`maxQueued` still is: a test really does the work); the caller still needs `flows:run`. */
     test?: boolean;
     debug?: boolean;
     pause?: 'first' | 'each';
@@ -932,7 +932,7 @@ export class FlowsService {
             // a test run is not counted against the flow's limits, and says so in its payload
             input = { ...(isObject(input) ? input : {}), test: true };
         } else if (limits.overlap === 'skip' && unfinished >= limits.maxConcurrentRuns) throw FlowsError.flowBusy(`the flow already has ${unfinished} unfinished run(s) (overlap: skip)`);
-        if (body.test !== true && (await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);
+        if ((await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);
 
         const by = { userId: caller.userId ?? 'system', userName: caller.userName ?? caller.userId ?? 'system' };
         const run: FlowRunRecord = {

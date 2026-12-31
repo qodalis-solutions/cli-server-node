@@ -63,7 +63,7 @@ interface RecipeSpec {
 /** The part of a template that names what happened, for the text of an email, a task or a call. */
 const where = (target: RecipeTarget): string => {
     if (target.kind === 'action') return 'The button "{{ trigger.data.actionName }}" was pressed' + '{{ trigger.data.pagePath ? " on " + trigger.data.pagePath : "" }}.';
-    if (target.kind === 'form') return `The form "${target.formName}" was submitted on {{ trigger.data.pagePath }}.`;
+    if (target.kind === 'form') return 'The form "{{ trigger.data.formName }}" was submitted on {{ trigger.data.pagePath }}.';
     return EVENT_RECIPES.find((e) => e.id === target.recipe)!.text;
 };
 
@@ -97,7 +97,7 @@ const RECIPES: RecipeSpec[] = [
         for: ['button', 'form'],
         needs: [{ plugin: 'flows', step: 'action.notify', hint: 'Notifications are not available on this server.' }],
         fields: [{ name: 'message', label: 'Message', type: 'textarea', required: false, help: 'Default: what happened and on which page.' }],
-        steps: (p, t) => [{ type: 'action.notify', config: { severity: 'info', title: t.kind === 'action' ? '{{ trigger.data.actionName }}' : t.kind === 'form' ? `Form: ${t.formName}` : EVENT_RECIPES.find((e) => e.id === t.recipe)!.label, message: p.message || where(t), requiredPermission: 'admin:access' } }],
+        steps: (p, t) => [{ type: 'action.notify', config: { severity: 'info', title: t.kind === 'action' ? '{{ trigger.data.actionName }}' : t.kind === 'form' ? 'Form: {{ trigger.data.formName }}' : EVENT_RECIPES.find((e) => e.id === t.recipe)!.label, message: p.message || where(t), requiredPermission: 'admin:access' } }],
     },
     {
         id: 'create-task',

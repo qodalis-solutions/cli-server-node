@@ -443,6 +443,7 @@ export class SiteService {
         hashIp: (ip) => this.hashIp(ip),
         requireSite: (id) => this.requireSite(id),
         limits: () => ({ perVisitor: this.options.actionsPerVisitorPerHour, perSite: this.options.actionsPerSitePerHour }),
+        warn: (m) => this.options.logger?.warn(m),
     });
     }
 
@@ -905,6 +906,7 @@ export class SiteService {
             for (const key of touched) {
                 if ((ADMIN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Admin, key);
                 else if ((DESIGN_FIELDS as readonly string[]).includes(key)) this.requireField(caller, SitePermissions.Design, key);
+                else if (key === 'scripts' || key === 'consent') this.requireField(caller, SitePermissions.Scripts, key);
             }
             if (touched.has('logoMediaId') || touched.has('faviconMediaId')) {
                 const media = await this.usableMedia(site.id);
