@@ -27,6 +27,10 @@ COPY plugins/tasks/package.json plugins/tasks/
 COPY plugins/reports/package.json plugins/reports/
 COPY plugins/reports-xlsx/package.json plugins/reports-xlsx/
 COPY plugins/reports-pdf/package.json plugins/reports-pdf/
+COPY plugins/ai/package.json plugins/ai/
+COPY plugins/ai-anthropic/package.json plugins/ai-anthropic/
+COPY plugins/ai-openai/package.json plugins/ai-openai/
+COPY plugins/ai-ollama/package.json plugins/ai-ollama/
 COPY plugins/messaging/package.json plugins/messaging/
 COPY plugins/messaging-smtp/package.json plugins/messaging-smtp/
 COPY plugins/messaging-resend/package.json plugins/messaging-resend/
@@ -83,6 +87,10 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../reports && node scripts/copy-console.js && npx tsc \
     && cd ../reports-xlsx && npx tsc \
     && cd ../reports-pdf && npx tsc \
+    && cd ../ai && node scripts/copy-console.js && npx tsc \
+    && cd ../ai-anthropic && npx tsc \
+    && cd ../ai-openai && npx tsc \
+    && cd ../ai-ollama && npx tsc \
     && cd ../messaging && node scripts/copy-console.js && npx tsc \
     && cd ../messaging-smtp && npx tsc \
     && cd ../messaging-resend && npx tsc \
