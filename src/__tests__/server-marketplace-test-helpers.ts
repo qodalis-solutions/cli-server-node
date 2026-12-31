@@ -303,7 +303,7 @@ export class FakeServerNet {
             updatedAt: '2026-12-30T00:00:00.000Z',
             adminNote: 'not for clients',
             siteThemeApi: 1,
-            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: ['light'], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
+            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, ...(v.scripts ? { scripts: v.scripts } : {}), schemes: [{ id: 'light', name: 'Light', primary: '#17456f', background: '#fbfaf6' }, { id: 'pine', name: 'Pine', primary: '#1f5a47', background: '#fbfbf6' }], colors: { primary: '#17456f', background: '#fbfaf6' }, validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
             tarball: v.tarball,
             integrity: v.integrity,
             size: v.size,

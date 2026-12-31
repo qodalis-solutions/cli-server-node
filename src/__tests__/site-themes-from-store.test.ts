@@ -500,6 +500,15 @@ d('lows of the review (L1 to L4, L6)', () => {
         expect(item).not.toHaveProperty('tarball');
         expect(item).not.toHaveProperty('integrity');
         expect(item).toMatchObject({ name: NAME, shortName: 'harbor', publisher: { verified: true }, theme: { id: 'harbor', hasScripts: true, validatedBy: 'engine', scriptsReviewed: true, scripts: [{ path: 'js/harbor.js' }] }, installed: null, update: false });
+        // the colour dots of a card: schemes as the store sends them, checked
+        expect(item.theme.schemes).toEqual([{ id: 'light', name: 'Light', primary: '#17456f', background: '#fbfaf6' }, { id: 'pine', name: 'Pine', primary: '#1f5a47', background: '#fbfbf6' }]);
+    });
+
+    it('L4: schemes that are not {id, name, primary, background} with hex colours are left out, and at most 40 pass', async () => {
+        const bad = [{ id: 'ok', name: 'Ok', primary: '#fff', background: '#000000' }, { id: 'x', primary: 'red', background: '#000' }, { id: 5, primary: '#000', background: '#fff' }, 'str', null, { id: 'nm', primary: '#123456', background: '#abcdef' }, ...Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, name: `S${i}`, primary: '#000', background: '#fff' }))];
+        const picked = (await import('../../plugins/site/theme-store')).pickStoreItem({ name: NAME, theme: { schemes: bad } } as any) as any;
+        expect(picked.theme.schemes.slice(0, 2)).toEqual([{ id: 'ok', name: 'Ok', primary: '#fff', background: '#000000' }, { id: 'nm', name: 'nm', primary: '#123456', background: '#abcdef' }]);
+        expect(picked.theme.schemes).toHaveLength(40);
     });
 
     it('L6: the page origin is the request host only when it is a host of the site; else the site\'s own address', async () => {

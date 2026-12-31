@@ -44,7 +44,25 @@ const STR = (v: unknown, max = 500): string | undefined => (typeof v === 'string
 const strings = (v: unknown, max = 30): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 200)) : undefined);
 const defined = <T extends Record<string, unknown>>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, x]) => x !== undefined)) as Partial<T>;
 
+const HEX = /^#[0-9a-fA-F]{3,8}$/;
+
+/** `theme.schemes` of a store item: `[{ id, name, primary, background }]`, at most 40; an entry that is not that (strings, hex colours) is left out. */
+function schemesOfStore(value: unknown): Array<{ id: string; name: string; primary: string; background: string }> | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const out: Array<{ id: string; name: string; primary: string; background: string }> = [];
+    for (const e of value) {
+        if (out.length >= 40) break;
+        if (!isObject(e) || typeof e.id !== 'string' || !e.id || e.id.length > 60 || typeof e.primary !== 'string' || !HEX.test(e.primary) || typeof e.background !== 'string' || !HEX.test(e.background)) continue;
+        out.push({ id: e.id, name: typeof e.name === 'string' ? e.name.slice(0, 100) : e.id, primary: e.primary, background: e.background });
+    }
+    return out;
+}
+
 /** What a store item passes through to the Console and the MCP tool: named fields only (what the store adds later does not reach a client unseen). */
+export function pickStoreItem(i: Record<string, unknown>): Record<string, unknown> {
+    return storeItem(i);
+}
+
 function storeItem(i: Record<string, unknown>): Record<string, unknown> {
     const p = isObject(i.publisher) ? i.publisher : {};
     const t = isObject(i.theme) ? i.theme : undefined;
@@ -74,7 +92,7 @@ function storeItem(i: Record<string, unknown>): Record<string, unknown> {
                   api: typeof t.api === 'number' ? t.api : undefined,
                   engine: STR(t.engine, 40),
                   hasScripts: t.hasScripts === true,
-                  schemes: strings(t.schemes, 8),
+                  schemes: schemesOfStore(t.schemes),
                   colors: isObject(t.colors) ? defined({ primary: STR(t.colors.primary, 20), background: STR(t.colors.background, 20) }) : undefined,
                   cover: STR(t.cover, 500),
                   screenshots: strings(t.screenshots, 10),
