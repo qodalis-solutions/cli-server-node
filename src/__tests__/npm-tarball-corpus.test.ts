@@ -16,7 +16,7 @@ describe('npm-tarball.ts', () => {
     });
 
     (existsSync(CORPUS) ? describe : describe.skip)('the shared corpus', () => {
-        const corpus = JSON.parse(readFileSync(CORPUS, 'utf8')) as { limits: Record<string, number>; cases: Array<{ name: string; gzipBase64: string; expect: { files: Record<string, string> } | { refuse: string } }> };
+        const corpus = JSON.parse(readFileSync(CORPUS, 'utf8')) as { limits: Record<string, number>; cases: Array<{ name: string; gzipBase64: string; options?: Partial<typeof TARBALL_LIMITS>; expect: { files: Record<string, string> } | { refuse: string } }> };
         it('has the limits of the reader', () => {
             expect(corpus.limits).toEqual(TARBALL_LIMITS);
         });
@@ -26,14 +26,14 @@ describe('npm-tarball.ts', () => {
                 if ('refuse' in c.expect) {
                     let code: string | undefined;
                     try {
-                        readNpmTarball(bytes);
+                        readNpmTarball(bytes, c.options);
                     } catch (err) {
                         expect(err).toBeInstanceOf(TarballError);
                         code = (err as TarballError).code;
                     }
                     expect(code).toBe(c.expect.refuse);
                 } else {
-                    const files = readNpmTarball(bytes);
+                    const files = readNpmTarball(bytes, c.options);
                     expect(Object.fromEntries([...files].map(([path, content]) => [path, sha(content)]))).toEqual(c.expect.files);
                 }
             });

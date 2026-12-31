@@ -59,7 +59,11 @@
  * 10. A root other than `package/`, `.`, `..`, empty segments, a leading `/`, a name that is just `package` for a file: refused.
  *     Folder entries need size 0 and may end in one `/`.
  * 11. Limits: `maxFiles` files, `maxFileBytes` for one, `maxTotalBytes` for all (a number equal to the limit is fine, one more is
- *     refused), `maxNameBytes` for a name. `options` can only lower them. Check order only matters for the code of an input with
+ *     refused), `maxNameBytes` for a name. `options` (the second argument; the same six names `maxInflatedBytes`, `maxTotalBytes`,
+ *     `maxFiles`, `maxFileBytes`, `maxNameBytes`, `maxTrailingZeros`) can only lower them: a number greater than 0 and below the default
+ *     replaces the default for that one limit, anything else (zero, negative, not a number, equal or above the default) is ignored.
+ *     Every use of a limit reads the effective value, so each lowered limit refuses with its own code (rule 1d and 1e for the gzip
+ *     ones). A corpus case may carry such an `options` object. Check order only matters for the code of an input with
  *     several faults; the corpus has one fault per case.
  *
  * Why ASCII: real theme packages use ASCII names; Unicode simple case folding of NFC text differs between ICU, Python and .NET
@@ -174,9 +178,9 @@ function paxKeys(data: Buffer): string[] {
 const foldedPath = (path: string): string => path.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 /** The path of a ustar header (`prefix/name`), checked: under `package/` and made of plain segments. Returns it without `package/`. */
-function pathOf(raw: string, directory: boolean): string {
+function pathOf(raw: string, directory: boolean, maxNameBytes: number): string {
     const name = directory && raw.endsWith('/') ? raw.slice(0, -1) : raw;
-    if (name.length > TARBALL_LIMITS.maxNameBytes) return fail('name_too_long', 'a name is longer than 200 bytes');
+    if (name.length > maxNameBytes) return fail('name_too_long', `a name is longer than ${maxNameBytes} bytes`);
     if (name.includes('\\')) return fail('bad_path', 'a name has a backslash');
     if (name.startsWith('/')) return fail('bad_path', 'a name is absolute');
     const segments = name.split('/');
@@ -315,7 +319,7 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
 
         const prefix = text(header, 345, 500, 'prefix');
         const raw = (prefix ? `${prefix}/` : '') + text(header, 0, 100, 'name');
-        const path = pathOf(raw, type === '5');
+        const path = pathOf(raw, type === '5', limits.maxNameBytes);
         if (type === '5') {
             if (size !== 0) return fail('bad_header', 'a folder has a body');
             if (path !== '') {
