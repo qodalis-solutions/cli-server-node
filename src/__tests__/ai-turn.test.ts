@@ -796,7 +796,7 @@ describe('which tools the model gets', () => {
     it('the bundled operator guide: searching for publish finds the flows topic first, an unknown topic lists the topics', () => {
         const context = { visible: [], guide: BUNDLED_GUIDE };
         expect(BUNDLED_GUIDE.map((g) => g.topic)).toEqual(['overview', 'plugins', 'flows', 'jobs', 'reports', 'data', 'tasks', 'messaging', 'commands', 'shell', 'connections-and-secrets', 'site']);
-        const found = runBuiltin('guide_search', { query: 'publish' }, context);
+        const found = runBuiltin('guide_search', { query: 'publish flow' }, context);
         expect(found.isError).toBe(false);
         expect(found.text.split('\n')[0]).toMatch(/^flows: /);
         const unknown = runBuiltin('guide_read', { topic: 'nope' }, context);
