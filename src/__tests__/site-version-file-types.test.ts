@@ -30,8 +30,12 @@ describe.each(STORES)('files of a version that are not pages (%s store)', (kind)
         for (const [path, contentType] of [['/evil.xhtml', 'application/xhtml+xml'], ['/evil.svg', 'image/svg+xml'], ['/evil.htm', 'text/html']] as const) {
             expect([path, (await send([{ path, contentType, content: EVIL }])).status]).toEqual([path, 400]);
         }
-        // a clean .xml is fine
-        expect((await send([{ path: '/feed.xml', contentType: 'application/xml', content: '<?xml version="1.0"?><feed/>' }])).status).toBe(201);
+        // the only XML document a site has is /sitemap.xml: a clean one under another name is refused too
+        const plain = await send([{ path: '/feed.xml', contentType: 'application/xml', content: '<?xml version="1.0"?><feed/>' }]);
+        expect([plain.status, plain.body.code]).toEqual([400, 'invalid_build']);
+        expect(plain.body.error).toContain('only /sitemap.xml');
+        // the engine's own build (with its sitemap) is fine
+        expect((await send([])).status).toBe(201);
     });
 
     it('a non-HTML file that is in a version anyway is sent as it is: not filled, no page policy, sandbox policy and nosniff; a page is still filled', async () => {

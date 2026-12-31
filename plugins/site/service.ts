@@ -3149,6 +3149,8 @@ export class SiteService {
                 throw bad(`the file ${f.path} holds bytes: send it with encoding base64`);
             }
             // a region marker belongs to a page: in any other file it would make the server fill a file it must send as it is
+            // the only XML document a site has is the sitemap the engine writes: any other .xml is a document a browser would open
+            if (expected === 'application/xml' && f.path !== '/sitemap.xml') throw bad(`the file ${f.path} is an XML document, which a site does not have (only /sitemap.xml)`);
             if (expected !== 'text/html' && f.encoding !== 'base64') {
                 const hasMarker = f.content.includes('<!--qs:') || f.content.includes('<!--/qs:');
                 if (f.path === '/sitemap.xml') {
