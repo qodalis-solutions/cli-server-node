@@ -2632,6 +2632,129 @@
           "expected": "Tools of this server by area (find and load them with tools_search): a 25, b 25."
         }
       ]
+    },
+    "search": {
+      "description": "Wave G, `tools_search`. Words: lower case, split on anything that is not a letter or digit, words shorter than 2 characters dropped; a word ending in `s` and longer than 3 characters is also tried without the `s`. Score of a tool = sum over the query words of 3 when the word equals a segment of the tool name (split on `_`) or the provider id, else 2 when the name contains it, else 1 when the description contains it; tools with score 0 are left out; order: score descending, then name (ordinal). Default limit 12, most 20. Text: first line `Found <n> tools; they are in your list from your next step:` then one line `name: description` per tool with the description cut to 200 characters (the first 199 and `…`); no match: `No tool matches \"<query>\". Try other words, or one word of the area (for example \"flows\").`. `loaded` are the names added to the conversation's loaded tools (empty when none).",
+      "tools": [
+        {
+          "name": "aws_iam_users",
+          "provider": "aws",
+          "description": "Lists IAM users of the account"
+        },
+        {
+          "name": "flows_list",
+          "provider": "flows",
+          "description": "Lists the flows of the server"
+        },
+        {
+          "name": "flows_run",
+          "provider": "flows",
+          "description": "Runs a flow"
+        },
+        {
+          "name": "tasks_create",
+          "provider": "tasks",
+          "description": "Creates a task"
+        },
+        {
+          "name": "tasks_list",
+          "provider": "tasks",
+          "description": "Lists tasks"
+        },
+        {
+          "name": "users_list",
+          "provider": "users",
+          "description": "Lists the accounts"
+        },
+        {
+          "name": "weather_current",
+          "provider": "weather",
+          "description": "Current weather of a city"
+        },
+        {
+          "name": "zz_long",
+          "provider": "zz",
+          "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail"
+        }
+      ],
+      "cases": [
+        {
+          "name": "one word: a name segment or the plugin scores 3",
+          "query": "flows",
+          "expected": {
+            "text": "Found 2 tools; they are in your list from your next step:\nflows_list: Lists the flows of the server\nflows_run: Runs a flow",
+            "loaded": [
+              "flows_list",
+              "flows_run"
+            ]
+          }
+        },
+        {
+          "name": "words of a sentence: name segment 3, name contains 2, description 1; ties by name",
+          "query": "list my flows",
+          "expected": {
+            "text": "Found 5 tools; they are in your list from your next step:\nflows_list: Lists the flows of the server\nflows_run: Runs a flow\ntasks_list: Lists tasks\nusers_list: Lists the accounts\naws_iam_users: Lists IAM users of the account",
+            "loaded": [
+              "flows_list",
+              "flows_run",
+              "tasks_list",
+              "users_list",
+              "aws_iam_users"
+            ]
+          }
+        },
+        {
+          "name": "a word that ends in s is also looked for without it",
+          "query": "user",
+          "expected": {
+            "text": "Found 2 tools; they are in your list from your next step:\naws_iam_users: Lists IAM users of the account\nusers_list: Lists the accounts",
+            "loaded": [
+              "aws_iam_users",
+              "users_list"
+            ]
+          }
+        },
+        {
+          "name": "plural query and a longer word that matches nothing",
+          "query": "Creating tasks",
+          "expected": {
+            "text": "Found 2 tools; they are in your list from your next step:\ntasks_create: Creates a task\ntasks_list: Lists tasks",
+            "loaded": [
+              "tasks_create",
+              "tasks_list"
+            ]
+          }
+        },
+        {
+          "name": "the limit cuts the list",
+          "query": "flows",
+          "limit": 1,
+          "expected": {
+            "text": "Found 1 tools; they are in your list from your next step:\nflows_list: Lists the flows of the server",
+            "loaded": [
+              "flows_list"
+            ]
+          }
+        },
+        {
+          "name": "a description is cut to 200 characters with an ellipsis; no JSON schema",
+          "query": "zz",
+          "expected": {
+            "text": "Found 1 tools; they are in your list from your next step:\nzz_long: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+            "loaded": [
+              "zz_long"
+            ]
+          }
+        },
+        {
+          "name": "nothing matches",
+          "query": "nothing here",
+          "expected": {
+            "text": "No tool matches \"nothing here\". Try other words, or one word of the area (for example \"flows\").",
+            "loaded": []
+          }
+        }
+      ]
     }
   },
   "truncation": {

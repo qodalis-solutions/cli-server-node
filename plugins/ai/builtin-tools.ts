@@ -16,7 +16,11 @@ export interface GuideTopic {
 export const BUNDLED_GUIDE: GuideTopic[] = guideFile as GuideTopic[];
 
 /** The most tools `tools_search` answers with, and the most a conversation keeps loaded. */
-export const TOOLS_SEARCH_LIMIT = 8;
+export const TOOLS_SEARCH_LIMIT = 12;
+/** The most `tools_search` may be asked for. */
+export const TOOLS_SEARCH_MAX = 20;
+/** The characters of a tool's description in the answer of `tools_search`. */
+export const TOOLS_SEARCH_DESCRIPTION = 200;
 export const MAX_LOADED_TOOLS = 40;
 
 const info = (name: string, description: string, properties: Record<string, object>, required: string[]): AiToolInfo => ({
@@ -32,7 +36,7 @@ const info = (name: string, description: string, properties: Record<string, obje
 export const BUILTIN_TOOLS: AiToolInfo[] = [
     info(
         'tools_search',
-        'Finds tools of this server by words of their name, description or plugin, and adds them to your tool list from the next step. Use it when the tool you need is not in your list.',
+        'Finds tools of this server by words of their name, description or plugin. The result lists their names and descriptions, and the tools are callable from your next step. Use it when the tool you need is not in your list.',
         { query: { type: 'string', description: 'Words to look for' }, limit: { type: 'integer', description: `The most tools to return (default ${TOOLS_SEARCH_LIMIT})` } },
         ['query'],
     ),
@@ -42,19 +46,45 @@ export const BUILTIN_TOOLS: AiToolInfo[] = [
 
 export const BUILTIN_NAMES: readonly string[] = BUILTIN_TOOLS.map((t) => t.name);
 
-const words = (text: string): string[] => text.toLowerCase().split(/\s+/).filter(Boolean);
+/** The words of a text: lower case, split on anything that is not a letter or a digit, the ones of one character dropped. */
+const words = (text: string): string[] => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+/** Words of a guide search: split on white space only, as the guide always did. */
+const guideWords = (text: string): string[] => text.toLowerCase().split(/\s+/).filter(Boolean);
 
-/** The tools matching at least one of the words, the ones matching most words first, then by name; at most `limit`. */
-export function searchTools(query: string, limit: number, visible: readonly AiToolInfo[]): AiToolInfo[] {
+const ordinalName = (a: AiToolInfo, b: AiToolInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+/** The forms a query word is looked for in: itself, and without its final `s` when it is longer than 3 characters. */
+const forms = (word: string): string[] => (word.length > 3 && word.endsWith('s') ? [word, word.slice(0, -1)] : [word]);
+
+/** The score of a tool for the words: per word 3 for a segment of the name (split on `_`) or the provider id, else 2 for the name, else 1 for the description. */
+function scoreOf(tool: AiToolInfo, wanted: readonly string[]): number {
+    const name = tool.name.toLowerCase();
+    const segments = name.split('_');
+    const provider = tool.provider.toLowerCase();
+    const description = tool.description.toLowerCase();
+    let score = 0;
+    for (const word of wanted) {
+        const f = forms(word);
+        if (f.some((x) => segments.includes(x) || x === provider)) score += 3;
+        else if (f.some((x) => name.includes(x))) score += 2;
+        else if (f.some((x) => description.includes(x))) score += 1;
+    }
+    return score;
+}
+
+/** The tools matching at least one word of the query with their scores: the highest score first, then by name; at most `limit`. */
+export function rankTools(query: string, limit: number, visible: readonly AiToolInfo[]): { tool: AiToolInfo; score: number }[] {
     const wanted = words(query);
-    const scored = visible
-        .map((tool) => {
-            const hay = `${tool.name} ${tool.description} ${tool.provider}`.toLowerCase();
-            return { tool, score: wanted.filter((w) => hay.includes(w)).length };
-        })
+    return visible
+        .map((tool) => ({ tool, score: scoreOf(tool, wanted) }))
         .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score || (a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0));
-    return scored.slice(0, limit).map((s) => s.tool);
+        .sort((a, b) => b.score - a.score || ordinalName(a.tool, b.tool))
+        .slice(0, limit);
+}
+
+/** The tools matching the query, best first; at most `limit`. */
+export function searchTools(query: string, limit: number, visible: readonly AiToolInfo[]): AiToolInfo[] {
+    return rankTools(query, limit, visible).map((s) => s.tool);
 }
 
 /** The conversation's loaded tools after `found` were loaded: the newest last, the least recently used dropped past 40. */
@@ -80,14 +110,15 @@ export function runBuiltin(name: string, args: Record<string, unknown>, context:
             if (!query) return error("Invalid arguments for tool tools_search: argument 'query' must be a non-empty string");
             const limit = args.limit === undefined ? TOOLS_SEARCH_LIMIT : args.limit;
             if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) return error("Invalid arguments for tool tools_search: argument 'limit' must be a positive integer");
-            const found = searchTools(query, Math.min(limit, 20), context.visible);
-            if (found.length === 0) return { text: `No tool matches "${query}".`, isError: false, loaded: [] };
-            const text = found.map((t) => `${t.name} (${t.provider})\n${t.description}\nArguments: ${JSON.stringify(t.inputSchema)}`).join('\n\n');
-            return { text, isError: false, loaded: found.map((t) => t.name) };
+            const found = searchTools(query, Math.min(limit, TOOLS_SEARCH_MAX), context.visible);
+            if (found.length === 0) return { text: `No tool matches "${query}". Try other words, or one word of the area (for example "flows").`, isError: false, loaded: [] };
+            const cut = (d: string): string => (d.length > TOOLS_SEARCH_DESCRIPTION ? `${d.slice(0, TOOLS_SEARCH_DESCRIPTION - 1)}…` : d);
+            const lines = found.map((t) => `${t.name}: ${cut(t.description)}`);
+            return { text: [`Found ${found.length} tools; they are in your list from your next step:`, ...lines].join('\n'), isError: false, loaded: found.map((t) => t.name) };
         }
         case 'guide_search': {
             if (!query) return error("Invalid arguments for tool guide_search: argument 'query' must be a non-empty string");
-            const wanted = words(query);
+            const wanted = guideWords(query);
             // Most words matched first, then the most mentions (so the topic about a word beats one that only names it), then the topic id.
             const mentions = (hay: string, w: string): number => hay.split(w).length - 1;
             const hits = context.guide
