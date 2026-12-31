@@ -10,6 +10,7 @@ import {
     parametersToSchema,
     validateParameters,
     hasQdPermission,
+    hostAllowed,
     type ParameterDefinition,
     qdEventBusWithSource,
     pagingOf,
@@ -103,6 +104,8 @@ export interface FlowsServiceSettings {
 }
 
 export interface FlowsServiceOptions {
+    /** The plugin setting `httpAllowedHosts` (empty: any public host): `checkHttpTarget` answers for it, the HTTP step enforces it again at run. */
+    httpAllowedHosts?: () => string[];
     /** Where `{{ secrets.x }}` reads (also for the jobs that render their templates through the service). */
     secrets?: FlowSecretResolver;
     store: FlowsStore;
@@ -1346,6 +1349,19 @@ export class FlowsService {
     }
 
     /** The problems of a step type's settings as written (a text with `{{ }}` is a template and is not checked until it is rendered). */
+    /** Whether the HTTP step may call this address now: undefined, or why not (an `https` literal whose host passes `httpAllowedHosts`). The step checks again at run. */
+    checkHttpTarget(url: string): string | undefined {
+        let parsed: URL;
+        try {
+            parsed = new URL(url);
+        } catch {
+            return 'the address is not valid';
+        }
+        if (parsed.protocol !== 'https:') return 'the address must start with https://';
+        const allowed = this.options.httpAllowedHosts?.() ?? [];
+        return allowed.length && !hostAllowed(parsed.hostname, allowed) ? `the host ${parsed.hostname} is not one this server may call` : undefined;
+    }
+
     checkStepConfig(type: string, config: Record<string, unknown>): Array<{ field: string; message: string }> {
         const step = this.registry.get(type);
         if (!step) return [];

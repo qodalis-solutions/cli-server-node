@@ -466,6 +466,7 @@ export class QdFlowsBuilder {
         const service = new FlowsService({
             store,
             registry,
+            httpAllowedHosts: () => settings().httpAllowedHosts,
             secrets,
             eventBus: lazyBus,
             audit: this.auditFn,

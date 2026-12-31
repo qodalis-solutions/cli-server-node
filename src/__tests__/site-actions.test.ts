@@ -378,4 +378,28 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await w.press(id, { _t: '5000' })).status).toBe(200);
         expect((await w.a.get(`/sites/${w.site.id}/actions/${id}`)).body.stats).toMatchObject({ total: 1, last7Days: 1, refused: 300 });
     });
+
+    it('what decides where something goes is a literal: no placeholder in to, url, flow or project; the url passes the allowed hosts; subject and title are one line; limits are capped', async () => {
+        const w = await world(kind);
+        const target = { kind: 'button', pageId: w.page.id, blockId: 'b', field: 'primaryLink' };
+        const make = (recipe: string, params: object) => w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe, params, target, name: `T ${Math.random().toString(36).slice(2, 8)}` });
+        const field = (res: any) => [res.status, res.body.code, res.body.errors?.[0]?.field];
+        expect(field(await make('email-me', { to: '{{ trigger.data.fields.email }}' }))).toEqual([400, 'invalid_params', 'to']);
+        expect(field(await make('email-me', { to: 'a@b.co, c@d.co, e@f.co, g@h.co, i@j.co, k@l.co' }))).toEqual([400, 'invalid_params', 'to']);
+        expect((await make('email-me', { to: 'a@b.co; c@d.co', subject: 'Hi\r\nBcc: x@y.z' })).status).toBe(201);
+        const mail = (await w.a.get(`/sites/${w.site.id}/automations`)).body.items.find((r: any) => r.recipe?.id === 'email-me');
+        expect(mail.recipe.params).toEqual({ to: 'a@b.co, c@d.co', subject: 'Hi Bcc: x@y.z' });
+        expect(field(await make('call-url', { url: '{{ trigger.data.fields.u }}' }))).toEqual([400, 'invalid_params', 'url']);
+        expect(field(await make('call-url', { url: 'http://insecure.example.com/x' }))).toEqual([400, 'invalid_params', 'url']);
+        (flows!.service as any).options.httpAllowedHosts = () => ['api.example.com'];
+        expect(field(await make('call-url', { url: 'https://other.example.org/x' }))).toEqual([400, 'invalid_params', 'url']);
+        expect((await make('call-url', { url: 'https://api.example.com/x' })).status).toBe(201);
+        expect(field(await make('run-flow', { flow: '{{ trigger.data.fields.f }}' }))).toEqual([400, 'invalid_params', 'flow']);
+        expect(field(await make('run-flow', { flow: 'no-such-flow' }))).toEqual([400, 'invalid_params', 'flow']);
+        expect(field(await make('create-task', { project: '{{ x }}', title: 'T' }))).toEqual([400, 'invalid_params', 'project']);
+        // a limit above the cap
+        const made = (await w.notifyRecipe()).body;
+        const raised = await w.a.put(`/sites/${w.site.id}/actions/${made.action.id}`, { ...made.action, limit: { perVisitor: 5000 } });
+        expect([raised.status, raised.body.code]).toEqual([400, 'invalid_action']);
+    });
 });

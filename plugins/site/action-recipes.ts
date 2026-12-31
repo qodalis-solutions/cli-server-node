@@ -222,10 +222,17 @@ export function checkParams(recipeId: string, params: unknown): { values: Record
             problems.push({ field: f.name, message: `${f.label} must be text` });
             continue;
         }
-        const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+        let text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+        // Only subject, message and title are texts a person may write templates in; everything that decides WHERE something goes is typed once, as a literal
+        const literal = !(f.type === 'text' || f.type === 'textarea');
+        if (f.type === 'text') text = text.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
         if (text.length > (f.type === 'textarea' ? 2000 : 500)) problems.push({ field: f.name, message: `${f.label} is too long` });
-        else if (f.type === 'email' && !/^[^\s@{}]+@[^\s@{}]+\.[^\s@{}]+$|^\{\{[^}]+\}\}$/.test(text)) problems.push({ field: f.name, message: `${f.label} must be an email address` });
-        else if (f.type === 'url' && !/^(https?:\/\/[^\s]+|\{\{[^}]+\}\}.*)$/.test(text)) problems.push({ field: f.name, message: `${f.label} must be an http or https address` });
+        else if (literal && /\{\{|\}\}/.test(text)) problems.push({ field: f.name, message: `${f.label} must be written out: it cannot hold a {{ }} placeholder` });
+        else if (f.type === 'email') {
+            const addresses = text.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+            if (!addresses.length || addresses.length > 5 || addresses.some((a) => !/^[^\s@{}<>,;]+@[^\s@{}<>,;]+\.[^\s@{}<>,;]+$/.test(a))) problems.push({ field: f.name, message: `${f.label} must be one to five email addresses` });
+            else values[f.name] = addresses.join(', ');
+        } else if (f.type === 'url' && !/^https:\/\/[^\s]+$/.test(text)) problems.push({ field: f.name, message: `${f.label} must be an https address` });
         else if (f.type === 'select' && !f.options?.includes(text)) problems.push({ field: f.name, message: `${f.label} must be one of ${f.options!.join(', ')}` });
         else values[f.name] = text;
     }

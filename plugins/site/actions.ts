@@ -16,6 +16,9 @@ const DEFAULT_PER_VISITOR = 10;
 const DEFAULT_PER_SITE = 1000;
 /** A press sooner than this after the page opened is a script, not a person (`_t` is sent by the forms script; without it the time is not checked). */
 const MIN_PRESS_MS = 600;
+/** What a person may raise an action's limits to (per hour): beyond it a button is a relay. */
+const MAX_PER_VISITOR = 100;
+const MAX_PER_SITE = 10_000;
 const DEFAULT_SUCCESS = 'Done.';
 const DEFAULT_FAILURE = 'That did not work. Please try again later.';
 /** How long the counters of a press are kept. */
@@ -35,6 +38,7 @@ export interface FlowsPort {
     run(caller: FlowsCaller, id: string): Promise<any>;
     scopeOf?(idOrName: string): Promise<{ plugin: string; id: string } | null>;
     stepKind?(type: string): { available: boolean } | undefined;
+    checkHttpTarget?(url: string): string | undefined;
 }
 
 /** What the actions use of the tasks plugin: a recipe that makes tasks adds its flow to the project's members. */
@@ -206,6 +210,7 @@ export class SiteActions {
         const checked = checkParams(recipeId, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
         const flows = this.flowsOrThrow();
+        checked.values = await this.resolveParams(recipeId, checked.values, caller);
         const success = this.readSuccess(body.success);
         const failure = this.readText(body.failure, 'failure', 300);
         const confirm = this.readText(body.confirm, 'confirm', 200);
@@ -251,6 +256,31 @@ export class SiteActions {
             await flows.remove(SYSTEM_FLOWS, flow.id, { force: true }).catch(() => undefined);
             throw err;
         }
+    }
+
+    /**
+     * The values of a recipe as they are kept: `url` must be one the HTTP step may call now (the step checks again when it runs), `flow` is a flow the person may read and is
+     * kept as its id. Throws `invalid_params` per field.
+     */
+    private async resolveParams(recipeId: string, values: Record<string, string>, caller: SiteCaller): Promise<Record<string, string>> {
+        const out = { ...values };
+        const flows = this.port();
+        const bad = (field: string, message: string): never => {
+            throw new SiteError(message, 400, field, 'invalid_params', { errors: [{ field, message }] });
+        };
+        if (out.url && flows?.checkHttpTarget) {
+            const why = flows.checkHttpTarget(out.url);
+            if (why) bad('url', why);
+        }
+        if (recipeId === 'run-flow' && out.flow && flows) {
+            if (!caller.can('flows:read')) bad('flow', 'naming a flow needs flows:read');
+            try {
+                out.flow = (await flows.get(flowsCaller(caller), out.flow)).id as string;
+            } catch {
+                bad('flow', 'there is no such flow, or you may not see it');
+            }
+        }
+        return out;
     }
 
     /** The tasks project a recipe's flow writes to, if it makes tasks. */
@@ -395,6 +425,8 @@ export class SiteActions {
             if (errors.length) throw new SiteError(errors[0].message, 400, errors[0].path, 'invalid_action', { errors });
             const list = site.actions ?? [];
             const present = list.some((a) => a.id === action.id);
+            const limit = (action as SiteAction).limit;
+            if ((limit?.perVisitor ?? 0) > MAX_PER_VISITOR || (limit?.perSite ?? 0) > MAX_PER_SITE) throw new SiteError(`the limits of an action are at most ${MAX_PER_VISITOR} per visitor and ${MAX_PER_SITE} per site an hour`, 400, 'limit', 'invalid_action');
             if (!present && list.length >= 50) throw new SiteError('a site has at most 50 actions', 400, 'actions', 'too_many_actions');
             // a flow may be named by its name: the action keeps its id
             if (action.flowId && how !== 'enabled') action = { ...action, flowId: await this.checkFlow(action.flowId, caller) };
@@ -494,6 +526,7 @@ export class SiteActions {
         if (!flow?.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
         const checked = checkParams(flow.recipe.recipe, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
+        checked.values = await this.resolveParams(flow.recipe.recipe, checked.values, caller);
         const made = buildRecipeFlow(flow.recipe.recipe, checked.values, { kind: 'action', siteId, actionId, actionName: action.name });
         const fc = flowsCaller(caller);
         try {
@@ -529,6 +562,7 @@ export class SiteActions {
         const recipeId: string = flow.recipe.recipe;
         const checked = checkParams(recipeId, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
+        checked.values = await this.resolveParams(recipeId, checked.values, caller);
         const event: string = flow.trigger?.event ?? '';
         const filter: string = flow.trigger?.filter ?? '';
         const form = (await this.host.store.listForms(siteId)).find((f) => filter.includes(`'${f.id}'`));
