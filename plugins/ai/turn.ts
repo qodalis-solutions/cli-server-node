@@ -182,6 +182,11 @@ function rememberFailure(run: Run, name: string, args: unknown, raw: RawResult):
     (run.failed ??= new Map()).set(callKey(name, args), raw.text.length > 500 ? raw.text.slice(0, 500) : raw.text);
 }
 
+/** A call that ran and succeeded and is not a read changed something: what failed earlier in the turn may work now, so the turn forgets its failures. */
+function forgetFailuresAfterChange(run: Run, cls: AiToolClass, raw: RawResult): void {
+    if (!raw.isError && cls !== 'read') run.failed?.clear();
+}
+
 /** The turn runner: one per plugin; every method works on the conversations of the store. */
 export class AiTurnRunner {
     private readonly runs = new Map<string, Run>();
@@ -852,6 +857,7 @@ export class AiTurnRunner {
             const raw = await this.execute(run, call.name, args, visible);
             if (run.abandoned) return;
             rememberFailure(run, call.name, args, raw);
+            forgetFailuresAfterChange(run, cls, raw);
             await this.storeResult(run, call.callId, raw);
             return;
         }
@@ -948,6 +954,7 @@ export class AiTurnRunner {
                 const raw = await this.runApproved(run, approval);
                 if (run.abandoned) return;
                 rememberFailure(run, approval.tool, approval.args, raw);
+                forgetFailuresAfterChange(run, approval.class, raw);
                 const changed = approval.argsHash !== argsHash(isPlainObject(part.args) ? part.args : {});
                 await this.storeResult(run, part.callId, changed ? { ...raw, text: `[The person changed the arguments before approving. The call ran with: ${JSON.stringify(approval.args)}]\n${raw.text}` } : raw);
             }
