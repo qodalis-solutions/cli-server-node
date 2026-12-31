@@ -95,4 +95,55 @@ describe('capabilities', () => {
         const blocks = cli.builder.pluginServices.get<{ has(id: string): boolean }>('site.blocks')!;
         expect([blocks.has('shopa'), blocks.has('shopb'), blocks.has('shopc')]).toEqual([false, false, true]);
     });
+
+    it('the loader binds site.blocks to the plugin it is initialising: another plugin\'s name, as an argument or in the pack id, never makes the owner; the capabilities are checked for the real owner', async () => {
+        const named: Array<{ ok: boolean; errors: Array<{ code: string; message: string }> }> = [];
+        const tries = (id: string, capabilities: string[], attempts: Array<{ pack: ReturnType<typeof pack>; as?: string }>) => ({
+            plugin: { id, package: `@test/${id}`, title: id, capabilities },
+            order: 80,
+            createPlugin: async () => ({
+                prefix: `/api/v1/qd/${id}`,
+                router: Router(),
+                setServices: (services: { get<T>(name: string): T | undefined }) => {
+                    const blocks = services.get<{ register(p: unknown, plugin?: string): { ok: boolean; errors: Array<{ code: string; message: string }> }; unregister(id: string, plugin?: string): boolean }>('site.blocks')!;
+                    for (const a of attempts) named.push(blocks.register(a.pack, a.as));
+                },
+            }),
+        });
+        const cli = await boot((b) => {
+            b.addPlugin(siteEntry);
+            // beta declares scripts; alpha only blocks
+            b.addPlugin(tries('beta', ['site-blocks', 'visitor-scripts'], [{ pack: pack('beta', false) }]));
+            b.addPlugin(tries('alpha', ['site-blocks'], [
+                { pack: pack('beta-fake', false), as: 'beta' }, // named for beta
+                { pack: pack('alpha-scripts', true), as: 'beta' }, // beta's capabilities do not carry over
+                { pack: pack('beta', false), as: 'alpha' }, // the id of beta's pack
+                { pack: pack('alpha', false), as: 'beta' }, // its own id, the argument says beta: the owner is still alpha
+            ]));
+        });
+        expect(named.map((r) => [r.ok, r.errors[0]?.code])).toEqual([
+            [true, undefined], // beta's own
+            [false, 'invalid_pack_id'],
+            [false, 'capability_missing'],
+            [false, 'invalid_pack_id'],
+            [true, undefined],
+        ]);
+        const blocks = cli.builder.pluginServices.get<{ has(id: string): boolean; get(id: string): { plugin: string }; unregister(id: string, plugin?: string): boolean }>('site.blocks')!;
+        expect(blocks.get('alpha').plugin).toBe('alpha');
+        expect(blocks.get('beta').plugin).toBe('beta');
+        // a bound plugin removes only its own packs
+        expect(blocks.unregister('beta', 'alpha')).toBe(false);
+        expect(blocks.has('beta')).toBe(true);
+        expect(blocks.unregister('beta', 'beta')).toBe(true);
+    });
+    it('the capabilities of a plugin waiting for its dependencies are recorded at discovery, shown, and checked on a later register', async () => {
+        const outcome: { result?: { ok: boolean; errors: Array<{ code: string; message: string }> } } = {};
+        const waiting = { ...entryOf('waiter', ['site-blocks'], outcome, false), plugin: { id: 'waiter', package: '@test/waiter', title: 'waiter', capabilities: ['site-blocks'], requires: { absent: '*' } } };
+        const cli = await boot((b) => { b.addPlugin(siteEntry); b.addPlugin(waiting); });
+        expect(cli.serverPlugins.states().find((s) => s.name === 'waiter')).toMatchObject({ status: 'needs-dependencies', capabilities: ['site-blocks'] });
+        expect(cli.serverPlugins.declaredCapabilities.get('waiter')).toEqual(['site-blocks']);
+        const blocks = cli.builder.pluginServices.get<{ register(p: unknown, plugin?: string): { ok: boolean; errors: Array<{ code: string }> } }>('site.blocks')!;
+        expect(blocks.register(pack('waiter', true), 'waiter').errors[0]).toMatchObject({ code: 'capability_missing' });
+        expect(blocks.register(pack('waiter', false), 'waiter').ok).toBe(true);
+    });
 });

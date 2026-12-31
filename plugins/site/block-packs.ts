@@ -99,7 +99,8 @@ export class SiteBlockPacks {
 
     /**
      * `site.blocks.register(pack, plugin?)`: checks the pack with the engine and holds it (the same plugin registering the same id again replaces it). `plugin` is the id of the
-     * registering plugin (default: the first part of the pack id, up to the first `-`): the pack id must be that id or start with `<plugin>-`, its `publicRoutes` must be
+     * registering plugin. A plugin the loader initialised gets `site.blocks` bound to its own identity (`boundPluginServices`): the owner is then the loader's word and an argument
+     * of the plugin is ignored. A host that registers in code names the owner itself (default: the first part of the pack id, up to the first `-`). The pack id must be that id or start with `<plugin>-`, its `publicRoutes` must be
      * under `/api/qd/<plugin>/public/`, and a pack held for another plugin is never replaced. A bad pack is refused, its errors are logged and returned; this never throws,
      * so a plugin that registers a bad pack still loads. The pack is copied (known properties only): a later change of the object the plugin kept changes nothing here.
      */
@@ -118,7 +119,7 @@ export class SiteBlockPacks {
             const declared = this.o.capabilitiesOf?.(owner);
             if (declared) {
                 const missing = [...(pack.js?.length ? ['visitor-scripts'] : []), 'site-blocks'].filter((c) => !declared.includes(c));
-                if (missing.length) return fail([issue(`the plugin "${owner}" did not declare the capabilit${missing.length === 1 ? 'y' : 'ies'} ${missing.join(', ')} (capabilities in its package.json or entry): its block pack is refused`, 'capability_missing')]);
+                if (missing.length) return fail([issue(`the plugin "${owner}" did not declare the capabilit${missing.length === 1 ? 'y' : 'ies'} ${missing.join(', ')} (capabilities in its plugin entry): its block pack is refused`, 'capability_missing')]);
             }
             const held = this.packs.get(pack.id);
             if (held && held.owner !== owner) return fail([issue(`the pack id "${pack.id}" is held by the plugin "${held.owner}"`, 'pack_id_taken')]);
@@ -149,7 +150,9 @@ export class SiteBlockPacks {
     }
 
     /** `site.blocks.unregister(id)`: true when the pack was there. Sites that use its blocks show placeholders and publish with a warning. */
-    unregister(id: string): boolean {
+    unregister(id: string, plugin?: string): boolean {
+        // a plugin the loader bound removes only its own packs
+        if (plugin !== undefined && this.packs.get(id)?.owner !== plugin) return false;
         const had = this.packs.delete(id);
         if (had) {
             this.revision++;

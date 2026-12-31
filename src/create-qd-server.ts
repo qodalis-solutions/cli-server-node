@@ -1,3 +1,4 @@
+import { boundPluginServices } from './server-plugins/bound-services';
 import { randomUUID } from 'crypto';
 import { createRequire } from 'module';
 import { installAsyncHandlerSupport } from './express-async';
@@ -1634,7 +1635,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     const mountedPlugins: MountablePlugin[] = [];
     /** The sets of databases added in code that were mounted before the connections service existed. */
     const codeDatabaseSets: Array<{ announceTo(c: unknown): void }> = [];
-    const mountInto = (plugin: MountablePlugin, use: (path: string, handler: RequestHandler) => void) => {
+    const mountInto = (plugin: MountablePlugin, use: (path: string, handler: RequestHandler) => void, owner?: string) => {
         // Validated in full before anything is registered: a bad entry fails startup
         const hostRoutes = plugin.qdRoutes === false;
         const mount = normalizePath(plugin.prefix);
@@ -1791,7 +1792,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         // and the host's own audit plugin), keeps the first registration and its handler
         const pages = (plugin.consolePages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
-        plugin.setServices?.(builder.pluginServices);
+        // a plugin the loader initialised gets the services bound to its own identity (`site.blocks` registers as that plugin); a plugin mounted in code gets them as they are
+        plugin.setServices?.(owner ? boundPluginServices(builder.pluginServices, owner) : builder.pluginServices);
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         for (const choice of plugin.choices ?? []) builder.choices.add(choice.id, choice.provider, { ...(choice.permission ? { permission: choice.permission } : {}), replace: true });
@@ -1889,7 +1891,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         audit: async (entry) => {
             await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
         },
-        mount: (plugin) => mountInto(plugin as MountablePlugin, (path, handler) => lateRouter.use(path, handler)),
+        mount: (plugin, owner) => mountInto(plugin as MountablePlugin, (path, handler) => lateRouter.use(path, handler), owner),
         afterLoad: async () => {
             // Stored sources open once the provider plugins registered their source types (and again after a plugin installed later)
             try {

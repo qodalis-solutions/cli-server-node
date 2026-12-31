@@ -1,3 +1,4 @@
+import { boundPluginServices } from './bound-services';
 import type { QdEventRelay, QdPluginOutbox, IQdCache } from '@qodalis/server-abstractions';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
@@ -201,7 +202,7 @@ export interface QdServerPluginsHost {
     /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
     audit?(entry: AuditEntry & { timestamp?: number }): Promise<void>;
     /** Mounts a plugin result (`mountPlugin`), its routes reachable even when added after the host's own. */
-    mount(plugin: { prefix: string; router: unknown }): void;
+    mount(plugin: { prefix: string; router: unknown }, owner?: string): void;
     /** Wires what the plugins set on the builder at runtime (filesystem storage, data explorer sources). */
     afterLoad(): void | Promise<void>;
     /** Called once, when the default settings store has settled (after the plugins of load order 20, before every other plugin): starts the secrets vault. */
@@ -564,6 +565,8 @@ export class QdServerPlugins implements IQdServerPlugins {
                 if (!(err instanceof SkippedError)) unprepared.push({ id: record.name, version: record.version, source: 'marketplace' });
             }
         }
+        // What every plugin declares is known from here on, whether it loads, waits for a dependency or fails: a registration it makes later is checked against it
+        for (const c of candidates) this.declaredCapabilities.set(c.name, c.capabilities);
         // The host's own packages (mountPlugin, addModule) count as loaded plugins
         const entryPackages = new Set([...candidates.map((c) => c.package), ...records.map((r) => r.package)]);
         this.hostPackages = host.builder.installedPlugins
@@ -864,7 +867,7 @@ export class QdServerPlugins implements IQdServerPlugins {
             ...(host.builder.connections ? { connections: pluginConnections(host.builder.connections, ownProviders) } : {}),
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
-            services: host.builder.pluginServices,
+            services: boundPluginServices(host.builder.pluginServices, candidate.name),
             provide: (name: string, value: unknown) => {
                 const previous = this.providers.get(name);
                 if (previous !== undefined && previous !== candidate.name) logger.warn(`replaces the service ${name} provided by ${previous}`);
@@ -954,7 +957,7 @@ export class QdServerPlugins implements IQdServerPlugins {
                 await finishKeptAnswers(dropper, candidate.name, early ? 'the plugin loads before the settings store and the vault settle' : undefined);
             }
             // A plugin waiting for its settings registers nothing, whatever it returned
-            if (!missing) this.register(host, result);
+            if (!missing) this.register(host, result, candidate.name);
         } catch (err) {
             host.builder.removeInstalledPlugin(candidate.package);
             throw err;
@@ -996,9 +999,9 @@ export class QdServerPlugins implements IQdServerPlugins {
         if (Object.keys(changes).length > 0) host.builder.updateInstalledPlugin(candidate.package, changes);
     }
 
-    private register(host: QdServerPluginsHost, result: unknown): void {
+    private register(host: QdServerPluginsHost, result: unknown, owner?: string): void {
         if (result === undefined || result === null) return;
-        if (isMountable(result)) host.mount(result);
+        if (isMountable(result)) host.mount(result, owner);
         else if (isModule(result)) host.builder.addModule(result);
         else throw new Error('createPlugin returned neither a plugin result (prefix, router) nor a module (name, processors)');
     }
