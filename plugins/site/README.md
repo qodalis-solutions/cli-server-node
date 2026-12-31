@@ -343,6 +343,8 @@ QD_TEST_REPORT=/tmp/step3.txt npx vitest run src/__tests__/site-real-databases.t
 docker rm -f qd-site-verify-pg qd-site-verify-mysql qd-site-verify-mssql
 ```
 
+`site-real-databases.test.ts` also upgrades a database of the released schema (steps 1 to 6, rows in it) to step 7 on every engine, and `flows-migration-real.test.ts` does the same for flows step 13. The flows store suite (`flows-store.test.ts`) runs on the same variables.
+
 Run the files one after the other (`--no-file-parallelism`) against SQL Server in a container that is emulated (an arm64 host runs the amd64 image): many files at once overload it and fail with timeouts or `socket hang up`, not with a wrong result.
 
 ## Site scripts
