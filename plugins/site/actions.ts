@@ -100,8 +100,17 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const ACTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The address a limit counts: an IPv6 address by its /64 (one person holds billions of them), an IPv4-mapped one as IPv4. */
+/** The address a limit counts: an IPv6 address by its /56 (one person holds billions of /64s), an IPv4-mapped one as IPv4. */
 export function ipKey(ip: string | undefined): string | undefined {
+    return v6Prefix(ip, 56);
+}
+
+/** The wider bucket of an IPv6 address (its /48, what a home or an office is given); undefined for IPv4 (no second bucket). */
+export function ipWideKey(ip: string | undefined): string | undefined {
+    return ip && ip.includes(':') && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip) ? v6Prefix(ip, 48) : undefined;
+}
+
+function v6Prefix(ip: string | undefined, bits: 48 | 56): string | undefined {
     if (!ip) return ip;
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
     if (mapped) return mapped[1];
@@ -110,30 +119,63 @@ export function ipKey(ip: string | undefined): string | undefined {
     const [left, right = ''] = head.split('::');
     const groups = left ? left.split(':') : [];
     const tail = right ? right.split(':') : [];
-    const full = head.includes('::') ? [...groups, ...Array(Math.max(0, 8 - groups.length - tail.length)).fill('0'), ...tail] : groups;
-    return full.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+    const full = (head.includes('::') ? [...groups, ...Array(Math.max(0, 8 - groups.length - tail.length)).fill('0'), ...tail] : groups).map((g) => parseInt(g || '0', 16) || 0);
+    const keep = full.slice(0, bits === 48 ? 3 : 4).map((g, i) => (bits === 56 && i === 3 ? g & 0xff00 : g));
+    return keep.map((g) => g.toString(16)).join(':') + `::/${bits}`;
 }
 
 /** A value as one line of text: control characters (CR, LF, NUL, ...) are removed, so it can be put in a subject or a header. */
 const oneLine = (value: string): string => value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
 
-/** Counts per key inside a fixed hour window, in memory, with a cap on the number of keys (the oldest are dropped first). */
-class HourLimiter {
-    private readonly windows = new Map<string, { start: number; count: number }>();
-    constructor(private readonly cap = 20_000) {}
-    /** Counts one hit; false when the key already has `max` in this hour. */
-    hit(key: string, max: number, now: number): boolean {
+/** The most visitor keys kept per action and hour; past it new visitors share one overflow bucket (fail closed). */
+export const MAX_VISITOR_KEYS = 10_000;
+/** The most actions the limiter keeps an entry for (one per action that was pressed in the last hours; entries of an older hour are dropped past it). */
+const MAX_LIMITED_ACTIONS = 20_000;
+/** The wider (IPv6 /48) bucket allows this many times the per-visitor limit. */
+const WIDE_FACTOR = 10;
+
+interface ActionWindow {
+    start: number;
+    site: number;
+    visitors: Map<string, number>;
+    wide: Map<string, number>;
+    overflow: number;
+}
+
+/**
+ * The hour limits of the public press, in memory. One entry per action holds that action's site total (never evicted by what visitors do) and its own bounded map of visitor
+ * keys: when the map is full, a new visitor counts in one shared overflow bucket against the per-visitor limit, so a flood of addresses ends in refusals, never in a reset budget.
+ * An IPv6 address counts by its /56 and, in a second and wider bucket, by its /48.
+ */
+export class PressLimiter {
+    private readonly entries = new Map<string, ActionWindow>();
+
+    /** Counts one press; the outcome says which limit refused it (nothing is counted past a refusal). */
+    hit(siteId: string, actionId: string, visitor: string | undefined, wide: string | undefined, limits: { perVisitor: number; perSite: number }, now: number): 'ok' | 'limit_visitor' | 'limit_site' {
         const start = Math.floor(now / HOUR) * HOUR;
-        const w = this.windows.get(key);
+        const key = `${siteId}:${actionId}`;
+        let w = this.entries.get(key);
         if (!w || w.start !== start) {
-            this.windows.delete(key);
-            this.windows.set(key, { start, count: 1 });
-            if (this.windows.size > this.cap) this.windows.delete(this.windows.keys().next().value as string);
-            return max >= 1;
+            w = { start, site: 0, visitors: new Map(), wide: new Map(), overflow: 0 };
+            this.entries.set(key, w);
+            if (this.entries.size > MAX_LIMITED_ACTIONS) for (const [k, e] of this.entries) if (e.start !== start) this.entries.delete(k);
         }
-        if (w.count >= max) return false;
-        w.count++;
-        return true;
+        if (visitor !== undefined) {
+            if (limits.perVisitor < 1) return 'limit_visitor';
+            const known = w.visitors.has(visitor);
+            if (known || w.visitors.size < MAX_VISITOR_KEYS) {
+                if ((w.visitors.get(visitor) ?? 0) >= limits.perVisitor) return 'limit_visitor';
+            } else if (w.overflow >= limits.perVisitor) return 'limit_visitor';
+            if (wide !== undefined && (w.wide.get(wide) ?? 0) >= limits.perVisitor * WIDE_FACTOR) return 'limit_visitor';
+        }
+        if (w.site >= limits.perSite) return 'limit_site';
+        w.site++;
+        if (visitor !== undefined) {
+            if (w.visitors.has(visitor) || w.visitors.size < MAX_VISITOR_KEYS) w.visitors.set(visitor, (w.visitors.get(visitor) ?? 0) + 1);
+            else w.overflow++;
+            if (wide !== undefined && (w.wide.has(wide) || w.wide.size < MAX_VISITOR_KEYS)) w.wide.set(wide, (w.wide.get(wide) ?? 0) + 1);
+        }
+        return 'ok';
     }
 }
 
@@ -148,7 +190,7 @@ function* blocksOf(blocks: unknown): Generator<{ id: string; settings: unknown }
 
 /** The actions of a site: the things its buttons start, their flows made from recipes, the public press, the counters. */
 export class SiteActions {
-    private readonly limiter = new HourLimiter();
+    private readonly limiter = new PressLimiter();
     private warnedForwarded = false;
     /** Refusals not yet written to the counter rows: per action, flushed at most once a second. */
     private readonly refusals = new Map<string, { siteId: string; actionId: string; count: number; reason: string; at: number; flushedAt: number }>();
@@ -855,9 +897,9 @@ export class SiteActions {
         }
         // the limits, in memory (bounded): a visitor address and the site, per hour
         const limits = { perVisitor: action.limit?.perVisitor ?? this.host.limits?.().perVisitor ?? DEFAULT_PER_VISITOR, perSite: action.limit?.perSite ?? this.host.limits?.().perSite ?? DEFAULT_PER_SITE };
-        const visitor = this.limiter.hit(`${siteId}:${actionId}:v:${ipHash}`, ipHash ? limits.perVisitor : Number.POSITIVE_INFINITY, now);
-        if (!visitor) return refuse('limit_visitor', 429, text.failure);
-        if (!this.limiter.hit(`${siteId}:${actionId}:s`, limits.perSite, now)) return refuse('limit_site', 429, text.failure);
+        const wideHash = ipWideKey(req.ip) ? this.host.hashIp(ipWideKey(req.ip)) : undefined;
+        const counted = this.limiter.hit(siteId, actionId, ipHash || undefined, wideHash || undefined, limits, now);
+        if (counted !== 'ok') return refuse(counted, 429, text.failure);
         // the flow must be there, published and on
         const flows = this.port();
         const flow = flows ? await this.flowOf(flows, action.flowId).catch(() => undefined) : undefined;

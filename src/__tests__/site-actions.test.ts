@@ -6,7 +6,7 @@ import { QdMessagingBuilder } from '../../plugins/messaging/index';
 import { QdTasksBuilder, SYSTEM_CALLER as TASKS_CALLER } from '../../plugins/tasks/index';
 import { api, publish, startSite, type Harness } from './site/site-test-helpers';
 import { runCommand } from './command-test-helpers';
-import { ipKey } from '../../plugins/site/actions';
+import { ipKey, ipWideKey, MAX_VISITOR_KEYS, PressLimiter } from '../../plugins/site/actions';
 
 let h: Harness | undefined;
 let flows: ReturnType<QdFlowsBuilder['build']> | undefined;
@@ -465,10 +465,14 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect(hidden.stats.lastRun).toMatchObject({ status: 'failed', error: null });
     });
 
-    it('the limits count an IPv6 visitor by its /64; a recipe moved to another project leaves the old one', async () => {
+    it('the limits count an IPv6 visitor by its /56 and a second bucket by its /48; a recipe moved to another project leaves the old one', async () => {
         const w = await world(kind);
         expect(ipKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe(ipKey('2001:db8:1:2::1'));
-        expect(ipKey('2001:db8:1:2::1')).not.toBe(ipKey('2001:db8:1:3::1'));
+        expect(ipKey('2001:db8:1:2::1')).toBe(ipKey('2001:db8:1:3::1')); // the same /56
+        expect(ipKey('2001:db8:1:2::1')).not.toBe(ipKey('2001:db8:1:100::1'));
+        expect(ipWideKey('2001:db8:1:2::1')).toBe(ipWideKey('2001:db8:1:ff00::1'));
+        expect(ipWideKey('2001:db8:2::1')).not.toBe(ipWideKey('2001:db8:1::1'));
+        expect(ipWideKey('192.0.2.7')).toBeUndefined();
         expect(ipKey('::ffff:10.0.0.1')).toBe('10.0.0.1');
         expect(ipKey('192.0.2.7')).toBe('192.0.2.7');
         // two projects, the flow follows the recipe
@@ -481,5 +485,42 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await w.a.put(`/sites/${w.site.id}/automations/action:${made.action.id}/recipe`, { params: { project: 'OTHER', title: 'T' } })).status).toBe(200);
         expect((await members('OTHER')).some((m) => m.subjectId === made.flow.id)).toBe(true);
         expect((await members('DEMO')).some((m) => m.subjectId === made.flow.id)).toBe(false);
+    });
+});
+
+describe('the press limiter', () => {
+    const NOW = Date.UTC(2026, 11, 31, 10, 30);
+    const limits = { perVisitor: 3, perSite: 50 };
+
+    it('a flood of addresses cannot reset the site budget: its total lives in its own entry, and a full visitor map fails closed', () => {
+        const l = new PressLimiter();
+        for (let i = 0; i < 50; i++) expect(l.hit('s', 'a', `v${i}`, undefined, limits, NOW)).toBe('ok');
+        expect(l.hit('s', 'a', 'v50', undefined, limits, NOW)).toBe('limit_site');
+        // 20,000 more distinct visitors, each refused by the site budget: the budget does not start again
+        for (let i = 0; i < 2 * MAX_VISITOR_KEYS; i++) l.hit('s', 'a', `flood${i}`, undefined, limits, NOW);
+        expect(l.hit('s', 'a', 'another', undefined, limits, NOW)).toBe('limit_site');
+        // another site's visitors are not touched by the flood
+        expect(l.hit('t', 'a', 'v0', undefined, limits, NOW)).toBe('ok');
+        // the next hour is a new budget
+        expect(l.hit('s', 'a', 'v0', undefined, limits, NOW + 3_600_000)).toBe('ok');
+    });
+
+    it('when the visitor map of an action is full, new visitors share one overflow bucket with the per-visitor limit', () => {
+        const l = new PressLimiter();
+        const big = { perVisitor: 3, perSite: 1_000_000 };
+        for (let i = 0; i < MAX_VISITOR_KEYS; i++) l.hit('s', 'a', `v${i}`, undefined, big, NOW);
+        const outcomes = ['n1', 'n2', 'n3', 'n4', 'n5'].map((v) => l.hit('s', 'a', v, undefined, big, NOW));
+        expect(outcomes).toEqual(['ok', 'ok', 'ok', 'limit_visitor', 'limit_visitor']);
+        // a visitor already known still has its own budget
+        expect(l.hit('s', 'a', 'v0', undefined, big, NOW)).toBe('ok');
+    });
+
+    it('the /48 bucket allows ten times the per-visitor limit across the /56s inside it', () => {
+        const l = new PressLimiter();
+        const big = { perVisitor: 3, perSite: 1_000 };
+        const out: string[] = [];
+        for (let i = 0; i < 32; i++) out.push(l.hit('s', 'a', `p${i}`, 'w', big, NOW));
+        expect(out.filter((o) => o === 'ok')).toHaveLength(30);
+        expect(out[30]).toBe('limit_visitor');
     });
 });

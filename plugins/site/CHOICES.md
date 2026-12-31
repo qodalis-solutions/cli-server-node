@@ -455,3 +455,7 @@ SVG is a site media type (`image/svg+xml`, extension `svg`) from **every** sourc
 
   A pack whose block says `needsStorage` on a sandboxed page is the engine's `needs_storage` publish warning. A page that links the script of a pack that is no longer registered does not allow it.
 - **Preview.** The Console's preview shows pack blocks (template and CSS) but runs no pack script.
+
+## Review 3 rules
+
+- **Press limits (M-A1).** One entry per action holds the site total of the hour (never evicted by visitors) and its own visitor map (at most 10,000 keys). When the map is full, a new visitor counts in one shared overflow bucket against the per-visitor limit (fail closed). An IPv6 visitor counts by its /56, and in a second bucket by its /48 (ten times the per-visitor limit); IPv4 has no second bucket. Limits are per process and start again at a restart (a server with several copies allows the budget once per copy).
