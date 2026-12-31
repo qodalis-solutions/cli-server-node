@@ -38,4 +38,6 @@ try {
 }
 
 fs.rmSync(dest, { recursive: true, force: true });
-console.warn('Warning: the bundled themes were not found; the server starts without them');
+// A build or a publish with no themes would ship a package whose server starts without its ten themes: that is a failed build, not a warning
+console.error('Error: the bundled themes were not found (no site-engine repo next to this one, and @qodalis/site-engine/themes is not installed or lacks one of the ten); nothing was packed');
+process.exit(1);
