@@ -799,8 +799,10 @@ export class SqlFlowsStore implements FlowsStore {
 
     async actionStamp(): Promise<{ count: number; latest: string | null }> {
         return this.session(async (db, t, q) => {
-            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('UpdatedAt')}) AS ${q('Latest')} FROM ${t('FlowActions')}`))[0];
-            return { count: num(row?.N), latest: str(row?.Latest) };
+            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('UpdatedAt')}) AS ${q('Latest')}, SUM(${q('Revision')}) AS ${q('Revisions')} FROM ${t('FlowActions')}`))[0];
+            // The sum of the revisions is part of the stamp: two writes within one timestamp tick (same count, same latest) still change it
+            const latest = str(row?.Latest);
+            return { count: num(row?.N), latest: latest === null ? null : `${latest}#${num(row?.Revisions)}` };
         });
     }
 

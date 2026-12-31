@@ -192,7 +192,7 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await store.insertAction(action('b_two'));
             await store.insertAction(action('a_one', { updatedAt: at(5) }));
             await expect(store.insertAction(action('a_one', { id: 'other' }))).rejects.toBeInstanceOf(FlowNameTakenError);
-            expect(await store.actionStamp()).toEqual({ count: 2, latest: at(5) });
+            expect(await store.actionStamp()).toEqual({ count: 2, latest: expect.stringMatching(new RegExp(`^${at(5)}(#\\d+)?$`)) });
             expect((await store.getAction('id-b_two'))?.name).toBe('b_two');
             expect(await store.getAction('a_one')).toEqual(action('a_one', { updatedAt: at(5) }));
             expect(await store.getAction('nope')).toBeUndefined();
@@ -206,7 +206,7 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(await store.updateAction(changed, 1)).toBe(false);
             expect(await store.getAction('a_one')).toMatchObject({ title: 'New', revision: 2, updatedAt: at(9), createdBy: 'ann', createdAt: at(1) });
             expect((await store.getAction('a_one'))?.definition).toEqual(changed.definition);
-            expect(await store.actionStamp()).toEqual({ count: 2, latest: at(9) });
+            expect(await store.actionStamp()).toEqual({ count: 2, latest: expect.stringMatching(new RegExp(`^${at(9)}(#\\d+)?$`)) });
             await store.deleteAction('id-b_two');
             expect(await store.getAction('b_two')).toBeUndefined();
             expect((await store.actionStamp()).count).toBe(1);
