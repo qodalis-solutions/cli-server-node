@@ -343,6 +343,18 @@ export interface VersionRecord {
     themeVersion?: string;
     /** The outside hosts the site's scripts of this version use: its Content-Security-Policy adds them. Absent: none. */
     scriptHosts?: string[];
+    /** `text`: a build made again from a publish's source after a text change (it replaces the earlier one of the same publish and is folded into it in lists); absent: a publish. */
+    kind?: 'text';
+    /** For a `text` version: the publish version it descends from. */
+    baseId?: string;
+    /** What the build was made of, recorded at build time (trust and activation checks read these, never what is installed now). */
+    themeSource?: string;
+    /** The hashes (20 hex characters of SHA-256) of the theme's script files in the build. */
+    themeScripts?: string[];
+    /** The identity hash of each owner script (enabled) in the build: `site.<hash>.js` for code and presets, the whole entry for an external one. */
+    scriptIds?: string[];
+    /** The block packs the pages were built with: the pack id and the hash of its files (css, js, templates, blocks). */
+    packs?: Array<{ id: string; hash: string }>;
 }
 
 export const THEME_SOURCES = ['bundled', 'store', 'upload', 'export'] as const;

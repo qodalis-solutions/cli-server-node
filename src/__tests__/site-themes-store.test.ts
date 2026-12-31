@@ -125,6 +125,9 @@ describe('site migration step 7: themes', () => {
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Consent .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteVersions ADD ScriptHosts .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD Actions .* NULL$/),
+            expect.stringMatching(/^ALTER TABLE QdSiteVersions ADD Kind .* NULL$/),
+            expect.stringMatching(/^ALTER TABLE QdSiteVersions ADD BaseId .* NULL$/),
+            expect.stringMatching(/^ALTER TABLE QdSiteVersions ADD Meta .* NULL$/),
         ]);
         expect(plain.some((s) => /DEFAULT/.test(s))).toBe(false); // nothing to name on SQL Server: no column has a default
         expect(plain.filter((s) => /INDEX/.test(s))).toEqual(['CREATE INDEX IX_QdSiteSites_ThemeId ON QdSiteSites (ThemeId)', 'CREATE INDEX IX_QdSiteActionPresses_SiteId_ActionId_At ON QdSiteActionPresses (SiteId, ActionId, At)']);
@@ -133,11 +136,11 @@ describe('site migration step 7: themes', () => {
         if (dialect === 'mssql') expect(files).toMatch(/\[ThemeId\] nvarchar\(40\)/);
         if (dialect === 'mssql') expect(files).toMatch(/\[Path\] nvarchar\(160\) COLLATE Latin1_General_100_BIN2_UTF8/);
         const down: string[] = [];
-        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance', 'Texts', 'Scripts', 'Consent', 'ScriptHosts', 'Actions'].map((name) => ({ x: 1, name }));
+        const present = ['ThemeId', 'ThemeVersion', 'ThemeScheme', 'Encoding', 'Decorative', 'Moderation', 'Maintenance', 'Texts', 'Scripts', 'Consent', 'ScriptHosts', 'Actions', 'Kind', 'BaseId', 'Meta'].map((name) => ({ x: 1, name }));
         await step.down!({ dialect, query: async () => present, exec: async (s: string) => void down.push(s) } as any);
         const d = down.map((s) => s.replace(/["`\[\]]/g, ''));
         expect(d.findIndex((s) => /DROP INDEX/.test(s))).toBe(0);
-        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Actions', 'ScriptHosts', 'Consent', 'Scripts', 'Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
+        expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Meta', 'BaseId', 'Kind', 'Actions', 'ScriptHosts', 'Consent', 'Scripts', 'Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
         expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteVersionSources', 'DROP TABLE QdSiteActionCounters', 'DROP TABLE QdSiteActionPresses', 'DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
     });
 });

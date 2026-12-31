@@ -33,8 +33,10 @@ export interface PublishCommit {
     redirectIdsToDelete: string[];
     /** The bundle the version was built from (JSON, without the theme's files): a text change builds the live site again from it, with nothing else new. */
     source?: string;
-    /** Versions beyond this count (newest first) are deleted, never the active one. */
+    /** Versions beyond this count (newest first, publishes only) are deleted with their text variants, never the active one. */
     keepVersions: number;
+    /** A text version this one replaces (deleted in the same transaction). */
+    replaceVersionId?: string;
 }
 
 /** The site plugin's storage: an in-memory one (tests, the demo) or a database's tables. */
@@ -170,7 +172,10 @@ export interface SiteStore {
     /** The source the version was built from, when it was stored (a version made before it was: undefined). */
     getVersionSource(id: string): Promise<string | undefined>;
     getVersion(id: string): Promise<VersionRecord | undefined>;
+    /** The publish versions of a site, newest first (the `text` variants are folded into them: see `findTextVariant`). */
     listVersions(siteId: string, skip: number, take: number): Promise<{ items: VersionRecord[]; total: number }>;
+    /** The text variant of a publish version, if one exists. */
+    findTextVariant(baseId: string): Promise<VersionRecord | undefined>;
     /** The highest version number of the site (0 when none). */
     lastVersionNumber(siteId: string): Promise<number>;
     getVersionFile(versionId: string, path: string): Promise<VersionFileRecord | undefined>;

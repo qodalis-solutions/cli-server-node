@@ -135,18 +135,30 @@ describe('the catalogue and the build with a pack', () => {
         expect(forged.status).toBe(400);
     });
 
-    it('the text of a rebuild takes the packs registered now (a removed pack leaves the build)', async () => {
+    it('a text change never changes the packs of a live page: a pack that is gone or changed in memory makes it publish_needed, and the page stays as published', async () => {
         const { a, site, page, blocks } = await start();
         blocks.register(shop());
         const home = (await a.get(`/pages/${site.homePageId}`)).body;
         await a.put(`/pages/${site.homePageId}`, { revision: home.revision, document: { version: 1, blocks: [{ id: 't1', type: 'richText', settings: { body: { bind: { text: 'greeting' } } } }] } });
         expect((await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hi' })).status).toBe(200);
         await publish(a, site.id, [site.homePageId, page.id]);
-        expect(scriptSrcs((await a.agent.get('/p/shop')).text).some((s) => /pack\.shop\./.test(s))).toBe(true);
+        // the same pack: the text goes live
+        const same = await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hello' });
+        expect([same.status, same.body.rebuilt, same.body.live]).toEqual([200, true, true]);
+        const before = (await a.agent.get('/p/shop')).text;
+        // the pack changed in memory (a new script): the live page is not rebuilt with it
+        blocks.register(shop({ files: [{ path: 'blocks/grid.html', content: '<section class="shop-grid"><h2>{{title}}</h2><p>NEW</p></section>' }, { path: 'css/shop.css', content: '.shop-grid{display:grid}' }, { path: 'js/shop.js', content: 'window.__shop = 2;' }] }));
+        const changed = await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hej' });
+        expect(changed.body).toMatchObject({ rebuilt: false, live: false, reason: 'publish_needed' });
+        expect((await a.agent.get('/p/shop')).text).toBe(before);
+        // the pack gone: the same, and the page keeps its block
         blocks.unregister('shop');
-        const res = await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hello' });
-        expect([res.status, res.body.rebuilt, res.body.live]).toEqual([200, true, true]);
-        expect((await a.agent.get('/p/shop')).text).not.toMatch(/pack\.shop/);
+        expect((await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hola' })).body).toMatchObject({ live: false, reason: 'publish_needed' });
+        expect((await a.agent.get('/p/shop')).text).toContain('class="shop-grid"');
+        // a publish is what brings the change
+        blocks.register(shop());
+        await publish(a, site.id, [site.homePageId, page.id]);
+        expect((await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Ciao' })).body).toMatchObject({ rebuilt: true, live: true });
     });
 });
 

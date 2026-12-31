@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { canonicalJson } from './bundle';
 import { engineScripts, siteScriptFiles, siteScriptPresets, type SiteScript } from '@qodalis/site-engine';
 
 /** The outside hosts the owner's scripts talk to: the host of an `external` address, what a preset always uses and the host of the address a preset is given (a self-hosted Matomo). */
@@ -38,3 +39,15 @@ export function scriptSummary(s: SiteScript): Record<string, unknown> {
     const what = s.kind === 'code' ? s.code ?? '' : s.kind === 'external' ? s.src ?? '' : JSON.stringify({ preset: s.preset, values: s.values ?? {} });
     return { id: s.id, name: s.name, kind: s.kind, enabled: s.enabled, placement: s.placement, consent: s.consent, hash: createHash('sha256').update(what).digest('hex').slice(0, 16) };
 }
+
+/**
+ * The identity of a script: a hash of everything that makes it run differently (kind, address, integrity, crossorigin and other attributes, code, preset and values,
+ * placement, pages, consent); not its label, id or whether it is on. A version records the identities of its scripts; activating it checks them against the site's now.
+ */
+export function scriptIdentity(s: SiteScript): string {
+    const { kind, preset, values, src, attributes, code, placement, pages, consent } = s;
+    return createHash('sha256').update(canonicalJson({ kind, preset, values, src, attributes, code, placement, pages, consent })).digest('hex').slice(0, 20);
+}
+
+/** The identities of the scripts that are on. */
+export const enabledScriptIds = (scripts: readonly SiteScript[] | undefined): string[] => (scripts ?? []).filter((s) => s.enabled).map(scriptIdentity).sort();

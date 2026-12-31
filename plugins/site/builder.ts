@@ -167,6 +167,12 @@ export class QdSiteBuilder {
     }
 
     /** Whether the scripts of installed themes run on the sites: `allow` (default), `official` (only bundled and Plugin store themes) or `deny`. Without them the pages are built without the scripts and the install says so. */
+    /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds, for tests). */
+    textRebuildSeconds(seconds: number): this {
+        this.serviceOptions.textRebuildSeconds = seconds;
+        return this;
+    }
+
     themeScripts(mode: 'allow' | 'official' | 'deny'): this {
         this.serviceOptions.themeScripts = mode;
         return this;
@@ -394,6 +400,7 @@ export class QdSiteBuilder {
                 { type: SITE_ADDRESS_CHANGED_EVENT, description: 'The address of a site (its path or hosts) was changed', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', pathPrefix: '/shop', hosts: [], previousPathPrefix: '', previousHosts: [], rebuilt: true }, schema: eventFields({ siteId: 'string', siteName: 'string', pathPrefix: 'string', hosts: 'array', previousPathPrefix: 'string', previousHosts: 'array', rebuilt: { type: 'boolean', description: 'A live site was built again for the new address' } }) },
             ],
             dispose: () => {
+                service.stop();
                 unregisterUsage();
                 if (timer) clearInterval(timer);
             },

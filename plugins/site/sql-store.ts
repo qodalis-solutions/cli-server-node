@@ -226,6 +226,10 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     ['SiteVersions', ['ScriptHosts', 'long', true]],
     // the actions buttons start (JSON list); null: none
     ['SiteSites', ['Actions', 'long', true]],
+    // a version made again after a text change: Kind 'text' and the publish it descends from; Meta holds what the build was made of (JSON); null: a publish of before
+    ['SiteVersions', ['Kind', 'key', true]],
+    ['SiteVersions', ['BaseId', 'key', true]],
+    ['SiteVersions', ['Meta', 'long', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false], ['SiteActionPresses', 'SiteId_ActionId_At', ['SiteId', 'ActionId', 'At'], false]];
@@ -635,12 +639,20 @@ export class SqlSiteStore implements SiteStore {
         id: String(r.Id), siteId: String(r.SiteId), path: String(r.Path), fileName: String(r.FileName), contentType: String(r.ContentType), etag: String(r.Etag ?? ''), size: num(r.Size), width: numOrNull(r.Width), height: numOrNull(r.Height),
         alt: String(r.Alt ?? ''), decorative: flag(r.Decorative), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy),
     });
+    /** What a version carries besides its columns, as JSON (null when nothing). */
+    private static metaOf(v: VersionRecord): string | null {
+        const meta = { ...(v.themeSource ? { themeSource: v.themeSource } : {}), ...(v.themeScripts?.length ? { themeScripts: v.themeScripts } : {}), ...(v.scriptIds?.length ? { scriptIds: v.scriptIds } : {}), ...(v.packs?.length ? { packs: v.packs } : {}) };
+        return Object.keys(meta).length ? JSON.stringify(meta) : null;
+    }
+
     private versionFrom = (r: Row): VersionRecord => ({
         id: String(r.Id), siteId: String(r.SiteId), number: num(r.Number), createdAt: toIso(r.CreatedAt) ?? '', createdBy: str(r.CreatedBy), engineVersion: String(r.EngineVersion),
         routes: json(r.Routes, []), fileCount: num(r.FileCount), note: String(r.Note ?? ''), warnings: json<string[]>(r.Warnings, []),
         ...(r.SiteRevision === null || r.SiteRevision === undefined ? {} : { siteRevision: num(r.SiteRevision) }),
         ...(r.ThemeId === null || r.ThemeId === undefined ? {} : { themeId: String(r.ThemeId), themeVersion: String(r.ThemeVersion ?? '') }),
         ...(r.ScriptHosts ? { scriptHosts: json<string[]>(r.ScriptHosts, []) } : {}),
+        ...(r.Kind === 'text' ? { kind: 'text' as const, baseId: String(r.BaseId ?? '') } : {}),
+        ...(r.Meta ? json<Record<string, unknown>>(r.Meta, {}) : {}),
     });
     private fileFrom = (r: Row): VersionFileRecord => ({ path: String(r.Path), contentType: String(r.ContentType), status: num(r.Status), content: String(r.Content ?? ''), etag: String(r.ETag), ...(r.Encoding === 'base64' ? { encoding: 'base64' as const } : {}) });
     private redirectFrom = (r: Row): RedirectRecord => ({ id: String(r.Id), siteId: String(r.SiteId), fromPath: String(r.FromPath), toPath: String(r.ToPath), auto: flag(r.Auto), createdAt: toIso(r.CreatedAt) ?? '' });
@@ -1117,7 +1129,10 @@ export class SqlSiteStore implements SiteStore {
         return this.one('SiteVersions', [['Id', id]], this.versionFrom);
     }
     async listVersions(siteId: string, skip: number, take: number) {
-        return this.paged('SiteVersions', `${quoteIdent(this.connection.dialect, 'SiteId')} = ?`, [siteId], `${quoteIdent(this.connection.dialect, 'Number')} DESC`, skip, take, this.versionFrom);
+        return this.paged('SiteVersions', `${quoteIdent(this.connection.dialect, 'SiteId')} = ? AND ${quoteIdent(this.connection.dialect, 'Kind')} IS NULL`, [siteId], `${quoteIdent(this.connection.dialect, 'Number')} DESC`, skip, take, this.versionFrom);
+    }
+    findTextVariant(baseId: string) {
+        return this.one('SiteVersions', [['BaseId', baseId], ['Kind', 'text']], this.versionFrom);
     }
     async lastVersionNumber(siteId: string) {
         return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT MAX(${q('Number')}) AS ${q('N')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`, [siteId]))[0]?.N));
@@ -1148,8 +1163,13 @@ export class SqlSiteStore implements SiteStore {
                 const v = commit.version;
                 await this.insert(c, 'SiteVersions', [
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
-                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null],
+                    ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null], ['Kind', v.kind ?? null], ['BaseId', v.kind === 'text' ? (v.baseId ?? null) : null], ['Meta', SqlSiteStore.metaOf(v)],
                 ]);
+                if (commit.replaceVersionId) {
+                    await this.remove(c, 'SiteVersionSources', [['VersionId', commit.replaceVersionId]]);
+                    await this.remove(c, 'SiteVersionFiles', [['VersionId', commit.replaceVersionId]]);
+                    await this.remove(c, 'SiteVersions', [['Id', commit.replaceVersionId]]);
+                }
                 if (commit.source !== undefined) await this.insert(c, 'SiteVersionSources', [['VersionId', v.id], ['Source', commit.source]]);
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);
@@ -1169,14 +1189,18 @@ export class SqlSiteStore implements SiteStore {
                     await this.remove(c, 'SiteRedirects', [['SiteId', r.siteId], ['FromPath', r.fromPath]]);
                     await this.insert(c, 'SiteRedirects', [['Id', r.id], ['SiteId', r.siteId], ['FromPath', r.fromPath], ['ToPath', r.toPath], ['Auto', r.auto ? 1 : 0], ['CreatedAt', r.createdAt]]);
                 }
-                // Versions beyond the newest `keepVersions` go, never the active one (the one just made)
+                // Publishes beyond the newest `keepVersions` go with their text variants, never the active one (the one just made) nor the publish it descends from
                 const page = SqlSiteStore.page(db.dialect, commit.keepVersions, 1_000_000);
-                const old = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ? ORDER BY ${q('Number')} DESC${page.sql}`, [commit.siteId, ...page.params]);
-                const pruned = old.map((r) => String(r.Id)).filter((id) => id !== v.id);
-                for (const id of pruned) {
-                    await this.remove(c, 'SiteVersionSources', [['VersionId', id]]);
-                    await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
-                    await this.remove(c, 'SiteVersions', [['Id', id]]);
+                const old = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ? AND ${q('Kind')} IS NULL ORDER BY ${q('Number')} DESC${page.sql}`, [commit.siteId, ...page.params]);
+                const pruned: string[] = [];
+                for (const id of old.map((r) => String(r.Id)).filter((id) => id !== v.id && id !== v.baseId)) {
+                    const variants = (await db.query<Row>(`SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('BaseId')} = ? AND ${q('Kind')} = ?`, [id, 'text'])).map((r) => String(r.Id));
+                    for (const gone of [id, ...variants]) {
+                        await this.remove(c, 'SiteVersionSources', [['VersionId', gone]]);
+                        await this.remove(c, 'SiteVersionFiles', [['VersionId', gone]]);
+                        await this.remove(c, 'SiteVersions', [['Id', gone]]);
+                        pruned.push(gone);
+                    }
                 }
                 return pruned;
             });

@@ -79,6 +79,7 @@ export async function startSite(kind: StoreKind, options: HarnessOptions = {}): 
         })
         .setNotifications({ notify: (input: any) => (notes.notify.push(input), input), resolve: () => true, resolveMissing: () => 0, get: () => undefined } as any)
         .background(false)
+        .textRebuildSeconds(0)
         .setConsoleDir(false)
         // The ten bundled themes are installed only by the tests that are about them
         .setBundledThemesDir(false);

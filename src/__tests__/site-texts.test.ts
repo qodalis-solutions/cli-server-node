@@ -31,12 +31,13 @@ describe('site texts', () => {
         const before = await versions();
         const changed = await a.put(`/sites/${site.id}/texts/announcement`, { value: 'Closed on Monday' });
         expect(changed.body).toMatchObject({ changed: true, rebuilt: true });
-        expect(await versions()).toBe(before + 1);
+        // a text version is folded into its publish: the list of publishes is the same
+        expect(await versions()).toBe(before);
         expect((await a.agent.get('/p/bar')).text).toContain('Closed on Monday');
         // the same value again, and a text no page shows: nothing is built
         expect((await a.put(`/sites/${site.id}/texts/announcement`, { value: 'Closed on Monday' })).body).toMatchObject({ changed: false, rebuilt: false });
         expect((await a.put(`/sites/${site.id}/texts/hours`, { value: '9 to 5' })).body).toMatchObject({ changed: true, rebuilt: false });
-        expect(await versions()).toBe(before + 1);
+        expect(await versions()).toBe(before);
         expect((await a.get(`/sites/${site.id}/texts?size=1&page=1`)).body).toMatchObject({ total: 2, items: [{ name: 'announcement', value: 'Closed on Monday' }] });
         expect((await a.del(`/sites/${site.id}/texts/hours`)).status).toBe(204);
         expect((await a.del(`/sites/${site.id}/texts/hours`)).status).toBe(404);

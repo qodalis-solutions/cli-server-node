@@ -13,6 +13,7 @@ import {
     buildSite,
     catalog,
     catalogFor,
+    type BlockPack,
     checkBuiltScripts,
     siteBuiltPlan,
     defaultTheme,
@@ -46,7 +47,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
-import { scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
+import { enabledScriptIds, scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
 import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -100,7 +101,7 @@ import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
 import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
-import { SiteBlockPacks } from './block-packs';
+import { SiteBlockPacks, packHash } from './block-packs';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
 import { PRESS_KEEP_DAYS, SiteActions, type FlowsPort } from './actions';
 
@@ -150,6 +151,8 @@ export interface SiteServiceOptions {
     dataCacheSeconds?: number;
     /** Setting `themeScripts`: whether the scripts of installed themes run on the sites (`allow`, the default), only for bundled and Plugin store themes (`official`), or never (`deny`). */
     themeScripts?: ThemeScriptsMode;
+    /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds). */
+    textRebuildSeconds?: number;
     /** The sources other plugins share (`site.sources:<id>`), looked up when needed. */
     sources?: () => SiteDataSource[];
     /** The data explorer service, when the server has one. */
@@ -203,6 +206,8 @@ const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-
 export function itemAddress(path: string): string {
     return `${path.slice(0, path.lastIndexOf('/'))}/[key]`;
 }
+/** The most builds a site makes an hour for text changes that flows cause. */
+const FLOW_TEXT_REBUILDS_PER_HOUR = 60;
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is the first 20 hex characters of its SHA-256). */
 export const THEME_ASSET = /^\/assets\/(?:(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)|site\.[0-9a-f]{20}\.(js))$/;
@@ -1497,9 +1502,13 @@ export class SiteService {
         // The text goes live in the pages that show it by building the active version again from its own stored source with only the texts replaced: nothing else that is
         // pending (drafts, parts, menus, settings) goes live with it, so a text change needs no `site:publish`
         let live: { rebuilt: boolean; live?: boolean; reason?: string } = { rebuilt: false };
-        if (done.changed && done.site.activeVersionId && this.render === 'server' && (await this.textInUse(done.site, name))) {
-            const r = await this.rebuildTexts(siteId, `Text "${name}" changed`);
-            live = r.rebuilt ? { rebuilt: true, live: true } : { rebuilt: false, live: false, reason: r.reason };
+        if (done.changed && done.site.activeVersionId && this.render === 'server') {
+            const source = await this.store.getVersionSource(done.site.activeVersionId);
+            if (!source) live = { rebuilt: false, live: false, reason: 'publish_needed' };
+            else if (source.includes(`"bind":{"text":${JSON.stringify(name)}}`)) {
+                const r = await this.rebuildTexts(siteId, `Text "${name}" changed`);
+                live = r.rebuilt ? { rebuilt: true, live: true } : { rebuilt: false, live: false, reason: r.reason };
+            }
         }
         return { name, ...(action === 'set' ? { value: done.site.texts?.[name] ?? '' } : {}), changed: done.changed, ...live };
     }
@@ -1527,11 +1536,51 @@ export class SiteService {
         return queued;
     }
 
+    private readonly textRebuilds = new Map<string, { last: number; timer?: NodeJS.Timeout; flowWindow: number; flowCount: number }>();
+
+    /** Stops the timers of the service (scheduled text rebuilds). */
+    stop(): void {
+        for (const state of this.textRebuilds.values()) if (state.timer) clearTimeout(state.timer);
+        this.textRebuilds.clear();
+    }
+
     /**
-     * Builds the live version of a site again from the source it was published from (its bundle, stored with it) with the site's current texts and nothing else new; a new
-     * version is committed with the same pages. `publish_needed`: the version has no stored source (it is older than that), its theme was replaced since, or the build failed.
+     * Makes a text change live. At most one build per site every `textRebuildSeconds` (10): a change that arrives sooner is saved and one build is scheduled for when the
+     * interval is over, which takes the latest texts (`reason: 'scheduled'`); a flow (a text set by a flow that a visitor's press started) may cause at most 60 builds an hour,
+     * after which the text is saved and `reason` is `rate_limited` until the next hour or a publish.
      */
     private rebuildTexts(siteId: string, note: string): Promise<{ rebuilt: boolean; reason?: string }> {
+        const state = this.textRebuilds.get(siteId) ?? { last: 0, flowWindow: 0, flowCount: 0 };
+        this.textRebuilds.set(siteId, state);
+        const now = this.now().getTime();
+        if (this.causeNow() === 'flow') {
+            const window = Math.floor(now / 3_600_000);
+            if (state.flowWindow !== window) Object.assign(state, { flowWindow: window, flowCount: 0 });
+            if (state.flowCount >= FLOW_TEXT_REBUILDS_PER_HOUR) return Promise.resolve({ rebuilt: false, reason: 'rate_limited' });
+            state.flowCount++;
+        }
+        const gap = (this.options.textRebuildSeconds ?? 10) * 1000;
+        if (gap > 0 && state.last && now - state.last < gap) {
+            if (!state.timer) {
+                state.timer = setTimeout(() => {
+                    state.timer = undefined;
+                    state.last = this.now().getTime();
+                    this.rebuildTextsNow(siteId, 'Texts changed').catch((err) => this.options.logger?.warn(`site: the scheduled build after a text change failed: ${err instanceof Error ? err.message : String(err)}`));
+                }, Math.max(0, gap - (now - state.last)));
+                state.timer.unref?.();
+            }
+            return Promise.resolve({ rebuilt: false, reason: 'scheduled' });
+        }
+        state.last = now;
+        return this.rebuildTextsNow(siteId, note);
+    }
+
+    /**
+     * Builds the live version of a site again from the source it was published from (its bundle, stored with it) with the site's current texts and nothing else new. The result is
+     * a `text` version: it replaces the earlier text version of the same publish (so text changes never push publishes out of the history) and lists folded into its publish.
+     * `publish_needed`: the version has no stored source, its theme was replaced since, a block pack it uses is gone or changed, or the build failed.
+     */
+    private rebuildTextsNow(siteId: string, note: string): Promise<{ rebuilt: boolean; reason?: string }> {
         return this.coalesced(`rebuild:${siteId}`, () =>
             this.asAuto(() =>
                 this.locked(`publish:${siteId}`, async () => {
@@ -1548,20 +1597,29 @@ export class SiteService {
                             if (!t || t.theme.version !== active.themeVersion) return { rebuilt: false, reason: 'publish_needed' };
                             bundle.theme = t.theme;
                         }
-                        // block packs are code of plugins that live in memory: a build again takes the ones registered now
-                        const packs = this.blocks.bundlePacks();
+                        // The block packs the pages were built with, and only if they are what they were: a pack that changed or is gone is a change of the pages that needs a publish
+                        const packs: BlockPack[] = [];
+                        for (const used of active.packs ?? []) {
+                            const pack = this.blocks.pack(used.id);
+                            if (!pack || packHash(pack) !== used.hash) return { rebuilt: false, reason: 'publish_needed' };
+                            packs.push(pack);
+                        }
                         if (packs.length) bundle.packs = packs;
                         else delete bundle.packs;
                         const { files, routes, warnings, scriptHosts } = this.buildOrThrow(bundle);
                         this.checkBuild(files, routes, bundle, false);
                         const now = this.iso();
+                        const baseId = active.kind === 'text' ? active.baseId! : active.id;
+                        const earlier = await this.store.findTextVariant(baseId);
                         const version: VersionRecord = {
                             id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
                             routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
+                            kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.packs ? { packs: active.packs } : {}),
                         };
                         await this.store.commitPublish({
                             siteId, version, source: JSON.stringify({ ...bundle, theme: undefined, packs: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
+                            ...(earlier ? { replaceVersionId: earlier.id } : {}),
                             files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
                         });
                         await this.audit('site.publish', SYSTEM_CALLER, `site:${siteId}`, `Site "${site.name}" built again as version ${version.number}: ${note}`, { siteId, versionId: version.id, number: version.number, cause: 'auto' });
@@ -1625,13 +1683,6 @@ export class SiteService {
     }
 
     /** Whether a published page, or a part, has a block field bound to the text (`{ bind: { text: <name> } }`). */
-    private async textInUse(site: SiteRecord, name: string): Promise<boolean> {
-        const bound = new RegExp(`"bind":\\{"text":${JSON.stringify(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\}`);
-        for (const p of await this.store.listPages(site.id)) if (p.status === 'published' && bound.test(JSON.stringify(p.document))) return true;
-        for (const part of await this.store.listParts(site.id)) if (bound.test(JSON.stringify(part.document))) return true;
-        return false;
-    }
-
     private readonly notFoundSeen = new Map<string, number>();
 
     /**
@@ -2913,7 +2964,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}), ...(await this.versionMeta(bundle)) };
             const byPage = bundledPages;
             const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
             await change?.save();
@@ -2950,6 +3001,16 @@ export class SiteService {
         return this.versionJson(result.version, result.version.id);
     }
 
+    /** What the build is made of, recorded on the version: the theme's source and script hashes, the identity of each owner script, the block packs the pages use (id and hash). */
+    private async versionMeta(bundle: SiteBundle): Promise<Pick<VersionRecord, 'themeSource' | 'themeScripts' | 'scriptIds' | 'packs'>> {
+        const themeSource = bundle.theme ? (await this.store.getTheme(bundle.theme.id))?.source : undefined;
+        const themeScripts = (bundle.theme?.js ?? []).map((j) => createHash('sha256').update(j.content, 'utf8').digest('hex').slice(0, 20));
+        const scriptIds = enabledScriptIds(bundle.site.scripts);
+        const documents = JSON.stringify([bundle.pages, bundle.parts ?? []]);
+        const packs = (bundle.packs ?? []).filter((p) => documents.includes(`"type":"${p.id}:`)).map((p) => ({ id: p.id, hash: packHash(p) }));
+        return { ...(themeSource ? { themeSource } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds } : {}), ...(packs.length ? { packs } : {}) };
+    }
+
     private versionJson(v: VersionRecord, activeId: string | null) {
         return { id: v.id, siteId: v.siteId, number: v.number, createdAt: v.createdAt, createdBy: v.createdBy, engineVersion: v.engineVersion, fileCount: v.fileCount, note: v.note, warnings: v.warnings, ...(v.siteRevision === undefined ? {} : { siteRevision: v.siteRevision }), ...(v.themeId ? { themeId: v.themeId, themeVersion: v.themeVersion ?? '' } : {}), active: v.id === activeId, routes: v.routes };
     }
@@ -2958,7 +3019,9 @@ export class SiteService {
         const site = await this.requireSite(siteId);
         const { skip, size } = v.pageParams(query);
         const { items, total } = await this.store.listVersions(siteId, skip, size);
-        return { items: items.map((x) => this.versionJson(x, site.activeVersionId)), total };
+        // a text variant is folded into its publish: the publish is the active one while its variant is
+        const live = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
+        return { items: items.map((x) => this.versionJson(x, live?.baseId ?? site.activeVersionId)), total };
     }
 
     private async requireVersion(id: string): Promise<{ version: VersionRecord; site: SiteRecord }> {
@@ -2977,7 +3040,10 @@ export class SiteService {
         const first = await this.requireVersion(id);
         // Serialised with publish (and other activations) of the same site, so the active version is always one that was chosen last
         const { version, site } = await this.locked(`publish:${first.site.id}`, async () => {
-            const current = await this.requireVersion(id);
+            const asked = await this.requireVersion(id);
+            // a publish that has a text variant comes back as that variant (the same pages with the latest texts)
+            const variant = asked.version.kind === 'text' ? undefined : await this.store.findTextVariant(asked.version.id);
+            const current = variant ? { version: variant, site: asked.site } : asked;
             // A version that carries scripts the site does not have now (removed on purpose, maybe because they were compromised) comes back only with `site:scripts`
             const extra = await this.scriptsOnlyIn(current.version, current.site);
             if (extra.length && !caller.can(SitePermissions.Scripts)) {
@@ -2987,7 +3053,7 @@ export class SiteService {
             return current;
         });
         await this.audit('site.version.activate', caller, `version:${id}`, `Version ${version.number} of "${site.name}" activated`, { siteId: site.id, versionId: id, number: version.number });
-        return this.versionJson(version, version.id);
+        return this.versionJson(first.version, first.version.id);
     }
 
     /** The owner's script files (by address) and outside hosts a version has that the site's own scripts do not have now. */
@@ -3002,7 +3068,9 @@ export class SiteService {
     async deleteVersion(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Admin);
         const { version, site } = await this.requireVersion(id);
-        if (site.activeVersionId === id) throw new SiteError('the active version cannot be deleted; activate another one first', 409, undefined, 'active_version');
+        const variant = version.kind === 'text' ? undefined : await this.store.findTextVariant(id);
+        if (site.activeVersionId === id || (variant && site.activeVersionId === variant.id)) throw new SiteError('the active version cannot be deleted; activate another one first', 409, undefined, 'active_version');
+        if (variant) await this.store.deleteVersion(variant.id);
         await this.store.deleteVersion(id);
         await this.audit('site.version.delete', caller, `version:${id}`, `Version ${version.number} of "${site.name}" deleted`, { siteId: site.id, versionId: id });
     }

@@ -5,6 +5,7 @@
  */
 import { checkBlockPack, type BlockPack, type PackageFile, type PackageIssue } from '@qodalis/site-engine';
 import { createHash } from 'crypto';
+import { canonicalJson } from './bundle';
 import { SiteError } from './model';
 import { isServedThemePath, themeContentType } from './themes';
 
@@ -36,6 +37,12 @@ interface Held {
     pack: BlockPack;
     registeredAt: string;
     warnings: PackageIssue[];
+}
+
+/** A hash of everything a pack builds into a page (its blocks, templates, stylesheets, scripts, files and routes): two packs with one hash build the same pages. */
+export function packHash(pack: BlockPack): string {
+    const files = [...pack.files].sort((a, b) => (a.path < b.path ? -1 : 1)).map((f) => [f.path, createHash('sha256').update(typeof f.content === 'string' ? Buffer.from(f.content, 'utf8') : Buffer.from(f.content)).digest('hex')]);
+    return createHash('sha256').update(canonicalJson({ blocks: pack.blocks, css: pack.css ?? [], js: pack.js ?? [], files, publicRoutes: pack.publicRoutes ?? [] })).digest('hex').slice(0, 20);
 }
 
 const textOf = (file: PackageFile): string => (typeof file.content === 'string' ? file.content : Buffer.from(file.content).toString('utf8'));
@@ -88,6 +95,11 @@ export class SiteBlockPacks {
             this.o.onChange?.();
         }
         return had;
+    }
+
+    /** The registered pack (as held: a copy of what the plugin gave), or undefined. */
+    pack(id: string): BlockPack | undefined {
+        return this.packs.get(id)?.pack;
     }
 
     has(id: string): boolean {

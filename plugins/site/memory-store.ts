@@ -410,8 +410,12 @@ export class MemorySiteStore implements SiteStore {
         return v ? copy(v) : undefined;
     }
     async listVersions(siteId: string, skip: number, take: number) {
-        const all = [...this.versions.values()].filter((v) => v.siteId === siteId).sort((a, b) => b.number - a.number);
+        const all = [...this.versions.values()].filter((v) => v.siteId === siteId && v.kind !== 'text').sort((a, b) => b.number - a.number);
         return { items: all.slice(skip, skip + take).map(copy), total: all.length };
+    }
+    async findTextVariant(baseId: string) {
+        const v = [...this.versions.values()].find((x) => x.kind === 'text' && x.baseId === baseId);
+        return v ? copy(v) : undefined;
     }
     async lastVersionNumber(siteId: string) {
         return Math.max(0, ...[...this.versions.values()].filter((v) => v.siteId === siteId).map((v) => v.number));
@@ -452,6 +456,11 @@ export class MemorySiteStore implements SiteStore {
             const page = this.pages.get(id);
             if (page) Object.assign(page, { status: 'draft', publishedRevision: null, publishedAt: null });
         }
+        if (c.replaceVersionId) {
+            this.versions.delete(c.replaceVersionId);
+            this.versionFiles.delete(c.replaceVersionId);
+            this.versionSources.delete(c.replaceVersionId);
+        }
         this.versions.set(c.version.id, copy(c.version));
         this.versionFiles.set(c.version.id, new Map(c.files.map((f) => [f.path, copy(f)])));
         if (c.source !== undefined) this.versionSources.set(c.version.id, c.source);
@@ -462,14 +471,19 @@ export class MemorySiteStore implements SiteStore {
             for (const other of [...this.redirects.values()]) if (other.siteId === r.siteId && other.fromPath === r.fromPath && other.id !== r.id) this.redirects.delete(other.id);
             this.redirects.set(r.id, copy(r));
         }
-        const mine = [...this.versions.values()].filter((v) => v.siteId === c.siteId).sort((a, b) => b.number - a.number);
+        // only the publishes count; a pruned publish takes its text variant with it (never the active one, nor the publish an active variant descends from)
+        const mine = [...this.versions.values()].filter((v) => v.siteId === c.siteId && v.kind !== 'text').sort((a, b) => b.number - a.number);
+        const active = this.versions.get(site.activeVersionId ?? '');
+        const keep = new Set([site.activeVersionId, active?.baseId]);
         const pruned: string[] = [];
         for (const v of mine.slice(c.keepVersions)) {
-            if (v.id === site.activeVersionId) continue;
-            this.versions.delete(v.id);
-            this.versionFiles.delete(v.id);
-            this.versionSources.delete(v.id);
-            pruned.push(v.id);
+            if (keep.has(v.id)) continue;
+            for (const x of [v, ...[...this.versions.values()].filter((t) => t.kind === 'text' && t.baseId === v.id)]) {
+                this.versions.delete(x.id);
+                this.versionFiles.delete(x.id);
+                this.versionSources.delete(x.id);
+                pruned.push(x.id);
+            }
         }
         return pruned;
     }
