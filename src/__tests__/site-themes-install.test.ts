@@ -36,6 +36,17 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         return api(h);
     };
 
+    it('a file name that is not ASCII (an accent, a byte-order mark, a backslash, capitals) is refused as invalid_path in a zip, as the store tarball reader refuses it as bad_path', async () => {
+        const a = await start();
+        for (const name of ['styles/caf\u00e9.css', '\ufeffstyles/x.css', 'styles\\x.css', 'styles/Main.css']) {
+            const zip = packTheme('harbor', (files) => { files.push({ path: name, content: Buffer.from('a{}') } as never); });
+            const res = await uploadTo(a, '/themes/check', zip);
+            expect([name, res.status, res.body.errors?.[0]?.code]).toEqual([name, 200, 'invalid_path']);
+            expect((await uploadTo(a, '/themes/upload', zip)).status).toBe(400);
+        }
+        expect((await a.get('/themes')).body.total).toBe(0);
+    });
+
     it('uploads a package: 201 with the item; list, show, files, download answer from what was stored', async () => {
         const a = await start();
         const bytes = packTheme('harbor');
