@@ -1182,14 +1182,14 @@ The PTY shell gives OS-level access, so it is off unless `enableShell: true`, an
 | Mode (`shellAuth`) | When | Client must |
 |---|---|---|
 | `users` | users plugin mounted | connect with a WS ticket of a session holding `shell:execute` |
-| `token` | `shell.token` set | send `Authorization: Bearer <token>` (or the `_header_Authorization` query parameter) |
+| `token` | `shell.token` set | send `Authorization: Bearer <token>` (or the `_header_Authorization` query parameter), or connect with `?ticket=` from `POST /api/v1/qd/sessions/ws-ticket` (bearer = the shell token) |
 | `custom` | `shell.authorize` set | pass `authorize(request, { url, remoteAddress, mode })` |
 | `anonymous` | `shell.allowAnonymous: true` | nothing (a startup warning is logged) |
 | `locked` | none of the above | connections are closed with 4401 |
 
 The users plugin wins when mounted; otherwise `token`, then `custom`, then `anonymous`. Every configured check among `token` and `authorize` must pass. Tokens are compared in constant time and never logged.
 
-**Qodalis CLI 3.0 and later:** the web terminal no longer copies the `Authorization` header into a WebSocket URL, so a browser cannot open the shell in `token` mode by itself (the socket connects without credentials and is closed with `4401`). Until the servers issue WebSocket tickets without the users plugin ([web-cli#275](https://github.com/qodalis-solutions/web-cli/issues/275)), either install the users plugin, or register an `ICliServerAuthTokenProvider` in the page that hosts the terminal whose `getWebSocketParams` returns `{ _header_Authorization: 'Bearer <token>' }`. That puts the token in the URL again, so serve over TLS (`wss://`). Clients that set headers themselves (scripts, non-browser clients) are not affected.
+**Qodalis CLI 3.0 and later:** the web terminal never copies the `Authorization` header into a WebSocket URL. From server 3.5.0 a `token`-mode server answers `POST /api/v1/qd/sessions/ws-ticket` (bearer = the shell token) with a single-use ticket valid for 30 seconds (`201 {"ticket", "expiresIn": 30}`, kept in memory, at most 10,000 outstanding, `503` beyond that), and the web terminal 3.0+ uses it by itself when the token is in the server entry's `headers`, so the token is never in a URL. An older server (3.0 to 3.4) still needs the users plugin or a `getWebSocketParams` that returns `{ _header_Authorization: 'Bearer <token>' }` (serve over TLS). Clients that set headers themselves are not affected.
 
 ```typescript
 createQdServer({

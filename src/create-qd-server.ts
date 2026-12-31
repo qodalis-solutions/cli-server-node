@@ -61,7 +61,8 @@ import { HostPolicy, parseAllowedHosts, type QdRequestGate } from './auth/allowe
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getQdCaller } from './auth/qd-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type QdRoutePermission } from './auth/qd-server-auth-gate';
-import { QdShellOptions } from './services/qd-shell-options';
+import { QdShellOptions, tokensEqual } from './services/qd-shell-options';
+import { SHELL_TICKET_TTL_SECONDS } from './services/qd-shell-tickets';
 import { ShellCapabilities } from './controllers/qd-version-controller';
 import {
     QdMcpOptions,
@@ -1471,6 +1472,21 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
                 },
             }),
         );
+
+        // Shell socket tickets for a token-mode shell (no users plugin): decided per request, since the
+        // users plugin can be mounted later and then answers this path itself
+        app.post('/api/v1/qd/sessions/ws-ticket', (req, res, next) => {
+            const shellManager = eventSocketManager.shellManager;
+            if (shellManager.authMode !== 'token') return next();
+            const header = /^Bearer\s+(.+)$/i.exec((req.headers.authorization ?? '').trim());
+            const presented = header?.[1].trim();
+            if (!presented) return res.status(401).json({ error: 'login required', code: 'unauthorized' });
+            if (!tokensEqual(presented, shellManager.options.token ?? '')) return res.status(403).json({ error: 'forbidden', code: 'forbidden' });
+            const ticket = shellManager.tickets.issue();
+            if (!ticket) return res.status(503).json({ error: 'too many outstanding tickets', code: 'unavailable' });
+            res.set('Cache-Control', 'no-store');
+            res.status(201).json({ ticket, expiresIn: SHELL_TICKET_TTL_SECONDS });
+        });
 
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
