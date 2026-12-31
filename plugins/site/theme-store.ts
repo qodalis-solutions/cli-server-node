@@ -256,7 +256,9 @@ export class SiteThemeStore {
         try {
             unpacked = api.unpack(bytes, MAX_UNPACKED_BYTES);
         } catch (err) {
-            throw new SiteError(`the tarball of ${name} cannot be read: ${err instanceof Error ? err.message.slice(0, 200) : 'invalid tarball'}`, 400, undefined, 'invalid_package');
+            const code = (err as { code?: unknown }).code;
+            if (code === 'too_large') throw new SiteError(`the theme's tarball is larger than ${MAX_UNPACKED_BYTES / 1024 / 1024} MB unpacked`, 413, undefined, 'too_large');
+            throw new SiteError(`the tarball of ${name} cannot be read${typeof code === 'string' ? ` (${code})` : ''}: ${err instanceof Error ? err.message.slice(0, 200) : 'invalid tarball'}`, 400, undefined, 'invalid_package');
         }
         // the engine's own limit (twice, as its folder reader) is checked later; this one keeps a tarball of countless tiny files from being copied first
         if (unpacked.files.size > PACKAGE_LIMITS.files * 2) throw new SiteError(`the tarball of ${name} holds too many files`, 400, undefined, 'invalid_package');

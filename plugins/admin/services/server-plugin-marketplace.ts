@@ -4,6 +4,7 @@ import { request as httpsRequest } from 'https';
 import { isIP } from 'net';
 import { Readable } from 'stream';
 import { StoreListCache } from './store-list-cache';
+import { readNpmTarball } from './npm-tarball';
 import { existsSync, readFileSync } from 'fs';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
 import { createRequire } from 'module';
@@ -746,8 +747,8 @@ export class ServerPluginMarketplace {
             download: (url, maxBytes) => this.downloadFrom(url, maxBytes),
             integrity: sha512Integrity,
             unpack: (bytes, maxBytes) => {
-                const { files, root } = tarballPackageFiles(bytes, maxBytes);
-                return { root, files: new Map([...files].map(([name, content]) => [name.slice(root.length), content] as [string, Buffer]).filter(([name]) => name)) };
+                // The one strict reader (npm-tarball.ts, a byte-for-byte copy of the store's), used for theme installs: whatever it is open to interpretation about, it refuses
+                return { root: 'package/', files: readNpmTarball(Buffer.from(bytes), { maxInflatedBytes: maxBytes }) };
             },
         };
     }

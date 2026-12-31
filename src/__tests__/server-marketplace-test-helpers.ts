@@ -200,7 +200,7 @@ export class FakeServerNet {
             const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
             const served = v.served ?? (v.tampered ? makeTarball({ 'package/evil.json': '{}' }) : tarball);
             this.npm.set(`${name}@${v.version}`, { record: {}, tarball, served });
-            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false, ...(v.scripts === 'omit' ? {} : { scripts: v.scripts ?? v.files.filter((f) => f.path.startsWith('js/') && f.path.endsWith('.js')).map((f) => { const b = Buffer.from(f.content); return { path: f.path, sha256: createHash('sha256').update(b).digest('hex'), size: b.length }; }) }) });
+            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false, ...(v.scripts === 'omit' ? {} : { scripts: v.scripts ?? v.files.filter((f) => f.path.startsWith('js/')).map((f) => { const b = Buffer.from(f.content); return { path: f.path, sha256: createHash('sha256').update(b).digest('hex'), size: b.length }; }) }) });
         }
         this.themes.set(name, entry);
     }

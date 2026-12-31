@@ -115,10 +115,10 @@ export interface InstallFlags {
     trustFor?: (previous: ThemeRecord | undefined, scripts: ThemeScriptHash[]) => { trust: ThemeTrust; note?: string };
 }
 
-/** The `js` files of a package (the manifest's `js` and every `js/*.js`) with their hashes, sorted by path: what a script trust is for. */
+/** The script files of a package (the manifest's `js` and every file under `js/`) with their hashes, sorted by path: what a script trust is for. */
 export function themeScripts(manifestJs: readonly string[] | undefined, files: ReadonlyArray<{ path: string; hash: string }>): ThemeScriptHash[] {
     const named = new Set(manifestJs ?? []);
-    return files.filter((f) => named.has(f.path) || (f.path.startsWith('js/') && f.path.endsWith('.js'))).map((f) => ({ path: f.path, sha256: f.hash })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return files.filter((f) => named.has(f.path) || f.path.startsWith('js/')).map((f) => ({ path: f.path, sha256: f.hash })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 export const sameScripts = (a: readonly ThemeScriptHash[] | undefined, b: readonly ThemeScriptHash[] | undefined): boolean => {
