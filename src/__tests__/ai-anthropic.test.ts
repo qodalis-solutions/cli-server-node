@@ -83,6 +83,32 @@ describe('vectors: the request body', () => {
     });
 });
 
+describe('a step that had only reasoning (what the empty-step retry stores)', () => {
+    const note = { role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. If the tool you need is not in your list, call tools_search with its name now. Otherwise call the tool, or write the answer for the person.' }] } as const;
+    const reasoningOnly = (providerData?: { type: string; data: unknown }) => ({ role: 'assistant', parts: [{ kind: 'reasoning', text: 'thinking about it' }], ...(providerData ? { providerData } : {}) }) as const;
+
+    it('with signed thinking blocks it sends them as an assistant message of thinking only, before the note; the request does not end on it', () => {
+        const signed = { type: 'anthropic', data: { thinking: [{ type: 'thinking', thinking: 'thinking about it', signature: 'sig1' }] } };
+        const body = toAnthropicBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, reasoningOnly(signed), note] })) as { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
+        expect(body.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+        expect(body.messages[1].content).toEqual([{ type: 'thinking', thinking: 'thinking about it', signature: 'sig1' }]);
+        // never an assistant message with empty content
+        for (const m of body.messages) expect(m.content.length).toBeGreaterThan(0);
+        // and when it is the last message it is left out (a request may not end on thinking)
+        const last = toAnthropicBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, reasoningOnly(signed)] })) as { messages: unknown[] };
+        expect(last.messages).toHaveLength(1);
+    });
+
+    it('without signed blocks (reasoning only for display) the empty assistant message is left out of the request', () => {
+        const body = toAnthropicBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, reasoningOnly(), note] })) as { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
+        expect(body.messages.map((m) => m.role)).toEqual(['user', 'user']);
+        for (const m of body.messages) expect(m.content.length).toBeGreaterThan(0);
+        // the recovery that drops all thinking leaves it out too
+        const dropped = toAnthropicBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, reasoningOnly({ type: 'anthropic', data: { thinking: [{ type: 'thinking', thinking: 'x', signature: 's' }] } }), note] }), { dropThinking: true }) as { messages: Array<{ role: string }> };
+        expect(dropped.messages.map((m) => m.role)).toEqual(['user', 'user']);
+    });
+});
+
 describe('vectors: the stream', () => {
     for (const c of vectors.streamCases) {
         it(c.name, async () => {

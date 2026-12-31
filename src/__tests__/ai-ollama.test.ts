@@ -67,6 +67,14 @@ const showCase = vectors.capabilityCases[1]; // llama3.1:8b: tools, context 1310
 const SHOW = showCase.show;
 const textLines = vectors.streamCases[0].lines as string[];
 
+describe('a step that had only reasoning (what the empty-step retry stores)', () => {
+    it('the assistant message with no text and no call is left out of the request, its thinking with it: no empty assistant message is sent', () => {
+        const body = toOllamaBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, { role: 'assistant', parts: [{ kind: 'reasoning', text: 'thinking about it' }], providerData: { type: 'ollama', data: { thinking: 'thinking about it' } } }, { role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. If the tool you need is not in your list, call tools_search with its name now. Otherwise call the tool, or write the answer for the person.' }] }] }), {}) as { messages: Array<{ role: string; content?: unknown }> };
+        expect(body.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+        for (const m of body.messages) expect(m.content).toBeTruthy();
+    });
+});
+
 describe('vectors: the request body', () => {
     for (const c of vectors.requestCases) {
         it(c.name, () => {
