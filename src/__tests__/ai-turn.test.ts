@@ -645,6 +645,27 @@ describe('which tools the model gets', () => {
         expect(h.log.calls.filter((c) => c.tool === 't_fail')).toHaveLength(2);
     });
 
+    it('a refusal (invalid arguments, unknown tool) is remembered too, a denial by the person is not', async () => {
+        const h = await harness({ script: [[call('c1', 't_read', { definition: {} }), call('c2', 'no_such_tool', { a: 1 }), END_CALLS], [call('c3', 't_read', { definition: {} }), call('c4', 'no_such_tool', { a: 1 }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        expect(results.map((r) => r.callId)).toEqual(['c1', 'c2', 'c3', 'c4']);
+        expect(results[0].text).toBe("Invalid arguments for tool t_read: unknown argument 'definition'");
+        expect(results[2].text).toBe(`You already made this exact call in this turn and it failed with: ${results[0].text}. Change the arguments, use another tool, or tell the person what is missing.`);
+        expect(results[3].text).toBe('You already made this exact call in this turn and it failed with: Unknown tool. Change the arguments, use another tool, or tell the person what is missing.');
+        expect(results.every((r) => r.isError)).toBe(true);
+        // a denied call may be asked again
+        const d = await harness({ script: [[call('d1', 't_change', { v: '1' }), END_CALLS], [call('d2', 't_change', { v: '1' }), END_CALLS]] });
+        const dc = await d.conversation();
+        await d.runner.send(dc.id, d.caller, message('go'));
+        await d.runner.idle(dc.id);
+        await d.runner.decide(dc.id, (await d.approvalOf(dc.id, 'd1'))!.id, d.caller, { decision: 'deny' });
+        await d.runner.idle(dc.id);
+        expect(await d.approvalOf(dc.id, 'd2')).toBeDefined();
+    });
+
     it('a failed built-in call is not run again either', async () => {
         const h = await harness({ script: [[call('c1', 'guide_read', { topic: 'nope' }), END_CALLS], [call('c2', 'guide_read', { topic: 'nope' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
         const conv = await h.conversation();
