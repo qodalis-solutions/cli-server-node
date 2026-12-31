@@ -2,9 +2,10 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import type { PackageFile } from '@qodalis/site-engine';
 import { writeArchive } from '../../../plugins/site/theme-archive';
+import { ENGINE_DIR } from './engine-dir';
 
-/** The engine repo beside the workspace: the ten themes are its sources (`themes/<id>`). */
-export const ENGINE_REPO = join(__dirname, '..', '..', '..', '..', '..', 'site-engine');
+/** The installed engine package: the ten themes are in it (`themes/<id>`). */
+export const ENGINE_REPO = ENGINE_DIR;
 export const THEMES_DIR = join(ENGINE_REPO, 'themes');
 export const hasEngineThemes = existsSync(join(THEMES_DIR, 'harbor', 'theme.json'));
 

@@ -1,11 +1,12 @@
 /** The shared strict tar reader: the file is a byte-for-byte copy of the store's, and the shared corpus (site-engine/vectors/npm-tarballs.json) gives the same answers. */
 import { createHash } from 'crypto';
+import { ENGINE_DIR } from './site/engine-dir';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 import { readNpmTarball, TARBALL_LIMITS, TarballError } from '../../plugins/admin/services/npm-tarball';
 
-const CORPUS = join(__dirname, '../../../../site-engine/vectors/npm-tarballs.json');
+const CORPUS = join(ENGINE_DIR, 'vectors', 'npm-tarballs.json');
 const STORE_COPY = join(__dirname, '../../../plugins-store/server/src/marketplace/npm-tarball.ts');
 const MINE = join(__dirname, '../../plugins/admin/services/npm-tarball.ts');
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');

@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { ENGINE_DIR } from './engine-dir';
 import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { join } from 'path';
@@ -40,7 +41,7 @@ export async function realConnection(kind: 'postgres' | 'mysql' | 'mssql') {
     return { connection: mssqlConnection(pool), prefix, pool, drop: async () => { const rows = (await pool.request().query(`SELECT TABLE_NAME AS t FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME LIKE '${prefix}%'`)).recordset; for (const r of rows) await pool.request().query(`DROP TABLE [${r.t}]`); await pool.close(); } };
 }
 
-export const engineVector = (name: string): any => JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'site-engine', 'vectors', name), 'utf8'));
+export const engineVector = (name: string): any => JSON.parse(readFileSync(join(ENGINE_DIR, 'vectors', name), 'utf8'));
 
 /** A 1x1 transparent PNG. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
