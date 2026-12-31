@@ -289,6 +289,31 @@ describe('site MCP tools', () => {
         expect((await call('site_publish', { siteId: site.id, publish: [site.homePageId] }, tokens.publisher)).isError).toBe(false);
     });
 
+    it('an unknown site names the sites the caller may read; a caller without site:read learns no name', async () => {
+        const { h, a, call, site } = await mcp();
+        await a.site({ name: 'Alpha', pathPrefix: '/alpha' });
+        const missing = await call('site_pages_list', { siteId: 'my-site' });
+        expect(missing.isError).toBe(true);
+        expect(missing.content[0].text).toMatch(/^site not found: my-site; sites: Alpha \([0-9A-Z]{26}\), Demo \([0-9A-Z]{26}\)$/);
+        expect(missing.content[0].text).toContain(`Demo (${site.id})`);
+        const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'site:read'], writer: ['commands:execute', 'site:edit'] });
+        disposables.push(() => plugin.dispose());
+        expect((await call('site_page_create', { siteId: 'nope', title: 'x' }, tokens.writer)).content[0].text).toBe('site not found: nope; there are no sites');
+        expect((await call('site_pages_list', { siteId: 'nope' }, tokens.reader)).content[0].text).toMatch(/^site not found: nope; sites: Alpha .*Demo /);
+        // a visitor's route says only "not found"
+        const visitor = await request(h.cli.app).get('/api/qd/site/public/forms/nope');
+        expect(visitor.status).toBe(404);
+        expect(JSON.stringify(visitor.body)).not.toMatch(/Alpha|Demo|sites:/);
+    });
+
+    it('the list is capped at ten sites', async () => {
+        const { a, call } = await mcp();
+        for (let i = 0; i < 11; i++) await a.site({ name: `S${String(i).padStart(2, '0')}`, pathPrefix: `/s${i}` });
+        const text = (await call('site_pages_list', { siteId: 'x' })).content[0].text as string;
+        expect(text.endsWith(', …')).toBe(true);
+        expect(text.match(/\(([0-9A-Z]{26})\)/g)).toHaveLength(10);
+    });
+
     it('a read-only server leaves out the four writing tools', async () => {
         const h = await startSite('memory', { server: { mcp: { readOnly: true } as any } });
         harnesses.push(h);
