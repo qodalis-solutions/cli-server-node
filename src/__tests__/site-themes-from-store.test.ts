@@ -830,6 +830,11 @@ describe('proxy and equality of script lists', () => {
         expect(envProxyConfigured({ NODE_USE_ENV_PROXY: '1' })).toBe(false);
         expect(envProxyConfigured({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://p:3128' })).toBe(true);
         expect(envProxyConfigured({ NODE_USE_ENV_PROXY: 'true', https_proxy: 'http://p:3128' })).toBe(true);
+        // the flag on the command line or in NODE_OPTIONS
+        expect(envProxyConfigured({ HTTPS_PROXY: 'http://p:3128' }, ['--use-env-proxy'])).toBe(true);
+        expect(envProxyConfigured({ HTTPS_PROXY: 'http://p:3128', NODE_OPTIONS: '--max-old-space-size=512 --use-env-proxy' })).toBe(true);
+        expect(envProxyConfigured({ NODE_OPTIONS: '--use-env-proxy' })).toBe(false);
+        expect(envProxyConfigured({ HTTPS_PROXY: 'http://p:3128', NODE_OPTIONS: '--max-old-space-size=512' }, ['--inspect'])).toBe(false);
     });
 
     it('sameScripts is equal as sets in both directions: a repeated entry on either side is not the other list', async () => {

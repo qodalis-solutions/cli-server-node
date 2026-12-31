@@ -531,9 +531,13 @@ export function isPrivateAddress(address: string): boolean {
     return (b[0] & 0xfe) === 0xfc || b[0] === 0xff || (b[0] === 0xfe && ((b[1] & 0xc0) === 0x80 || (b[1] & 0xc0) === 0xc0));
 }
 
-/** Whether Node would send an `https` request through a proxy named in the environment (`NODE_USE_ENV_PROXY` with `HTTPS_PROXY`): the proxy resolves names, so the address check cannot be done. */
-export function envProxyConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
-    return /^(1|true|yes)$/i.test(env.NODE_USE_ENV_PROXY ?? '') && !!(env.HTTPS_PROXY || env.https_proxy);
+/**
+ * Whether Node would send an `https` request through a proxy named in the environment: `NODE_USE_ENV_PROXY`, or `--use-env-proxy` on the command line or in `NODE_OPTIONS`
+ * (Node 24+), with `HTTPS_PROXY` set. The proxy resolves names itself, so the pinned-address check cannot be done.
+ */
+export function envProxyConfigured(env: NodeJS.ProcessEnv = process.env, execArgv: readonly string[] = process.execArgv): boolean {
+    const on = /^(1|true|yes)$/i.test(env.NODE_USE_ENV_PROXY ?? '') || execArgv.some((a) => a === '--use-env-proxy') || /(^|\s)--use-env-proxy(\s|=|$)/.test(env.NODE_OPTIONS ?? '');
+    return on && !!(env.HTTPS_PROXY || env.https_proxy);
 }
 
 /** A GET over `https` that resolves the host itself, refuses private addresses (unless `allowPrivate`) and connects to the address it checked, and never follows a redirect. */
