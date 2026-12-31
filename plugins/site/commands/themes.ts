@@ -58,6 +58,7 @@ async function addContent(c: Ctx, siteId: string, themeId: string): Promise<void
 export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the installed themes (the looks a site can have): id, name, version, source, and the sites that use each',
         usage: 'site themes list [--q text] [--page n --size n] [--json]',
         example: 'site themes list',
@@ -71,6 +72,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a theme: its version, author, what it brings (pages, sections, parts, blocks, colour schemes) and the sites that use it',
         usage: 'site themes show <theme> [--json]',
         example: 'site themes show harbor',
@@ -112,6 +114,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const store = command(service, {
         command: 'store',
+        mark: 'read',
         description: 'Lists the themes of the Plugin store (needs site:themes), with the installed version and whether an update is there',
         usage: 'site themes store [q] [--page <n>] [--size <n>]',
         example: 'site themes store harbor',
@@ -138,6 +141,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const trust = command(service, {
         command: 'trust',
+        mark: 'destructive',
         description: 'Lets the scripts of an installed theme run without the sandbox (on) or puts them back in it (off); needs site:admin. New builds of a site follow it',
         usage: 'site themes trust <theme> on|off',
         example: 'site themes trust harbor on',
@@ -153,6 +157,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const download = command(service, {
         command: 'download',
+        mark: 'read',
         description: 'Prints the address that downloads the package of a theme as a zip (needs site:themes)',
         usage: 'site themes download <theme>',
         example: 'site themes download harbor',
@@ -165,6 +170,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Removes an installed theme (needs site:themes; refused for a bundled theme and while a site uses it)',
         usage: 'site themes rm <theme> --yes',
         example: 'site themes rm my-look --yes',
@@ -221,6 +227,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const preview = command(service, {
         command: 'preview',
+        mark: 'read',
         description: 'Renders a page as it would look with a theme, without changing the site; prints the HTML (or the size with no --json)',
         usage: 'site themes preview <site> <page> [<theme>] [--scheme id] [--json] (a page is its id or a path such as /about)',
         example: 'site themes preview shop /about harbor',

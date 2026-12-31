@@ -31,6 +31,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
     const current = async (c: Ctx, siteId: string) => (await service.listScripts(siteId, c.caller)).scripts;
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the scripts of a site and whether the theme\'s own script runs',
         usage: 'site scripts list <site> [--json]',
         example: 'site scripts list shop',
@@ -46,6 +47,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
     });
     const presets = command(service, {
         command: 'presets',
+        mark: 'read',
         description: 'Lists the ready-made scripts (analytics and the like) and the values each asks for',
         usage: 'site scripts presets [--json]',
         example: 'site scripts presets',
@@ -59,6 +61,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
     });
     const add = command(service, {
         command: 'add',
+        mark: 'destructive',
         description: 'Adds a script: kind=preset preset=<id> value.<name>=…, kind=external src=https://…, or kind=code code=…',
         usage: 'site scripts add <site> <id> name=<text> kind=preset|external|code [preset=… value.x=… src=… code=…] [placement=head|bodyEnd] [consent=none|analytics|marketing|preferences] [pages=all|only:ids|except:ids]',
         example: 'site scripts add shop stats name="Analytics" kind=preset preset=ga4 value.measurementId=G-ABC123DEF4 consent=analytics',
@@ -75,6 +78,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
     });
     const set = command(service, {
         command: 'set',
+        mark: 'destructive',
         description: 'Changes a script (same key=value words as add)',
         usage: 'site scripts set <site> <id> key=value…',
         example: 'site scripts set shop stats consent=marketing',
@@ -92,6 +96,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
     const toggle = (name: 'enable' | 'disable') =>
         command(service, {
             command: name,
+            ...(name === 'enable' ? { mark: 'destructive' as const } : {}),
             description: `${name === 'enable' ? 'Turns a script on' : 'Turns a script off (the entry stays)'}`,
             usage: `site scripts ${name} <site> <id>`,
             example: `site scripts ${name} shop stats`,
@@ -107,6 +112,7 @@ export function scriptsGroup(service: SiteService): ICliCommandProcessor {
         });
     const remove = command(service, {
         command: 'remove',
+        mark: 'destructive',
         description: 'Removes a script',
         usage: 'site scripts remove <site> <id> --yes',
         example: 'site scripts remove shop stats --yes',

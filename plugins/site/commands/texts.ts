@@ -7,6 +7,7 @@ import { col, type ICliCommandProcessor } from '@qodalis/server-abstractions';
 export function textsGroup(service: SiteService): ICliCommandProcessor {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the named texts of a site',
         usage: 'site texts list <site> [--page n --size n] [--json]',
         example: 'site texts list shop',
@@ -33,6 +34,7 @@ export function textsGroup(service: SiteService): ICliCommandProcessor {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Removes a named text',
         usage: 'site texts rm <site> <name> [force=1] --yes',
         example: 'site texts rm shop announcement --yes',

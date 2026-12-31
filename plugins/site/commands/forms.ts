@@ -34,6 +34,7 @@ async function formInput(c: Ctx): Promise<Json> {
 export function formCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the forms of a site with their submission counts',
         usage: 'site forms list <site> [--page n --size n] [--json]',
         example: 'site forms list shop',
@@ -46,6 +47,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a form (id or <site>:<name>); with --json what `forms set --json` accepts',
         usage: 'site forms show <form> [--json]',
         example: 'site forms show shop:Contact --json',
@@ -91,6 +93,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a form with its submissions (refused while a page or part shows it)',
         usage: 'site forms rm <form> --yes',
         example: 'site forms rm shop:Contact --yes',
@@ -105,6 +108,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const submissions = command(service, {
         command: 'submissions',
+        mark: 'read',
         description: 'Lists the submissions of a form, newest first (needs site:forms)',
         usage: 'site forms submissions <form> [--status new|read|spam|approved] [--page n --size n] [--json]',
         example: 'site forms submissions shop:Contact --status new',
@@ -119,6 +123,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const subShow = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows one submission of a form (needs site:forms)',
         usage: 'site forms submission show <form> <submission> [--json]',
         example: 'site forms submission show shop:Contact 01H...',
@@ -165,6 +170,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     const subReject = bulk('reject', 'rejected', 'Rejects submissions: they are never shown');
     const subRm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes submissions (needs site:forms)',
         usage: 'site forms submission rm <submission>... --yes',
         example: 'site forms submission rm 01H... --yes',
@@ -179,6 +185,7 @@ export function formCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const exportCsv = command(service, {
         command: 'export',
+        mark: 'read',
         description: 'Prints the submissions of a form as CSV (needs site:forms)',
         usage: 'site forms export <form>',
         example: 'site forms export shop:Contact',

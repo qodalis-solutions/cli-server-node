@@ -12,6 +12,7 @@ const usageText = (u: Json): string => u.siteFields.map((f: string) => `site ${f
 export function mediaCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the files of Files linked to a site',
         usage: 'site media list <site> [--q <text>] [--page n --size n] [--json]',
         example: 'site media list shop --q logo',
@@ -25,6 +26,7 @@ export function mediaCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a linked file (id, or <site>:<path in Files> or file name)',
         usage: 'site media show <file> [--json]',
         example: 'site media show shop:/data/site-media/logo.png',
@@ -67,6 +69,7 @@ export function mediaCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const usage = command(service, {
         command: 'usage',
+        mark: 'read',
         description: 'Shows the pages, parts and site fields that use a linked file',
         usage: 'site media usage <file> [--json]',
         example: 'site media usage shop:/data/site-media/logo.png',
@@ -81,6 +84,7 @@ export function mediaCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Unlinks files from a site (the files stay in Files; refused while a page or the site uses them)',
         usage: 'site media rm <file>... --yes',
         example: 'site media rm shop:/data/site-media/old.png --yes',

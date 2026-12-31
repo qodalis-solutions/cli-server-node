@@ -14,6 +14,7 @@ const target = (c: Ctx, usage: string): Promise<Json> => {
 export function partCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the parts of a site: headers, footers, shared sections, snippets and templates',
         usage: 'site parts list <site> [--kind <kind>] [--q <text>] [--page n --size n] [--json]',
         example: 'site parts list shop --kind shared',
@@ -29,6 +30,7 @@ export function partCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a part (id or <site>:<name>) with its document and where it is used; with --json what `parts set --json` accepts, and the usage',
         usage: 'site parts show <part> [--json]',
         example: 'site parts show shop:"Top bar"',
@@ -92,6 +94,7 @@ export function partCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes parts (a part that is used cannot be deleted)',
         usage: 'site parts rm <part>... --yes',
         example: 'site parts rm shop:"Signup box" --yes',
@@ -108,6 +111,7 @@ export function partCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const usage = command(service, {
         command: 'usage',
+        mark: 'read',
         description: 'Shows the pages, parts and site fields that use a part',
         usage: 'site parts usage <part> [--json]',
         example: 'site parts usage shop:"Top bar"',
@@ -122,6 +126,7 @@ export function partCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const docGet = command(service, {
         command: 'get',
+        mark: 'read',
         description: 'Prints the document of a part as JSON, what `doc set` accepts',
         usage: 'site parts doc get <part>',
         example: 'site parts doc get shop:"Top bar"',

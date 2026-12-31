@@ -12,6 +12,7 @@ const count = (items: Json[]): number => items.reduce((n, i) => n + 1 + (i.child
 export function menuCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the menus of a site',
         usage: 'site menus list <site> [--page n --size n] [--json]',
         example: 'site menus list shop',
@@ -24,6 +25,7 @@ export function menuCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a menu (id or <site>:<name>); with --json what `menus set --json` accepts',
         usage: 'site menus show <menu> [--json]',
         example: 'site menus show shop:Main --json',
@@ -72,6 +74,7 @@ export function menuCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a menu (refused while the site or a block uses it)',
         usage: 'site menus rm <menu> --yes',
         example: 'site menus rm shop:Footer --yes',
@@ -86,6 +89,7 @@ export function menuCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const itemsGet = command(service, {
         command: 'get',
+        mark: 'read',
         description: 'Prints the items of a menu as JSON, what `items set` accepts',
         usage: 'site menus items get <menu>',
         example: 'site menus items get shop:Main',

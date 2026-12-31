@@ -308,6 +308,8 @@ export interface CmdDef {
     exampleNote?: string;
     permission?: string;
     parameters?: CliCommandParameterDescriptor[];
+    /** `read`: the command only reads (a query mark of the assistant); `destructive`: it deletes, or makes something public or runs code for visitors, so it is never granted for a whole conversation. Unmarked: it changes something. */
+    mark?: 'read' | 'destructive';
     /** Reads a structured value from `--json '<text>'` / `--file`: `--json` is then input, not the output flag. */
     input?: boolean;
     run(c: Ctx): Promise<number | void>;
@@ -324,6 +326,8 @@ class Cmd extends CliCommandProcessor {
         this.command = def.command;
         this.description = `${def.description} (${def.usage})`;
         this.requiredPermissions = def.permission ? [def.permission] : undefined;
+        if (def.mark === 'read') this.readOnly = true;
+        if (def.mark === 'destructive') this.destructive = true;
         this.parameters = [...(def.parameters ?? []), ...(def.input ? [jsonInParam, fileParam] : [])];
         this.examples = [{ command: def.example, description: def.exampleNote ?? def.description }];
     }
@@ -343,8 +347,9 @@ export const command = (service: SiteService, def: CmdDef): ICliCommandProcessor
 class Group extends CliCommandProcessor {
     acceptsValue = true;
     processors: ICliCommandProcessor[];
-    constructor(readonly command: string, readonly description: string, subs: ICliCommandProcessor[], private readonly fallback?: ICliCommandProcessor, example?: string) {
+    constructor(readonly command: string, readonly description: string, subs: ICliCommandProcessor[], private readonly fallback?: ICliCommandProcessor, example?: string, readOnly?: boolean) {
         super();
+        if (readOnly) this.readOnly = true;
         this.processors = subs;
         if (example) this.examples = [{ command: example }];
     }
@@ -357,8 +362,8 @@ class Group extends CliCommandProcessor {
 }
 
 /** A group of sub-commands; a bare group runs `fallback` (the list) or lists its sub-commands. */
-export const group = (name: string, description: string, subs: ICliCommandProcessor[], options: { fallback?: ICliCommandProcessor; example?: string } = {}): ICliCommandProcessor =>
-    new Group(name, description, subs, options.fallback, options.example);
+export const group = (name: string, description: string, subs: ICliCommandProcessor[], options: { fallback?: ICliCommandProcessor; example?: string; readOnly?: boolean } = {}): ICliCommandProcessor =>
+    new Group(name, description, subs, options.fallback, options.example, options.readOnly);
 
 /** A resolver of a reference inside one site (for `key=value` words that name a part, menu or file): an id as it is, `none` or empty as null. */
 export const inSite =

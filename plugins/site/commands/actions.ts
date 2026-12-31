@@ -28,6 +28,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
     const api = service.actions;
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the actions of a site: the flow each starts, its state and how often it was pressed',
         usage: 'site actions list <site> [--page n --size n] [--json]',
         example: 'site actions list shop',
@@ -41,6 +42,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
     });
     const recipes = command(service, {
         command: 'recipes',
+        mark: 'read',
         description: 'Lists the ready-made choices for what a button does (and what each needs)',
         usage: 'site actions recipes [--json]',
         example: 'site actions recipes',
@@ -120,6 +122,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
         });
     const remove = command(service, {
         command: 'remove',
+        mark: 'destructive',
         description: 'Removes an action no button uses; flow=1 removes the flow too when a recipe made it',
         usage: 'site actions remove <site> <id> [flow=1] --yes',
         example: 'site actions remove shop callback flow=1 --yes',
@@ -135,6 +138,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
     });
     const stats = command(service, {
         command: 'stats',
+        mark: 'read',
         description: 'Shows how often an action was pressed and the last refusal',
         usage: 'site actions stats <site> <id> [--json]',
         example: 'site actions stats shop callback',
@@ -162,6 +166,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
     });
     const usage = command(service, {
         command: 'usage',
+        mark: 'read',
         description: 'Lists the buttons (pages and parts) that use an action',
         usage: 'site actions usage <site> <id> [--json]',
         example: 'site actions usage shop callback',
@@ -182,6 +187,7 @@ export function automationsGroup(service: SiteService): ICliCommandProcessor {
     const api = service.actions;
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists what a site does by itself: buttons, forms, events and schedules with their flows (what a flow was given is shown with flows:read)',
         usage: 'site automations list <site> [kind=action|form|event|schedule] [form=<id>] [action=<id>] [--page n --size n] [--json]',
         example: 'site automations list shop',
@@ -219,6 +225,7 @@ export function automationsGroup(service: SiteService): ICliCommandProcessor {
     });
     const remove = command(service, {
         command: 'remove',
+        mark: 'destructive',
         description: 'Removes a flow a recipe made (flow:<id>), or an action with its flows (action:<id>)',
         usage: 'site automations remove <site> <id> --yes',
         example: 'site automations remove shop flow:01H... --yes',

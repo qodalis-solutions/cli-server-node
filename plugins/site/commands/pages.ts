@@ -43,6 +43,7 @@ function showPage(c: Ctx, p: Json): void {
 export function pageCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the pages of a site in tree order: path, state and layout',
         usage: 'site pages list <site> [--state draft|published|changed] [--q <text>] [--page n --size n] [--json]',
         example: 'site pages list shop --state changed',
@@ -58,6 +59,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a page (id or <site>:<path>); with --json what `site pages set --json` accepts',
         usage: 'site pages show <page> [--json]',
         example: 'site pages show shop:/about --json',
@@ -129,6 +131,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes pages (a published page must be unpublished first; needs site:edit)',
         usage: 'site pages rm <page>... --yes',
         example: 'site pages rm shop:/old --yes',
@@ -146,6 +149,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
     const publishing = (name: 'publish' | 'unpublish', description: string) =>
         command(service, {
             command: name,
+            mark: 'destructive',
             description,
             usage: `site pages ${name} <page>... [--note <text>]${name === 'unpublish' ? ' --yes' : ''}`,
             example: `site pages ${name} shop:/about${name === 'unpublish' ? ' --yes' : ''}`,
@@ -171,6 +175,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
         });
     const revisions = command(service, {
         command: 'revisions',
+        mark: 'read',
         description: 'Lists the saved revisions of a page, or with a number shows that revision',
         usage: 'site pages revisions <page> [<revision>] [--page n --size n] [--json]',
         example: 'site pages revisions shop:/about',
@@ -202,6 +207,7 @@ export function pageCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const docGet = command(service, {
         command: 'get',
+        mark: 'read',
         description: 'Prints the document (blocks) of a page as JSON, what `doc set` accepts',
         usage: 'site pages doc get <page>',
         example: 'site pages doc get shop:/about',

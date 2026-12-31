@@ -20,12 +20,14 @@ import * as docsEntry from '../../plugins/docs/plugin';
 import * as portalEntry from '../../plugins/portal/plugin';
 import * as publicApiEntry from '../../plugins/public-api/plugin';
 import * as weatherEntry from '../../plugins/weather/plugin';
+import * as siteEntry from '../../plugins/site/plugin';
 import { AwsModule } from '@qodalis/server-plugin-aws';
 import { CliHttpCommandProcessor } from '../processors/cli-http-command-processor';
 import * as dataExplorerEntry from '../../plugins/data-explorer/plugin';
 import { QdDockerBuilder, readDockerSettings } from '../../plugins/docker/index';
 import { QdAdminBuilder } from '../../plugins/admin';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { selectTools, MAX_LISTED_TOOLS, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
 
 // The AWS SDK is not needed to list the aws commands: every package is a module of stand-in classes
@@ -83,6 +85,7 @@ async function fullServer(): Promise<QdServerResult> {
             b.addPlugin(portalEntry);
             b.addPlugin(publicApiEntry);
             b.addPlugin(weatherEntry);
+            b.addPlugin(siteEntry);
             b.addProcessor(new CliHttpCommandProcessor());
             b.addModule(new AwsModule());
         },
@@ -126,6 +129,38 @@ describe('tool classes', () => {
             ...(p.processors ?? []).flatMap((c) => walk(c as never, [...path, (c as { command: string }).command])),
         ];
         expect(cli.registry.processors.flatMap((r) => walk(r, [r.command]))).toEqual([]);
+    }, 60_000);
+
+    it('loads the site plugin: its tools exist, and what makes a site public or runs code for visitors is destructive', async () => {
+        const classes = await currentClasses();
+        for (const name of ['site_sites_list', 'site_pages_list', 'site_page_get', 'site_blocks_catalog', 'site_themes_list']) expect(classes[name], name).toBe('read');
+        for (const name of ['site_page_create', 'site_page_update', 'site_theme_apply', 'site_maintenance_set']) expect(classes[name], name).toBe('change');
+        for (const name of ['site_publish', 'site_script_set', 'site_scripts_add', 'site_pages_publish', 'site_versions_activate', 'site_sites_rm', 'site_pages_rm']) expect(classes[name], name).toBe('destructive');
+    }, 60_000);
+
+    it('classes fs_move and fs_copy by overwrite: replacing what is at the destination loses it', async () => {
+        const cli = await fullServer();
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        for (const name of ['fs_move', 'fs_copy']) {
+            expect(await tools.classify(administrator, name, { from: ['/a'], to: '/b' }), name).toBe('change');
+            expect(await tools.classify(administrator, name, { from: ['/a'], to: '/b', overwrite: false }), name).toBe('change');
+            expect(await tools.classify(administrator, name, { from: ['/a'], to: '/b', overwrite: true }), name).toBe('destructive');
+        }
+        expect(await tools.classify(administrator, 'fs_rename', { path: '/a', name: 'b' })).toBe('change');
+    }, 60_000);
+
+    it('a person on the Site page (plugin site) gets the site_* tools listed up front on a server with more than 40 tools', async () => {
+        const cli = await fullServer();
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        const visible = (await tools.list(administrator)) as unknown as AiToolInfo[];
+        expect(visible.length).toBeGreaterThan(MAX_LISTED_TOOLS);
+        const names = selectTools({ visible, builtin: [], pagePlugin: 'site', loaded: [] }).map((t) => t.name);
+        const siteTools = visible.filter((t) => t.provider === 'site').map((t) => t.name);
+        expect(siteTools.length).toBeGreaterThan(10);
+        expect(siteTools).toContain('site_publish');
+        expect(names).toEqual([...new Set([...siteTools, 'server_info'])].sort());
+        // another page does not pull them in
+        expect(selectTools({ visible, builtin: [], pagePlugin: 'flows', loaded: [] }).some((t) => t.name.startsWith('site_'))).toBe(false);
     }, 60_000);
 
     it('classes flows_import by its overwrite argument', async () => {

@@ -64,6 +64,7 @@ abstract class Base extends CliCommandProcessor {
 
 class MaintenanceStatus extends Base {
     command = 'status';
+    readOnly = true;
     description = 'Whether maintenance is on (every site and unmatched address answers 503 while it is)';
     parameters = [jsonParam];
     examples = [{ command: 'admin maintenance status' }];
@@ -88,6 +89,7 @@ class MaintenanceSwitch extends Base {
 
 class ErrorPagesShow extends Base {
     command = 'show';
+    readOnly = true;
     description = 'Shows the pages the server answers itself: which are custom; with a page (404, 403, 500, 503) its HTML (admin error-pages show 404 [--default])';
     parameters = [new CliCommandParameterDescriptor('default', 'The built-in page, not the custom one', false, 'boolean'), jsonParam];
     examples = [{ command: 'admin error-pages show 404' }];
