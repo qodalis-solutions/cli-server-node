@@ -180,6 +180,18 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_automations_list',
+                description: 'What a site does by itself: its buttons, forms, events and schedules, each with the flow it starts, whether it is on and how often it ran in the last 7 days. What a flow was given (addresses, project keys) is shown only to someone who may read flows. Filter by kind (action, form, event, schedule)',
+                inputSchema: schema({ siteId: { type: 'string', description: 'The site id' }, kind: { type: 'string', description: 'action, form, event or schedule' }, formId: { type: 'string', description: 'Only what a form starts' }, actionId: { type: 'string', description: 'Only what an action starts' }, ...PAGING }, ['siteId']),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const query = { ...paging(args), ...(typeof args.kind === 'string' && args.kind ? { kind: args.kind } : {}), ...(typeof args.formId === 'string' && args.formId ? { formId: args.formId } : {}), ...(typeof args.actionId === 'string' && args.actionId ? { actionId: args.actionId } : {}) };
+                    const result = await s.actions.automations(String(args.siteId ?? ''), query, caller);
+                    return json({ ...result }, (result.items as Array<{ id: string; kind: string; enabled: boolean; when: { label: string }; then: { text: string } }>).map((r) => `${r.id} ${r.kind} (${r.enabled ? 'on' : 'off'}): ${r.when.label} -> ${r.then.text}`).join('\n') || 'Nothing yet');
+                }),
+            },
+            {
                 name: 'site_scripts_list',
                 description: 'The owner\'s own scripts of a site (analytics presets, external scripts, own code), the consent banner texts and whether the theme\'s script runs. Nothing runs until the site is published',
                 inputSchema: schema({ siteId: { type: 'string', description: 'The site id' } }, ['siteId']),

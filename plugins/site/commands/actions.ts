@@ -23,7 +23,7 @@ async function actionId(service: SiteService, c: Ctx, siteId: string, ref: strin
     return found.id;
 }
 
-/** `site actions list|recipes|add|set|enable|disable|remove|stats|test`: the buttons of a site that start a flow. */
+/** `site actions list|recipes|add|set|enable|disable|remove|stats|test|usage`: the buttons of a site that start a flow. */
 export function actionsGroup(service: SiteService): ICliCommandProcessor {
     const api = service.actions;
     const list = command(service, {
@@ -160,6 +160,93 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
             c.out.success(`Test run ${done.runId} started.`);
         },
     });
+    const usage = command(service, {
+        command: 'usage',
+        description: 'Lists the buttons (pages and parts) that use an action',
+        usage: 'site actions usage <site> <id> [--json]',
+        example: 'site actions usage shop callback',
+        permission: SitePermissions.Read,
+        parameters: [jsonOutParam],
+        async run(c) {
+            const site = await resolveSite(c, need(c, 0, 'site actions usage <site> <id>'));
+            const result = await api.usage(site.id, await actionId(service, c, site.id, need(c, 1, 'site actions usage <site> <id>')), c.caller);
+            printList(c, { items: result.items, total: result.items.length }, 'No button uses this action.', [col.text('Where'), col.code('Block')], (u: any) => [u.partId ? `part ${u.partName}` : `page ${u.pageTitle}`, u.blockId]);
+        },
+    });
     void CliCommandParameterDescriptor;
-    return group('actions', 'Buttons that start a flow: list, recipes, add, set, enable, disable, remove, stats, test', [list, recipes, add, set, toggle('enable'), toggle('disable'), remove, stats, test]);
+    return group('actions', 'Buttons that start a flow: list, recipes, add, set, enable, disable, remove, stats, test, usage', [list, recipes, add, set, toggle('enable'), toggle('disable'), remove, stats, test, usage]);
+}
+
+/** `site automations list|set|remove|test`: everything a site does by itself (buttons, forms, events and schedules with their flows). */
+export function automationsGroup(service: SiteService): ICliCommandProcessor {
+    const api = service.actions;
+    const list = command(service, {
+        command: 'list',
+        description: 'Lists what a site does by itself: buttons, forms, events and schedules with their flows (what a flow was given is shown with flows:read)',
+        usage: 'site automations list <site> [kind=action|form|event|schedule] [form=<id>] [action=<id>] [--page n --size n] [--json]',
+        example: 'site automations list shop',
+        permission: SitePermissions.Read,
+        parameters: [jsonOutParam, ...pagingParams],
+        async run(c) {
+            const site = await resolveSite(c, need(c, 0, 'site automations list <site>'));
+            const query: Record<string, unknown> = { ...paging(c).query };
+            for (const [key, value] of c.pairs) {
+                if (key === 'kind' || key === 'form' || key === 'action') query[key === 'form' ? 'formId' : key === 'action' ? 'actionId' : key] = value;
+                else throw new SiteError(`unknown setting "${key}"`, 400, key, 'usage');
+            }
+            const result = await api.automations(site.id, query, c.caller);
+            printList(c, result, 'Nothing yet.', [col.code('Id'), col.text('Kind'), col.text('When'), col.text('Then'), col.text('On'), col.text('Last 7 days')], (r: any) => [r.id, r.kind, r.when?.label, r.then?.text, r.enabled ? 'yes' : 'no', r.stats?.last7Days]);
+        },
+    });
+    const set = command(service, {
+        command: 'set',
+        description: 'Changes the values of a recipe-made flow of the site (param-<field>=...)',
+        usage: 'site automations set <site> <id> param-<field>=...',
+        example: 'site automations set shop flow:01H... param-message="Hello"',
+        permission: SitePermissions.Edit,
+        async run(c) {
+            const site = await resolveSite(c, need(c, 0, 'site automations set <site> <id> …'));
+            const id = need(c, 1, 'site automations set <site> <id> …');
+            const params: Record<string, string> = {};
+            for (const [key, value] of c.pairs) {
+                if (!key.startsWith('param-')) throw new SiteError(`unknown setting "${key}"`, 400, key, 'usage');
+                params[key.slice(6)] = value;
+            }
+            if (!Object.keys(params).length) throw new SiteError('site automations set <site> <id> param-<field>=...', 400, undefined, 'usage');
+            await api.editAutomationRecipe(site.id, id, { params }, c.caller);
+            c.out.success(`Automation "${id}" changed.`);
+        },
+    });
+    const remove = command(service, {
+        command: 'remove',
+        description: 'Removes a flow a recipe made (flow:<id>), or an action with its flows (action:<id>)',
+        usage: 'site automations remove <site> <id> --yes',
+        example: 'site automations remove shop flow:01H... --yes',
+        permission: SitePermissions.Edit,
+        parameters: [yesParam],
+        async run(c) {
+            const site = await resolveSite(c, need(c, 0, 'site automations remove <site> <id>'));
+            const id = need(c, 1, 'site automations remove <site> <id>');
+            if (!confirmed(c, `remove the automation "${id}"`)) return 1;
+            await api.removeAutomation(site.id, id, c.caller);
+            c.out.success(`Automation "${id}" removed.`);
+        },
+    });
+    const test = command(service, {
+        command: 'test',
+        description: 'Runs a flow of the site that a form starts once as a test with sample values (field=value words set some)',
+        usage: 'site automations test <site> <form> <flow> [<field>=<value>...]',
+        example: 'site automations test shop contact site-abc email=a@b.co',
+        permission: SitePermissions.Edit,
+        async run(c) {
+            const site = await resolveSite(c, need(c, 0, 'site automations test <site> <form> <flow>'));
+            const form = need(c, 1, 'site automations test <site> <form> <flow>');
+            const flow = need(c, 2, 'site automations test <site> <form> <flow>');
+            const values: Record<string, string> = {};
+            for (const [key, value] of c.pairs) values[key] = value;
+            const done = (await api.testFormFlow(site.id, form, flow, { values }, c.caller)) as { runId: string };
+            c.out.success(`Test run ${done.runId} started.`);
+        },
+    });
+    return group('automations', 'What a site does: list, set, remove, test', [list, set, remove, test], { fallback: list, example: 'site automations list shop' });
 }

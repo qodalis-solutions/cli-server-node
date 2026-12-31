@@ -242,6 +242,45 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect([bare.status, bare.body.code]).toEqual([409, 'recipe_needs']);
     });
 
+    it('from the terminal: site actions usage, and site automations list, set, remove and test (every operation of the routes)', async () => {
+        const w = await world(kind);
+        const run = (line: string) => runCommand(h!.cli, line);
+        const made = (await w.notifyRecipe()).body;
+        const id = made.action.id;
+        await w.setBlocks([{ id: 'cta', type: 'hero', settings: { title: 'T', primaryLabel: 'Go', primaryLink: { type: 'action', actionId: id } } }]);
+        // usage
+        expect((await run(`site actions usage ${w.site.id} ${id}`)).plain).toMatch(/page Pricing\s*\|\s*cta/);
+        expect(JSON.parse((await run(`site actions usage ${w.site.id} ${id} --json`)).text.replace(/^[^{[]*/, '')).total).toBe(1);
+        expect((await run(`site actions usage ${w.site.id} nope`)).plain).toMatch(/no action/);
+        // list
+        const listed = JSON.parse((await run(`site automations list ${w.site.id} --json`)).text.replace(/^[^{[]*/, ''));
+        expect(listed.items.map((r: any) => [r.id, r.kind])).toEqual([[`action:${id}`, 'action']]);
+        expect((await run(`site automations list ${w.site.id}`)).plain).toMatch(new RegExp(`action:${id}\\s*\\|\\s*action\\s*\\|\\s*Request a callback`));
+        expect(JSON.parse((await run(`site automations list ${w.site.id} kind=form --json`)).text.replace(/^[^{[]*/, '')).total).toBe(0);
+        expect((await run(`site automations list ${w.site.id} colour=red`)).plain).toMatch(/unknown setting "colour"/);
+        // set: the values of the recipe's flow
+        expect((await run(`site automations set ${w.site.id} action:${id} param-message="Call me please"`)).plain).toMatch(/Automation "action:.*" changed/);
+        const flow = (await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).body;
+        expect(JSON.stringify(flow.definition)).toContain('Call me please');
+        expect((await run(`site automations set ${w.site.id} action:${id}`)).plain).toMatch(/usage|param-/);
+        expect((await run(`site automations set ${w.site.id} action:${id} colour=red`)).plain).toMatch(/unknown setting/);
+        // test of a form's flow
+        const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Contact', fields: [{ name: 'email', label: 'Email', type: 'email' }] })).body;
+        const formFlow = (await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'notify-me', params: {}, target: { kind: 'form', formId: form.id } })).body.flow;
+        const tested = await run(`site automations test ${w.site.id} ${form.id} ${formFlow.id} email=a@b.co`);
+        expect(tested.plain).toMatch(/Test run .* started/);
+        expect((await run(`site automations test ${w.site.id} ${form.id}`)).plain).toMatch(/usage: site automations test/);
+        // remove: asks first; an action a button uses is refused; a flow of a form goes
+        expect((await run(`site automations remove ${w.site.id} flow:${formFlow.id}`)).plain).toMatch(/--yes/);
+        expect((await run(`site automations remove ${w.site.id} flow:${formFlow.id} --yes`)).plain).toMatch(/removed/);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${formFlow.id}`)).status).toBe(404);
+        const used = await run(`site automations remove ${w.site.id} action:${id} --yes`);
+        expect(used.exitCode).not.toBe(0);
+        await w.setBlocks([]);
+        expect((await run(`site automations remove ${w.site.id} action:${id} --yes`)).plain).toMatch(/removed/);
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${id}`)).status).toBe(404);
+    });
+
     it('a site in maintenance answers 503 with Retry-After to public form posts and action presses: nothing stored, no flow started; after it, they work again', async () => {
         const w = await world(kind);
         const created = (await w.notifyRecipe()).body;

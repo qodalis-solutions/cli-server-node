@@ -11,7 +11,7 @@ import { infoCommands, sitesGroup } from './sites';
 import { blocksGroup } from './blocks';
 import { textsGroup } from './texts';
 import { scriptsGroup } from './scripts';
-import { actionsGroup } from './actions';
+import { actionsGroup, automationsGroup } from './actions';
 import { themeGroup } from './theme';
 import { themesGroup } from './themes';
 
@@ -45,6 +45,7 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
             blocksGroup(service),
             scriptsGroup(service),
             actionsGroup(service),
+            automationsGroup(service),
             themeGroup(service),
             themesGroup(service),
             publishCommand(service),
