@@ -48,7 +48,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
-import { enabledScriptIds, scriptIdentity, scriptHostsOf, scriptSummary, siteScriptBodies, unreadableAddresses } from './site-scripts';
+import { enabledScriptIds, scriptIdentity, scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
 import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -2116,8 +2116,7 @@ export class SiteService {
     /** `scripts`: the owner's own scripts (at most 20), checked by the engine; absent: unchanged. 400 `invalid_scripts` with the engine's list of problems. */
     private async readScripts(body: Json, siteId: string): Promise<SiteScript[] | undefined> {
         if (body.scripts === undefined) return undefined;
-        const errors: Array<{ code: string; message: string; field?: string }> = [...validateSiteScripts(body.scripts, { pageIds: (await this.store.listPages(siteId)).map((p) => p.id) })];
-        if (!errors.length) errors.push(...unreadableAddresses(body.scripts as SiteScript[]));
+        const errors = validateSiteScripts(body.scripts, { pageIds: (await this.store.listPages(siteId)).map((p) => p.id) });
         if (errors.length) throw new SiteError(`the scripts are not valid: ${errors[0].message}`, 400, 'scripts', 'invalid_scripts', { errors });
         return structuredClone(body.scripts) as SiteScript[];
     }

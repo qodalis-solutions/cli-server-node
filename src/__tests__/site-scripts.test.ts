@@ -77,13 +77,15 @@ describe('site scripts', () => {
         expect(policy).not.toContain('cloud.umami.is');
     });
 
-    it('an address the engine accepts but `new URL` refuses (a port above 65535) is refused when saved; serving a page with such an address never throws', async () => {
+    it('an address with a port the engine refuses (above 65535, or with a leading zero) is refused when saved (the engine codes); serving a page with such an address never throws', async () => {
         const { h, a, site } = await start();
         const ext = (src: string) => ({ id: 'chat', name: 'Chat', enabled: true, kind: 'external', src, placement: 'bodyEnd', pages: 'all', consent: 'none' });
         const bad = await a.put(`/sites/${site.id}`, { scripts: [ext('https://a.example.com:99999/x.js')] });
-        expect([bad.status, bad.body.code]).toEqual([400, 'invalid_scripts']);
+        expect([bad.status, bad.body.code, bad.body.errors?.[0]?.code]).toEqual([400, 'invalid_scripts', 'invalid_src']);
         const badPreset = await a.put(`/sites/${site.id}`, { scripts: [{ id: 'm', name: 'M', enabled: true, kind: 'preset', preset: 'matomo', values: { url: 'https://m.example.com:99999', siteId: '1' }, placement: 'head', pages: 'all', consent: 'analytics' }] });
-        expect([badPreset.status, badPreset.body.code]).toEqual([400, 'invalid_scripts']);
+        expect([badPreset.status, badPreset.body.code, badPreset.body.errors?.[0]?.code]).toEqual([400, 'invalid_scripts', 'invalid_preset_value']);
+        // a port is 1 to 65535 in plain digits: 08080 is refused too
+        expect((await a.put(`/sites/${site.id}`, { scripts: [ext('https://a.example.com:08080/x.js')] })).body.errors?.[0]?.code).toBe('invalid_src');
         expect((await a.put(`/sites/${site.id}`, { scripts: [ext('https://a.example.com:8443/x.js')] })).status).toBe(200);
         // a page that links such an address anyway (an old version, a hand-made upload): the policy is made, the host left out
         const service = (h.plugin as any).service;
