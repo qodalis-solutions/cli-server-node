@@ -168,8 +168,12 @@ export const engine: typeof import('@qodalis/site-engine') = createRequire(join(
 
 /** What a client does with the bundle answer: the base64 files of its theme become bytes again. */
 export function reviveBundle(bundle: any): any {
-    if (!bundle.theme) return bundle;
-    return { ...bundle, theme: { ...bundle.theme, files: bundle.theme.files.map((f: any) => (f.encoding === 'base64' ? { path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) } : f)) } };
+    const revive = (f: any) => (f.encoding === 'base64' ? { path: f.path, content: new Uint8Array(Buffer.from(f.content, 'base64')) } : f);
+    return {
+        ...bundle,
+        ...(bundle.theme ? { theme: { ...bundle.theme, files: bundle.theme.files.map(revive) } } : {}),
+        ...(bundle.packs ? { packs: bundle.packs.map((p: any) => ({ ...p, files: p.files.map(revive) })) } : {}),
+    };
 }
 
 /** The client path of publishing: bundle, build with the engine, upload. Returns the response of `POST /versions`. */

@@ -72,9 +72,13 @@ export const sha256 = (text: string | Buffer): string => createHash('sha256').up
  * bytes before it gives the bundle to the engine. Everything else is the bundle as is.
  */
 export function wireBundle(bundle: SiteBundle): Record<string, unknown> {
-    if (!bundle.theme) return bundle as unknown as Record<string, unknown>;
-    const files = bundle.theme.files.map((f) => (typeof f.content === 'string' ? f : { path: f.path, content: Buffer.from(f.content).toString('base64'), encoding: 'base64' }));
-    return { ...bundle, theme: { ...bundle.theme, files } };
+    if (!bundle.theme && !bundle.packs?.length) return bundle as unknown as Record<string, unknown>;
+    const wire = (f: { path: string; content: Uint8Array | string }) => (typeof f.content === 'string' ? f : { path: f.path, content: Buffer.from(f.content).toString('base64'), encoding: 'base64' });
+    return {
+        ...bundle,
+        ...(bundle.theme ? { theme: { ...bundle.theme, files: bundle.theme.files.map(wire) } } : {}),
+        ...(bundle.packs?.length ? { packs: bundle.packs.map((p) => ({ ...p, files: p.files.map(wire) })) } : {}),
+    };
 }
 
 /** The stamp of a bundle: SHA-256 of its canonical serialization in its wire form (what the server made, so a client's build can be checked against it). */

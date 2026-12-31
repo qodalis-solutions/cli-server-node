@@ -231,7 +231,7 @@ describe('site builder', () => {
             ['site:theme-removed', { permission: 'site:themes' }],
             ['site:address-changed', { permission: 'site:read' }],
         ]);
-        expect(plugin.shared).toEqual([{ name: 'site', value: plugin.service }]);
+        expect(plugin.shared).toEqual([{ name: 'site', value: plugin.service }, { name: 'site.blocks', value: plugin.service.blocks }]);
         expect(plugin.routePermissions).toEqual([{ path: '/api/v1/qd/site', read: 'site:read', write: 'site:read' }]);
         expect(plugin.publicRoutes).toEqual(['GET /api/qd/site/public/*']);
         expect(plugin.assetRoutes.map((r) => r.prefix)).toEqual(['/api/qd/site/public']);

@@ -74,6 +74,8 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const result = builder.build();
     await result.ready;
     context.services.set('site', result.service);
+    // Other plugins add blocks to the builder through this (`services.get('site.blocks')?.register(pack)`); optional for them
+    context.services.set('site.blocks', result.service.blocks);
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('site', () => result.dispose());
     return result;
 }

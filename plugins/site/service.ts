@@ -100,6 +100,7 @@ import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
 import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
+import { SiteBlockPacks } from './block-packs';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
 import { PRESS_KEEP_DAYS, SiteActions, type FlowsPort } from './actions';
 
@@ -395,9 +396,13 @@ export class SiteService {
     /** Installed themes: upload, check, list, files, download, remove. */
     readonly themes: SiteThemes;
 
+    /** Blocks that other plugins add (`site.blocks`): `register(pack)` and `unregister(id)`. */
+    readonly blocks: SiteBlockPacks;
+
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
+        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => this.versionHosts.clear() });
         this.themes = new SiteThemes({
             store: options.store,
             require: (caller, permission) => this.require(caller, permission),
@@ -634,6 +639,12 @@ export class SiteService {
     }
 
     /** The block catalogue of the engine. */
+    /** `GET /block-packs`: the packs the plugins registered (`site.blocks`), by id, paged. */
+    listBlockPacks(query: Record<string, unknown>) {
+        const { page, size } = v.pageParams(query);
+        return this.blocks.list(page, size);
+    }
+
     catalog() {
         return catalog;
     }
@@ -647,7 +658,12 @@ export class SiteService {
     private async catalogOf(siteId: string) {
         const site = await this.store.getSite(siteId);
         const bt = site?.themeId ? await this.themes.bundleTheme(site.themeId) : undefined;
-        return bt ? catalogFor(bt.theme) : catalog;
+        const packs = this.blocks.bundlePacks();
+        if (!bt && !packs.length) return catalog;
+        const made = catalogFor(bt?.theme ?? null, packs);
+        // the blocks of a pack say whose they are, so the palette can group them by plugin
+        const names = new Map(packs.map((p) => [p.id, p.name]));
+        return { ...made, blocks: made.blocks.map((b) => { const id = b.type.slice(0, b.type.indexOf(':')); return b.type.includes(':') && names.has(id) ? { ...b, pack: { id, name: names.get(id)! } } : b; }) };
     }
 
     async stats() {
@@ -1006,7 +1022,7 @@ export class SiteService {
         const now = this.iso();
         const next: SiteRecord = { ...site };
         const home = (await this.store.listPages(site.id))[0];
-        const catalogOfTheme = catalogFor((await this.themes.bundleTheme(from.themeId))?.theme ?? null);
+        const catalogOfTheme = catalogFor((await this.themes.bundleTheme(from.themeId))?.theme ?? null, this.blocks.bundlePacks());
         const everyone: SiteCaller = { ...caller, can: () => true };
         const { media, warnings: pictureWarnings } = await this.importThemePictures(site.id, from.themeId, from.pages.map((p) => p.json.document), everyone);
         warnings.push(...pictureWarnings);
@@ -1129,7 +1145,7 @@ export class SiteService {
             const everyone: SiteCaller = { ...caller, can: () => true };
             const existing = await this.store.listPages(siteId);
             if (existing.length + pages.length > LIMITS.maxPagesPerSite) throw new SiteError(`a site has at most ${LIMITS.maxPagesPerSite} pages`, 409, undefined, 'too_many_pages');
-            const catalogOfTheme = catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null);
+            const catalogOfTheme = catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null, this.blocks.bundlePacks());
             const docs = [...pages.map((p) => p.json.document), ...sectionDocs];
             const { media, warnings } = await this.importThemePictures(siteId, themeId, docs, everyone);
             const form = await this.themeForm(siteId, docs, everyone, true);
@@ -1275,7 +1291,7 @@ export class SiteService {
             if (all.length >= LIMITS.maxParts) throw new SiteError(`a site has at most ${LIMITS.maxParts} parts`, 409, undefined, 'too_many_parts');
             const now = this.iso();
             const part: PartRecord = {
-                id: newId(), siteId: site.id, kind, name: this.freePartName(all, kind, `${manifest.name}: ${json.name ?? name}`), document: await this.checkPartDocument(site.id, kind, mapped.document, catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null)),
+                id: newId(), siteId: site.id, kind, name: this.freePartName(all, kind, `${manifest.name}: ${json.name ?? name}`), document: await this.checkPartDocument(site.id, kind, mapped.document, catalogFor((await this.themes.bundleTheme(themeId))?.theme ?? null, this.blocks.bundlePacks())),
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
             prepared.push(part);
@@ -1532,6 +1548,10 @@ export class SiteService {
                             if (!t || t.theme.version !== active.themeVersion) return { rebuilt: false, reason: 'publish_needed' };
                             bundle.theme = t.theme;
                         }
+                        // block packs are code of plugins that live in memory: a build again takes the ones registered now
+                        const packs = this.blocks.bundlePacks();
+                        if (packs.length) bundle.packs = packs;
+                        else delete bundle.packs;
                         const { files, routes, warnings, scriptHosts } = this.buildOrThrow(bundle);
                         this.checkBuild(files, routes, bundle, false);
                         const now = this.iso();
@@ -1541,7 +1561,7 @@ export class SiteService {
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
                         };
                         await this.store.commitPublish({
-                            siteId, version, source: JSON.stringify({ ...bundle, theme: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
+                            siteId, version, source: JSON.stringify({ ...bundle, theme: undefined, packs: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
                             files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
                         });
                         await this.audit('site.publish', SYSTEM_CALLER, `site:${siteId}`, `Site "${site.name}" built again as version ${version.number}: ${note}`, { siteId, versionId: version.id, number: version.number, cause: 'auto' });
@@ -1808,7 +1828,7 @@ export class SiteService {
         if (scheme && !manifest.schemes?.some((x) => x.id === scheme)) throw new SiteError(`the theme "${themeId}" has no colour scheme "${scheme}"`, 400, 'scheme', 'unknown_scheme');
         const mode = v.oneOf(body, 'mode', ['light', 'dark', 'auto'] as const);
         const theme = (await this.themes.bundleTheme(themeId))?.theme;
-        const catalog = catalogFor(theme ?? null);
+        const catalog = catalogFor(theme ?? null, this.blocks.bundlePacks());
         // the pictures of the package become media of the bundle, inline
         const media = new Map<string, string>();
         const bundleMedia: SiteBundle['media'] = {};
@@ -2471,7 +2491,8 @@ export class SiteService {
     private async makeBundle(site: SiteRecord, input: { publish: string[]; unpublish: string[]; draft: boolean; preview?: { theme?: BundleTheme; tokens: ThemeTokens } }): Promise<{ bundle: SiteBundle; pageIds: Set<string>; revisions: Map<string, number>; pages: Map<string, PageRecord> }> {
         // The look the site builds with: its theme's styles, scripts, own blocks and pictures; the catalogue then has the theme's block styles and own blocks
         const chosen_theme = input.preview ? input.preview.theme : (site.themeId ? (await this.themes.bundleTheme(site.themeId))?.theme : undefined);
-        const catalog = catalogFor(chosen_theme ?? null);
+        const packs = this.blocks.bundlePacks();
+        const catalog = catalogFor(chosen_theme ?? null, packs);
         if (input.preview) site = { ...site, theme: input.preview.tokens };
         const pages = await this.store.listPages(site.id);
         const known = new Set(pages.map((p) => p.id));
@@ -2584,6 +2605,7 @@ export class SiteService {
             media: bundleMedia,
             collections,
             ...(chosen_theme ? { theme: chosen_theme } : {}),
+            ...(packs.length ? { packs } : {}),
         };
         // The revision each page was bundled at (the snapshot's own): what a publish records as published, never a re-read
         const revisions = new Map<string, number>();
@@ -2717,12 +2739,24 @@ export class SiteService {
         const themeRuns = mode !== 'deny' && !!record && this.themes.scriptsActive(record);
         const trusted = !!record && (record.source === 'bundled' || record.source === 'store');
         const runThemed = themeRuns && (own.length === 0 || trusted) ? themed : [];
-        const runPacks = mode === 'deny' ? [] : packs;
+        // A pack's script is code of a server plugin: it runs while the plugin is there (registered), whatever `themeScripts` says (that setting is about themes)
+        const packIds = new Set<string>();
+        const runPacks = packs.filter((a) => {
+            const id = /^pack\.([a-z][a-z0-9-]*)\.[0-9a-f]{20}\.js$/.exec(a.slice(base.length))?.[1];
+            if (!id || !this.blocks.has(id)) return false;
+            packIds.add(id);
+            return true;
+        });
+        const routes = [...new Set([...packIds].flatMap((id) => this.blocks.routesOf(id)))];
         const scripts = [...engine, ...runPacks, ...runThemed, ...own.filter((a) => !/^https:/.test(a))];
         const exact = scripts.map((a) => `${origin}${a}`);
         if (!exact.length && !own.length) return undefined;
-        if (runThemed.length && !trusted && own.length === 0) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts) };
-        return { csp: trustedPageCsp(exact, [...new Set([...hosts, ...own.filter((a) => /^https:/.test(a)).map((a) => new URL(a).host)])]) };
+        // Rows of the truth table in CHOICES.md ("Page policy of scripts")
+        if (runThemed.length && !trusted && own.length === 0) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts, routes) };
+        const outside = [...new Set([...hosts, ...own.filter((a) => /^https:/.test(a)).map((a) => new URL(a).host)])];
+        // `connect-src 'self'` only where a script that needs it runs (the owner's, a trusted theme's); the engine's and the packs' reach the public routes of the site and the pack's own
+        const wide = own.length > 0 || runThemed.length > 0;
+        return { csp: trustedPageCsp(exact, outside, wide ? { self: true } : { origin, routes }) };
     }
 
     private readonly versionHosts = new Map<string, string[]>();
@@ -2888,7 +2922,7 @@ export class SiteService {
                     siteId,
                     version,
                     files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
-                    source: JSON.stringify({ ...bundle, theme: undefined }),
+                    source: JSON.stringify({ ...bundle, theme: undefined, packs: undefined }),
                     publish: toPublish.map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],

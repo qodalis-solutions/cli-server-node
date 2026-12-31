@@ -1,0 +1,230 @@
+/**
+ * Block packs: blocks that other plugins add to the site builder (`site.blocks`). Registering, the checks, the list and files routes, the catalogue, the built files and
+ * the page policy of every mix of scripts (the truth table of CHOICES.md), a removed plugin, the client render and `themeScripts: deny`.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import type request from 'supertest';
+import type { BlockPack } from '@qodalis/site-engine';
+import { ADMIN, api, publish, publishOnClient, startSite, type Harness } from './site/site-test-helpers';
+import { hasEngineThemes, packTheme } from './site/theme-fixtures';
+
+const harnesses: Harness[] = [];
+afterEach(async () => {
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+
+const csp = (res: request.Response) => String(res.headers['content-security-policy'] ?? '');
+const scriptSrcs = (html: string) => [...html.matchAll(/<script\b[^>]*?\bsrc="([^"]+)"/g)].map((m) => m[1]);
+const CODE = { id: 'hello', name: 'Hello', enabled: true, kind: 'code', code: 'window.__hello = 1;', placement: 'bodyEnd', pages: 'all', consent: 'none' };
+
+const shop = (over: Partial<BlockPack> = {}): BlockPack => ({
+    id: 'shop',
+    name: 'Shop',
+    blocks: [{ type: 'shop:grid', name: 'Grid', category: 'Shop', template: 'blocks/grid.html', fields: [{ name: 'title', label: 'Title', type: 'string' }] }],
+    css: ['css/shop.css'],
+    js: ['js/shop.js'],
+    files: [
+        { path: 'blocks/grid.html', content: '<section class="shop-grid"><h2>{{title}}</h2></section>' },
+        { path: 'css/shop.css', content: '.shop-grid{display:grid}' },
+        { path: 'js/shop.js', content: 'window.__shop = 1;' },
+    ],
+    publicRoutes: ['/api/qd/shop/public/'],
+    ...over,
+});
+
+async function start(options: Parameters<typeof startSite>[1] = {}) {
+    const h = await startSite('memory', options);
+    harnesses.push(h);
+    const a = api(h);
+    const site = await a.site({ pathPrefix: '/p' });
+    const page = await a.page(site.id, { title: 'Shop', path: '/shop' });
+    const setBlocks = async (pageId: string, blocks: unknown[]) => {
+        const current = (await a.get(`/pages/${pageId}`)).body;
+        const res = await a.put(`/pages/${pageId}`, { revision: current.revision, document: { version: 1, blocks } });
+        expect([res.status, res.body.error]).toEqual([200, undefined]);
+    };
+    await setBlocks(page.id, [{ id: 'g1', type: 'shop:grid', settings: { title: 'Shelf' } }]);
+    return { h, a, site, page, setBlocks, blocks: h.plugin.service.blocks };
+}
+
+describe('registering a block pack', () => {
+    it('holds a good pack, lists it (paged) and serves its stylesheet, script and nothing else', async () => {
+        const { a, blocks } = await start();
+        expect(blocks.register(shop())).toMatchObject({ ok: true, errors: [] });
+        const list = await a.get('/block-packs');
+        expect(list.status).toBe(200);
+        expect(list.body).toMatchObject({ total: 1, items: [{ id: 'shop', name: 'Shop', scripts: true, publicRoutes: ['/api/qd/shop/public/'], blocks: [{ type: 'shop:grid', needsStorage: false }] }] });
+        expect((await a.get('/block-packs?size=1&page=2')).body.items).toEqual([]);
+        expect((await a.get('/block-packs/shop')).body.id).toBe('shop');
+        const css = await a.get('/block-packs/shop/files/css/shop.css');
+        expect([css.status, css.headers['content-type'], css.headers['x-content-type-options']]).toEqual([200, 'text/css; charset=utf-8', 'nosniff']);
+        expect(css.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        expect((await a.get('/block-packs/shop/files/js/shop.js')).status).toBe(200);
+        expect((await a.get('/block-packs/shop/files/blocks/grid.html')).status).toBe(404);
+        expect((await a.get('/block-packs/nope')).status).toBe(404);
+        expect((await a.get('/block-packs/shop/files/css/none.css')).status).toBe(404);
+        // the same id again replaces it; the pack is a copy of what the plugin gave
+        const mine = shop();
+        blocks.register(mine);
+        mine.name = 'Changed afterwards';
+        expect((await a.get('/block-packs/shop')).body.name).toBe('Shop');
+        expect(blocks.unregister('shop')).toBe(true);
+        expect(blocks.unregister('shop')).toBe(false);
+        expect((await a.get('/block-packs')).body.total).toBe(0);
+    });
+
+    it('a bad pack is refused with its errors and a warning in the log, and never throws', async () => {
+        const warnings: string[] = [];
+        const { blocks, a } = await start({ configure: (b) => void b.setLogger({ warn: (m: string) => void warnings.push(m) } as any) });
+        const bad = blocks.register(shop({ files: [{ path: 'blocks/grid.html', content: '<script>x</script>' }, { path: 'css/shop.css', content: '@import "x";' }, { path: 'js/shop.js', content: '' }] }));
+        expect(bad.ok).toBe(false);
+        expect(bad.errors.map((e) => e.code)).toEqual(expect.arrayContaining(['forbidden_element', 'css_import']));
+        expect(warnings.some((w) => /block pack shop was refused/.test(w))).toBe(true);
+        expect(blocks.register(shop({ id: 'Shop!' })).ok).toBe(false);
+        expect(blocks.register(null as any).ok).toBe(false);
+        for (const routes of [['/api/v1/qd/site/'], ['/anything'], ['/api/qd/shop?x=1'], ['/api/qd/../x'], ['/api/qd/shop/*'], Array.from({ length: 11 }, (_, i) => `/api/qd/r${i}/`)]) {
+            expect([routes.length, blocks.register(shop({ publicRoutes: routes })).ok]).toEqual([routes.length, false]);
+        }
+        expect((await a.get('/block-packs')).body.total).toBe(0);
+    });
+});
+
+describe('the catalogue and the build with a pack', () => {
+    it('the catalogue of a site has the pack blocks under the pack name; the plain catalogue does not', async () => {
+        const { a, site, blocks } = await start();
+        expect((await a.get(`/catalog?site=${site.id}`)).body.blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
+        blocks.register(shop());
+        const cat = (await a.get(`/catalog?site=${site.id}`)).body;
+        expect(cat.blocks.find((b: any) => b.type === 'shop:grid')).toMatchObject({ pack: { id: 'shop', name: 'Shop' } });
+        expect(cat.blocks.find((b: any) => b.type === 'hero').pack).toBeUndefined();
+        expect((await a.get('/catalog')).body.blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
+    });
+
+    it('a page that uses a pack block links its stylesheet and script, and only that page does; the page policy has no sandbox, the exact script and the pack routes', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const used = await a.agent.get('/p/shop');
+        expect(used.text).toContain('class="shop-grid"');
+        const script = scriptSrcs(used.text).find((s) => /\/assets\/pack\.shop\.[0-9a-f]{20}\.js$/.test(s))!;
+        expect(script).toBeTruthy();
+        expect(used.text).toMatch(/\/assets\/pack\.shop\.[0-9a-f]{20}\.css/);
+        const policy = csp(used);
+        expect(policy).not.toMatch(/sandbox/);
+        expect(policy).toContain(script);
+        expect(policy).toMatch(/connect-src [^;]*\/api\/qd\/site\/public\/ [^;]*\/api\/qd\/shop\/public\//);
+        expect(policy).not.toMatch(/connect-src[^;]*'self'/);
+        const file = await a.agent.get(script);
+        expect([file.status, file.headers['content-type']]).toEqual([200, expect.stringMatching(/javascript/)]);
+        expect(file.text).toContain('__shop');
+        const home = await a.agent.get('/p');
+        expect(home.text).not.toMatch(/pack\.shop/);
+        expect(csp(home)).not.toMatch(/script-src/);
+    });
+
+    it('a site built on the client with a pack publishes: its script is a script the server knows', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        const res = await publishOnClient(a, site.id, [site.homePageId, page.id]);
+        expect([res.status, res.body.error]).toEqual([201, undefined]);
+        expect(scriptSrcs((await a.agent.get('/p/shop')).text).some((s) => /pack\.shop\./.test(s))).toBe(true);
+        // a script a client invents is refused
+        const bundle = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, page.id], unpublish: [] })).body;
+        const forged = await a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, publish: [site.homePageId, page.id], unpublish: [], files: [{ path: '/assets/pack.shop.0123456789abcdef0123.js', contentType: 'text/javascript', content: 'evil()' }], routes: [] });
+        expect(forged.status).toBe(400);
+    });
+
+    it('the text of a rebuild takes the packs registered now (a removed pack leaves the build)', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        const home = (await a.get(`/pages/${site.homePageId}`)).body;
+        await a.put(`/pages/${site.homePageId}`, { revision: home.revision, document: { version: 1, blocks: [{ id: 't1', type: 'richText', settings: { body: { bind: { text: 'greeting' } } } }] } });
+        expect((await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hi' })).status).toBe(200);
+        await publish(a, site.id, [site.homePageId, page.id]);
+        expect(scriptSrcs((await a.agent.get('/p/shop')).text).some((s) => /pack\.shop\./.test(s))).toBe(true);
+        blocks.unregister('shop');
+        const res = await a.put(`/sites/${site.id}/texts/greeting`, { value: 'Hello' });
+        expect([res.status, res.body.rebuilt, res.body.live]).toEqual([200, true, true]);
+        expect((await a.agent.get('/p/shop')).text).not.toMatch(/pack\.shop/);
+    });
+});
+
+describe('a removed plugin', () => {
+    it('its script stops running at once, the block is a placeholder in the catalogue and a publish says so', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const before = await a.agent.get('/p/shop');
+        const script = scriptSrcs(before.text).find((s) => /pack\.shop/.test(s))!;
+        blocks.unregister('shop');
+        // the stored page still links the script, but the policy no longer allows it
+        const after = await a.agent.get('/p/shop');
+        expect(csp(after)).not.toContain(script);
+        expect((await a.get(`/catalog?site=${site.id}`)).body.blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
+        // the page still saves (the unknown block is only checked for structure) and publishes with a warning
+        const version = await publish(a, site.id, [page.id]);
+        expect((version.warnings ?? []).join(' ')).toMatch(/block_unavailable|shop:grid/);
+        expect((await a.agent.get('/p/shop')).text).not.toContain('class="shop-grid"');
+    });
+});
+
+describe('the page policy of scripts (truth table)', () => {
+    const upTheme = hasEngineThemes ? it : it.skip;
+
+    async function withTheme(extra: Parameters<typeof startSite>[1] = {}, owner = false) {
+        const s = await start(extra);
+        if (owner) expect((await s.a.put(`/sites/${s.site.id}`, { scripts: [CODE] })).status).toBe(200);
+        const up = await s.a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' });
+        expect(up.status).toBe(201);
+        s.blocks.register(shop());
+        expect((await s.a.post(`/sites/${s.site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+        await publish(s.a, s.site.id, [s.site.homePageId, s.page.id]);
+        return s;
+    }
+
+    it('row: engine script only (the owner has none, no pack): no policy script rule beyond the default', async () => {
+        const { a, site } = await start();
+        await publish(a, site.id, [site.homePageId]);
+        const policy = csp(await a.agent.get('/p'));
+        expect(policy).not.toMatch(/script-src [^;]*\//);
+        expect(policy).not.toMatch(/sandbox/);
+    });
+
+    it('row: owner script + pack: no sandbox, connect-src \'self\' (the owner\'s script may call its own origin)', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        await a.put(`/sites/${site.id}`, { scripts: [CODE] });
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const policy = csp(await a.agent.get('/p/shop'));
+        expect(policy).not.toMatch(/sandbox/);
+        expect(policy).toMatch(/connect-src 'self'/);
+        expect(policy).toMatch(/pack\.shop/);
+        expect(policy).toMatch(/site\.[0-9a-f]{20}\.js/);
+    });
+
+    upTheme('row: pack + untrusted uploaded theme script: sandboxed, both scripts allowed, connect-src has the pack routes', async () => {
+        const { a } = await withTheme();
+        const res = await a.agent.get('/p/shop');
+        const policy = csp(res);
+        expect(policy).toMatch(/sandbox allow-scripts/);
+        expect(policy).toMatch(/pack\.shop\.[0-9a-f]{20}\.js/);
+        expect(policy).toMatch(/theme\.[0-9a-f]{20}\.js/);
+        expect(policy).toMatch(/connect-src [^;]*\/api\/qd\/site\/public\/ [^;]*\/api\/qd\/shop\/public\//);
+    });
+
+    upTheme('row: pack + owner script + untrusted uploaded theme: the theme script is left out, no sandbox', async () => {
+        const { a } = await withTheme({}, true);
+        const policy = csp(await a.agent.get('/p/shop'));
+        expect(policy).not.toMatch(/sandbox/);
+        expect(policy).not.toMatch(/theme\.[0-9a-f]{20}\.js/);
+        expect(policy).toMatch(/pack\.shop/);
+    });
+
+    upTheme('row: themeScripts deny: the theme\'s script is left out, the pack still runs (it is plugin code)', async () => {
+        const { a } = await withTheme({ configure: (b) => void b.themeScripts('deny') });
+        const policy = csp(await a.agent.get('/p/shop'));
+        expect(policy).not.toMatch(/theme\.[0-9a-f]{20}\.js/);
+        expect(policy).toMatch(/pack\.shop/);
+        expect(policy).not.toMatch(/sandbox/);
+    });
+});

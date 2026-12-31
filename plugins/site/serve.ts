@@ -73,7 +73,7 @@ export function pickSite(table: RoutingEntry[], host: string, path: string): Rou
  * The policy of a page that runs theme or pack scripts (spec "Safety of theme scripts"): the scripts only from their exact addresses, the page in a sandbox without
  * `allow-same-origin` (so it has an origin of its own, and cannot read the Console's storage or cookies). Origins are written out because `'self'` is unreliable in a sandboxed page.
  */
-export function scriptPageCsp(origin: string, prefix: string, scripts: string[]): string {
+export function scriptPageCsp(origin: string, prefix: string, scripts: string[], routes: string[] = []): string {
     const assets = `${origin}${prefix}/assets/`;
     return [
         "default-src 'none'",
@@ -81,7 +81,7 @@ export function scriptPageCsp(origin: string, prefix: string, scripts: string[])
         `style-src ${assets}`,
         "img-src 'self' data: https:",
         `font-src ${origin}`,
-        `connect-src ${origin}/api/qd/site/public/`,
+        `connect-src ${[`${origin}/api/qd/site/public/`, ...routes.map((r) => `${origin}${r}`)].join(' ')}`,
         "media-src 'self' https:",
         "form-action 'self'",
         "frame-ancestors 'self'",
@@ -94,7 +94,7 @@ export function scriptPageCsp(origin: string, prefix: string, scripts: string[])
  * The policy of a page that runs only trusted scripts (the engine's forms and consent files, a pack's, a bundled theme's, the owner's own): no sandbox, the scripts only from
  * their exact addresses and the outside hosts the site's scripts name (`scriptHosts` of the version), which may also be connected to.
  */
-export function trustedPageCsp(scripts: string[], hosts: string[]): string {
+export function trustedPageCsp(scripts: string[], hosts: string[], connect: { self: true } | { origin: string; routes: string[] } = { self: true }): string {
     const outside = hosts.map((h) => `https://${h}`);
     return [
         "default-src 'none'",
@@ -102,7 +102,7 @@ export function trustedPageCsp(scripts: string[], hosts: string[]): string {
         "style-src 'self'",
         `img-src 'self' data: https: ${outside.join(' ')}`.trim(),
         "font-src 'self'",
-        `connect-src 'self' ${outside.join(' ')}`.trim(),
+        `connect-src ${'self' in connect ? "'self'" : [`${connect.origin}/api/qd/site/public/`, ...connect.routes.map((r) => `${connect.origin}${r}`)].join(' ')} ${outside.join(' ')}`.trim(),
         'frame-src https://www.youtube-nocookie.com https://player.vimeo.com',
         "form-action 'self'",
         "base-uri 'none'",

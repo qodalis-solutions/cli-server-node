@@ -438,6 +438,23 @@ export function createSiteController(service: SiteService): Router {
     router.get('/themes/:id', wrap(async (req, res) => {
         res.json(await service.themes.get(req.params.id));
     }));
+    router.get('/block-packs', wrap(async (req, res) => {
+        res.json(service.listBlockPacks(req.query));
+    }));
+    router.get('/block-packs/:id', wrap(async (req, res) => {
+        res.json(service.blocks.get(req.params.id));
+    }));
+    router.get('/block-packs/:id/files/*', wrap(async (req, res) => {
+        const file = service.blocks.file(req.params.id, String(req.params[0] ?? ''));
+        const etag = `"${file.hash.slice(0, 32)}"`;
+        // sandboxed and never sniffed, like every file of a package
+        res.set({ 'Content-Type': file.contentType, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'", 'Cache-Control': 'private, no-cache', ETag: etag });
+        if ((req.get('if-none-match') ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag)) {
+            res.status(304).end();
+            return;
+        }
+        res.status(200).end(file.bytes);
+    }));
     router.get('/themes/:id/files/*', wrap(async (req, res) => {
         const file = await service.themes.file(req.params.id, String(req.params[0] ?? ''));
         const etag = `"${file.hash.slice(0, 32)}"`;
