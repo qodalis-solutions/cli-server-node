@@ -208,6 +208,7 @@ export function itemAddress(path: string): string {
 }
 /** The most builds a site makes an hour for text changes that flows cause. */
 const FLOW_TEXT_REBUILDS_PER_HOUR = 60;
+const scriptHash = (body: string): string => createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 20);
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 /** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is the first 20 hex characters of its SHA-256). */
 export const THEME_ASSET = /^\/assets\/(?:(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)|site\.[0-9a-f]{20}\.(js))$/;
@@ -407,7 +408,7 @@ export class SiteService {
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
-        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => this.versionHosts.clear() });
+        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined });
         this.themes = new SiteThemes({
             store: options.store,
             require: (caller, permission) => this.require(caller, permission),
@@ -2734,7 +2735,7 @@ export class SiteService {
         });
     }
 
-    private readonly versionThemes = new Map<string, string | null>();
+    private readonly versionBuilds = new Map<string, { themeId: string | null; source: string | null; scripts: string[]; hosts: string[] }>();
 
     /** Runs `fn` holding the lock of a theme id (nothing for the built-in look): the lock `remove` takes. */
     private async withThemeLock<T>(themeId: string | undefined, fn: () => Promise<T>): Promise<T> {
@@ -2776,20 +2777,26 @@ export class SiteService {
             }
         }
         const mode = this.options.themeScripts ?? 'allow';
-        let themeId = this.versionThemes.get(versionId);
-        let hosts: string[] = [];
-        if (themeId === undefined) {
+        // What the version was built with, recorded at publish: the theme, where it came from and the hashes of its scripts (what is installed now decides nothing about trust)
+        let built = this.versionBuilds.get(versionId);
+        if (!built) {
             const version = await this.store.getVersion(versionId);
-            themeId = version?.themeId ?? null;
-            if (this.versionThemes.size > 500) this.versionThemes.clear();
-            this.versionThemes.set(versionId, themeId);
-            this.versionHosts.set(versionId, version?.scriptHosts ?? []);
+            built = { themeId: version?.themeId ?? null, source: version?.themeSource ?? null, scripts: version?.themeScripts ?? [], hosts: version?.scriptHosts ?? [] };
+            if (this.versionBuilds.size > 500) this.versionBuilds.clear();
+            this.versionBuilds.set(versionId, built);
         }
-        hosts = this.versionHosts.get(versionId) ?? [];
-        const record = themeId ? await this.store.getTheme(themeId) : undefined;
+        const hosts = built.hosts;
+        const record = built.themeId ? await this.store.getTheme(built.themeId) : undefined;
         const themeRuns = mode !== 'deny' && !!record && this.themes.scriptsActive(record);
-        const trusted = !!record && (record.source === 'bundled' || record.source === 'store');
-        const runThemed = themeRuns && (own.length === 0 || trusted) ? themed : [];
+        // A theme script is trusted (no sandbox) only if the version was built with a bundled or Plugin store theme AND the installed theme with that id is still one AND still has
+        // exactly that script; any other theme script of the version runs sandboxed (it is one the version knows), and one the version does not know is left out
+        const installed = themeRuns && record && (record.source === 'bundled' || record.source === 'store') ? new Set((await this.themes.bundleTheme(record.id))?.theme.js.map((j) => scriptHash(j.content)) ?? []) : new Set<string>();
+        const builtTrusted = built.source === 'bundled' || built.source === 'store';
+        const hashOf = (address: string) => /\/assets\/theme\.([0-9a-f]{20})\.js$/.exec(address)?.[1] ?? '';
+        const trustedThemed = themed.filter((a) => themeRuns && builtTrusted && installed.has(hashOf(a)));
+        const sandboxedThemed = themed.filter((a) => themeRuns && !trustedThemed.includes(a) && built!.scripts.includes(hashOf(a)));
+        const runThemed = [...trustedThemed, ...(own.length === 0 ? sandboxedThemed : [])];
+        const trusted = sandboxedThemed.length === 0 || own.length > 0;
         // A pack's script is code of a server plugin: it runs while the plugin is there (registered), whatever `themeScripts` says (that setting is about themes)
         const packIds = new Set<string>();
         const runPacks = packs.filter((a) => {
@@ -2803,14 +2810,13 @@ export class SiteService {
         const exact = scripts.map((a) => `${origin}${a}`);
         if (!exact.length && !own.length) return undefined;
         // Rows of the truth table in CHOICES.md ("Page policy of scripts")
-        if (runThemed.length && !trusted && own.length === 0) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts, routes) };
+        if (!trusted) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts, routes) };
         const outside = [...new Set([...hosts, ...own.filter((a) => /^https:/.test(a)).map((a) => new URL(a).host)])];
         // `connect-src 'self'` only where a script that needs it runs (the owner's, a trusted theme's); the engine's and the packs' reach the public routes of the site and the pack's own
-        const wide = own.length > 0 || runThemed.length > 0;
+        const wide = own.length > 0 || trustedThemed.length > 0;
         return { csp: trustedPageCsp(exact, outside, wide ? { self: true } : { origin, routes }) };
     }
 
-    private readonly versionHosts = new Map<string, string[]>();
 
     /** Whether the scripts of the site's theme run on its pages now, and why not: `site_scripts` (the owner's own scripts are on and the theme is not trusted), `policy` (the server's `themeScripts`), or `none` (the theme has none). For the Console. */
     async themeScriptState(site: SiteRecord): Promise<{ runs: boolean; reason: 'none' | 'policy' | 'site_scripts' | null }> {

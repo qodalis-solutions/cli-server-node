@@ -267,3 +267,41 @@ describe('commands and MCP', () => {
         expect((plain.structured as any).blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
     });
 });
+
+describe('trust of a theme script is decided by what the version was built with (review 3 M-A4)', () => {
+    const upTheme = hasEngineThemes ? it : it.skip;
+    const setSource = async (h: Harness, source: 'bundled' | 'upload') => {
+        const store = h.plugin.store as any;
+        const record = await store.getTheme('harbor');
+        const files = await store.readThemeFiles('harbor');
+        await store.saveTheme({ ...record, source }, files.map((f: any) => ({ ...f })), { replace: true });
+    };
+
+    upTheme('a version built with an uploaded theme stays sandboxed after a bundled or store theme with that id replaces it', async () => {
+        const { h, a, site, page } = await (async () => {
+            const s = await start();
+            expect((await s.a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' })).status).toBe(201);
+            expect((await s.a.post(`/sites/${s.site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+            return s;
+        })();
+        await publish(a, site.id, [site.homePageId, page.id]);
+        expect(csp(await a.agent.get('/p/shop'))).toMatch(/sandbox allow-scripts/);
+        await setSource(h, 'bundled');
+        // the installed theme is trusted now, the version was not built with a trusted one: still sandboxed
+        expect(csp(await a.agent.get('/p/shop'))).toMatch(/sandbox allow-scripts/);
+        // a new publish is built with the trusted theme and is not sandboxed
+        await publish(a, site.id, [site.homePageId, page.id]);
+        expect(csp(await a.agent.get('/p/shop'))).not.toMatch(/sandbox/);
+    });
+
+    upTheme('a version built with a trusted theme is sandboxed once the installed theme with that id is an upload', async () => {
+        const s = await start();
+        expect((await s.a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' })).status).toBe(201);
+        await setSource(s.h, 'bundled');
+        expect((await s.a.post(`/sites/${s.site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+        await publish(s.a, s.site.id, [s.site.homePageId, s.page.id]);
+        expect(csp(await s.a.agent.get('/p/shop'))).not.toMatch(/sandbox/);
+        await setSource(s.h, 'upload');
+        expect(csp(await s.a.agent.get('/p/shop'))).toMatch(/sandbox allow-scripts/);
+    });
+});
