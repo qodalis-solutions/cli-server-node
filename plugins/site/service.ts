@@ -3021,10 +3021,12 @@ export class SiteService {
         // Rows of the truth table in CHOICES.md ("Page policy of scripts")
         if (!trusted) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts, routes) };
         // an address that `new URL` refuses is skipped (the page then cannot load that script), and said once: serving a page never throws
+        // hosts only from what the version recorded (`scriptHosts` of the owner's scripts), never from whatever a page links
         const ownHosts: string[] = [];
         for (const a of own.filter((x) => /^https:/.test(x))) {
             try {
-                ownHosts.push(new URL(a).host);
+                const host = new URL(a).host;
+                if (hosts.includes(host)) ownHosts.push(host);
             } catch {
                 this.warnOnce(`script-address:${a}`, `site: a script address cannot be read and its host is left out of the page policy: ${a.slice(0, 100)}`);
             }
@@ -3140,6 +3142,8 @@ export class SiteService {
             } else if (isBinaryType(expected)) {
                 throw bad(`the file ${f.path} holds bytes: send it with encoding base64`);
             }
+            // a region marker belongs to a page: in any other file it would make the server fill a file it must send as it is
+            if (expected !== 'text/html' && f.encoding !== 'base64' && f.content.includes('<!--qs:')) throw bad(`the file ${f.path} holds a region marker (<!--qs:), which only a page has`);
             if (expected === 'text/html') {
                 const problem = unsafeHtml(f.content, builtScripts);
                 if (problem) throw bad(`the page ${f.path} contains ${problem}, which a site never has`);

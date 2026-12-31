@@ -192,12 +192,15 @@ export function createSiteHandler(service: SiteService, only?: (req: import('exp
             // An item page's own file (`<path>/[key]`) is a template: it is never sent as it is
             const file = unsafe || rel.endsWith('/[key]') ? undefined : await service.store.getVersionFile(site.activeVersionId, rel);
             if (file) {
-                const collections = file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
+                // only an HTML file of a version is ever filled and gets the page policy: a file of another type is sent as it is, whatever text it holds
+                const isHtml = /^text\/html/i.test(file.contentType);
+                const collections = !isHtml || file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
                 if (!collections) {
                     baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
                     // A file a theme or a plugin brought (an SVG above all) never runs anything, whatever the checks missed: sandboxed, nothing loadable, never sniffed
-                    if (THEME_ASSET.test(rel)) res.set('Content-Security-Policy', THEME_FILE_CSP);
-                    if (/^text\/html/.test(file.contentType)) await applyPagePolicy(service, site, site.activeVersionId, file.content, req, res);
+                    // and so does every other file that is not a page (a .xml a browser opens as a document runs no script): sandboxed, nothing loadable, never sniffed
+                    if (!isHtml) res.set('Content-Security-Policy', THEME_FILE_CSP);
+                    if (isHtml) await applyPagePolicy(service, site, site.activeVersionId, file.content, req, res);
                     res.set('ETag', file.etag);
                     if (req.headers['if-none-match'] === file.etag && file.status === 200) {
                         res.status(304).end();
@@ -233,7 +236,7 @@ export function createSiteHandler(service: SiteService, only?: (req: import('exp
                 const slash = rel.lastIndexOf('/');
                 const key = rel.slice(slash + 1);
                 const template = slash >= 0 && isSiteKey(key) ? await service.store.getVersionFile(site.activeVersionId, `${rel.slice(0, slash)}/[key]`) : undefined;
-                if (template) {
+                if (template && /^text\/html/i.test(template.contentType)) {
                     const collections = regionCollections(template);
                     if (collections) {
                         await sendFilled(service, site, template, collections, key, req, res);
