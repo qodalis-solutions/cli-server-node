@@ -298,7 +298,7 @@ describe('site MCP tools', () => {
         expect(missing.content[0].text).toContain(`Demo (${site.id})`);
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'site:read'], writer: ['commands:execute', 'site:edit'] });
         disposables.push(() => plugin.dispose());
-        expect((await call('site_page_create', { siteId: 'nope', title: 'x' }, tokens.writer)).content[0].text).toBe('site not found: nope; there are no sites');
+        expect((await call('site_page_create', { siteId: 'nope', title: 'x' }, tokens.writer)).content[0].text).toBe('site not found: nope');
         expect((await call('site_pages_list', { siteId: 'nope' }, tokens.reader)).content[0].text).toMatch(/^site not found: nope; sites: Alpha .*Demo /);
         // a visitor's route says only "not found"
         const visitor = await request(h.cli.app).get('/api/qd/site/public/forms/nope');

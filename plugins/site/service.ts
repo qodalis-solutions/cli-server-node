@@ -426,10 +426,17 @@ export function cleanWarnings(list: string[]): string[] {
 
 const isChromeKind = (kind: string): boolean => kind === 'header' || kind === 'footer';
 
-/** The message of an unknown site (or form) for a caller who may read them: `<what> not found: <given>; <label>: name (id), …` (sorted by name, at most 10, then `, …`). */
-export function notFoundWithList(what: string, given: string, label: string, items: ReadonlyArray<{ id: string; name: string }>): string {
+/**
+ * The message of an unknown site (or form): `<what> not found: <given>; <label>: name (id), …` for a caller who may read them (sorted by name, ordinal, ties by id; at
+ * most 10, then `, …`; an entry without a name is its id alone), `…; there are no <label>` when there is none, and only `<what> not found: <given>` when `items` is
+ * undefined (the caller may not read them: nothing is said about what exists).
+ */
+export function notFoundWithList(what: string, given: string, label: string, items: ReadonlyArray<{ id: string; name: string }> | undefined): string {
+    if (items === undefined) return `${what} not found: ${given}`;
     if (items.length === 0) return `${what} not found: ${given}; there are no ${label}`;
-    const shown = [...items].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 10).map((i) => `${i.name} (${i.id})`).join(', ');
+    const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    const sorted = [...items].sort((a, b) => ordinal(a.name, b.name) || ordinal(a.id, b.id));
+    const shown = sorted.slice(0, 10).map((i) => (i.name ? `${i.name} (${i.id})` : i.id)).join(', ');
     return `${what} not found: ${given}; ${label}: ${shown}${items.length > 10 ? ', …' : ''}`;
 }
 
@@ -843,10 +850,9 @@ export class SiteService {
         };
     }
 
-    /** The error text of an unknown site for an MCP tool or a command (never for a visitor): names the sites the caller may read, none without `site:read`. */
+    /** The error text of an unknown site for an MCP tool or a command (never for a visitor): names the sites the caller may read, nothing about them without `site:read`. */
     async siteNotFoundMessage(given: string, caller: SiteCaller): Promise<string> {
-        const sites = caller.can('site:read') ? await this.store.listSites() : [];
-        return notFoundWithList('site', given, 'sites', sites);
+        return notFoundWithList('site', given, 'sites', caller.can('site:read') ? await this.store.listSites() : undefined);
     }
 
     async listSites(query: Json) {

@@ -154,7 +154,7 @@ export async function resolveSite(c: Ctx, ref: string): Promise<Json> {
         if (tier.length === 1) return tier[0];
         if (tier.length > 1) throw new SiteError(`"${ref}" names more than one site: ${candidates(tier, (s) => `${s.name} (${s.id})`)}; use the id`, 409, undefined, 'ambiguous');
     }
-    throw new SiteError(notFoundWithList('site', ref, 'sites', c.caller.can(SitePermissions.Read) ? (sites as Array<{ id: string; name: string }>) : []), 404);
+    throw new SiteError(notFoundWithList('site', ref, 'sites', c.caller.can(SitePermissions.Read) ? (sites as Array<{ id: string; name: string }>) : undefined), 404);
 }
 
 /** A page by id, or `<site>:<path>` (the site by id, name or address). */
@@ -183,7 +183,7 @@ export async function resolveNamed(c: Ctx, ref: string, what: string, read: (sit
     const lower = hits.length ? hits : items.filter((i) => (i.name ?? '').toLowerCase() === name.toLowerCase());
     if (lower.length === 1) return get(lower[0].id);
     if (lower.length > 1) throw new SiteError(`"${name}" names more than one ${what} of ${site.name}: ${candidates(lower, label)}; use the id`, 409, undefined, 'ambiguous');
-    if (what === 'form' && items.length) throw new SiteError(notFoundWithList('form', name, `forms of ${site.name}`, items.map((i) => ({ id: i.id, name: i.name ?? i.id }))), 404);
+    if (what === 'form' && items.length) throw new SiteError(notFoundWithList('form', name, `forms of ${site.name}`, items.map((i) => ({ id: i.id, name: i.name ?? '' }))), 404);
     throw new SiteError(`${what} not found: ${name} in ${site.name}`, 404);
 }
 
