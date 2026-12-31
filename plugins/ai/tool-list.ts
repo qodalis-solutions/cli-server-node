@@ -15,6 +15,9 @@ export interface AiToolInfo {
     hasPreview: boolean;
 }
 
+/** The built-ins are not counted in the areas. */
+const BUILTIN_TOOL_NAMES = ['tools_search', 'guide_search', 'guide_read'];
+
 /** The most tools listed to the model before it has to search for the others. */
 export const MAX_LISTED_TOOLS = 40;
 /** The shell tools: they are left out of the list unless the setting `shell` is on. */
@@ -58,4 +61,26 @@ export function selectTools(i: { visible: readonly AiToolInfo[]; builtin: readon
         }
     }
     return [...chosen.values()].sort(ordinal);
+}
+
+/** The most single tools named in the areas text. */
+const MAX_SINGLE_TOOLS = 30;
+
+/** The areas of the visible tools for the instructions; undefined when all of them are listed anyway (at most MAX_LISTED_TOOLS). */
+export function toolAreas(visible: readonly AiToolInfo[]): string | undefined {
+    if (visible.length <= MAX_LISTED_TOOLS) return undefined;
+    const counts = new Map<string, number>();
+    for (const t of visible) {
+        if (BUILTIN_TOOL_NAMES.includes(t.name)) continue;
+        const i = t.name.indexOf('_');
+        const area = (i < 0 ? t.name : t.name.slice(0, i)).toLowerCase();
+        counts.set(area, (counts.get(area) ?? 0) + 1);
+    }
+    const ordinalStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    const many = [...counts].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1] || ordinalStr(a[0], b[0]));
+    const singles = [...counts].filter(([, n]) => n === 1).map(([a]) => a).sort(ordinalStr);
+    if (many.length === 0 && singles.length === 0) return undefined;
+    let text = `Tools of this server by area (find and load them with tools_search): ${many.map(([a, n]) => `${a} ${n}`).join(', ')}.`;
+    if (singles.length > 0) text += ` Single tools: ${singles.slice(0, MAX_SINGLE_TOOLS).join(', ')}${singles.length > MAX_SINGLE_TOOLS ? ', …' : ''}.`;
+    return text;
 }

@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { SHELL_ASK_TOOLS, argsHash, decideApproval } from '../../plugins/ai/approvals';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard';
-import { filterVisible, matchesList, selectTools, type AiToolInfo } from '../../plugins/ai/tool-list';
+import { filterVisible, matchesList, selectTools, toolAreas, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
 import { buildInstructions, serverInfoOf } from '../../plugins/ai/instructions';
@@ -75,6 +75,11 @@ describe('tool list (vectors toolList)', () => {
     for (const c of vectors.toolList.matches) {
         it(`matchesList(${c.name}, ${JSON.stringify(c.list)}) is ${c.expected}`, () => {
             expect(matchesList(c.name, c.list)).toBe(c.expected);
+        });
+    }
+    for (const c of vectors.toolList.areas.cases) {
+        it(`toolAreas: ${c.name}`, () => {
+            expect(toolAreas(c.visible.map((name: string) => info({ name, provider: 'x' })))).toBe(c.expected ?? undefined);
         });
     }
     for (const c of vectors.toolList.filter) {
