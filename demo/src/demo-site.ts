@@ -243,6 +243,14 @@ export function aboutDocument(links: DemoLinks): DemoDocument {
                     ],
                 },
             }),
+            // A block another plugin brings (the weather plugin, through `site.blocks`): it fills itself in the visitor's browser from the plugin's public route
+            section(
+                'about-weather-section',
+                'surface',
+                { id: 'about-weather-title', type: 'heading', settings: { text: 'Visiting the Harbor office?', level: '2' } },
+                { id: 'about-weather-intro', type: 'richText', settings: { body: 'Pack for the weather: the forecast for the next days in the city of our office.' } },
+                { id: 'about-weather', type: 'weather:forecast', settings: { city: 'London', units: 'metric' } },
+            ),
             {
                 id: 'about-cta',
                 type: 'cta',
