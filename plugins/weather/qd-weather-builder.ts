@@ -13,6 +13,8 @@ import { WeatherModule } from './weather-module';
 interface SiteBlocks {
     register(pack: ReturnType<typeof weatherBlockPack>): { ok: boolean };
     unregister(id: string): boolean;
+    /** Whether a page of this origin is served by a site on its own host name (the route then sends it a CORS header). */
+    originAllowed?(origin: string): Promise<boolean>;
 }
 
 export interface QdWeatherPluginResult {
@@ -105,7 +107,7 @@ export class QdWeatherBuilder {
         return {
             prefix: '/api/v1/qd/weather',
             router: createWeatherController(cache, defaultLocation),
-            assetRoutes: [{ prefix: WEATHER_PUBLIC_PREFIX, handler: createWeatherPublicRouter(cache, defaultLocation) }],
+            assetRoutes: [{ prefix: WEATHER_PUBLIC_PREFIX, handler: createWeatherPublicRouter(cache, defaultLocation, { enabled: () => !!blocks, originAllowed: (origin) => blocks?.originAllowed?.(origin) ?? false }) }],
             publicRoutes: [`GET ${WEATHER_PUBLIC_PREFIX}/*`],
             module: new WeatherModule({ defaultLocation, fetch: watched }),
             installedPlugin: weatherInstalledPlugin,

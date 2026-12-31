@@ -49,6 +49,8 @@ const textOf = (file: PackageFile): string => (typeof file.content === 'string' 
 
 export class SiteBlockPacks {
     private readonly packs = new Map<string, Held>();
+    /** Whether a page of the origin is served by a site on its own host name (set by the service): plugins use it to send CORS headers to exactly those pages. */
+    originAllowed?: (origin: string) => Promise<boolean>;
     /** Bumped on every change: the caches that depend on the packs. */
     revision = 0;
 

@@ -409,6 +409,14 @@ export class SiteService {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
         this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined });
+        this.blocks.originAllowed = async (origin) => {
+            try {
+                const host = new URL(origin).hostname;
+                return (await this.routingTable()).some((e) => e.hosts.includes(host.toLowerCase()));
+            } catch {
+                return false;
+            }
+        };
         this.themes = new SiteThemes({
             store: options.store,
             require: (caller, permission) => this.require(caller, permission),
