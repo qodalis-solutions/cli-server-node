@@ -115,6 +115,9 @@ describe('the block weather:forecast', () => {
         expect(js.status).toBe(200);
         expect(js.text).toContain('/api/qd/weather/public/forecast');
         expect(js.text).not.toMatch(/innerHTML|insertAdjacentHTML|eval\(/);
+        expect(js.text).toMatch(/Intl\.DateTimeFormat/);
+        expect(js.text).toContain('The forecast is not available right now.');
+        expect(res.text).toContain('aria-busy="true"');
         expect(res.text).toMatch(/pack\.weather\.[0-9a-f]{20}\.css/);
         // the block is in the catalogue of the site under the plugin's name
         const cat = (await a.get(`/catalog?site=${site.id}`)).body.blocks.find((b: any) => b.type === 'weather:forecast');
