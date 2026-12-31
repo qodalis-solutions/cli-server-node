@@ -46,6 +46,7 @@ async function start(net = new FakeServerNet()): Promise<Env> {
     return { h, site, net, audit, clock, get: (path) => request(h.cli.app).get(`${ADMIN}${path}`), post: (path, body) => request(h.cli.app).post(`${ADMIN}${path}`).send(body ?? {}) };
 }
 
+const integrityOf = async (env: Env, id = 'harbor'): Promise<string> => (await env.get(`/themes/${id}`)).body.integrity;
 const harbor = (version: string) => themeFiles('harbor', withVersion(version));
 
 d('themes from the Plugin store', () => {
@@ -177,16 +178,16 @@ d('trust of a store theme and its updates', () => {
         const site = await withSite(env, '@acme/unverified');
         const get = () => request(env.h.cli.app).get('/demo');
         expect(csp(await get())).toMatch(/sandbox allow-scripts/);
-        const bad = await env.post('/themes/harbor/trust', { trusted: 'yes', version: '3.1.1' });
+        const bad = await env.post('/themes/harbor/trust', { trusted: 'yes', version: '3.1.1', integrity: await integrityOf(env) });
         expect(bad.status).toBe(400);
-        const trusted = await env.post('/themes/harbor/trust', { trusted: true, version: '3.1.1' });
+        const trusted = await env.post('/themes/harbor/trust', { trusted: true, version: '3.1.1', integrity: await integrityOf(env) });
         expect([trusted.status, trusted.body.trusted]).toEqual([200, true]);
         // the version built before the decision keeps what it was built with
         expect(csp(await get())).toMatch(/sandbox allow-scripts/);
         expect((await env.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] })).status).toBe(201);
         expect(csp(await get())).not.toMatch(/sandbox/);
         // and taking it back is at once
-        await env.post('/themes/harbor/trust', { trusted: false, version: '3.1.1' });
+        await env.post('/themes/harbor/trust', { trusted: false, version: '3.1.1', integrity: await integrityOf(env) });
         expect(csp(await get())).toMatch(/sandbox allow-scripts/);
         expect(env.audit.some((e) => e.event === 'site.theme.trust')).toBe(true);
     });
@@ -196,7 +197,7 @@ d('trust of a store theme and its updates', () => {
         net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
         const env = await start(net);
         expect((await env.post('/themes/store/install', { name: NAME })).status).toBe(201);
-        await env.post('/themes/harbor/trust', { trusted: true, version: '3.1.1' });
+        await env.post('/themes/harbor/trust', { trusted: true, version: '3.1.1', integrity: await integrityOf(env) });
         // nothing newer yet
         expect((await env.get('/themes')).body.items[0].update).toBeNull();
         const published = harbor('3.2.0');
@@ -230,7 +231,7 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
         const env = await start(net);
         expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(false);
-        expect((await env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0' })).body.trusted).toBe(true);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0', integrity: await integrityOf(env) })).body.trusted).toBe(true);
         // 1.0.1: the same scripts (hashes) keeps the decision
         net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }, { version: '1.0.1', files: harbor('1.0.1'), hasScripts: true }] });
         expect((await env.post('/themes/harbor/update')).body).toMatchObject({ version: '1.0.1', trusted: true });
@@ -247,11 +248,11 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
         const env = await start(net);
         expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
-        expect((await env.post('/themes/harbor/trust', { trusted: false, version: '1.0.0' })).body.trusted).toBe(false);
+        expect((await env.post('/themes/harbor/trust', { trusted: false, version: '1.0.0', integrity: await integrityOf(env) })).body.trusted).toBe(false);
         net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }, { version: '1.0.1', files: harbor('1.0.1'), hasScripts: true }] });
         expect((await env.post('/themes/harbor/update')).body).toMatchObject({ version: '1.0.1', trusted: false });
         // until the administrator changes it
-        expect((await env.post('/themes/harbor/trust', { trusted: true, version: '1.0.1' })).body.trusted).toBe(true);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: '1.0.1', integrity: await integrityOf(env) })).body.trusted).toBe(true);
     });
 
     it('the store\'s review counts only for the scripts it lists: none listed, other hashes (a tarball that reads differently), an extra or a missing script are all untrusted', async () => {
@@ -281,9 +282,10 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         const env = await start(net);
         await env.post('/themes/store/install', { name: NAME, version: '1.0.0' });
         expect((await env.post('/themes/harbor/trust', { trusted: true })).status).toBe(400);
-        const wrong = await env.post('/themes/harbor/trust', { trusted: true, version: '0.9.0' });
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0' })).status).toBe(400);
+        const wrong = await env.post('/themes/harbor/trust', { trusted: true, version: '0.9.0', integrity: await integrityOf(env) });
         expect([wrong.status, wrong.body.code]).toEqual([409, 'theme_changed']);
-        const [t, u] = await Promise.all([env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0' }), env.post('/themes/store/install', { name: NAME, version: '1.1.0', replace: true })]);
+        const [t, u] = await Promise.all([env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0', integrity: await integrityOf(env) }), env.post('/themes/store/install', { name: NAME, version: '1.1.0', replace: true })]);
         expect([200, 409]).toContain(t.status);
         expect(u.status).toBe(200);
         const now = (await env.get('/themes/harbor')).body;
@@ -304,7 +306,7 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         const held = service.locked('theme:harbor', () => gate);
         const update = env.post('/themes/store/install', { name: NAME, version: '1.1.0', replace: true }).then((r) => r);
         await new Promise((r) => setTimeout(r, 200));
-        const trust = env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0' }).then((r) => r);
+        const trust = env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0', integrity: await integrityOf(env) }).then((r) => r);
         await new Promise((r) => setTimeout(r, 200));
         release();
         await held;
@@ -313,6 +315,27 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         expect([t.status, t.body.code]).toEqual([409, 'theme_changed']);
         const now = (await env.get('/themes/harbor')).body;
         expect([now.version, now.trusted]).toEqual(['1.1.0', false]);
+    });
+
+    it('M2-new: trust is for the bytes looked at, not the version label: a theme removed and uploaded again under the same version is not trusted by the old call', async () => {
+        const { packTheme } = await import('./site/theme-fixtures');
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME, version: '1.0.0' });
+        // the administrator opens the theme and reads it
+        const seen = (await env.get('/themes/harbor')).body;
+        expect(seen.integrity).toMatch(/^sha512-/);
+        // meanwhile a user with site:themes removes it and uploads other bytes as the same version
+        expect((await request(env.h.cli.app).delete(`${ADMIN}/themes/harbor`)).status).toBe(204);
+        const again = await request(env.h.cli.app).post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor', withVersionAndScript('1.0.0', 'malicious')), 'harbor.zip');
+        expect([again.status, again.body.version]).toEqual([201, '1.0.0']);
+        const late = await env.post('/themes/harbor/trust', { trusted: true, version: seen.version, integrity: seen.integrity });
+        expect([late.status, late.body.code]).toEqual([409, 'theme_changed']);
+        expect((await env.get('/themes/harbor')).body.trusted).toBe(false);
+        // looking again gives the new integrity, and then the call works
+        const now = (await env.get('/themes/harbor')).body;
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: now.version, integrity: now.integrity })).body.trusted).toBe(true);
     });
 
     it('M3: the store\'s word is not taken over a plain-http store (installed, sandboxed)', async () => {

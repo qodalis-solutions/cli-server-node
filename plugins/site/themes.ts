@@ -472,20 +472,23 @@ export class SiteThemes {
     }
 
     /**
-     * `POST /themes/{id}/trust { trusted, version }` (`site:admin`, audited): the administrator vouches for the scripts of the installed version they saw (they run without the
-     * sandbox) or takes it back. `version` is the one the administrator looked at: when another one is installed by now (read again under the lock) the answer is 409
-     * `theme_changed`. The decision is for the `js` files installed now (path and hash): an update with other scripts drops a "yes" (audited); a "no" stays until an
+     * `POST /themes/{id}/trust { trusted, version, integrity }` (`site:admin`, audited): the administrator vouches for the scripts of the installed package they saw (they run
+     * without the sandbox) or takes it back. `version` and `integrity` (the sha512 the theme item shows) are the ones the administrator looked at: when another package is installed by
+     * now (read again under the lock; also the same version uploaded again after a removal) the answer is 409 `theme_changed`. The decision is for the `js` files installed now (path and hash): an update with other scripts drops a "yes" (audited); a "no" stays until an
      * administrator changes it. A bundled theme is always trusted (409 `theme_builtin`).
      */
     async setTrust(id: string, body: unknown, caller: SiteCaller): Promise<Record<string, unknown>> {
         this.o.require(caller, SitePermissions.Admin);
         if (!v.isObject(body) || typeof body.trusted !== 'boolean') throw new SiteError('trusted must be true or false', 400, 'trusted');
         if (typeof body.version !== 'string' || !body.version) throw new SiteError('version is required: the version of the theme you looked at', 400, 'version');
+        if (typeof body.integrity !== 'string' || !body.integrity) throw new SiteError('integrity is required: the integrity of the theme package you looked at (the `integrity` of the theme)', 400, 'integrity');
         const wanted = body.version;
+        const wantedIntegrity = body.integrity;
         const name = await this.o.locked(`theme:${id}`, async () => {
             const theme = await this.require(id);
             if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server: its scripts are always trusted`, 409, undefined, 'theme_builtin');
-            if (theme.version !== wanted) throw new SiteError(`the theme "${id}" is version ${theme.version} now, not ${wanted}: look at it again`, 409, 'version', 'theme_changed');
+            // the bytes, not the label: a theme removed and uploaded again under the same version is another package
+            if (theme.version !== wanted || theme.integrity !== wantedIntegrity) throw new SiteError(`the theme "${id}" is not the package you looked at (version ${theme.version} now): look at it again`, 409, 'version', 'theme_changed');
             const scripts = themeScripts(theme.manifest.js, await this.store.listThemeFiles(id));
             const trust: ThemeTrust = { ...(theme.trust ?? {}), trusted: body.trusted as boolean, givenBy: 'admin', scripts, by: caller.name ?? null, at: this.o.now().toISOString() };
             if (!(await this.store.setThemeTrust(id, trust))) throw new SiteError('theme not found', 404, undefined, 'not_found');
