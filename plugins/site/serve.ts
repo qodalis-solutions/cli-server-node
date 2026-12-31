@@ -252,11 +252,12 @@ export function createSiteHandler(service: SiteService, only?: (req: import('exp
     };
 }
 
-export async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
+/** `cacheControl`: given by the site-only gate for an answer it makes itself (a refusal), which no cache may keep; a site's ordinary 404 keeps the site's caching. */
+export async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response, cacheControl?: string): Promise<void> {
     const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
     // sampled, never awaited by the visitor: the event is for "tell me about broken links"
     if (req.method === 'GET') void service.reportNotFound(site, req.path, String(req.headers.referer ?? '')).catch(() => undefined);
-    baseHeaders(res, `public, max-age=${service.cacheSeconds}`);
+    baseHeaders(res, cacheControl ?? `public, max-age=${service.cacheSeconds}`);
     if (notFound) await applyPagePolicy(service, site, site.activeVersionId, notFound.content, req, res);
     res.status(404).type('text/html; charset=utf-8');
     res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? 'Not found'));

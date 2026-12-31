@@ -48,21 +48,25 @@ export function createSiteGate(service: SiteService): { http: RequestHandler; up
             // the rest of the request keeps the host names the gate judged (the lock-out refusal reads them)
             if (!isolated) return withRequestHosts(names, () => next());
             found.set(req, isolated.siteId);
+            // the answer depends on which host name the request carried: a cache must not hand it to a request for another name (the Console's own address with a forged X-Forwarded-Host)
+            res.vary('Host');
+            res.vary('X-Forwarded-Host');
             const path = req.path;
             if ((req.method === 'GET' || req.method === 'HEAD') && !RESERVED.test(path)) {
                 // the site's own handler; whatever it does not serve is the site's 404 page
                 return void siteHandler(req, res, () => void notFound(isolated.siteId, req, res).catch(next));
             }
             if (RESERVED.test(path) && (await allowedPublic(isolated.siteId, req))) return next();
-            await notFound(isolated.siteId, req, res);
+            await notFound(isolated.siteId, req, res, true);
         })().catch(next);
     };
 
-    /** The site's 404 page when it has a live version (any path, also one outside its prefix), else a plain 404. */
-    async function notFound(siteId: string, req: Request, res: Response): Promise<void> {
+    /** The site's 404 page when it has a live version (any path, also one outside its prefix), else a plain 404. A `refusal` is an answer the gate itself makes (a route that is not the site's): `no-store`. */
+    async function notFound(siteId: string, req: Request, res: Response, refusal = false): Promise<void> {
         const entry = (await service.routingTable()).find((e) => e.siteId === siteId);
-        if ((req.method === 'GET' || req.method === 'HEAD') && entry) return sendSiteNotFound(service, entry, req, res);
+        if ((req.method === 'GET' || req.method === 'HEAD') && entry) return sendSiteNotFound(service, entry, req, res, refusal ? 'no-store' : undefined);
         res.status(404);
+        if (refusal) res.set('Cache-Control', 'no-store');
         if (req.method === 'GET' || req.method === 'HEAD') res.type('text/plain; charset=utf-8').send(req.method === 'HEAD' ? undefined : 'Not found');
         else res.json({ error: 'not found', code: 'not_found' });
     }

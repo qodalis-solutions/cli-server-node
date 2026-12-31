@@ -248,6 +248,26 @@ describe.each(STORES)('an isolated host never serves another site (%s store)', (
     });
 });
 
+describe.each(STORES)('the cache headers of the site-only gate (%s store)', (kind) => {
+    it('a refusal of the gate is no-store and every isolated answer varies on Host and X-Forwarded-Host; the site\'s ordinary 404 on its own host keeps its caching', async () => {
+        const { get, isolate } = await start(kind);
+        expect((await isolate(true)).status).toBe(200);
+        // the Console's address with a forged forwarded host: a refusal that no shared cache may keep
+        const forged = await get(CONSOLE, '/api/v1/qd/version', { 'X-Forwarded-Host': SHOP });
+        expect(forged.status).toBe(404);
+        expect(forged.headers['cache-control']).toBe('no-store');
+        expect(String(forged.headers.vary)).toMatch(/Host/i);
+        expect(String(forged.headers.vary)).toMatch(/X-Forwarded-Host/i);
+        // a POST refusal and a private route on the site's own host
+        expect((await get(SHOP, '/api/v1/qd/site/sites')).headers['cache-control']).toBe('no-store');
+        // the site's ordinary 404 (a page that does not exist) keeps its caching
+        const missing = await get(SHOP, '/no-such-page');
+        expect(missing.status).toBe(404);
+        expect(missing.headers['cache-control']).toMatch(/^public, max-age=/);
+        expect(String(missing.headers.vary)).toMatch(/X-Forwarded-Host/i);
+    });
+});
+
 describe.each(STORES)('sharesConsoleAddress and scriptsShareConsole (%s store)', (kind) => {
     const script = { id: 'hello', name: 'Hello', enabled: true, kind: 'code', code: 'window.__hello = 1;', placement: 'bodyEnd', pages: 'all', consent: 'none' };
 
