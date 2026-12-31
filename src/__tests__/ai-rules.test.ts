@@ -5,6 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { SHELL_ASK_TOOLS, argsHash, decideApproval } from '../../plugins/ai/approvals';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard';
+import { runBuiltin } from '../../plugins/ai/builtin-tools';
 import { filterVisible, matchesList, selectTools, toolAreas, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
@@ -17,7 +18,7 @@ import type { AiSettings } from '../../plugins/ai/turn';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8'));
 
-const info = (t: { name: string; provider: string }): AiToolInfo => ({ name: t.name, description: `tool ${t.name}`, inputSchema: { type: 'object', properties: {} }, requiredPermissions: [], provider: t.provider, hasPreview: false });
+const info = (t: { name: string; provider: string; description?: string }): AiToolInfo => ({ name: t.name, description: t.description ?? `tool ${t.name}`, inputSchema: { type: 'object', properties: {} }, requiredPermissions: [], provider: t.provider, hasPreview: false });
 
 describe('approval decision (vectors approvalDecisions)', () => {
     it('the shell tools that ask are shell_run, shell_start and shell_stop', () => {
@@ -80,6 +81,14 @@ describe('tool list (vectors toolList)', () => {
     for (const c of vectors.toolList.areas.cases) {
         it(`toolAreas: ${c.name}`, () => {
             expect(toolAreas(c.visible.map((name: string) => info({ name, provider: 'x' })))).toBe(c.expected ?? undefined);
+        });
+    }
+    for (const c of vectors.toolList.search.cases) {
+        it(`tools_search: ${c.name}`, () => {
+            const visible = vectors.toolList.search.tools.map((t: { name: string; provider: string; description: string }) => info(t));
+            const out = runBuiltin('tools_search', { query: c.query, ...(c.limit ? { limit: c.limit } : {}) }, { visible, guide: [] });
+            expect({ text: out.text, loaded: out.loaded }).toEqual(c.expected);
+            expect(out.isError).toBe(false);
         });
     }
     for (const c of vectors.toolList.filter) {

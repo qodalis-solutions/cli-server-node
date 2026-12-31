@@ -9,7 +9,7 @@ export { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 export { MAX_LISTED_TOOLS, SHELL_TOOLS, filterVisible, matchesList, selectTools, type AiToolInfo } from './tool-list';
 export { truncateMiddle } from './truncate';
 export { utcDayRange, utcMonthRange } from './budget';
-export { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, searchTools, type GuideTopic } from './builtin-tools';
+export { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, rankTools, runBuiltin, searchTools, type GuideTopic } from './builtin-tools';
 export {
     AiError,
     AiTurnRunner,
