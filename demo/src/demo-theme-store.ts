@@ -126,6 +126,14 @@ const countsOf = (files: DemoFile[]) => {
     return { pages: files.filter((f) => /^pages\/[^/]+\.json$/.test(f.path)).length, sections: files.filter((f) => /^sections\/[^/]+\.json$/.test(f.path)).length, blocks };
 };
 
+/** The pictures of a theme (`screenshots/` of the package), served by this store: the cover and the other screenshots as full addresses. */
+const picturesOf = (t: DemoTheme, base: string): { cover?: string; screenshots: string[] } => {
+    const pics = t.files.filter((f) => /^screenshots\/[^/]+\.(png|jpe?g|webp)$/.test(f.path));
+    const url = (f: DemoFile) => `${base}/pictures/${encodeURIComponent(t.name)}/${t.version}/${f.path.slice('screenshots/'.length)}`;
+    const cover = pics.find((f) => /^screenshots\/cover\./.test(f.path));
+    return { ...(cover ? { cover: url(cover) } : {}), screenshots: pics.filter((f) => f !== cover).map(url) };
+};
+
 /** The item of the real store (`summaryView` + `themeView`) for a theme. */
 function item(t: DemoTheme, base: string) {
     const manifest = JSON.parse(t.files.find((f) => f.path === 'theme.json')!.content.toString('utf8')) as Record<string, any>;
@@ -147,7 +155,7 @@ function item(t: DemoTheme, base: string) {
         ...(t.incompatible ? { reason: t.incompatible } : {}),
         updatedAt: '2026-12-31T00:00:00.000Z',
         siteThemeApi: 1,
-        theme: { id: t.themeId, name: t.title, description: t.description, api: 1, engine: String(manifest.engine ?? '1.0.0'), hasScripts: t.scripts.length > 0, schemes: schemesOf(manifest), colors: colorsOf(manifest), counts: countsOf(t.files), validatedBy: 'engine', scriptsReviewed: t.scripts.length > 0 && t.scriptsReviewed, scripts: t.scripts },
+        theme: { id: t.themeId, name: t.title, description: t.description, api: 1, ...picturesOf(t, base), engine: String(manifest.engine ?? '1.0.0'), hasScripts: t.scripts.length > 0, schemes: schemesOf(manifest), colors: colorsOf(manifest), counts: countsOf(t.files), validatedBy: 'engine', scriptsReviewed: t.scripts.length > 0 && t.scriptsReviewed, scripts: t.scripts },
         tarball: `${base}/tarballs/${encodeURIComponent(t.name)}-${t.version}.tgz`,
         integrity: t.integrity,
         size: t.tarball.length,
@@ -173,6 +181,13 @@ export async function startDemoThemeStore(port: number, themesDir: string): Prom
         if (tar) {
             const theme = themes.find((t) => t.name === decodeURIComponent(tar[1]) && t.version === tar[2]);
             return theme ? void res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': theme.tarball.length }).end(theme.tarball) : json(404, { error: 'not found' });
+        }
+        const picture = /^\/pictures\/([^/]+)\/(\d+\.\d+\.\d+)\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+        if (picture) {
+            const theme = themes.find((t) => t.name === decodeURIComponent(picture[1]) && t.version === picture[2]);
+            const file = theme?.files.find((f) => f.path === `screenshots/${picture[3]}`);
+            const type = /\.png$/.test(picture[3]) ? 'image/png' : /\.webp$/.test(picture[3]) ? 'image/webp' : 'image/jpeg';
+            return file ? void res.writeHead(200, { 'Content-Type': type, 'Content-Length': file.content.length, 'Cache-Control': 'public, max-age=3600' }).end(file.content) : json(404, { error: 'not found' });
         }
         const api = '/api/v1/qd/marketplace';
         if (url.pathname === `${api}/plugins`) {
