@@ -85,7 +85,7 @@ class ShowProcessor extends ActionProcessor {
 
 class CreateProcessor extends ActionProcessor {
     command = 'create';
-    description = 'Creates a custom action from YAML or JSON text';
+    description = 'A custom action is a reusable step, not a flow (to create a flow use flows_import). Creates a custom action from YAML or JSON text';
     requiredPermissions = [FlowsPermissions.edit];
     parameters = [definitionParam, jsonParam];
 

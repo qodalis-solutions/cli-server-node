@@ -193,7 +193,7 @@ export class ReportsMcpToolProvider {
             },
             {
                 name: 'reports_create',
-                description: 'Creates a UI report from a full definition ({ id, title, parameters, datasets, blocks, ... }); the same validation as the API. A definition error answers the path and message',
+                description: 'Creates a UI report from a full definition ({ id, title, parameters, datasets, blocks, ... }); the same validation as the API. A definition error answers the path and message. Read the guide topic reports and the columns of the data source (data tools) before you write the definition.',
                 inputSchema: schema({ definition: { type: 'object', description: 'The report definition (id, title, description?, category?, requiredPermission?, parameters, datasets, blocks)' } }, ['definition']),
                 requiredPermissions: [P.Write],
                 preview: previewed(async (args, caller) => {
