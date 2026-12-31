@@ -4691,10 +4691,13 @@ export class SiteService {
                 const since = new Date(now.getTime() - 3_600_000).toISOString();
                 if ((await this.store.countSubmissionsByIp(form.id, ipHash, since)) >= (this.options.submissionsPerHour ?? 10)) throw new SiteError('too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
             }
-            // in memory, per process; counted before anything is stored, and a refusal counts nothing (the trap's posts count too: they are stored)
+            // in memory, per process; looked at before anything is read (a refusal counts nothing) and counted only when the post is valid and about to be stored (an invalid post burns no quota)
             const perAddress = this.options.submissionsPerHour ?? 10;
-            const counted = this.formLimiter.hit(site.id, form.id, ipHash || undefined, wideHash || undefined, { perVisitor: perAddress, perSite: this.options.submissionsPerFormPerHour ?? 200 }, now.getTime());
-            if (counted !== 'ok') throw new SiteError(counted === 'limit_site' ? 'this form gets too many submissions; try again later' : 'too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
+            const limits = { perVisitor: perAddress, perSite: this.options.submissionsPerFormPerHour ?? 200 };
+            const refuse = (counted: string) => {
+                if (counted !== 'ok') throw new SiteError(counted === 'limit_site' ? 'this form gets too many submissions; try again later' : 'too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
+            };
+            refuse(this.formLimiter.hit(site.id, form.id, ipHash || undefined, wideHash || undefined, limits, now.getTime(), false));
             const data: Record<string, string | boolean> = {};
             if (spam) {
                 for (const f of form.fields) if (!f.setByFlow && typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);
@@ -4711,6 +4714,7 @@ export class SiteService {
                     data._consent = true;
                 }
             }
+            refuse(this.formLimiter.hit(site.id, form.id, ipHash || undefined, wideHash || undefined, limits, now.getTime()));
             submission = { id: newId(), formId: form.id, siteId: site.id, createdAt: now.toISOString(), data, pagePath, ipHash, status: spam ? 'spam' : 'new' };
             await this.store.saveSubmission(submission);
         });
