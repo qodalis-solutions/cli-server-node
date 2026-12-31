@@ -366,6 +366,9 @@ export function createSiteController(service: SiteService): Router {
     router.get('/sites/:id/actions', wrap(async (req, res) => {
         res.json(await service.actions.list(req.params.id, q(req), caller(req)));
     }));
+    router.post('/sites/:id/actions', wrap(async (req, res) => {
+        res.status(201).json(await service.actions.create(req.params.id, req.body, caller(req)));
+    }));
     router.post('/sites/:id/actions/from-recipe', wrap(async (req, res) => {
         res.status(201).json(await service.actions.fromRecipe(req.params.id, req.body, caller(req)));
     }));

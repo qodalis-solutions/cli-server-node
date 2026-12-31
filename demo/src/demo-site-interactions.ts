@@ -80,7 +80,8 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
     }
 
     // The button "Request a callback": an action made from the recipe `create-task` (the flow is a member of DEMO); a second flow below mails the capture inbox on the same press
-    const CALLBACK = 'request-a-callback';
+    const CALLBACK_NAME = 'Request a callback';
+    let CALLBACK = '';
     let callbackFlowId: string | undefined;
     try {
         // A recipe that makes tasks adds its flow to the project's members, and a project needs an admin to be edited: DEMO was made by the system without one
@@ -91,11 +92,14 @@ export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugi
                 await tasksPlugin.store.replaceMembers(demoProject.id, [...members, { projectId: demoProject.id, kind: 'group', subjectId: 'admins', role: 'admin' }], new Date().toISOString());
             }
         }
-        if (!(await service.actions.list(site.id, { size: 100 }, siteCaller)).items.some((a: { id: string }) => a.id === CALLBACK)) {
-            const made = await service.actions.fromRecipe(site.id, { recipe: 'create-task', params: { project: 'DEMO', title: 'Call back a visitor of {{ trigger.data.pagePath }}' }, target: { kind: 'button', pageId: site.homePageId, blockId: 'callback', field: 'primaryLink' }, name: 'Request a callback', success: { type: 'message', text: 'Thank you: we will call you back.' }, failure: 'We could not take your request. Please write to us instead.' }, siteCaller);
+        const existingCallback = ((await service.actions.list(site.id, { size: 100 }, siteCaller)).items as Array<{ id: string; name: string; flowId: string | null }>).find((a) => a.name === CALLBACK_NAME);
+        if (!existingCallback) {
+            const made = await service.actions.fromRecipe(site.id, { recipe: 'create-task', params: { project: 'DEMO', title: 'Call back a visitor of {{ trigger.data.pagePath }}' }, target: { kind: 'button', pageId: site.homePageId, blockId: 'callback', field: 'primaryLink' }, name: CALLBACK_NAME, success: { type: 'message', text: 'Thank you: we will call you back.' }, failure: 'We could not take your request. Please write to us instead.' }, siteCaller);
             callbackFlowId = made.flow.id;
+            CALLBACK = made.action.id;
         } else {
-            callbackFlowId = (await service.actions.list(site.id, { size: 100 }, siteCaller)).items.find((a: { id: string }) => a.id === CALLBACK)?.flowId;
+            callbackFlowId = existingCallback.flowId ?? undefined;
+            CALLBACK = existingCallback.id;
         }
     } catch (err) {
         console.warn(`demo: the callback action was not made: ${(err as { message?: string }).message ?? String(err)}`);

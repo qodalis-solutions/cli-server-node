@@ -84,31 +84,32 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const w = await world(kind);
         const made = await w.notifyRecipe({ success: { type: 'message', text: 'We will call you' }, confirm: 'Sure?' });
         expect(made.status).toBe(201);
-        expect(made.body).toMatchObject({ link: { type: 'action', actionId: 'request-a-callback' }, flow: { id: expect.any(String), name: expect.stringMatching(/^site-/) }, action: { name: 'Request a callback', enabled: true } });
+        const AID: string = made.body.action.id;
+        expect(made.body).toMatchObject({ link: { type: 'action', actionId: expect.stringMatching(/^act-[0-9a-f]{12}$/) }, flow: { id: expect.any(String), name: expect.stringMatching(/^site-/) }, action: { name: 'Request a callback', enabled: true } });
         const flow = (await request(h!.cli.app).get(`/api/v1/qd/flows/${made.body.flow.id}`)).body;
         expect(flow).toMatchObject({ enabled: true, recipe: { recipe: 'notify-me', params: { message: 'Someone wants a callback' } }, scope: { plugin: 'site', id: w.site.id } });
-        await w.a.put(`/sites/${w.site.id}/actions/request-a-callback`, { ...made.body.action, fields: [{ name: 'plan', type: 'text', maxLength: 10 }, { name: 'seats', type: 'number', maxLength: 5 }] });
+        await w.a.put(`/sites/${w.site.id}/actions/${AID}`, { ...made.body.action, fields: [{ name: 'plan', type: 'text', maxLength: 10 }, { name: 'seats', type: 'number', maxLength: 5 }] });
         // the page shows the button as a form
-        await w.setBlocks([{ id: 'cta', type: 'hero', settings: { title: 'Prices', primaryLabel: 'Call me', primaryLink: { type: 'action', actionId: 'request-a-callback', values: { plan: 'pro' } } } }]);
+        await w.setBlocks([{ id: 'cta', type: 'hero', settings: { title: 'Prices', primaryLabel: 'Call me', primaryLink: { type: 'action', actionId: AID, values: { plan: 'pro' } } } }]);
         await publish(w.a, w.site.id, [w.site.homePageId, w.page.id]);
         const html = (await w.a.agent.get('/shop/pricing')).text;
-        expect(html).toContain(`<form class="qs-action" method="post" action="/api/qd/site/public/sites/${w.site.id}/actions/request-a-callback"`);
+        expect(html).toContain(`<form class="qs-action" method="post" action="/api/qd/site/public/sites/${w.site.id}/actions/${AID}"`);
         // a press
-        const ok = await w.press('request-a-callback', { plan: 'pro', seats: '3', _page: '/pricing', _t: '5000', other: 'dropped' });
+        const ok = await w.press(AID, { plan: 'pro', seats: '3', _page: '/pricing', _t: '5000', other: 'dropped' });
         expect([ok.status, ok.body]).toEqual([200, { ok: true, message: 'We will call you', redirect: null }]);
         const run = await settle(async () => (await w.runsOf(made.body.flow.id)).find((r) => r.status === 'completed'));
         expect(run).toBeTruthy();
         const detail = (await request(h!.cli.app).get(`/api/v1/qd/flows/runs/${run.id}`)).body;
-        expect(detail.trigger.data).toMatchObject({ actionId: 'request-a-callback', actionName: 'Request a callback', pagePath: '/pricing', fields: { plan: 'pro', seats: 3 }, visitor: { addressHash: expect.any(String) } });
+        expect(detail.trigger.data).toMatchObject({ actionId: AID, actionName: 'Request a callback', pagePath: '/pricing', fields: { plan: 'pro', seats: 3 }, visitor: { addressHash: expect.any(String) } });
         expect(detail.trigger.data.fields.other).toBeUndefined();
         expect(notified.at(-1)).toMatchObject({ title: 'Request a callback', message: 'Someone wants a callback' });
         // the counters and the automations
-        const one = (await w.a.get(`/sites/${w.site.id}/actions/request-a-callback`)).body;
+        const one = (await w.a.get(`/sites/${w.site.id}/actions/${AID}`)).body;
         expect(one).toMatchObject({ stats: { total: 1, last7Days: 1 }, flow: { state: 'on', name: made.body.flow.name } });
         const autos = (await w.a.get(`/sites/${w.site.id}/automations`)).body;
-        expect(autos.items).toContainEqual(expect.objectContaining({ kind: 'action', enabled: true, editable: 'recipe', recipe: { id: 'notify-me', params: { message: 'Someone wants a callback' } }, when: expect.objectContaining({ kind: 'action', label: 'Request a callback', actionId: 'request-a-callback', pageId: w.page.id }), then: { text: 'notify me in the Console' }, usedBy: [{ pageId: w.page.id, pageTitle: 'Pricing', blockId: 'cta' }] }));
+        expect(autos.items).toContainEqual(expect.objectContaining({ kind: 'action', enabled: true, editable: 'recipe', recipe: { id: 'notify-me', params: { message: 'Someone wants a callback' } }, when: expect.objectContaining({ kind: 'action', label: 'Request a callback', actionId: AID, pageId: w.page.id }), then: { text: 'notify me in the Console' }, usedBy: [{ pageId: w.page.id, pageTitle: 'Pricing', blockId: 'cta' }] }));
         expect((await w.a.get(`/sites/${w.site.id}/automations?actionId=nope`)).body.total).toBe(0);
-        expect((await w.a.get(`/sites/${w.site.id}/actions/request-a-callback/usage`)).body.items).toHaveLength(1);
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${AID}/usage`)).body.items).toHaveLength(1);
     });
 
     it('a browser form posts without a script (no _t): 303 back to the page with a short cookie; a success page redirects there', async () => {
@@ -162,12 +163,14 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
 
     it('actions are checked: the engine\'s validation, an unknown flow, the permission to name one; delete is refused while a button uses it', async () => {
         const w = await world(kind);
-        const bad = await w.a.put(`/sites/${w.site.id}/actions/x1`, { name: '', enabled: true, flowId: null });
+        const bad = await w.a.post(`/sites/${w.site.id}/actions`, { name: '', enabled: true, flowId: null });
         expect([bad.status, bad.body.code]).toEqual([400, 'invalid_action']);
-        const ghost = await w.a.put(`/sites/${w.site.id}/actions/x1`, { name: 'Ghost', enabled: true, flowId: 'no-such-flow' });
+        const ghost = await w.a.post(`/sites/${w.site.id}/actions`, { name: 'Ghost', enabled: true, flowId: 'no-such-flow' });
         expect([ghost.status, ghost.body.code]).toEqual([400, 'unknown_flow']);
-        const unbound = await w.a.put(`/sites/${w.site.id}/actions/x1`, { name: 'Later', enabled: true });
-        expect(unbound.body).toMatchObject({ id: 'x1', flowId: null, flow: { state: 'unbound' } });
+        const unbound = await w.a.post(`/sites/${w.site.id}/actions`, { name: 'Later', enabled: true });
+        expect(unbound.status).toBe(201);
+        expect((await w.a.put(`/sites/${w.site.id}/actions/made-up`, { name: 'Made up', enabled: true })).status).toBe(404);
+        expect(unbound.body).toMatchObject({ id: expect.stringMatching(/^act-/), flowId: null, flow: { state: 'unbound' } });
         const created = (await w.notifyRecipe()).body;
         await w.setBlocks([{ id: 'cta', type: 'hero', settings: { title: 'T', primaryLabel: 'Go', primaryLink: { type: 'action', actionId: created.action.id } } }]);
         const used = await w.a.del(`/sites/${w.site.id}/actions/${created.action.id}`);
@@ -219,18 +222,19 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const run = (line: string) => runCommand(h!.cli, line);
         expect((await run('site actions recipes')).plain).toMatch(/notify-me[\s\S]*add-row/);
         const added = await run(`site actions add ${w.site.id} recipe=notify-me page=${w.page.id} name="Call me" message="Thanks"`);
-        expect([added.exitCode, added.plain]).toEqual([0, expect.stringMatching(/Action "call-me" made/)]);
-        expect((await run(`site actions list ${w.site.id}`)).plain).toMatch(/call-me[\s\S]*Call me/);
-        expect((await run(`site actions set ${w.site.id} call-me per-visitor=3 failure="Try later"`)).exitCode).toBe(0);
-        expect((await w.a.get(`/sites/${w.site.id}/actions/call-me`)).body).toMatchObject({ limit: { perVisitor: 3 }, failure: 'Try later', success: { message: 'Thanks' } });
-        expect((await run(`site actions set ${w.site.id} call-me param-message="Hello"`)).exitCode).toBe(0);
+        expect([added.exitCode, added.plain]).toEqual([0, expect.stringMatching(/Action "Call me" \(act-[0-9a-f]{12}\) made/)]);
+        const CM: string = (await w.a.get(`/sites/${w.site.id}/actions`)).body.items[0].id;
+        expect((await run(`site actions list ${w.site.id}`)).plain).toMatch(/act-[0-9a-f]{12}[\s\S]*Call me/);
+        expect((await run(`site actions set ${w.site.id} ${CM} per-visitor=3 failure="Try later"`)).exitCode).toBe(0);
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${CM}`)).body).toMatchObject({ limit: { perVisitor: 3 }, failure: 'Try later', success: { message: 'Thanks' } });
+        expect((await run(`site actions set ${w.site.id} ${CM} param-message="Hello"`)).exitCode).toBe(0);
         expect((await w.a.get(`/sites/${w.site.id}/automations`)).body.items[0].recipe.params).toEqual({ message: 'Hello' });
-        expect((await run(`site actions disable ${w.site.id} call-me`)).exitCode).toBe(0);
-        expect((await w.a.get(`/sites/${w.site.id}/actions/call-me`)).body.enabled).toBe(false);
-        expect((await run(`site actions stats ${w.site.id} call-me`)).plain).toMatch(/Pressed 0 time/);
-        expect((await run(`site actions test ${w.site.id} call-me`)).plain).toMatch(/Test run .* started/);
-        expect((await run(`site actions remove ${w.site.id} call-me flow=1`)).plain).toMatch(/Would remove/);
-        expect((await run(`site actions remove ${w.site.id} call-me flow=1 --yes`)).exitCode).toBe(0);
+        expect((await run(`site actions disable ${w.site.id} ${CM}`)).exitCode).toBe(0);
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${CM}`)).body.enabled).toBe(false);
+        expect((await run(`site actions stats ${w.site.id} ${CM}`)).plain).toMatch(/Pressed 0 time/);
+        expect((await run(`site actions test ${w.site.id} ${CM}`)).plain).toMatch(/Test run .* started/);
+        expect((await run(`site actions remove ${w.site.id} ${CM} flow=1`)).plain).toMatch(/Would remove/);
+        expect((await run(`site actions remove ${w.site.id} ${CM} flow=1 --yes`)).exitCode).toBe(0);
         expect((await w.a.get(`/sites/${w.site.id}/actions`)).body.total).toBe(0);
     });
 
@@ -415,5 +419,31 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const changed = (await request(h!.cli.app).put(`/api/v1/qd/flows/${made.flow.id}`).send({ definition: { ...flow.definition, variables: { x: 1 } }, expectedRevision: flow.draftRevision, recipe: flow.recipe })).body;
         expect(changed.recipe).toBeUndefined();
         expect((await w.a.del(`/sites/${w.site.id}/automations/flow:${forged.id}`)).status).toBe(409);
+    });
+
+    it('removing an action: refused with 403 before anything changes when the person may not remove its flow; otherwise its recipe-made flow goes too and any other flow that filters on it is switched off; the id is never given again', async () => {
+        const w = await world(kind);
+        const made = (await w.notifyRecipe()).body;
+        const id = made.action.id;
+        const custom = { schema: 1, permissions: ['site:edit'], scope: { plugin: 'site', id: w.site.id }, nodes: [{ id: 'trigger', type: 'trigger.event', config: { event: 'site:action-pressed', filter: `data.siteId == '${w.site.id}' && data.actionId == '${id}'` } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e', from: 'trigger', to: 'done', port: 'out' }] };
+        const sys = { userId: 'system', userName: 'system', can: () => true };
+        const own = await flows!.service.create(sys, { name: 'mine-on-button', definition: custom });
+        await flows!.service.publish(sys, own.id, {});
+        await flows!.service.setEnabled(sys, own.id, true);
+        const unrelated = await flows!.service.create(sys, { name: 'unrelated', definition: { ...custom, nodes: [{ ...custom.nodes[0], config: { event: 'site:action-pressed', filter: `data.siteId == '${w.site.id}' && data.actionId == 'some-other'` } }, custom.nodes[1]] } });
+        await flows!.service.publish(sys, unrelated.id, {});
+        await flows!.service.setEnabled(sys, unrelated.id, true);
+        const service = (h!.plugin as any).service;
+        const noFlowsEdit = { name: 'p', signedIn: true, can: (p: string) => p !== 'flows:edit' };
+        await expect(service.actions.remove(w.site.id, id, {}, noFlowsEdit)).rejects.toMatchObject({ status: 403 });
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${id}`)).status).toBe(200);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).status).toBe(200);
+        expect((await w.a.del(`/sites/${w.site.id}/actions/${id}`)).status).toBe(204);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).status).toBe(404);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${own.id}`)).body.enabled).toBe(false);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${unrelated.id}`)).body.enabled).toBe(true);
+        // the same name again is a new id
+        const again = (await w.notifyRecipe()).body;
+        expect(again.action.id).not.toBe(id);
     });
 });

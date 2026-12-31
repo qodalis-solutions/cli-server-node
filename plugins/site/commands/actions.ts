@@ -15,6 +15,14 @@ function pairsOf(c: Ctx, allowed: string[] = KEYS): Record<string, string> {
     return out;
 }
 
+/** An action by its id or its exact name (ids are random, the name is what a person remembers). */
+async function actionId(service: SiteService, c: Ctx, siteId: string, ref: string): Promise<string> {
+    const all = (await service.actions.list(siteId, { size: 100 }, c.caller)).items as Array<{ id: string; name: string }>;
+    const found = all.find((a) => a.id === ref) ?? all.find((a) => a.name === ref);
+    if (!found) throw new SiteError(`the site has no action "${ref}"`, 404, undefined, 'not_found');
+    return found.id;
+}
+
 /** `site actions list|recipes|add|set|enable|disable|remove|stats|test`: the buttons of a site that start a flow. */
 export function actionsGroup(service: SiteService): ICliCommandProcessor {
     const api = service.actions;
@@ -47,7 +55,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
     const add = command(service, {
         command: 'add',
         description: 'Adds an action: from a recipe (recipe=email-me param-to=… page=<site>:/path) or bound to an existing flow (flow=<name>)',
-        usage: 'site actions add <site> [<id>] recipe=<recipe> page=<page> [param-<field>=<value>…] [name=…] [confirm=…] [message=…] [failure=…]  |  site actions add <site> <id> flow=<flow> name=…',
+        usage: 'site actions add <site> recipe=<recipe> page=<page> [param-<field>=<value>…] [name=…] [confirm=…] [message=…] [failure=…]  |  site actions add <site> flow=<flow> name=…',
         example: 'site actions add shop recipe=notify-me page=shop:/pricing name="Request a callback" message="We will call you"',
         permission: SitePermissions.Edit,
         async run(c) {
@@ -57,13 +65,13 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
                 const page = await resolvePage(c, v.page ?? (() => { throw new SiteError('page=<site>:/path is required for a recipe', 400, 'page', 'usage'); })());
                 const params = Object.fromEntries(Object.entries(v).filter(([k]) => k.startsWith('param-')).map(([k, val]) => [k.slice(6), val]));
                 const done = (await api.fromRecipe(site.id, { recipe: v.recipe, params, target: { kind: 'button', pageId: page.id, blockId: '', field: '' }, ...(v.name ? { name: v.name } : {}), ...(v.confirm ? { confirm: v.confirm } : {}), ...(v.failure ? { failure: v.failure } : {}), ...(v.message ? { success: { type: 'message', text: v.message } } : {}) }, c.caller)) as any;
-                c.out.success(`Action "${done.action.id}" made with its flow ${done.flow.name}. Link a button to it with { "type": "action", "actionId": "${done.action.id}" }.`);
+                c.out.success(`Action "${done.action.name}" (${done.action.id}) made with its flow ${done.flow.name}. Link a button to it with { "type": "action", "actionId": "${done.action.id}" }.`);
                 return;
             }
-            const id = need(c, 1, 'site actions add <site> <id> flow=<flow> name=…');
             if (!v.flow) throw new SiteError('give recipe=<recipe> or flow=<flow>', 400, undefined, 'usage');
-            await api.put(site.id, id, { name: v.name ?? id, flowId: v.flow, enabled: true, ...(v.confirm ? { confirm: v.confirm } : {}), ...(v.failure ? { failure: v.failure } : {}), ...(v.message ? { success: { message: v.message } } : {}) }, c.caller);
-            c.out.success(`Action "${id}" added.`);
+            if (!v.name) throw new SiteError('name=<text> is required', 400, 'name', 'usage');
+            const made = (await api.create(site.id, { name: v.name, flowId: v.flow, enabled: true, ...(v.confirm ? { confirm: v.confirm } : {}), ...(v.failure ? { failure: v.failure } : {}), ...(v.message ? { success: { message: v.message } } : {}) }, c.caller)) as { id: string };
+            c.out.success(`Action "${v.name}" (${made.id}) added.`);
         },
     });
     const set = command(service, {
@@ -74,7 +82,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
         permission: SitePermissions.Edit,
         async run(c) {
             const site = await resolveSite(c, need(c, 0, 'site actions set <site> <id> …'));
-            const id = need(c, 1, 'site actions set <site> <id> …');
+            const id = await actionId(service, c, site.id, need(c, 1, 'site actions set <site> <id> …'));
             const v = pairsOf(c);
             const params = Object.fromEntries(Object.entries(v).filter(([k]) => k.startsWith('param-')).map(([k, val]) => [k.slice(6), val]));
             if (Object.keys(params).length) await api.editRecipe(site.id, id, { params }, c.caller);
@@ -105,7 +113,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
             permission: SitePermissions.Edit,
             async run(c) {
                 const site = await resolveSite(c, need(c, 0, `site actions ${name} <site> <id>`));
-                const id = need(c, 1, `site actions ${name} <site> <id>`);
+                const id = await actionId(service, c, site.id, need(c, 1, `site actions ${name} <site> <id>`));
                 await api.setEnabled(site.id, id, { enabled: name === 'enable' }, c.caller);
                 c.out.success(`Action "${id}" is ${name === 'enable' ? 'on' : 'off'}.`);
             },
@@ -119,7 +127,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
         parameters: [yesParam],
         async run(c) {
             const site = await resolveSite(c, need(c, 0, 'site actions remove <site> <id>'));
-            const id = need(c, 1, 'site actions remove <site> <id>');
+            const id = await actionId(service, c, site.id, need(c, 1, 'site actions remove <site> <id>'));
             if (!confirmed(c, `remove the action "${id}"`)) return 1;
             await api.remove(site.id, id, { flow: pairsOf(c).flow ?? '' }, c.caller);
             c.out.success(`Action "${id}" removed.`);
@@ -134,7 +142,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
         parameters: [jsonOutParam],
         async run(c) {
             const site = await resolveSite(c, need(c, 0, 'site actions stats <site> <id>'));
-            const a = (await api.get(site.id, need(c, 1, 'site actions stats <site> <id>'), c.caller)) as any;
+            const a = (await api.get(site.id, await actionId(service, c, site.id, need(c, 1, 'site actions stats <site> <id>')), c.caller)) as any;
             if (c.wantsJson) return void printJson(c, a.stats);
             c.out.text(`Pressed ${a.stats.total} time(s), ${a.stats.last7Days} in the last 7 days${a.stats.lastAt ? `, last at ${a.stats.lastAt}` : ''}.`);
             if (a.stats.lastRefused) c.out.text(`Last refusal: ${a.stats.lastRefused.reason} at ${a.stats.lastRefused.at}.`);
@@ -148,7 +156,7 @@ export function actionsGroup(service: SiteService): ICliCommandProcessor {
         permission: SitePermissions.Edit,
         async run(c) {
             const site = await resolveSite(c, need(c, 0, 'site actions test <site> <id>'));
-            const done = (await api.test(site.id, need(c, 1, 'site actions test <site> <id>'), c.caller)) as { runId: string };
+            const done = (await api.test(site.id, await actionId(service, c, site.id, need(c, 1, 'site actions test <site> <id>')), c.caller)) as { runId: string };
             c.out.success(`Test run ${done.runId} started.`);
         },
     });

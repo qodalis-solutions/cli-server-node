@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { validateSiteActions, type SiteAction } from '@qodalis/site-engine';
 import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormRecord, type PageRecord, type PartRecord, type SiteRecord, SITE_PUBLIC_PREFIX } from './model';
 import type { SiteCaller } from './service';
@@ -36,7 +37,7 @@ export interface FlowsPort {
     remove(caller: FlowsCaller, idOrName: string, options?: { force?: boolean }): Promise<void>;
     startRun(idOrName: string, body: Json, caller: FlowsCaller): Promise<{ runId: string }>;
     run(caller: FlowsCaller, id: string): Promise<any>;
-    scopeOf?(idOrName: string): Promise<{ plugin: string; id: string } | null>;
+    scopeOf(idOrName: string): Promise<{ plugin: string; id: string } | null>;
     stepKind?(type: string): { available: boolean } | undefined;
     checkHttpTarget?(url: string): string | undefined;
 }
@@ -222,7 +223,7 @@ export class SiteActions {
             page = typeof target.pageId === 'string' ? await this.host.store.getPage(target.pageId) : undefined;
             if (!page || page.siteId !== site.id) throw new SiteError('the page is not a page of this site', 400, 'target', 'unknown_page');
             const name = this.readText(body.name, 'name', 100) ?? `Button on ${page.title}`;
-            recipeTarget = { kind: 'action', siteId: site.id, actionId: this.freeId(site, name), actionName: name };
+            recipeTarget = { kind: 'action', siteId: site.id, actionId: this.newActionId(), actionName: name };
         } else if (target.kind === 'event') {
             const spec = eventRecipe(recipeId)!;
             if (target.event !== undefined && target.event !== spec.event) throw new SiteError(`the recipe "${recipeId}" is for the event ${spec.event}`, 400, 'target', 'invalid_target');
@@ -340,13 +341,9 @@ export class SiteActions {
 
     // ------------------------------------------------------------------ the actions
 
-    private freeId(site: SiteRecord, name: string): string {
-        const slug = (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'action').slice(0, 24);
-        const taken = new Set((site.actions ?? []).map((a) => a.id));
-        for (let i = 0; ; i++) {
-            const id = i === 0 ? slug : `${slug}-${i + 1}`;
-            if (!taken.has(id)) return id;
-        }
+    /** An action id nobody had and nobody will have: random, never taken from the name (a deleted action's id is never given again). The name is only the label. */
+    private newActionId(): string {
+        return `act-${randomBytes(6).toString('hex')}`;
     }
 
     private readText(value: unknown, field: string, max: number): string | undefined {
@@ -408,16 +405,28 @@ export class SiteActions {
     }
 
     /** `PUT /sites/{id}/actions/{actionId}`: makes the action or replaces it. Needs `site:edit`, and `flows:read` for the flow it names. */
+    /** `POST /sites/{id}/actions`: makes an action (not from a recipe) with a new id; `name` and optionally `flowId` and the other fields. Needs `site:edit` (and `flows:read` for the flow). */
+    async create(siteId: string, body: unknown, caller: SiteCaller) {
+        this.host.require(caller, SitePermissions.Edit);
+        if (!isObject(body)) throw new SiteError('the body must be a JSON object');
+        await this.host.requireSite(siteId);
+        const { id: _id, flow: _view, stats: _stats, ...own } = body as Json & { id?: unknown; flow?: unknown; stats?: unknown };
+        const action = { ...own, id: this.newActionId(), enabled: own.enabled === undefined ? true : own.enabled, flowId: own.flowId ?? null } as unknown as SiteAction;
+        const saved = await this.save(siteId, caller, action, 'create');
+        return this.view(await this.host.requireSite(siteId), saved, this.port());
+    }
+
+    /** `PUT /sites/{id}/actions/{actionId}`: replaces an action that exists (404 for another id: ids are never chosen, see `create`). Needs `site:edit`, and `flows:read` for the flow it names. */
     async put(siteId: string, actionId: string, body: unknown, caller: SiteCaller) {
         this.host.require(caller, SitePermissions.Edit);
         if (!isObject(body)) throw new SiteError('the body must be a JSON object');
-        if (!ACTION_ID.test(actionId)) throw new SiteError('the id of an action is 1 to 32 letters, digits, hyphens or underscores', 400, 'id', 'invalid_action_id');
         if (body.id !== undefined && body.id !== actionId) throw new SiteError('id must be the one in the address', 400, 'id', 'invalid_action_id');
         const site = await this.host.requireSite(siteId);
         const existing = (site.actions ?? []).find((a) => a.id === actionId);
+        if (!existing) throw new SiteError('action not found (make one with POST /sites/{id}/actions: its id is given by the server)', 404, undefined, 'not_found');
         const { flow: _view, stats: _stats, ...own } = body as Json & { flow?: unknown; stats?: unknown };
-        const action = { ...own, id: actionId, enabled: own.enabled === undefined ? existing?.enabled ?? true : own.enabled, flowId: own.flowId === undefined ? existing?.flowId ?? null : own.flowId } as unknown as SiteAction;
-        const saved = await this.save(siteId, caller, action, existing ? 'change' : 'create');
+        const action = { ...own, id: actionId, enabled: own.enabled === undefined ? existing.enabled : own.enabled, flowId: own.flowId === undefined ? existing.flowId ?? null : own.flowId } as unknown as SiteAction;
+        const saved = await this.save(siteId, caller, action, 'change');
         return this.view(await this.host.requireSite(siteId), saved, this.port());
     }
 
@@ -487,35 +496,44 @@ export class SiteActions {
     }
 
     /** `DELETE /sites/{id}/actions/{id}`: refused while a button uses it (409 `in_use`); `?flow=1` also removes the flow when a recipe made it. */
-    async remove(siteId: string, actionId: string, query: Json, caller: SiteCaller): Promise<void> {
+    async remove(siteId: string, actionId: string, _query: Json, caller: SiteCaller): Promise<void> {
         this.host.require(caller, SitePermissions.Edit);
-        const wantsFlow = ['1', 'true'].includes(String(query.flow ?? '').toLowerCase());
-        let flowId: string | null | undefined;
-        const site0 = await this.host.lockSite(siteId, async () => {
+        const flows = this.port();
+        // Everything that must be refused is refused before anything changes: what is still used, and what the person may not take away with it
+        const first = await this.host.requireSite(siteId);
+        const found = (first.actions ?? []).find((a) => a.id === actionId);
+        if (!found) throw new SiteError('action not found', 404);
+        const used = await this.usedBy(first, actionId);
+        if (used.length) throw new SiteError(`${used.length} button(s) still use this action`, 409, undefined, 'in_use', { usedBy: used });
+        // the flows that start from this action: a recipe-made one goes with it, any other one is switched off (an action that is gone starts nothing)
+        const listening: Array<{ id: string; name: string; recipe: boolean; enabled: boolean }> = [];
+        if (flows) {
+            const scoped = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100 });
+            for (const row of scoped.items) {
+                const filter: string = row.trigger?.filter ?? '';
+                if (row.trigger?.event !== 'site:action-pressed' || !filter.includes(`'${actionId}'`)) continue;
+                listening.push({ id: row.id, name: row.name, recipe: !!row.recipe && row.hasDraftChanges !== true, enabled: row.enabled === true });
+            }
+            if (found.flowId && !listening.some((l) => l.id === found.flowId)) {
+                const own = await this.flowOf(flows, found.flowId).catch(() => undefined);
+                const scope = own ? await flows.scopeOf(own.id) : undefined;
+                if (own?.recipe && scope?.plugin === 'site' && scope.id === siteId) listening.push({ id: own.id, name: own.name, recipe: true, enabled: own.enabled === true });
+            }
+            if (listening.some((l) => l.recipe) && !caller.can('flows:edit')) throw new SiteError('removing this action removes its flow, which needs flows:edit', 403, undefined, 'forbidden');
+            if (listening.some((l) => !l.recipe && l.enabled) && !caller.can('flows:publish')) throw new SiteError('this action starts flows that must be switched off, which needs flows:publish', 403, undefined, 'forbidden');
+        }
+        await this.host.lockSite(siteId, async () => {
             const site = await this.host.requireSite(siteId);
-            const found = (site.actions ?? []).find((a) => a.id === actionId);
-            if (!found) throw new SiteError('action not found', 404);
-            const used = await this.usedBy(site, actionId);
-            if (used.length) throw new SiteError(`${used.length} button(s) still use this action`, 409, undefined, 'in_use', { usedBy: used });
-            flowId = found.flowId;
             await this.host.store.saveSite({ ...site, actions: (site.actions ?? []).filter((a) => a.id !== actionId), revision: site.revision + 1, updatedAt: this.host.now().toISOString() }, { create: false, expectedRevision: site.revision });
-            await this.host.audit('site.action.remove', caller, `site:${siteId}`, `Action "${found.name}" removed`, { siteId, actionId });
-            return site;
+            await this.host.audit('site.action.remove', caller, `site:${siteId}`, `Action "${found.name}" removed`, { siteId, actionId, flows: listening.map((l) => l.name) });
         });
         await this.host.store.deletePresses(siteId, actionId);
-        if (wantsFlow && flowId) {
-            const flows = this.port();
-            if (flows) {
-                const flow = await this.flowOf(flows, flowId).catch(() => undefined);
-                // only a flow a recipe made, of this site, goes with it; needs flows:edit as for any flow
-                const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
-                if (flow?.recipe && scope?.plugin === 'site' && scope.id === siteId) {
-                    if (!caller.can('flows:edit')) throw new SiteError('removing the flow needs flows:edit', 403, undefined, 'forbidden');
-                    await flows.remove(flowsCaller(caller), flow.id, { force: true });
-                }
+        if (flows) {
+            for (const l of listening) {
+                if (l.recipe) await flows.remove(flowsCaller(caller), l.id, { force: true });
+                else if (l.enabled) await flows.setEnabled(flowsCaller(caller), l.id, false);
             }
         }
-        void site0;
     }
 
     // ------------------------------------------------------------------ recipes on an action
@@ -529,7 +547,8 @@ export class SiteActions {
         const action = (site.actions ?? []).find((a) => a.id === actionId);
         if (!action) throw new SiteError('action not found', 404);
         const flow = action.flowId ? await this.flowOf(flows, action.flowId).catch(() => undefined) : undefined;
-        if (!flow?.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
+        const flowScope = flow ? await flows.scopeOf(flow.id) : undefined;
+        if (!flow?.recipe || flowScope?.plugin !== 'site' || flowScope.id !== siteId) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
         const checked = checkParams(flow.recipe.recipe, body.params);
         if (checked.problems.length) throw new SiteError(checked.problems[0].message, 400, checked.problems[0].field, 'invalid_params', { errors: checked.problems });
         checked.values = await this.resolveParams(flow.recipe.recipe, checked.values, caller);
@@ -562,7 +581,7 @@ export class SiteActions {
         const flows = this.flowsOrThrow();
         const site = await this.host.requireSite(siteId);
         const flow = await this.flowOf(flows, ref).catch(() => undefined);
-        const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
+        const scope = flow ? await flows.scopeOf(flow.id) : undefined;
         if (!flow || scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('automation not found', 404);
         if (!flow.recipe) throw new SiteError('the flow was changed in the flow editor: edit it there', 409, undefined, 'recipe_detached');
         const recipeId: string = flow.recipe.recipe;
@@ -613,7 +632,7 @@ export class SiteActions {
         const site = await this.host.requireSite(siteId);
         const form = await this.host.store.getForm(formId);
         if (!form || form.siteId !== siteId) throw new SiteError('form not found', 404);
-        const scope = await flows.scopeOf?.(flowId);
+        const scope = await flows.scopeOf(flowId);
         if (scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('the flow does not belong to this site', 404, undefined, 'not_found');
         const given = isObject(body) && isObject(body.values) ? body.values : {};
         const data: Json = {};
@@ -711,7 +730,7 @@ export class SiteActions {
         const flows = this.flowsOrThrow();
         await this.host.requireSite(siteId);
         const flow = await this.flowOf(flows, ref).catch(() => undefined);
-        const scope = flow ? await flows.scopeOf?.(flow.id) : undefined;
+        const scope = flow ? await flows.scopeOf(flow.id) : undefined;
         if (!flow || scope?.plugin !== 'site' || scope.id !== siteId) throw new SiteError('automation not found', 404);
         if (!flow.recipe) throw new SiteError('only a flow a recipe made can be removed here: remove it in Flows', 409, undefined, 'not_recipe_made');
         if (((await this.host.store.getSite(siteId))?.actions ?? []).some((a) => a.flowId === flow.id)) throw new SiteError('a button starts this flow: remove its action instead', 409, undefined, 'in_use');
