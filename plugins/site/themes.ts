@@ -124,9 +124,12 @@ export function themeScripts(manifestJs: readonly string[] | undefined, files: R
 export const sameScripts = (a: readonly ThemeScriptHash[] | undefined, b: readonly ThemeScriptHash[] | undefined): boolean => {
     if (!a || !b || a.length !== b.length) return false;
     const key = (x: ThemeScriptHash) => `${x.path}\0${x.sha256}`;
-    const have = new Set(a.map(key));
-    return b.every((x) => have.has(key(x)));
+    const left = new Set(a.map(key));
+    const right = new Set(b.map(key));
+    // equal as sets in both directions, and no entry twice on either side (a list with a repeated entry is not the other list)
+    return left.size === a.length && right.size === b.length && [...left].every((k) => right.has(k)) && [...right].every((k) => left.has(k));
 };
+
 
 export interface ThemeCheckResult {
     ok: boolean;
@@ -350,6 +353,8 @@ export class SiteThemes {
                 trustNote = decided.note;
             }
             if (same) {
+                // Store trust is only for a record that came from the store: the same bytes installed some other way (an upload of the downloaded zip) stay what they are
+                if (flags.trustFor && installed && installed.source !== 'store') throw new SiteError(`the theme "${installed.id}" ${installed.version} is installed from ${installed.source === 'bundled' ? 'the server' : 'an upload'}, not from the Plugin store: remove it to install it from the store`, 409, 'id', 'theme_exists');
                 // The same bytes again: the trust is still refreshed from what the store said now
                 if (installed && flags.trustFor && JSON.stringify(installed.trust ?? null) !== JSON.stringify(record.trust)) {
                     await this.store.setThemeTrust(installed.id, record.trust!);

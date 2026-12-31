@@ -151,8 +151,12 @@ export class FakeServerNet {
     /** Addresses that answer a redirect (302 with this location, whatever else is said): for the download hop checks. */
     readonly redirects = new Map<string, string>();
 
-    readonly fetch: MarketplaceFetch = async (url) => {
+    /** The `redirect` mode each request was made with (by address). */
+    readonly redirectModes = new Map<string, string | undefined>();
+
+    readonly fetch: MarketplaceFetch = async (url, init) => {
         this.calls.push(url);
+        this.redirectModes.set(url, init?.redirect);
         if (this.redirects.has(url)) return { ok: false, status: 302, headers: { get: (n: string) => (n.toLowerCase() === 'location' ? this.redirects.get(url)! : null) }, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
         if (url.startsWith(MARKET) || url.startsWith(this.storeBase)) {
             if (this.marketplaceDown) throw new TypeError('fetch failed');

@@ -540,6 +540,35 @@ d('willTrustScripts on the store list', () => {
     });
 });
 
+d('L2 and L3 of review 2', () => {
+    it('L2: the same bytes installed as an upload do not receive store trust: install --store is refused (409 theme_exists), the record stays an upload', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        const env = await start(net);
+        expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
+        const zip = (await request(env.h.cli.app).get(`${ADMIN}/themes/harbor/download`).buffer(true).parse((res, cb) => { const c: Buffer[] = []; res.on('data', (d: Buffer) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); })).body as Buffer;
+        expect((await request(env.h.cli.app).delete(`${ADMIN}/themes/harbor`)).status).toBe(204);
+        const up = await request(env.h.cli.app).post(`${ADMIN}/themes/upload`).attach('file', zip, 'harbor.zip');
+        expect([up.status, up.body.source]).toEqual([201, 'upload']);
+        const again = await env.post('/themes/store/install', { name: NAME, replace: true });
+        expect([again.status, again.body.code]).toEqual([409, 'theme_exists']);
+        const now = (await env.get('/themes/harbor')).body;
+        expect([now.source, now.trusted]).toEqual(['upload', false]);
+    });
+
+    it('L3: the store\'s JSON is asked for with redirect "error" (never followed), the download with a manual redirect', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        const store = [...net.redirectModes].filter(([u]) => u.startsWith('https://market.test'));
+        expect(store.length).toBeGreaterThan(0);
+        expect(store.every(([, mode]) => mode === 'error')).toBe(true);
+        const tarball = [...net.redirectModes].filter(([u]) => u.includes('/-/tarballs/'));
+        expect(tarball.every(([, mode]) => mode === 'manual')).toBe(true);
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();
@@ -596,9 +625,35 @@ d('origin of the page policy and the 404 page (findings of the Python port)', ()
 
 void publish;
 
+describe('proxy and equality of script lists', () => {
+    it('envProxyConfigured: only NODE_USE_ENV_PROXY with an https proxy', async () => {
+        const { envProxyConfigured } = await import('../../plugins/admin/services/server-plugin-marketplace');
+        expect(envProxyConfigured({})).toBe(false);
+        expect(envProxyConfigured({ HTTPS_PROXY: 'http://p:3128' })).toBe(false);
+        expect(envProxyConfigured({ NODE_USE_ENV_PROXY: '1' })).toBe(false);
+        expect(envProxyConfigured({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://p:3128' })).toBe(true);
+        expect(envProxyConfigured({ NODE_USE_ENV_PROXY: 'true', https_proxy: 'http://p:3128' })).toBe(true);
+    });
+
+    it('sameScripts is equal as sets in both directions: a repeated entry on either side is not the other list', async () => {
+        const { sameScripts } = await import('../../plugins/site/themes');
+        const x = { path: 'js/a.js', sha256: 'a'.repeat(64) };
+        const y = { path: 'js/b.js', sha256: 'b'.repeat(64) };
+        expect(sameScripts([x, y], [y, x])).toBe(true);
+        expect(sameScripts([x, y], [x, x])).toBe(false);
+        expect(sameScripts([x, x], [x, y])).toBe(false);
+        expect(sameScripts([x, x], [x, x])).toBe(false);
+        expect(sameScripts([x], [x, y])).toBe(false);
+        expect(sameScripts(undefined, [x])).toBe(false);
+        expect(sameScripts([x], undefined)).toBe(false);
+    });
+});
+
 describe('private addresses a download must not go to', () => {
     it('isPrivateAddress', async () => {
         const { isPrivateAddress } = await import('../../plugins/admin/services/server-plugin-marketplace');
+        for (const a of ['64:ff9b::7f00:1', '64:ff9b::a00:1', '64:ff9b:1::1', '::7f00:1', '::10.0.0.1', '2002:7f00:1::1', '2002:a00:1::', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '::ffff:7f00:1', '::ffff:a00:1', '198.18.0.1', '198.19.255.255', '192.0.2.1', '203.0.113.5', 'fec0::1', 'fe80::1%en0', '2001:db8::1', 'zzz']) expect([a, isPrivateAddress(a)]).toEqual([a, true]);
+        for (const a of ['64:ff9b::808:808', '2002:808:808::1', '::ffff:808:808', '198.20.0.1', '2606:4700::1']) expect([a, isPrivateAddress(a)]).toEqual([a, false]);
         for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1']) expect([a, isPrivateAddress(a)]).toEqual([a, true]);
         for (const a of ['8.8.8.8', '172.32.0.1', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) expect([a, isPrivateAddress(a)]).toEqual([a, false]);
     });

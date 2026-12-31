@@ -486,20 +486,59 @@ export function satisfiesServerRange(version: string, range: string | null | und
 
 // ------------------------------------------------------------------------ guarded downloads
 
-/** Whether an address is one a download must not go to: private, loopback, link-local, unspecified, multicast, carrier-grade NAT, unique-local. */
-export function isPrivateAddress(address: string): boolean {
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
-    const ip = mapped ? mapped[1] : address;
-    if (isIP(ip) === 4) {
-        const [a, b] = ip.split('.').map(Number);
-        return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || a >= 224;
+const privateV4 = (ip: string): boolean => {
+    const [a, b, c] = ip.split('.').map(Number);
+    return (
+        a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+        (a === 192 && b === 0 && c <= 2) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || a >= 224
+    );
+};
+
+/** The 16 bytes of an IPv6 address (with `::` and a dotted tail expanded); undefined when it is not one. */
+function bytesOfV6(address: string): number[] | undefined {
+    if (isIP(address) !== 6) return undefined;
+    let text = address;
+    const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(text);
+    if (tail) {
+        const [a, b, c, d] = tail[1].split('.').map(Number);
+        text = `${text.slice(0, -tail[1].length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
     }
-    const v6 = ip.toLowerCase();
-    return v6 === '::' || v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('ff');
+    const [head, rest] = text.split('::');
+    const groups = (part: string | undefined) => (part ? part.split(':').filter((g) => g !== '') : []);
+    const left = groups(head);
+    const right = rest === undefined ? [] : groups(rest);
+    const all = rest === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+    if (all.length !== 8) return undefined;
+    return all.flatMap((g) => [(parseInt(g, 16) >> 8) & 0xff, parseInt(g, 16) & 0xff]);
+}
+
+/**
+ * Whether an address is one a download must not go to: private, loopback, link-local, unspecified, multicast, carrier-grade NAT, benchmarking, documentation, unique-local, and the
+ * IPv6 forms that carry an IPv4 address or hide one (IPv4-mapped in both spellings, IPv4-compatible, NAT64, 6to4, Teredo). An address that cannot be read is refused.
+ */
+export function isPrivateAddress(address: string): boolean {
+    const bare = address.replace(/^\[|\]$/g, '').split('%')[0];
+    if (isIP(bare) === 4) return privateV4(bare);
+    const b = bytesOfV6(bare);
+    if (!b) return true;
+    const v4 = (at: number) => privateV4(`${b[at]}.${b[at + 1]}.${b[at + 2]}.${b[at + 3]}`);
+    if (b.slice(0, 12).every((x) => x === 0)) return true; // ::, ::1 and the IPv4-compatible ::a.b.c.d
+    if (b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff) return v4(12); // IPv4-mapped, dotted or hex
+    if (b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) return b.slice(4, 12).every((x) => x === 0) ? v4(12) : true; // NAT64 (the local-use 64:ff9b:1::/48 is refused)
+    if (b[0] === 0x20 && b[1] === 0x02) return v4(2); // 6to4
+    if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) return true; // Teredo
+    if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) return true; // documentation
+    return (b[0] & 0xfe) === 0xfc || b[0] === 0xff || (b[0] === 0xfe && ((b[1] & 0xc0) === 0x80 || (b[1] & 0xc0) === 0xc0));
+}
+
+/** Whether Node would send an `https` request through a proxy named in the environment (`NODE_USE_ENV_PROXY` with `HTTPS_PROXY`): the proxy resolves names, so the address check cannot be done. */
+export function envProxyConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+    return /^(1|true|yes)$/i.test(env.NODE_USE_ENV_PROXY ?? '') && !!(env.HTTPS_PROXY || env.https_proxy);
 }
 
 /** A GET over `https` that resolves the host itself, refuses private addresses (unless `allowPrivate`) and connects to the address it checked, and never follows a redirect. */
 function guardedGet(url: URL, signal: AbortSignal, allowPrivate: boolean): Promise<MarketplaceFetchResponse> {
+    if (!allowPrivate && envProxyConfigured()) return Promise.reject(new ConsoleMarketplaceError(502, 'download refused: an environment proxy is configured, so the address cannot be checked'));
     return new Promise((resolveResponse, reject) => {
         const req = httpsRequest(
             url,
@@ -923,7 +962,8 @@ export class ServerPluginMarketplace {
     private async getJson(url: string): Promise<unknown> {
         let res: MarketplaceFetchResponse;
         try {
-            res = await this.fetchFn(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs) });
+            // the store's answers decide what is trusted: they are never followed to another address (a redirect, to plain http above all, is an error)
+            res = await this.fetchFn(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs), ...(url.startsWith(this.url) ? { redirect: 'error' as const } : {}) });
         } catch {
             throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'plugin store unreachable' : 'npm registry unreachable');
         }
