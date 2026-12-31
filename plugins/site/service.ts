@@ -3149,7 +3149,17 @@ export class SiteService {
                 throw bad(`the file ${f.path} holds bytes: send it with encoding base64`);
             }
             // a region marker belongs to a page: in any other file it would make the server fill a file it must send as it is
-            if (expected !== 'text/html' && f.encoding !== 'base64' && f.content.includes('<!--qs:')) throw bad(`the file ${f.path} holds a region marker (<!--qs:), which only a page has`);
+            if (expected !== 'text/html' && f.encoding !== 'base64') {
+                const hasMarker = f.content.includes('<!--qs:') || f.content.includes('<!--/qs:');
+                if (f.path === '/sitemap.xml') {
+                    // the one non-page file the engine fills: only its own list markers, and nothing a browser runs as a document
+                    const rest = f.content.replace(/<!--qs:list \{[^\n]*?\}-->|<!--qs:each-->|<!--\/qs:each-->|<!--\/qs:list-->/g, '');
+                    if (hasMarker && /<!--\/?qs:/.test(rest)) throw bad(`the file ${f.path} holds a region marker the engine does not write there`);
+                    if (/<script|<html|xhtml|\/svg|<svg/i.test(f.content)) throw bad(`the file ${f.path} holds markup a sitemap never has`);
+                } else if (hasMarker) {
+                    throw bad(`the file ${f.path} holds a region marker (<!--qs:), which only a page has`);
+                }
+            }
             if (expected === 'text/html') {
                 const problem = unsafeHtml(f.content, builtScripts);
                 if (problem) throw bad(`the page ${f.path} contains ${problem}, which a site never has`);

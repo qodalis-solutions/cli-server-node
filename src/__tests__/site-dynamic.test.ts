@@ -7,7 +7,7 @@ import Database from 'better-sqlite3';
 import { sqliteConnection } from '@qodalis/server-plugin-databases';
 import { siteMigrations } from '../../plugins/site/sql-store';
 import { coerceRow } from '../../plugins/site/data';
-import { api, engine, publish, publishOnClient, startSite, STORES, PUBLIC, type Harness } from './site/site-test-helpers';
+import { api, engine, publish, publishOnClient, reviveBundle, startSite, STORES, PUBLIC, type Harness } from './site/site-test-helpers';
 
 const ROWS = [
     { title: 'Alpha', slug: 'alpha', n: 5, publishedAt: '2026-01-05', tags: ['a', 'x'], body: 'Body **of** alpha', secret: 'hide-1' },
@@ -510,6 +510,35 @@ describe.each(STORES)('site contract: dynamic data, review rules (%s)', (kind) =
         f.state.lastRequest = undefined;
         await service.data.rows((await service.store.getSite(site.id))!, 'datasets/people');
         expect(f.state.lastRequest?.caller).toBeUndefined();
+    });
+
+    it('12d a site with a public address and a dynamic page publishes (server and client path): the engine writes a list marker into /sitemap.xml, which is filled and sent as sandboxed XML, never as a page; other non-HTML files may hold no marker', async () => {
+        const a = await start({ cache: 0 });
+        const { site, blog, item } = await blogSite(a);
+        expect((await a.put(`/sites/${site.id}`, { baseUrl: 'https://example.test' })).status).toBe(200);
+        // the server path
+        await publish(a, site.id, [site.homePageId, blog.id, item.id]);
+        const map = await get('/demo/sitemap.xml');
+        expect(map.status).toBe(200);
+        expect(map.headers['content-type']).toMatch(/^application\/xml/);
+        expect(map.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
+        expect(map.headers['x-content-type-options']).toBe('nosniff');
+        expect(map.text).not.toContain('<!--qs:');
+        expect(map.text).toMatch(/<loc>https:\/\/example\.test\/blog\/[^<]+<\/loc>/);
+        // the client path (POST /versions with what the engine built)
+        const client = await publishOnClient(a, site.id, [site.homePageId, blog.id, item.id]);
+        expect([client.status, client.body.code]).toEqual([201, undefined]);
+        expect((await get('/demo/sitemap.xml')).text).toMatch(/<loc>https:\/\/example\.test\/blog\//);
+        // a sitemap that holds markup a browser runs, or a marker the engine does not write, is refused; so is a marker anywhere else but a page
+        const bundle = (await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId, blog.id, item.id] })).body;
+        const built = engine.buildSite(reviveBundle(bundle.bundle));
+        const send = (files: any[]) => a.post(`/sites/${site.id}/versions`, { stamp: bundle.stamp, publish: [site.homePageId, blog.id, item.id], files, routes: built.routes });
+        const withSitemap = (patch: (c: string) => string) => built.files.map((x: any) => (x.path === '/sitemap.xml' ? { ...x, content: patch(x.content) } : x));
+        expect((await send(withSitemap((c) => c.replace('</urlset>', '<script src="https://evil.example/x.js"></script></urlset>')))).status).toBe(400);
+        expect((await send(withSitemap((c) => c.replace('<urlset', '<urlset xmlns:h="http://www.w3.org/1999/xhtml"')))).status).toBe(400);
+        expect((await send(withSitemap((c) => c.replace('</urlset>', '<!--qs:texts--></urlset>')))).status).toBe(400);
+        expect((await send([...built.files, { path: '/robots2.txt', contentType: 'text/plain', content: '<!--qs:list {}-->' }])).status).toBe(400);
+        expect((await send(built.files)).status).toBe(201);
     });
 
     it.each([0, 30])('12b the order of serving is file, static child, redirect, item, 404: /blog/old with a redirect is 301 even when /blog has an item page, a redirect wins over a row with the same key; an old slug without a redirect is 404 (cache %i)', async (cache) => {

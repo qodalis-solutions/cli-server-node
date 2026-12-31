@@ -61,6 +61,9 @@ function regionCollections(file: VersionFileRecord): string[] | null {
     return result;
 }
 
+/** The one file besides pages that the engine writes region markers into (the addresses of the dynamic pages): it is filled, and still sent as a sandboxed XML file. */
+export const ENGINE_FILLED_FILE = '/sitemap.xml';
+
 /** A built asset whose name holds the hash of its bytes: `/assets/<name>.<hash>.<ext>` (8 to 64 hex). */
 const HASHED_ASSET = /^\/assets\/[A-Za-z0-9._-]+\.[0-9a-f]{8,64}\.[a-z0-9]+$/;
 
@@ -197,7 +200,9 @@ export function createSiteHandler(service: SiteService, only?: (req: import('exp
             if (file) {
                 // only an HTML file of a version is ever filled and gets the page policy: a file of another type is sent as it is, whatever text it holds
                 const isHtml = /^text\/html/i.test(file.contentType);
-                const collections = !isHtml || file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
+                // (the one other file the engine fills is /sitemap.xml: its list marker lists the addresses of dynamic pages)
+                const fills = isHtml || rel === ENGINE_FILLED_FILE;
+                const collections = !fills || file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
                 if (!collections) {
                     // `immutable` only for a name that holds the hash of its content (checked when a client's build came in): any other file keeps the ordinary cache time
                     baseHeaders(res, HASHED_ASSET.test(rel) ? 'public, max-age=31536000, immutable' : maxAge);
@@ -348,7 +353,9 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
     const body = fillTemplate(text, { rows: (c) => fetched.get(c) ?? null, row, page, url: req.url });
     const etag = `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`;
     baseHeaders(res, `public, max-age=${Math.min(service.cacheSeconds, service.dataCacheSeconds)}`);
-    await applyPagePolicy(service, entry, entry.activeVersionId, body, req, res);
+    // a page gets the page policy; the filled sitemap never does: sandboxed, nothing loadable
+    if (/^text\/html/i.test(file.contentType)) await applyPagePolicy(service, entry, entry.activeVersionId, body, req, res);
+    else res.set('Content-Security-Policy', THEME_FILE_CSP);
     res.set('ETag', etag);
     if (req.headers['if-none-match'] === etag) {
         res.status(304).end();
