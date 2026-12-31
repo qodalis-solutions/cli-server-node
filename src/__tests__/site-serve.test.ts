@@ -43,7 +43,8 @@ describe.each(STORES)('site: serving (%s)', (kind) => {
         expect(css.status).toBe(200);
         expect(css.headers['content-type']).toMatch(/^text\/css/);
         expect(css.headers['cache-control']).toBe('public, max-age=31536000, immutable');
-        expect(css.headers['content-security-policy']).toBe(CSP);
+        // a stylesheet is no page: it is sent sandboxed, like every file of a version that is not HTML
+        expect(css.headers['content-security-policy']).toBe("sandbox; default-src 'none'; style-src 'unsafe-inline'");
     });
 
     it('serves robots.txt and answers HEAD without a body', async () => {

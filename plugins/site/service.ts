@@ -2929,7 +2929,8 @@ export class SiteService {
      * talks to), so that a person with `site:publish` cannot widen the Content-Security-Policy of the site.
      */
     private readUploadedHosts(value: unknown, bundle: SiteBundle): string[] {
-        if (value === undefined || value === null) return [];
+        // a client that does not say which outside hosts its build needs gets the hosts the site's own scripts name (the server knows them); the page policy takes hosts from nowhere else
+        if (value === undefined || value === null) return [...scriptHostsOf(bundle.site.scripts ?? [])].sort();
         if (!Array.isArray(value) || value.some((h) => typeof h !== 'string')) throw new SiteError('scriptHosts must be a list of host names', 400, 'scriptHosts', 'invalid_build');
         const known = scriptHostsOf(bundle.site.scripts ?? []);
         const unknown = (value as string[]).find((h) => !known.has(h));
