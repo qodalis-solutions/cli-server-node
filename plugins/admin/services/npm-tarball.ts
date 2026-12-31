@@ -6,14 +6,33 @@
  * one reading. It returns the files by their path inside the package (order of the map: not specified) or throws `TarballError`
  * with a stable `code`.
  *
+ * Needs Node 18 or newer (`zlib.crc32` is used when it exists, Node 22.2 / 20.15+, else a table CRC32 in this file).
+ *
  * Rules a port must copy (work on BYTES, never on decoded text; no BOM, normalisation, locale or UTF-16 step exists anywhere):
  *
- *  1. Gzip: all members back to back are one stream (concatenated members are read as one tar). After the last member only zero
- *     bytes may follow, at most `maxTrailingZeros` (1024; real `npm pack` output has none). Bytes after the last member that
- *     start with a zero byte but are not all zero, or are more than that many: `trailing_data`. A first byte after a member that
- *     is not zero must start another valid member, else `bad_gzip` (so "garbage, then zeros" is `bad_gzip`). The CRC and the
- *     size of every member are checked; a cut member is `bad_gzip`. The inflated tar is limited to `maxInflatedBytes` (exactly
- *     that many is fine, one more is `too_large`), checked while inflating.
+ *  1. Gzip: the framing is parsed by hand, member by member (RFC 1952), the deflate data of a member is inflated raw. All members
+ *     back to back are one stream (concatenated members are read as one tar); at least one member is needed (empty input is
+ *     `bad_gzip`). Everything below that is not `trailing_data` or `too_large` is `bad_gzip`:
+ *     a. Header: 10 bytes, `1f 8b`, method (CM) exactly 8, FLG with none of the reserved bits 0xE0 set. MTIME, XFL and OS are
+ *        any value (not read). FTEXT (0x01) is accepted and ignored. Then, in this order and only when their flag is set:
+ *        FEXTRA (2 byte little endian length, then that many bytes; content ignored), FNAME and FCOMMENT (bytes up to and
+ *        including a NUL; content ignored), FHCRC (2 bytes, little endian, must equal the low 16 bits of the CRC32 of ALL the
+ *        header bytes before it, from the first magic byte). A header cut anywhere inside these (input ends before the
+ *        field is complete, a name without its NUL, a length past the input) is `bad_gzip`.
+ *     b. Deflate data: inflated with no dictionary; a stream that is invalid, or ends before its final block is complete
+ *        (it needs more input), is `bad_gzip`. Its end is where the final block ends: nothing is read past it but the trailer.
+ *     c. Trailer: 8 bytes after it, CRC32 of the inflated bytes, then ISIZE = their length modulo 2^32 (both little endian);
+ *        a cut trailer, a wrong CRC32 or a wrong ISIZE is `bad_gzip`. Both are checked for every member.
+ *     d. After a member: the end of input ends the stream. A byte that is not zero starts another member (an invalid one is
+ *        `bad_gzip`, so "garbage, then zeros" is `bad_gzip`). A zero byte ends the gzip stream: only zero bytes may follow,
+ *        at most `maxTrailingZeros` (1024; real `npm pack` output has none), else `trailing_data` (so "zeros, then another
+ *        valid member" is `trailing_data`, and zeros then garbage too).
+ *     e. The inflated tar is limited to `maxInflatedBytes` over all members (exactly that many is fine, one more is `too_large`),
+ *        enforced while inflating. Which fault wins when a member is broken AND the limit is exceeded: the one met first in
+ *        stream order, the limit being met at the byte that makes the output one over. So a bad CRC, a bad ISIZE, a cut trailer,
+ *        garbage or a bad later member AFTER the member that crosses the limit lose: `too_large`. A header or deflate fault
+ *        BEFORE the crossing wins: `bad_gzip`. A deflate fault within the same inflate chunk as the crossing is not pinned
+ *        (a port may give either code; the corpus has no such case).
  *  2. Names are ASCII: every byte of the name and prefix fields is 0x20..0x7e, not a backslash, else `bad_path`. A byte >= 0x80
  *     (so any UTF-8, NFC or NFD text, a BOM, a lone surrogate) is refused: this is what makes limits, comparison and case folding
  *     identical in every language. Names are limits-checked in bytes (= characters) of `package/...` without a folder's final `/`.
@@ -46,7 +65,27 @@
  * Why ASCII: real theme packages use ASCII names; Unicode simple case folding of NFC text differs between ICU, Python and .NET
  * versions, so no text rule could be copied exactly.
  */
-import { gunzipSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
+
+const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        table[n] = c >>> 0;
+    }
+    return table;
+})();
+
+/** CRC32 (polynomial 0xEDB88320, unsigned) by table: the fallback where `zlib.crc32` does not exist. Internal; exported for the test only. */
+export function crc32Table(data: Uint8Array): number {
+    let c = 0xffffffff;
+    for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+}
+
+/** `zlib.crc32` exists from Node 22.2 / 20.15 only; a named import of it would break the module load on older Node. */
+const crc32 = (data: Uint8Array): number => (typeof (zlib as { crc32?: unknown }).crc32 === 'function' ? (zlib as unknown as { crc32(d: Uint8Array): number }).crc32(data) : crc32Table(data)) >>> 0;
 
 export const TARBALL_LIMITS = {
     /** The tar stream after inflating (the files and their headers and padding); checked while inflating. */
@@ -146,6 +185,62 @@ function pathOf(raw: string, directory: boolean): string {
     return segments.slice(1).join('/');
 }
 
+/** The inflated tar of a gzip stream (rule 1): header, raw deflate with a size cap, trailer, member by member. */
+function gunzipMembers(bytes: Buffer, limits: typeof TARBALL_LIMITS): Buffer {
+    const bad = (why: string): never => fail('bad_gzip', `the package is not valid gzip (${why})`);
+    const parts: Buffer[] = [];
+    let total = 0;
+    let at = 0;
+    do {
+        if (at + 10 > bytes.length) bad('cut header');
+        if (bytes[at] !== 0x1f || bytes[at + 1] !== 0x8b) bad('no gzip magic');
+        if (bytes[at + 2] !== 8) bad('compression method is not deflate');
+        const flags = bytes[at + 3];
+        if (flags & 0xe0) bad('reserved flag bits are set');
+        let p = at + 10;
+        if (flags & 0x04) {
+            if (p + 2 > bytes.length) bad('cut extra field');
+            p += 2 + bytes.readUInt16LE(p);
+            if (p > bytes.length) bad('cut extra field');
+        }
+        for (const flag of [0x08, 0x10]) {
+            if (!(flags & flag)) continue;
+            const end = bytes.indexOf(0, p);
+            if (end < 0) bad('cut name or comment');
+            p = end + 1;
+        }
+        if (flags & 0x02) {
+            if (p + 2 > bytes.length) bad('cut header checksum');
+            if (bytes.readUInt16LE(p) !== (crc32(bytes.subarray(at, p)) & 0xffff)) bad('wrong header checksum');
+            p += 2;
+        }
+        let out: Buffer;
+        let used: number;
+        try {
+            // `maxOutputLength` is at least 1 so that an empty member after the limit is read; the sum is checked below
+            const result = zlib.inflateRawSync(bytes.subarray(p), { maxOutputLength: Math.max(1, limits.maxInflatedBytes - total), info: true } as never) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+            out = result.buffer;
+            used = result.engine.bytesWritten;
+        } catch (err) {
+            if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') return fail('too_large', 'the package is too large unpacked');
+            return bad('invalid or cut deflate data');
+        }
+        if (total + out.length > limits.maxInflatedBytes) return fail('too_large', 'the package is too large unpacked');
+        const trailer = p + used;
+        if (trailer + 8 > bytes.length) bad('cut trailer');
+        if (bytes.readUInt32LE(trailer) !== crc32(out) || bytes.readUInt32LE(trailer + 4) !== out.length % 4294967296) bad('wrong CRC32 or size');
+        parts.push(out);
+        total += out.length;
+        at = trailer + 8;
+        if (at < bytes.length && bytes[at] === 0) {
+            for (let i = at; i < bytes.length; i++) if (bytes[i] !== 0) return fail('trailing_data', 'bytes after the gzip stream are not a few zero bytes');
+            if (bytes.length - at > limits.maxTrailingZeros) return fail('trailing_data', 'bytes after the gzip stream are not a few zero bytes');
+            at = bytes.length;
+        }
+    } while (at < bytes.length);
+    return parts.length === 1 ? parts[0] : Buffer.concat(parts);
+}
+
 /**
  * The files of an npm tarball, by path inside the package (without `package/`). Throws {@link TarballError}.
  * `options` can only lower the limits.
@@ -156,32 +251,26 @@ export function readNpmTarball(bytes: Buffer, options: Partial<typeof TARBALL_LI
         const value = options[key];
         if (typeof value === 'number' && value > 0 && value < limits[key]) limits[key] = value;
     }
-    let tar: Buffer;
-    let used: number;
-    try {
-        // `bytesWritten` is where the last member ended: node stops at a zero byte after a member and leaves the rest unread
-        const result = gunzipSync(bytes, { maxOutputLength: limits.maxInflatedBytes, info: true } as never) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
-        tar = result.buffer;
-        used = result.engine.bytesWritten;
-    } catch (err) {
-        const code = (err as { code?: string }).code;
-        return fail(code === 'ERR_BUFFER_TOO_LARGE' ? 'too_large' : 'bad_gzip', code === 'ERR_BUFFER_TOO_LARGE' ? 'the package is too large unpacked' : 'the package is not valid gzip');
-    }
-
-    if (used < bytes.length && (bytes.length - used > limits.maxTrailingZeros || !isZero(bytes, used, bytes.length))) return fail('trailing_data', 'bytes after the gzip stream are not a few zero bytes');
+    const tar = gunzipMembers(bytes, limits);
 
     const files = new Map<string, Buffer>();
     const seen = new Map<string, 'file' | 'dir'>();
     let total = 0;
+    /** Every proper ancestor path of every claimed path: a file whose path is in here has entries below it (no scan of `seen`). */
+    const parents = new Set<string>();
     /** Records a file or folder entry by its folded path; refuses a repeat and a file that is also a folder (any order). */
     const claim = (key: string, kind: 'file' | 'dir'): void => {
         const same = seen.get(key);
         if (same) return fail(same === kind ? 'duplicate' : 'conflict', `${key} appears twice`);
         const parts = key.split('/');
+        const above: string[] = [];
         for (let i = 1; i < parts.length; i++) {
-            if (seen.get(parts.slice(0, i).join('/')) === 'file') return fail('conflict', `${key} is inside a file`);
+            const parent = parts.slice(0, i).join('/');
+            if (seen.get(parent) === 'file') return fail('conflict', `${key} is inside a file`);
+            above.push(parent);
         }
-        if (kind === 'file') for (const other of seen.keys()) if (other.startsWith(`${key}/`)) return fail('conflict', `${key} is also a folder`);
+        if (kind === 'file' && parents.has(key)) return fail('conflict', `${key} is also a folder`);
+        for (const parent of above) parents.add(parent);
         seen.set(key, kind);
     };
     let at = 0;
