@@ -344,7 +344,7 @@ export class QdSiteBuilder {
             mcpProviders: [new SiteMcpToolProvider(service)],
             shared: [{ name: 'site', value: service }],
             // The steps for the flows plugin (the server shares them as `flows.steps:site`); nothing reads them without it
-            flowSteps: { plugin: 'site', steps: createSiteFlowSteps(service, { scopeOf: async (flowId) => service.options.flows?.()?.scopeOf?.(flowId) ?? null }) },
+            flowSteps: { plugin: 'site', steps: createSiteFlowSteps(service, { scopeOf: async (flowId, version) => (service.options.flows?.() as { scopeOf?: (id: string, v?: number) => Promise<{ plugin: string; id: string } | null> } | undefined)?.scopeOf?.(flowId, version) ?? null }) },
             service,
             store,
             ready,

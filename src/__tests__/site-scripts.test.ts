@@ -207,3 +207,24 @@ describe('site scripts on a protected server', () => {
         expect((await call('get', `/sites/${site.id}/scripts`, tokens.scripter)).body.scripts).toHaveLength(1);
     });
 });
+
+describe('activating an old version', () => {
+    it('a version with scripts the site no longer has needs site:scripts (403 scripts_differ naming them); one with fewer scripts does not', async () => {
+        const { h, a, site } = await start();
+        await a.put(`/sites/${site.id}`, { scripts: [code(), { id: 'chat', name: 'Chat', enabled: true, kind: 'external', src: 'https://chat.example.com/w.js', placement: 'bodyEnd', pages: 'all', consent: 'none' }] });
+        const v1 = await publish(a, site.id, [site.homePageId]);
+        await a.put(`/sites/${site.id}`, { scripts: [] });
+        const v2 = await publish(a, site.id, []);
+        const service = (h.plugin as any).service;
+        const without = { signedIn: true, can: (p: string) => p !== 'site:scripts' };
+        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ', extra: { scripts: expect.arrayContaining(['chat.example.com']) } });
+        expect((await a.get(`/sites/${site.id}`)).body.activeVersionId).toBe(v2.id);
+        expect((await service.activateVersion(v1.id, { signedIn: true, can: () => true })).id).toBe(v1.id);
+        // back to the version with no scripts is always allowed
+        expect((await service.activateVersion(v2.id, without)).id).toBe(v2.id);
+        // a site that still has the script may go back to a version that has it
+        await a.put(`/sites/${site.id}`, { scripts: [code()] });
+        const v3 = await publish(a, site.id, []);
+        expect((await service.activateVersion(v3.id, without)).id).toBe(v3.id);
+    });
+});

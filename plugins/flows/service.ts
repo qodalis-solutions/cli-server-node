@@ -775,8 +775,15 @@ export class FlowsService {
      * definition source switches by its file (`enabledBySource`) is left alone. Done by the plugin on its own account (`by` names who asked); answers how many were disabled.
      */
     /** What a flow belongs to (`{ plugin, id }`), or null: the site plugin's steps use it to keep a flow scoped to a site inside that site. */
-    async scopeOf(idOrName: string): Promise<FlowScope | null> {
-        return (await this.store.getFlow(idOrName))?.scope ?? null;
+    async scopeOf(idOrName: string, version?: number): Promise<FlowScope | null> {
+        const flow = await this.store.getFlow(idOrName);
+        if (!flow) return null;
+        // a run of a published version is bound by the scope that version declares, not by the draft's
+        if (version && version > 0) {
+            const found = await this.store.getVersion(flow.id, version);
+            if (found) return scopeOf(found.definition);
+        }
+        return flow.scope ?? null;
     }
 
     async disableScope(scope: FlowScope, by: string): Promise<number> {

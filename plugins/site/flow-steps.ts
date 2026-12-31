@@ -7,7 +7,8 @@ export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pages
 
 export interface SiteFlowOptions {
     /** What the flow belongs to (`{ plugin: 'site', id }`), or null: a flow scoped to a site may only touch that site. */
-    scopeOf?(flowId: string): Promise<{ plugin: string; id: string } | null>;
+    /** The scope of the flow as the running version declares it (`version` 0 or absent: the draft's). */
+    scopeOf?(flowId: string, version?: number): Promise<{ plugin: string; id: string } | null>;
 }
 
 /** The run's identity as the site service knows it: what the flow grants (a flow lists the permissions it holds), nothing more. */
@@ -35,9 +36,10 @@ const siteProperty = { type: 'string', title: 'Site', description: 'The site (it
  * it again for the run's identity.
  */
 export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowOptions = {}): FlowStepType[] {
-    // A flow scoped to a site (`scope: { plugin: 'site', id }`) works on that site only: a step naming something of another site fails (`out_of_scope`)
+    // A flow scoped to a site (`scope: { plugin: 'site', id }`) works on that site only: a step naming something of another site fails (`out_of_scope`). The scope is the one the running
+    // version declares; it is a guard against mistakes, not a permission (site permissions are global).
     const inScope = async (ctx: FlowStepContext, siteId: string): Promise<void> => {
-        const scope = await options.scopeOf?.(ctx.flow.id);
+        const scope = await options.scopeOf?.(ctx.flow.id, ctx.flow.version);
         if (scope && scope.plugin === 'site' && scope.id !== siteId) throw new FlowStepError('out_of_scope', 'this flow belongs to another site');
     };
     const siteOf = async (ctx: FlowStepContext) => {
@@ -75,6 +77,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
             requiredPermissions: [SitePermissions.Publish],
             async execute(ctx) {
                 const site = await siteOf(ctx);
+                await inScope(ctx, site.id);
                 return run(async () => {
                     const wanted = Array.isArray(ctx.config.pages) ? (ctx.config.pages as unknown[]).map((p) => String(p)).filter(Boolean) : [];
                     const ids: string[] = [];
@@ -106,6 +109,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
             requiredPermissions: [SitePermissions.Publish],
             async execute(ctx) {
                 const site = await siteOf(ctx);
+                await inScope(ctx, site.id);
                 return run(async () => {
                     const ref = String(ctx.config.page ?? '').trim();
                     const page = ref ? await service.findPage(site.id, ref) : undefined;
@@ -137,6 +141,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
             requiredPermissions: [SitePermissions.Design],
             async execute(ctx) {
                 const site = await siteOf(ctx);
+                await inScope(ctx, site.id);
                 const theme = String(ctx.config.theme ?? '').trim();
                 if (!theme) throw new FlowStepError('config_error', 'the theme is required');
                 return run(async () => {
@@ -159,6 +164,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
             requiredPermissions: [SitePermissions.Publish],
             async execute(ctx) {
                 const site = await siteOf(ctx);
+                await inScope(ctx, site.id);
                 return run(async () => {
                     const note = typeof ctx.config.note === 'string' && ctx.config.note ? ctx.config.note.slice(0, 500) : 'Rebuilt';
                     const version = await service.publish(site.id, { publish: [], unpublish: [], note }, callerOf(ctx));
@@ -188,6 +194,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
                 const status = String(ctx.config.status ?? '');
                 if (!id) throw new FlowStepError('config_error', 'the submission is required');
                 if (!(['read', 'spam', 'approved'] as readonly string[]).includes(status) || !(SUBMISSION_STATUSES as readonly string[]).includes(status)) throw new FlowStepError('config_error', 'status must be read, spam or approved');
+                await inScope(ctx, await service.submissionSiteId(id));
                 return run(async () => {
                     await service.updateSubmission(id, { status }, callerOf(ctx));
                     return { port: 'out', output: { submissionId: id, status } };

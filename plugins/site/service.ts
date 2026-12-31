@@ -2939,11 +2939,25 @@ export class SiteService {
         // Serialised with publish (and other activations) of the same site, so the active version is always one that was chosen last
         const { version, site } = await this.locked(`publish:${first.site.id}`, async () => {
             const current = await this.requireVersion(id);
+            // A version that carries scripts the site does not have now (removed on purpose, maybe because they were compromised) comes back only with `site:scripts`
+            const extra = await this.scriptsOnlyIn(current.version, current.site);
+            if (extra.length && !caller.can(SitePermissions.Scripts)) {
+                throw new SiteError(`this version runs scripts the site no longer has (${extra.join(', ')}); activating it needs ${SitePermissions.Scripts}`, 403, undefined, 'scripts_differ', { scripts: extra });
+            }
             await this.store.setActiveVersion(current.site.id, current.version.id, this.iso());
             return current;
         });
         await this.audit('site.version.activate', caller, `version:${id}`, `Version ${version.number} of "${site.name}" activated`, { siteId: site.id, versionId: id, number: version.number });
         return this.versionJson(version, version.id);
+    }
+
+    /** The owner's script files (by address) and outside hosts a version has that the site's own scripts do not have now. */
+    private async scriptsOnlyIn(version: VersionRecord, site: SiteRecord): Promise<string[]> {
+        const engine = new Set(Object.values(engineScripts).map((e) => e.address));
+        const now = new Set([...siteScriptBodies(site.scripts).keys()].filter((a) => !engine.has(a)));
+        const hosts = scriptHostsOf(site.scripts ?? []);
+        const files = (await this.store.listVersionFiles(version.id)).map((f) => f.path).filter((p) => /^\/assets\/site\.[0-9a-f]{20}\.js$/.test(p) && !engine.has(p));
+        return [...files.filter((p) => !now.has(p)), ...(version.scriptHosts ?? []).filter((h) => !hosts.has(h))];
     }
 
     async deleteVersion(id: string, caller: SiteCaller): Promise<void> {
