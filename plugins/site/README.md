@@ -184,7 +184,7 @@ GET    /forms/{id}/submissions[/export]    PATCH|DELETE /submissions/{id}
 GET|POST /sites/{id}/media (JSON { path, alt?, width?, height? } links a file of Files; multipart: file, alt, width?, height? uploads into the site's mediaFolder and links)     GET|PUT|DELETE /media/{id}     GET /media/{id}/usage
 GET|POST /sites/{id}/redirects       DELETE /redirects/{id}
 GET    /sites/{id}/data/collections  POST /sites/{id}/data/rows       (dynamic data)
-GET    /themes/store[?q]  POST /themes/store/install  /themes/{id}/update  /themes/{id}/trust   (themes of the Plugin store, see CHOICES; the store's review of scripts counts only over an https store, even `localhost` is not trusted over http)
+GET    /themes/store[?q]  POST /themes/store/install  /themes/{id}/update  /themes/{id}/trust {trusted, version, integrity}   (themes of the Plugin store, see CHOICES; the store's review of scripts counts only over an https store, even `localhost` is not trusted over http)
 GET    /themes[?q]  /themes/{id}  /themes/{id}/files/{path}  /themes/{id}/download     POST /themes/check|upload     DELETE /themes/{id}
 POST   /sites/{id}/theme  /sites/{id}/theme/export  /sites/{id}/preview     GET /catalog?site={id}     (themes, see below)
 GET|POST /datasets   POST /datasets/test   GET|PUT|DELETE /datasets/{id}   (site:admin, need the data explorer)
@@ -357,7 +357,7 @@ A button can start a flow ("Request a callback", "Notify me"): the site owns **a
 
 ## Blocks from other plugins
 
-Any server plugin can add blocks to the builder, and those blocks may run JavaScript for visitors. The site plugin shares the service `site.blocks` (`services.get('site.blocks')`; a plugin that finds none goes on without blocks):
+Any server plugin can add blocks to the builder, and those blocks may run JavaScript for visitors. The site plugin shares the service `site.blocks` and nothing else (`services.get('site.blocks')`; a plugin that finds none goes on without blocks). A plugin the server loaded gets it bound to its own identity: `register(pack)` takes the owner from the server, never from the pack or an argument, and the plugin must declare `site-blocks` (and `visitor-scripts` for a pack with scripts) in its entry:
 
 ```ts
 const result = context.services.get<{ register(pack: BlockPack): { ok: boolean; errors: unknown[] }; unregister(id: string): boolean }>('site.blocks')?.register({
