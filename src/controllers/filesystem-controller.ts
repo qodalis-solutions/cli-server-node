@@ -1,8 +1,12 @@
 import express, { Router, Request, Response, RequestHandler } from 'express';
 import multer from 'multer';
 import { IFileStorageProvider, mimeOf } from '@qodalis/server-plugin-filesystem';
-import { pageOf, pagingOf, readPaging } from '@qodalis/server-abstractions';
+import { hasQdPermission, pageOf, pagingOf, readPaging } from '@qodalis/server-abstractions';
+import type { FileUsageCaller } from '@qodalis/server-plugin-filesystem';
 import { createLogger } from '../utils/logger';
+
+/** What providers of file usage may know about who asks: without a signed-in caller (a server without sign-in) the server's own, which sees everything. */
+const usageCallerOf = (req: Request): FileUsageCaller | undefined => (req.qdServerAuth ? { can: (permission) => hasQdPermission(req.qdServerAuth!.permissions, permission) } : undefined);
 import { DEFAULT_MAX_UPLOAD_BYTES, FileSystemApiOptions } from '../filesystem/filesystem-options';
 import { FileService, ConflictPolicy, UploadFile, readListQuery } from '../filesystem/file-service';
 import { FsApiError, describeError } from '../filesystem/fs-errors';
@@ -427,7 +431,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
 
     router.post('/usage', jsonBody, async (req: Request, res: Response) => {
         try {
-            res.json(await files.usages(req.body?.paths));
+            res.json(await files.usages(req.body?.paths, usageCallerOf(req)));
         } catch (err) {
             fail('usage', err, res);
         }
@@ -438,7 +442,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
             const targetPath = text(req.query.path);
             logger.debug('rm path=%s', targetPath);
             if (!targetPath) throw new FsApiError(400, 'invalid_request', 'Missing required query parameter: path', { field: 'path' });
-            const result = await files.remove(targetPath, { recursive: flag(req.query.recursive, true), force: flag(req.query.force, false) });
+            const result = await files.remove(targetPath, { recursive: flag(req.query.recursive, true), force: flag(req.query.force, false), caller: usageCallerOf(req) });
             audit(req, 'fs.delete', targetPath);
             res.json({ deleted: targetPath, ...(result.warning ? { warning: result.warning } : {}) });
         } catch (err) {
@@ -448,7 +452,7 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
 
     router.post('/rm', jsonBody, async (req: Request, res: Response) => {
         try {
-            const outcome = await files.removeMany(req.body?.paths, { recursive: flag(req.body?.recursive, true), force: flag(req.body?.force, false) });
+            const outcome = await files.removeMany(req.body?.paths, { recursive: flag(req.body?.recursive, true), force: flag(req.body?.force, false), caller: usageCallerOf(req) });
             const removed = worked(outcome.results, 'from');
             if (removed.length > 0) audit(req, 'fs.delete', `${removed.length} of ${outcome.results.length}: ${removed.join(', ')}`);
             res.status(outcome.status).json({ results: outcome.results });

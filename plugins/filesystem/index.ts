@@ -3,7 +3,7 @@ export { createFilesystemFlowSteps } from './flow-steps';
 export { FileEntry, FileStat, FileRoot, WriteCondition, SearchOptions, SearchHit, SearchResult } from './models';
 export { MIME_TABLE, DEFAULT_MIME, mimeOf, kindOfMime, FileKind } from './mime';
 export { storageOps, StorageOps, defaultEtag, defaultSearch, joinPath, withPathLock } from './provider-defaults';
-export { FileUsage, FileUsageProvider, FileUsageRegistry, getFileUsageRegistry, registerFileUsageProvider } from './file-usage';
+export { FileUsage, FileUsageCaller, FileUsageProvider, FileUsageRegistry, getFileUsageRegistry, registerFileUsageProvider } from './file-usage';
 export {
     FileNotFoundError,
     PermissionDeniedError,

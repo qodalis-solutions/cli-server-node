@@ -8,13 +8,18 @@ export interface FileUsage {
     link?: string;
 }
 
+/** Who is asking, as far as a provider needs to decide what it may show: absent means trusted code (the server itself), which sees everything. */
+export interface FileUsageCaller {
+    can(permission: string): boolean;
+}
+
 /** What a plugin tells the filesystem plugin about the files it links to. */
 export interface FileUsageProvider {
     plugin: string;
     /** Where each of the files is used (a path without usage may be left out of the map). */
-    usages(paths: string[]): Promise<Map<string, FileUsage[]>>;
+    usages(paths: string[], caller?: FileUsageCaller): Promise<Map<string, FileUsage[]>>;
     /** The usages of every file below `folder` (a prefix query); without it the filesystem API walks the folder and asks `usages`. */
-    usagesUnder?(folder: string): Promise<Map<string, FileUsage[]>>;
+    usagesUnder?(folder: string, caller?: FileUsageCaller): Promise<Map<string, FileUsage[]>>;
     /** A used file was moved or renamed: follow it. */
     onMoved?(from: string, to: string): Promise<void> | void;
     /** A used file was deleted. */

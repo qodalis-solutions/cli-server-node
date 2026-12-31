@@ -5,6 +5,7 @@ import {
     FileRoot,
     FileStat,
     FileUsage,
+    FileUsageCaller,
     FileUsageProvider,
     FileUsageRegistry,
     FileNotFoundError,
@@ -437,14 +438,14 @@ export class FileService {
      * Deletes a file or folder. A used file, or a folder with a used file inside, is refused (409 `in_use` with the usages) unless
      * `force`. `recursive` defaults to true (what `DELETE /rm` always did).
      */
-    async remove(path: string, options: { recursive?: boolean; force?: boolean } = {}): Promise<{ path: string; warning?: string }> {
+    async remove(path: string, options: { recursive?: boolean; force?: boolean; caller?: FileUsageCaller } = {}): Promise<{ path: string; warning?: string }> {
         const target = canonicalPath(path);
         if (target === '/') throw new FsApiError(400, 'invalid_target', 'The root cannot be deleted');
         const stat = await this.provider.stat(target);
         let warning: string | undefined;
         let used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }> = [];
         if (this.usage.size > 0) {
-            const found = await this.usedUnder(target, stat.type === 'directory');
+            const found = await this.usedUnder(target, stat.type === 'directory', options.caller);
             used = found.used;
             if (found.unknown) warning = 'usage_unknown';
             const listed = this.listUsages(used);
@@ -467,7 +468,7 @@ export class FileService {
     }
 
     /** Deletes several (per item results; `usages` on an `in_use` item). */
-    async removeMany(paths: unknown, options: { recursive?: boolean; force?: boolean } = {}): Promise<BatchOutcome> {
+    async removeMany(paths: unknown, options: { recursive?: boolean; force?: boolean; caller?: FileUsageCaller } = {}): Promise<BatchOutcome> {
         return this.batch(this.readSources(paths, 'paths'), async (path) => {
             const result = await this.remove(path, options);
             return { path: result.path, deleted: true, ...(result.warning ? { warning: result.warning } : {}) };
@@ -594,7 +595,7 @@ export class FileService {
 
     // ----- usage
     /** Where each path is used (a folder: what is used below it). */
-    async usages(paths: unknown): Promise<{ items: Array<{ path: string; usages: FileUsage[] }>; warning?: string }> {
+    async usages(paths: unknown, caller?: FileUsageCaller): Promise<{ items: Array<{ path: string; usages: FileUsage[] }>; warning?: string }> {
         const requested = this.readSources(paths, 'paths').map((p) => canonicalPath(p));
         const items: Array<{ path: string; usages: FileUsage[] }> = [];
         let unknown = false;
@@ -602,7 +603,7 @@ export class FileService {
             const merged: FileUsage[] = [];
             if (this.usage.size > 0) {
                 const stat = await this.provider.stat(path);
-                const found = await this.usedUnder(path, stat.type === 'directory');
+                const found = await this.usedUnder(path, stat.type === 'directory', caller);
                 unknown ||= found.unknown;
                 for (const { map } of found.used) for (const list of map.values()) for (const u of list) {
                     if (!merged.some((m) => m.plugin === u.plugin && m.label === u.label && m.link === u.link)) merged.push(u);
@@ -759,7 +760,7 @@ export class FileService {
     }
 
     /** The usages at `path` or (a folder) below it, per provider. A provider that throws is skipped: `unknown`. */
-    private async usedUnder(path: string, isFolder: boolean): Promise<{ used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }>; unknown: boolean }> {
+    private async usedUnder(path: string, isFolder: boolean, caller?: FileUsageCaller): Promise<{ used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }>; unknown: boolean }> {
         const used: Array<{ provider: FileUsageProvider; map: Map<string, FileUsage[]> }> = [];
         let unknown = false;
         let below: string[] | undefined;
@@ -767,9 +768,9 @@ export class FileService {
             try {
                 let map: Map<string, FileUsage[]>;
                 if (!isFolder) {
-                    map = await provider.usages([path]);
+                    map = await provider.usages([path], caller);
                 } else if (provider.usagesUnder) {
-                    map = await provider.usagesUnder(path);
+                    map = await provider.usagesUnder(path, caller);
                 } else {
                     if (below === undefined) {
                         const walked = await this.filesBelow(path);
@@ -780,7 +781,7 @@ export class FileService {
                             unknown = true;
                         }
                     }
-                    map = below.length > 0 ? await provider.usages(below) : new Map();
+                    map = below.length > 0 ? await provider.usages(below, caller) : new Map();
                 }
                 const filtered = new Map([...map].filter(([, list]) => list.length > 0));
                 if (filtered.size > 0) used.push({ provider, map: filtered });

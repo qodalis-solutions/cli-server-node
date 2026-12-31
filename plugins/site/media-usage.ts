@@ -13,8 +13,8 @@ export const SITE_USAGE_PROVIDER = 'site';
 export function createSiteUsageProvider(service: SiteService): FileUsageProvider {
     return {
         plugin: SITE_USAGE_PROVIDER,
-        usages: (paths) => service.fileUsages(paths.map(normalizeFilePath)),
-        usagesUnder: (folder) => service.fileUsagesUnder(normalizeFilePath(folder)),
+        usages: (paths, caller) => service.fileUsages(paths.map(normalizeFilePath), caller),
+        usagesUnder: (folder, caller) => service.fileUsagesUnder(normalizeFilePath(folder), caller),
         onMoved: (from, to) => service.fileMoved(from, to),
         onChanged: (path) => service.fileChanged(path),
         // A deleted file is not marked in the store: the status of a link is computed from the file when it is listed or validated

@@ -4549,15 +4549,21 @@ export class SiteService {
         return `${SITE_CONSOLE_PREFIX}?site=${encodeURIComponent(siteId)}&tab=media`;
     }
 
-    private async describeLinks(links: MediaRecord[]): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+    private async describeLinks(links: MediaRecord[], caller?: { can(permission: string): boolean }): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
         const out = new Map<string, Array<{ plugin: string; label: string; link: string }>>();
         const sites = new Map<string, SiteRecord | undefined>();
         for (const m of links) {
             if (!sites.has(m.siteId)) sites.set(m.siteId, await this.store.getSite(m.siteId));
             const site = sites.get(m.siteId);
             if (!site) continue;
-            const count = (await this.mediaUsage(m.id)).pages.length;
             const list = out.get(m.path) ?? [];
+            // a name, a page count and a link to a site are for those who may read the site; the others learn only that a site uses the file
+            if (caller && !caller.can(SitePermissions.Read)) {
+                if (!list.length) list.push({ plugin: 'site', label: 'Used by a site', link: '' });
+                out.set(m.path, list);
+                continue;
+            }
+            const count = (await this.mediaUsage(m.id)).pages.length;
             list.push({ plugin: 'site', label: `Site ${site.name}: ${count} ${count === 1 ? 'page' : 'pages'}`, link: this.fileUsageLink(site.id) });
             out.set(m.path, list);
         }
@@ -4565,13 +4571,13 @@ export class SiteService {
     }
 
     /** Where the files at `paths` are linked (every link counts, also one no page uses yet). */
-    fileUsages(paths: string[]): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
-        return this.store.mediaAtPaths(paths).then((links) => this.describeLinks(links));
+    fileUsages(paths: string[], caller?: { can(permission: string): boolean }): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+        return this.store.mediaAtPaths(paths).then((links) => this.describeLinks(links, caller));
     }
 
     /** Where the files below `folder` are linked (a prefix query). */
-    fileUsagesUnder(folder: string): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
-        return this.store.mediaUnder(folder).then((links) => this.describeLinks(links));
+    fileUsagesUnder(folder: string, caller?: { can(permission: string): boolean }): Promise<Map<string, Array<{ plugin: string; label: string; link: string }>>> {
+        return this.store.mediaUnder(folder).then((links) => this.describeLinks(links, caller));
     }
 
     /** A linked file was moved or renamed: every link to `from` follows it (`path`, `name`; the public address of the id stays valid). */

@@ -1,9 +1,14 @@
 import { IFileStorageProvider } from '@qodalis/server-plugin-filesystem';
+import { hasQdPermission } from '@qodalis/server-abstractions';
+import type { QdServerAuthContext } from '../../auth/qd-server-auth';
 import { BatchOutcome, FileService } from '../../filesystem/file-service';
 import { describeError } from '../../filesystem/fs-errors';
 import { createLogger } from '../../utils/logger';
 import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
+
+/** What providers of file usage may know about who asks (none: a server without sign-in, which sees everything). */
+const callerOf = (auth: QdServerAuthContext | undefined) => (auth ? { can: (permission: string) => hasQdPermission(auth.permissions, permission) } : undefined);
 
 export const FS_READ_DEFAULT_MAX_BYTES = 262_144;
 
@@ -199,9 +204,9 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 ),
                 requiredPermissions: [P.FilesWrite],
                 annotations: { destructiveHint: true },
-                call: (args) =>
+                call: (args, ctx) =>
                     run(async () => {
-                        await this.files.remove(args.path as string, { recursive: (args.recursive as boolean | undefined) ?? false, force: (args.force as boolean | undefined) ?? false });
+                        await this.files.remove(args.path as string, { recursive: (args.recursive as boolean | undefined) ?? false, force: (args.force as boolean | undefined) ?? false, caller: callerOf(ctx.auth) });
                         return mcpJson({ deleted: args.path }, `Deleted ${args.path}`);
                     }),
             },
@@ -280,9 +285,9 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                 inputSchema: mcpObjectSchema({ paths: { type: 'array', items: { type: 'string' }, description: 'File or directory paths' } }, ['paths']),
                 requiredPermissions: [P.FilesRead],
                 annotations: { readOnlyHint: true },
-                call: (args) =>
+                call: (args, ctx) =>
                     run(async () => {
-                        const result = await this.files.usages(args.paths);
+                        const result = await this.files.usages(args.paths, callerOf(ctx.auth));
                         const text = result.items.map((i) => `${i.path}: ${i.usages.length === 0 ? 'not used' : i.usages.map((u) => u.label).join('; ')}`).join('\n');
                         return mcpJson({ ...result }, text);
                     }),
