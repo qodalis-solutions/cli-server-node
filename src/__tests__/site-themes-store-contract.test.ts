@@ -36,14 +36,14 @@ d('what the real store answers for /resolve', () => {
     };
     const answers: Record<string, { body: unknown; install: [number, string | undefined]; trustKept: boolean }> = {
         'a version that exists but is not listed (unlisted, flagged, rejected or the plugin taken down)': { body: { matches: [{ name: NAME, version: '1.0.0', listed: false, status: 'unlisted' }] }, install: [404, 'theme_not_found'], trustKept: false },
-        'a package or a version the store does not know': { body: { matches: [] }, install: [404, 'theme_not_found'], trustKept: false },
+        'a package or a version the store does not know': { body: { matches: [] }, install: [404, 'theme_not_found'], trustKept: true },
         'a version that does not fit this server (the older shape for an unlisted one too): compatible false, no version': { body: { matches: [{ name: NAME, shortName: 'harbor', kind: 'site-theme', compatible: false, version: null, reason: 'version 1.0.0 is not listed' }] }, install: [409, 'theme_incompatible'], trustKept: false },
-        'another package with the same short name': { body: { matches: [{ name: '@other/site-theme-harbor', shortName: 'harbor', kind: 'site-theme', version: '1.0.0', compatible: true }] }, install: [404, 'theme_not_found'], trustKept: false },
-        'a list that is not a list': { body: { matches: 'nothing' }, install: [503, 'store_unavailable'], trustKept: false },
-        'something that is not an answer': { body: ['x'], install: [503, 'store_unavailable'], trustKept: false },
+        'another package with the same short name': { body: { matches: [{ name: '@other/site-theme-harbor', shortName: 'harbor', kind: 'site-theme', version: '1.0.0', compatible: true }] }, install: [404, 'theme_not_found'], trustKept: true },
+        'a list that is not a list': { body: { matches: 'nothing' }, install: [503, 'store_unavailable'], trustKept: true },
+        'something that is not an answer': { body: ['x'], install: [503, 'store_unavailable'], trustKept: true },
     };
     for (const [what, a] of Object.entries(answers)) {
-        it(`${what}: install ${a.install.join(' ')}, trust ${a.trustKept ? 'kept' : 'withdrawn'}`, async () => {
+        it(`${what}: install ${a.install.join(' ')}, trust ${a.trustKept ? 'kept (unconfirmed)' : 'withdrawn'}`, async () => {
             const net = published();
             const env = await start(net);
             expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
@@ -51,18 +51,21 @@ d('what the real store answers for /resolve', () => {
             const res = await env.post('/themes/store/install', { name: NAME, version: '1.0.0', replace: true });
             expect([res.status, res.body.code]).toEqual(a.install);
             await env.check();
-            expect((await env.get('/themes/harbor')).body.trusted).toBe(a.trustKept);
+            const now = (await env.get('/themes/harbor')).body;
+            expect(now.trusted).toBe(a.trustKept);
+            expect(typeof now.trust.unconfirmedSince === 'string').toBe(a.trustKept);
         });
     }
 
-    it('a 404 of the store is "no such theme": the install is theme_not_found, the check withdraws', async () => {
+    it('a 404 of the store is "no such theme": the install is theme_not_found, the check keeps the trust and notes that it is unconfirmed', async () => {
         const net = published();
         const env = await start(net);
         await env.post('/themes/store/install', { name: NAME });
         net.resolveAnswer = () => ({ status: 404, body: { error: 'not found' } });
         expect((await env.post('/themes/store/install', { name: NAME, version: '1.0.0', replace: true })).body.code).toBe('theme_not_found');
         await env.check();
-        expect((await env.get('/themes/harbor')).body.trusted).toBe(false);
+        const kept = (await env.get('/themes/harbor')).body;
+        expect([kept.trusted, kept.trust.unconfirmedSince]).toEqual([true, expect.any(String)]);
     });
 
     it('the positive answer (the item of the exact version) keeps the trust', async () => {

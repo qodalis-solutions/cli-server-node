@@ -386,6 +386,8 @@ export interface ThemeTrust {
     /** Who set `trusted` last and when (the installer for a store theme, the administrator who marked it). */
     by?: string | null;
     at?: string;
+    /** Store-given trust only: since when the Plugin store has answered nothing but "I do not know" (404, an empty list, another package, an unknown shape); cleared by a definite answer. */
+    unconfirmedSince?: string;
 }
 
 export interface ThemeRecord {

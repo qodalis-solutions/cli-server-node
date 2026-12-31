@@ -452,7 +452,7 @@ export class SiteThemes {
                 const colors = { ...(theme.manifest.tokens.colors as unknown as Record<string, string>), ...((s.tokens as { colors?: Record<string, string> }).colors ?? {}) };
                 return { id: s.id, name: s.name, primary: colors.primary ?? null, background: colors.background ?? null };
             }),
-            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, reviewed: theme.trust.reviewed ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
+            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, unconfirmedSince: theme.trust.unconfirmedSince ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, reviewed: theme.trust.reviewed ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
         };
     }
 
@@ -508,14 +508,20 @@ export class SiteThemes {
         return this.item(await this.require(id));
     }
 
-    /** Takes back a trust the Plugin store gave (it no longer stands behind those scripts); audited with the reason. An administrator's decision is never touched here. */
-    async dropStoreTrust(id: string, reason: string, caller: SiteCaller): Promise<boolean> {
+    /**
+     * Changes the trust the Plugin store gave (never an administrator's decision), only when the record under the lock is still the one that was checked (same version and
+     * integrity: an update that landed in between is not touched). `change` gets the current trust and answers the next one, or undefined for no change; the transition is
+     * audited with `note`. Answers whether something was written.
+     */
+    async changeStoreTrust(id: string, checked: { version: string; integrity: string }, change: (trust: ThemeTrust) => { trust: ThemeTrust; note: string } | undefined, caller: SiteCaller): Promise<boolean> {
         return this.o.locked(`theme:${id}`, async () => {
             const theme = await this.store.getTheme(id);
-            if (!theme || theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.trust.trusted) return false;
-            await this.store.setThemeTrust(id, { ...theme.trust, trusted: false, reviewed: false, at: this.o.now().toISOString() });
+            if (!theme || theme.source !== 'store' || theme.trust?.givenBy !== 'store' || theme.version !== checked.version || theme.integrity !== checked.integrity) return false;
+            const next = change(theme.trust);
+            if (!next) return false;
+            await this.store.setThemeTrust(id, next.trust);
             this.built.delete(id);
-            await this.o.audit('site.theme.trust', caller, `theme:${id}`, `Trust of theme "${theme.name}" withdrawn: ${reason}`, { themeId: id, trusted: false, version: theme.version });
+            await this.o.audit('site.theme.trust', caller, `theme:${id}`, `Trust of theme "${theme.name}": ${next.note}`, { themeId: id, trusted: next.trust.trusted, version: theme.version });
             return true;
         });
     }

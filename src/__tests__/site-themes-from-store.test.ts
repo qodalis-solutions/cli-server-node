@@ -354,14 +354,13 @@ d('trust the store gave is not a snapshot (review M2)', () => {
 
     const check = (env: Env) => (env.site as any).service.themeStore.checkTrust() as Promise<void>;
 
-    it('the check withdraws trust (audited) on every answer but a positive one of the store: not reviewed, version unlisted, flagged, plugin taken down, other scripts, package gone, not offered; only an unreachable store keeps it', async () => {
+    it('the check withdraws trust (audited) on every answer but a positive one of the store: not reviewed, version unlisted, flagged, plugin taken down, other scripts, not offered; only an unreachable store keeps it', async () => {
         const cases: Record<string, (net: FakeServerNet) => void> = {
             unreviewed: (net) => reviewedAt(net, false),
             'version unlisted': (net) => net.setThemeStatus(NAME, 'unlisted', '1.0.0'),
             'version flagged': (net) => net.setThemeStatus(NAME, 'flagged', '1.0.0'),
             'plugin taken down': (net) => net.setThemeStatus(NAME, 'taken_down'),
             'other scripts': (net) => net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: [{ path: 'js/harbor.js', sha256: 'a'.repeat(64) }] }] }),
-            'package gone': (net) => void net.themes.delete(NAME),
             'not offered to this server': (net) => net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, incompatible: 'needs site theme API 2', versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] }),
         };
         for (const [what, change] of Object.entries(cases)) {
@@ -387,6 +386,96 @@ d('trust the store gave is not a snapshot (review M2)', () => {
             expect([outage, (await env.get('/themes/harbor')).body.trusted]).toEqual([outage, true]);
             await cleanupServerHosts();
         }
+    });
+
+    const days = (env: Env, n: number) => (env.clock.now = new Date(env.clock.now.getTime() + n * 86_400_000));
+    const trustOf = async (env: Env) => (await env.get('/themes/harbor')).body;
+
+    it('an answer of "I do not know" (404, an empty list, another package, an unknown shape) keeps the trust and notes since when; seven days of nothing else withdraw it; a definite answer or a hiccup of the network changes the count not at all', async () => {
+        const net = new FakeServerNet();
+        reviewedAt(net, true);
+        const env = await start(net);
+        expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
+        const store = (env.site as any).service.themeStore;
+        // the reviewer's scratch scenario: the store is emptied, then restored
+        net.resolveAnswer = () => ({ status: 404, body: { error: 'not found' } });
+        await store.checkTrust();
+        const first = (await trustOf(env)).trust.unconfirmedSince;
+        expect([(await trustOf(env)).trusted, typeof first]).toEqual([true, 'string']);
+        days(env, 3);
+        net.resolveAnswer = () => ({ status: 200, body: { matches: [] } });
+        await store.checkTrust();
+        expect([(await trustOf(env)).trusted, (await trustOf(env)).trust.unconfirmedSince]).toEqual([true, first]);
+        // a network failure neither counts nor resets
+        days(env, 3);
+        net.resolveAnswer = () => 'network';
+        await store.checkTrust();
+        net.resolveAnswer = () => ({ status: 503, body: {} });
+        await store.checkTrust();
+        expect([(await trustOf(env)).trusted, (await trustOf(env)).trust.unconfirmedSince]).toEqual([true, first]);
+        // the store is healthy again: confirmed, the note is gone, the trust never left
+        net.resolveAnswer = undefined;
+        await store.checkTrust();
+        expect([(await trustOf(env)).trusted, (await trustOf(env)).trust.unconfirmedSince]).toEqual([true, null]);
+        expect(env.audit.filter((e) => e.event === 'site.theme.trust').map((e) => String(e.details))).toEqual([expect.stringMatching(/cannot confirm it .*kept for 7 days/), expect.stringMatching(/confirmed it again/)]);
+        // nothing but unknown answers for seven days: withdrawn
+        net.resolveAnswer = () => ({ status: 200, body: { matches: [{ name: '@other/pkg', version: '1.0.0' }] } });
+        await store.checkTrust();
+        days(env, 6);
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(true);
+        days(env, 1.01);
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(false);
+        expect(env.audit.at(-1)).toMatchObject({ event: 'site.theme.trust' });
+        expect(String(env.audit.at(-1)!.details)).toMatch(/could not confirm it for 7 days/);
+    });
+
+    it('trust the store withdrew comes back on a later positive answer for exactly the installed scripts; an administrator\'s no is never overridden; an administrator\'s yes is not touched', async () => {
+        const net = new FakeServerNet();
+        reviewedAt(net, true);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        const store = (env.site as any).service.themeStore;
+        reviewedAt(net, false);
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(false);
+        // still unreviewed: nothing changes; reviewed again with other scripts: nothing; with the installed ones: given back (audited)
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(false);
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: [{ path: 'js/harbor.js', sha256: 'b'.repeat(64) }] }] });
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(false);
+        reviewedAt(net, true);
+        await store.checkTrust();
+        expect(await trustOf(env)).toMatchObject({ trusted: true, trust: { givenBy: 'store', reviewed: true } });
+        expect(String(env.audit.at(-1)!.details)).toMatch(/given back/);
+        // an administrator's no stays whatever the store says, an administrator's yes is left alone when the store turns negative
+        const t = await trustOf(env);
+        await env.post('/themes/harbor/trust', { trusted: false, version: t.version, integrity: t.integrity });
+        await store.checkTrust();
+        expect((await trustOf(env)).trusted).toBe(false);
+        expect((await trustOf(env)).trust.givenBy).toBe('admin');
+        const t2 = await trustOf(env);
+        await env.post('/themes/harbor/trust', { trusted: true, version: t2.version, integrity: t2.integrity });
+        reviewedAt(net, false);
+        await store.checkTrust();
+        expect(await trustOf(env)).toMatchObject({ trusted: true, trust: { givenBy: 'admin' } });
+    });
+
+    it('a check acts only on the record it looked at: an update that landed in between is not touched', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }, { version: '1.0.1', files: harbor('1.0.1'), hasScripts: true }] });
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME, version: '1.0.0' });
+        const old = (await trustOf(env));
+        await env.post('/themes/store/install', { name: NAME, version: '1.0.1', replace: true });
+        expect((await trustOf(env)).trusted).toBe(true);
+        // the withdrawal of what was checked (1.0.0) arrives now
+        const themes = (env.site as any).service.themes;
+        const wrote = await themes.changeStoreTrust('harbor', { version: old.version, integrity: old.integrity }, (t: any) => ({ trust: { ...t, trusted: false }, note: 'withdrawn: test' }), { name: 'system', can: () => true });
+        expect(wrote).toBe(false);
+        expect((await trustOf(env)).trusted).toBe(true);
     });
 
     it('the check runs on a timer, without anyone listing themes, and ends with stop()', async () => {

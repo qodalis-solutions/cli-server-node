@@ -135,6 +135,13 @@ function sniffPicture(b: Buffer): string | undefined {
     return undefined;
 }
 
+const UNCONFIRMED_DAYS = 7;
+const omitUnconfirmed = (t: ThemeTrust): ThemeTrust => {
+    const { unconfirmedSince, ...rest } = t;
+    void unconfirmedSince;
+    return rest;
+};
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -453,12 +460,14 @@ export class SiteThemeStore {
         this.first = this.timer = undefined;
     }
 
-    /** Asks the store about every installed theme whose scripts the store vouched for, and withdraws the trust it no longer stands behind. One check runs at a time. */
+    /**
+     * Asks the store about every installed theme whose trust is the store's word (given, or withdrawn by it) and moves it between the states below. One check runs at a time.
+     */
     checkTrust(): Promise<void> {
         this.checking ??= (async () => {
             if (!this.o.api()) return;
             for (const theme of await this.o.themes.allRecords()) {
-                if (theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.trust.trusted || !theme.package) continue;
+                if (theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.package) continue;
                 await this.recheckTrust(theme).catch((err) => this.o.warn(`site: checking the trust of the theme ${theme.id} failed: ${err instanceof Error ? err.message : String(err)}`));
             }
         })().finally(() => {
@@ -468,35 +477,59 @@ export class SiteThemeStore {
     }
 
     /**
-     * Store-given trust is kept only on a positive answer: the same package and version, listed, `scriptsReviewed === true`, and `scripts` equal to the trusted ones. Every other
-     * answer of a store that can be reached withdraws it (audited): an unlisted or flagged version (`{ listed: false }`, or the older `compatible: false` with no version), no
-     * match, another package or version, a malformed answer. Only a failure to reach the store (the network, a 5xx) keeps it. An administrator's decision is never touched.
+     * What the store's answer to `/resolve?version=<installed>` says of a store theme:
+     * - `negative`: the item of this package and version says it is not listed, not offered, another version, `scriptsReviewed` is not true, or other scripts than the installed ones;
+     * - `positive`: that item is listed, reviewed, and lists exactly the installed scripts;
+     * - `unknown`: nothing definite (a 404, an empty list, another package, a shape this server does not know). A failure to reach the store is not an answer at all.
+     */
+    private judge(answer: unknown, theme: ThemeRecord): { is: 'positive' } | { is: 'negative' | 'unknown'; why: string } {
+        if (answer === undefined) return { is: 'unknown', why: 'the Plugin store answered "not found"' };
+        if (!isObject(answer) || !Array.isArray(answer.matches)) return { is: 'unknown', why: 'the Plugin store answered in a shape this server does not know' };
+        const item = answer.matches.filter(isObject).find((m) => m.name === theme.package);
+        if (!item) return { is: 'unknown', why: 'the Plugin store has no item of this package in its answer' };
+        if (item.listed === false) return { is: 'negative', why: `the Plugin store no longer lists this version (${text(item.status, 40) ?? 'not listed'})` };
+        if (item.compatible === false) return { is: 'negative', why: `the Plugin store does not offer this version (${text(item.reason, 200) ?? 'not compatible'})` };
+        if (item.version !== theme.version) return { is: 'negative', why: 'the Plugin store answered another version' };
+        const info = isObject(item.theme) ? item.theme : undefined;
+        if (info?.scriptsReviewed !== true) return { is: 'negative', why: 'the Plugin store no longer says its scripts are reviewed' };
+        if (!sameScripts(scriptsOf(info.scripts), theme.trust?.scripts)) return { is: 'negative', why: 'the scripts the Plugin store lists are not the ones installed' };
+        return { is: 'positive' };
+    }
+
+    /**
+     * The states of the store's word about a theme. Trusted: a definite negative withdraws at once; a positive keeps it (and clears `unconfirmedSince`); only "I do not know"
+     * answers keep it too, noting since when (`unconfirmedSince`), and withdraw it after 7 days of nothing else. Withdrawn by the store: a positive answer (https store,
+     * the installed scripts exactly) gives it back. A failure to reach the store (the network, a 5xx) changes nothing and resets nothing. An administrator's decision is
+     * never touched (those records are not looked at). Every transition is audited.
      */
     private async recheckTrust(theme: ThemeRecord): Promise<void> {
-        const name = theme.package!;
-        const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1', version: theme.version });
+        const qs = new URLSearchParams({ name: theme.package!, kind: 'site-theme', siteThemeApi: '1', version: theme.version });
         let answer: unknown;
         try {
             answer = await this.api().json(`/resolve?${qs}`);
         } catch {
             return;
         }
-        const reason = this.whyNotStanding(answer, theme);
-        if (reason) await this.o.themes.dropStoreTrust(theme.id, reason, this.o.system);
-    }
-
-    private whyNotStanding(answer: unknown, theme: ThemeRecord): string | undefined {
-        if (answer === undefined) return 'the Plugin store does not know this theme any more';
-        if (!isObject(answer) || !Array.isArray(answer.matches)) return 'the Plugin store answered in a shape this server does not know';
-        const item = answer.matches.filter(isObject).find((m) => m.name === theme.package);
-        if (!item) return 'the Plugin store has no version of this theme listed';
-        if (item.listed === false) return `the Plugin store no longer lists this version (${text(item.status, 40) ?? 'not listed'})`;
-        if (item.compatible === false) return `the Plugin store does not offer this version (${text(item.reason, 200) ?? 'not compatible'})`;
-        if (item.version !== theme.version) return 'the Plugin store answered another version';
-        const info = isObject(item.theme) ? item.theme : undefined;
-        if (info?.scriptsReviewed !== true) return 'the Plugin store no longer says its scripts are reviewed';
-        if (!sameScripts(scriptsOf(info.scripts), theme.trust?.scripts)) return 'the scripts the Plugin store lists are not the ones trusted';
-        return undefined;
+        const verdict = this.judge(answer, theme);
+        const httpsStore = this.api().url.startsWith('https://');
+        const now = new Date(this.o.now()).toISOString();
+        const checked = { version: theme.version, integrity: theme.integrity };
+        const system = this.o.system;
+        const change = (f: Parameters<SiteThemes['changeStoreTrust']>[2]) => this.o.themes.changeStoreTrust(theme.id, checked, f, system);
+        const trust = theme.trust!;
+        if (trust.trusted) {
+            if (verdict.is === 'positive') {
+                if (trust.unconfirmedSince) await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t) }, note: 'the Plugin store confirmed it again' } : undefined));
+            } else if (verdict.is === 'negative') {
+                await change((t) => (t.trusted ? { trust: { ...omitUnconfirmed(t), trusted: false, reviewed: false, at: now }, note: `withdrawn: ${verdict.why}` } : undefined));
+            } else if (!trust.unconfirmedSince) {
+                await change((t) => (t.trusted && !t.unconfirmedSince ? { trust: { ...t, unconfirmedSince: now }, note: `the Plugin store cannot confirm it (${verdict.why}); kept for ${UNCONFIRMED_DAYS} days` } : undefined));
+            } else if (new Date(now).getTime() - new Date(trust.unconfirmedSince).getTime() >= UNCONFIRMED_DAYS * 86_400_000) {
+                await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t), trusted: false, reviewed: false, at: now }, note: `withdrawn: the Plugin store could not confirm it for ${UNCONFIRMED_DAYS} days (${verdict.why})` } : undefined));
+            }
+        } else if (verdict.is === 'positive' && httpsStore) {
+            await change((t) => (!t.trusted && t.scripts && t.scripts.length > 0 ? { trust: { ...omitUnconfirmed(t), trusted: true, reviewed: true, at: now }, note: 'given back: the Plugin store lists and reviews exactly the installed scripts' } : undefined));
+        }
     }
 
     /** `POST /themes/{id}/update`: installs the newest version the store has of a theme that came from it (a version it already has is `updated: false`). */
