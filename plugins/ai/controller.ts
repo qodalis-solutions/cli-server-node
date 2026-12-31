@@ -160,10 +160,11 @@ function instantOf(raw: unknown, name: string, fallback: Date): Date {
 }
 
 const SUMS = ['input', 'output', 'cacheRead', 'cacheWrite', 'billable'] as const;
-type Totals = Record<(typeof SUMS)[number], number>;
+type Totals = Record<(typeof SUMS)[number], number> & { cost: number | null };
 function sumInto(map: Map<string, Totals & Record<string, unknown>>, key: string, label: Record<string, unknown>, row: Totals): void {
-    const t = map.get(key) ?? { ...label, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, billable: 0 };
+    const t = map.get(key) ?? { ...label, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, billable: 0, cost: null };
     for (const k of SUMS) t[k] += row[k];
+    if (row.cost !== null) t.cost = (t.cost ?? 0) + row.cost;
     map.set(key, t);
 }
 
@@ -425,8 +426,10 @@ export function createAiController(deps: AiApiDeps): Router {
                 sumInto(byModel, row.model, { model: row.model }, row);
                 sumInto(byDay, row.day, { day: row.day }, row);
             }
+            const names = await store.conversations.latestUserNames(people.items.map((p) => p.userId));
+            const items = people.items.map((p) => ({ userId: p.userId, ...(names.has(p.userId) ? { userName: names.get(p.userId) } : {}), ...p }));
             // The totals by model (and so the model ids) only with ai:admin as well
-            res.json({ items: people.items, total: people.total, ...(can(context, 'ai:admin') ? { byModel: [...byModel.values()] } : {}), byDay: [...byDay.values()] });
+            res.json({ items, total: people.total, ...(can(context, 'ai:admin') ? { byModel: [...byModel.values()] } : {}), byDay: [...byDay.values()] });
         }),
     );
 

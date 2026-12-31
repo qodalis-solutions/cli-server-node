@@ -376,6 +376,20 @@ export class SqlAiStore implements AiStore {
                 await SqlAiStore.removeConversations(c, ids);
                 return ids.length;
             }),
+        latestUserNames: (userIds) =>
+            this.session(async ({ db, t, q }) => {
+                const names = new Map<string, string>();
+                if (!userIds.length) return names;
+                const rows = await db.query<Row>(
+                    `SELECT ${q('UserId')}, ${q('UserName')} FROM ${t('Conversations')} WHERE ${q('UserId')} IN (${marks(userIds.length)}) ORDER BY ${q('UpdatedAt')} DESC, ${q('Id')} DESC`,
+                    userIds,
+                );
+                for (const r of rows) {
+                    const id = String(r.UserId);
+                    if (!names.has(id) && r.UserName) names.set(id, String(r.UserName));
+                }
+                return names;
+            }),
     };
 
     private static message(r: Row): AiStoredMessage {
@@ -506,10 +520,10 @@ export class SqlAiStore implements AiStore {
     };
 
     private static totals(r: Row): AiUsageTotals {
-        return { input: num(r.Input), output: num(r.Output), cacheRead: num(r.CacheRead), cacheWrite: num(r.CacheWrite), billable: num(r.Billable) };
+        return { input: num(r.Input), output: num(r.Output), cacheRead: num(r.CacheRead), cacheWrite: num(r.CacheWrite), billable: num(r.Billable), cost: r.Cost === null || r.Cost === undefined ? null : Number(r.Cost) };
     }
 
-    private static readonly SUMS = (q: (name: string) => string) => ['Input', 'Output', 'CacheRead', 'CacheWrite', 'Billable'].map((c) => `SUM(${q(c)}) AS ${q(c)}`).join(', ');
+    private static readonly SUMS = (q: (name: string) => string) => ['Input', 'Output', 'CacheRead', 'CacheWrite', 'Billable', 'Cost'].map((c) => `SUM(${q(c)}) AS ${q(c)}`).join(', ');
 
     readonly usage: AiUsageStore = {
         add: (row: AiUsageRow) =>

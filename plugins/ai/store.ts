@@ -31,6 +31,8 @@ export interface AiUsageTotals {
     cacheRead: number;
     cacheWrite: number;
     billable: number;
+    /** The sum of the stored cost of the rows; null when no row has a cost. */
+    cost: number | null;
 }
 
 /** What a write to a conversation requires of it first. */
@@ -59,6 +61,8 @@ export interface AiConversationStore {
     deleteOlderThan(before: string): Promise<number>;
     /** Removes every conversation of the person (usage rows stay); the count. */
     deleteForUser(userId: string): Promise<number>;
+    /** The name stored on each person's latest conversation (people without a conversation are left out). */
+    latestUserNames(userIds: string[]): Promise<Map<string, string>>;
 }
 
 export interface AiMessageStore {
