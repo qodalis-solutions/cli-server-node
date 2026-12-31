@@ -34,6 +34,17 @@ export function redactDeep<T>(value: T): T {
 }
 
 
+/**
+ * The arguments the person sent back, with every value that is exactly the redacted form of the original value at the same path put back to the
+ * original (the approval view showed the mask, and posting it back must not run the tool with the mask). What the person really changed stays.
+ */
+export function restoreMasked(edited: unknown, original: unknown): unknown {
+    if (JSON.stringify(redactDeep(original)) === JSON.stringify(edited)) return original;
+    if (Array.isArray(edited) && Array.isArray(original)) return edited.map((v, i) => (i < original.length ? restoreMasked(v, original[i]) : v));
+    if (isPlainObject(edited) && isPlainObject(original)) return Object.fromEntries(Object.entries(edited).map(([k, v]) => [k, k in original ? restoreMasked(v, original[k]) : v]));
+    return edited;
+}
+
 /** Masks the secrets of a result, applies the limits, stores it as a `tool` message and announces it. */
 export async function storeResult(c: RunnerCtx, run: Run, callId: string, raw: RawResult): Promise<void> {
     // Another copy owns the conversation now: a turn that lost it writes nothing

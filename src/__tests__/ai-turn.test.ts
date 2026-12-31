@@ -6,6 +6,7 @@ import { argsHash } from '../../plugins/ai/approvals';
 import { AiError } from '../../plugins/ai/turn';
 import { BUNDLED_GUIDE, runBuiltin } from '../../plugins/ai/builtin-tools';
 import { AiProviderError, type AiChatEvent, type AiChatRequest } from '../../plugins/ai/model';
+import { redactDeep } from '../../plugins/ai/results';
 import { aiHarness, customProvider, stepFromVector, SECRET_VALUE, type Harness, type HarnessOptions } from './ai-test-helpers';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-30-ai-assistant-vectors.json'), 'utf8'));
@@ -127,6 +128,34 @@ describe('approvals in detail', () => {
         await h.runner.idle(conv.id);
         expect(h.log.calls.filter((c) => c.tool === 't_change').map((c) => c.args)).toEqual([{ v: '2' }]);
         expect(await h.store.approvals.get(approval.id)).toMatchObject({ status: 'approved', scope: 'once', args: { v: '2' }, argsHash: argsHash({ v: '2' }), decidedBy: 'u1' });
+    });
+
+    it('edited arguments never carry the mask back: a value that is the redacted form of the original goes back to the original, what the person changed stays', async () => {
+        const h = await harness({
+            script: [[call('c1', 't_change', { v: SECRET_VALUE, note: 'first', nested: { key: SECRET_VALUE, keep: 'a' } }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]],
+        });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        // What the approval view showed: the secret masked. The person edits only `note`
+        const shown = redactDeep(approval.args) as Record<string, unknown>;
+        expect(JSON.stringify(shown)).not.toContain(SECRET_VALUE);
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { ...shown, note: 'second', nested: { ...(shown.nested as object), keep: 'b' } } });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change').map((c) => c.args)).toEqual([{ v: SECRET_VALUE, note: 'second', nested: { key: SECRET_VALUE, keep: 'b' } }]);
+        expect(await h.store.approvals.get(approval.id)).toMatchObject({ args: { v: SECRET_VALUE, note: 'second' }, argsHash: argsHash({ v: SECRET_VALUE, note: 'second', nested: { key: SECRET_VALUE, keep: 'b' } }) });
+    });
+
+    it('edited arguments where the person typed a new value over the mask keep the typed value', async () => {
+        const h = await harness({ script: [[call('c1', 't_change', { v: SECRET_VALUE }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const approval = (await h.approvalOf(conv.id, 'c1'))!;
+        await h.runner.decide(conv.id, approval.id, h.caller, { decision: 'approve', args: { v: 'typed' } });
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_change').map((c) => c.args)).toEqual([{ v: 'typed' }]);
     });
 
     it('approve with edited arguments that fail the schema is a 400 and the approval stays pending', async () => {
