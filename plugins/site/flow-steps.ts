@@ -289,7 +289,19 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
         ...contentSteps(),
     ];
     // what a step raises goes one hop deeper than its run, with the run's correlation id (the flows plugin's loop guard)
-    return steps.map((step) => ({ ...step, execute: (ctx: FlowStepContext) => service.withFlow(ctx.caller.flow, () => step.execute!(ctx)) }));
+    // The permission is checked before anything is looked up: a run that lacks it cannot learn from the answer whether a site, page or submission exists (the same refusal for an
+    // id that is there and one that is not)
+    return steps.map((step) => ({
+        ...step,
+        execute: (ctx: FlowStepContext) =>
+            service.withFlow(ctx.caller.flow, async () => {
+                const caller = callerOf(ctx);
+                for (const permission of step.requiredPermissions ?? []) {
+                    if (!caller.can(permission)) throw new FlowStepError('step_error', `forbidden: missing permission ${permission}`);
+                }
+                return step.execute!(ctx);
+            }),
+    }));
 
     function pageSteps(): FlowStepType[] {
         const pageProperty = { type: 'string', title: 'Page', description: 'The id of the page, or its path such as /about (then the site is needed)' } as const;

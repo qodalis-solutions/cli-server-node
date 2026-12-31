@@ -105,3 +105,56 @@ describe('site:page-not-found sampling', () => {
         expect(seen.at(-1)).toBe('/demo/gone-0');
     });
 });
+
+describe('a step without its permission answers the same for what exists and what does not', () => {
+    it('every family: the refusal comes before any lookup (submission, page, site, content steps)', async () => {
+        const { createSiteFlowSteps } = await import('../../plugins/site/flow-steps');
+        h = await startSite('memory');
+        const a = api(h);
+        const site = await a.site({ name: 'Mine', pathPrefix: '/m' });
+        const page = await a.page(site.id, { title: 'Offer', slug: 'offer', document: doc(['b1', 'Hi']) });
+        const menu = (await a.post(`/sites/${site.id}/menus`, { name: 'Main', items: [] })).body;
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'F', fields: [{ name: 'a', label: 'A', type: 'text' }] })).body;
+        await a.agent.post(`/api/qd/site/public/forms/${form.id}`).type('form').send({ a: 'x' });
+        const submission = (await a.get(`/forms/${form.id}/submissions`)).body.items[0].id;
+        const steps = createSiteFlowSteps((h.plugin as any).service);
+        const ctx = (config: object) => ({ config, flow: { id: 'f', version: 1 }, caller: { userName: 'nobody', userId: 'nobody', permissions: [] as string[], flow: undefined } }) as any;
+        const outcome = async (type: string, config: object) => {
+            const step = steps.find((s) => s.type === type)!;
+            try {
+                await step.execute!(ctx(config));
+                return 'ran';
+            } catch (err) {
+                return `${(err as { code?: string }).code}: ${(err as Error).message}`;
+            }
+        };
+        // [step, config naming what exists, the same naming what does not]
+        const cases: Array<[string, object, object]> = [
+            ['site.publish', { site: site.id }, { site: 'nope' }],
+            ['site.rebuild', { site: site.id }, { site: 'nope' }],
+            ['site.theme.apply', { site: site.id, theme: 'base' }, { site: 'nope', theme: 'base' }],
+            ['site.page.unpublish', { site: site.id, page: page.id }, { site: site.id, page: 'nope' }],
+            ['site.submission.mark', { submission, status: 'read' }, { submission: 'nope', status: 'read' }],
+            ['site.submission.get', { submission }, { submission: 'nope' }],
+            ['site.submission.set_status', { submission, status: 'approved' }, { submission: 'nope', status: 'approved' }],
+            ['site.submission.delete', { submission }, { submission: 'nope' }],
+            ['site.page.create', { site: site.id, title: 'X' }, { site: 'nope', title: 'X' }],
+            ['site.page.update', { page: page.id, title: 'Y' }, { page: 'nope', title: 'Y' }],
+            ['site.page.duplicate', { page: page.id }, { page: 'nope' }],
+            ['site.page.delete', { page: page.id }, { page: 'nope' }],
+            ['site.block.set', { page: page.id, block: 'b1', fields: { body: 'z' } }, { page: 'nope', block: 'b1', fields: { body: 'z' } }],
+            ['site.menu.set_item', { site: site.id, menu: menu.id, op: 'add', label: 'L', url: 'https://example.com' }, { site: site.id, menu: 'nope', op: 'add', label: 'L', url: 'https://example.com' }],
+            ['site.setting.set', { site: site.id, name: 'x', value: 'y' }, { site: 'nope', name: 'x', value: 'y' }],
+            ['site.maintenance.set', { site: site.id, on: true }, { site: 'nope', on: true }],
+        ];
+        for (const [type, there, missing] of cases) {
+            const present = await outcome(type, there);
+            const absent = await outcome(type, missing);
+            expect([type, present]).toEqual([type, expect.stringMatching(/^step_error: forbidden: missing permission site:/)]);
+            expect([type, absent]).toEqual([type, present]);
+        }
+        // nothing happened
+        expect((await a.get(`/sites/${site.id}`)).body.maintenance).toBeNull();
+        expect((await a.get(`/pages/${page.id}`)).body.title).toBe('Offer');
+    });
+});
