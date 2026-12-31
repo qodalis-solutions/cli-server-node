@@ -49,3 +49,29 @@ export function boundPluginServices<S extends Services>(services: S, owner: stri
         },
     });
 }
+
+/**
+ * The builder as a plugin the loader initialises sees it: the same builder, except that `pluginServices` is the bound view of that plugin (`services` above) and the loader behind
+ * `serverPlugins` cannot be asked to make a claim for anyone (`claimService`): the context's `services` and `builder.pluginServices` are one door, with one rule.
+ */
+export function boundPluginBuilder<B extends object>(builder: B, services: unknown): B {
+    const view = (target: object, deny: string[]): unknown =>
+        new Proxy(target, {
+            get(t, prop) {
+                if (typeof prop === 'string' && deny.includes(prop)) return () => { throw new Error(`${prop} is the loader's: a plugin shares a service with context.provide`); };
+                const value = (t as Record<string | symbol, unknown>)[prop];
+                return typeof value === 'function' ? (value as Fn).bind(t) : value;
+            },
+            set() {
+                return false;
+            },
+        });
+    return new Proxy(builder, {
+        get(t, prop) {
+            if (prop === 'pluginServices') return services;
+            const value = (t as Record<string | symbol, unknown>)[prop];
+            if (prop === 'serverPlugins' && value && typeof value === 'object') return view(value, ['claimService']);
+            return typeof value === 'function' ? (value as Fn).bind(t) : value;
+        },
+    });
+}

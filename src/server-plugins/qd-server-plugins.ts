@@ -1,4 +1,4 @@
-import { boundPluginServices } from './bound-services';
+import { boundPluginBuilder, boundPluginServices } from './bound-services';
 import type { QdEventRelay, QdPluginOutbox, IQdCache } from '@qodalis/server-abstractions';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
@@ -864,11 +864,13 @@ export class QdServerPlugins implements IQdServerPlugins {
         /** The settings providers this plugin registered: `connections.forSetting` reads their `connection` settings. */
         const ownProviders: QdStoredConfigProvider[] = [];
         const claim = (name: string, value: unknown, replaceable: boolean): void => this.claimService(host.builder.pluginServices, candidate.name, name, value, replaceable, logger);
+        const boundServices = boundPluginServices(host.builder.pluginServices, candidate.name, (name, value) => claim(name, value, false));
         const context: QdPluginContext = {
             pluginId: candidate.name,
             packageName: candidate.package,
             version: candidate.version,
-            builder: host.builder,
+            // the same door as `services`: a plugin cannot reach the raw map or the loader's claim through the builder
+            builder: boundPluginBuilder(host.builder, boundServices),
             config: host.config,
             logger,
             dataDir,
@@ -892,7 +894,7 @@ export class QdServerPlugins implements IQdServerPlugins {
             ...(host.builder.connections ? { connections: pluginConnections(host.builder.connections, ownProviders) } : {}),
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
-            services: boundPluginServices(host.builder.pluginServices, candidate.name, (name, value) => claim(name, value, false)),
+            services: boundServices,
             provide: (name: string, value: unknown, options?: { replaceable?: boolean }) => claim(name, value, options?.replaceable === true),
             plugin: (id: string) => this.pluginInfo(id),
             settings: async (options: QdPluginSettingsOptions) => {

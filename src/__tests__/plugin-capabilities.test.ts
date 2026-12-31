@@ -183,6 +183,34 @@ describe('capabilities', () => {
         expect(blocks.has('other')).toBe(false);
         expect(cli.builder.pluginServices.has('site')).toBe(false);
     });
+    it('context.builder is the same door as context.services: its pluginServices is the bound view (no replacing a shared service, a frozen site.blocks) and the loader behind serverPlugins makes no claim for anyone', async () => {
+        const provider = (id: string, order: number, run: (context: any) => void) => ({
+            plugin: { id, package: `@test/${id}`, title: id },
+            order,
+            createPlugin: async (context: any) => {
+                run(context);
+                return { prefix: `/api/v1/qd/${id}`, router: Router() };
+            },
+        });
+        const seen: Record<string, unknown> = {};
+        const cli = await boot((b) => {
+            b.addPlugin(siteEntry);
+            b.addPlugin(provider('viabuilder-set', 70, (c) => { c.builder.pluginServices.set('server.hosts', {}); }));
+            b.addPlugin(provider('viabuilder-blocks', 71, (c) => { c.builder.pluginServices.set('site.blocks', {}); }));
+            b.addPlugin(provider('viabuilder-claim', 72, (c) => { c.builder.serverPlugins.claimService(c.builder.pluginServices, 'site', 'shared.sneaky', {}, false); }));
+            b.addPlugin(provider('viabuilder-get', 73, (c) => { seen.blocks = c.builder.pluginServices.get('site.blocks'); seen.whole = c.builder.pluginServices.get('site'); seen.same = c.builder.pluginServices.get('site.blocks') !== undefined && Object.isFrozen(c.builder.pluginServices.get('site.blocks')); }));
+        });
+        const state = (name: string) => cli.serverPlugins.states().find((x) => x.name === name)!;
+        expect(state('viabuilder-set')).toMatchObject({ status: 'failed', error: expect.stringContaining('already provided by the host') });
+        expect(state('viabuilder-blocks')).toMatchObject({ status: 'failed', error: expect.stringContaining('"site.blocks": it is already provided by the plugin "site"') });
+        expect(state('viabuilder-claim').status).toBe('failed');
+        expect(cli.builder.pluginServices.get('shared.sneaky')).toBeUndefined();
+        // reading through the builder gives the facade, not the registry and not the whole site service
+        expect(state('viabuilder-get').status).toBe('loaded');
+        expect(seen.same).toBe(true);
+        expect(seen.whole).toBeUndefined();
+    });
+
     it('a plugin may not replace a service the host or another plugin provided (it fails to load, naming both); replaceable and its own are allowed; site.blocks cannot be replaced', async () => {
         const provider = (id: string, order: number, run: (context: any) => void) => ({
             plugin: { id, package: `@test/${id}`, title: id },
