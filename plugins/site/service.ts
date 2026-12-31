@@ -2852,7 +2852,8 @@ export class SiteService {
         let bytes = 0;
         const paths = new Set<string>();
         const known = uploaded ? this.knownSiteScripts(bundle) : undefined;
-        const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+|site)\.[0-9a-f]+\.js$/.test(f.path));
+        // a site whose only scripts are external (an `https` address, no file) has script tags too: `checkBuiltScripts` checks every page of such a build against the engine's plan
+        const builtScripts = files.some((f) => /^\/assets\/(theme|pack\.[a-z0-9-]+|site)\.[0-9a-f]+\.js$/.test(f.path)) || (bundle.site.scripts ?? []).some((x) => x.enabled);
         for (const f of files) {
             const type = f.contentType.split(';')[0].trim().toLowerCase();
             if (!BUILD_TYPES.includes(type)) throw bad(`the content type of ${f.path} must be one of: ${BUILD_TYPES.join(', ')}`);
@@ -3056,8 +3057,16 @@ export class SiteService {
         return this.versionJson(first.version, first.version.id);
     }
 
-    /** The owner's script files (by address) and outside hosts a version has that the site's own scripts do not have now. */
+    /**
+     * The owner's scripts a version has that the site's own scripts do not have now, by identity (kind, address, integrity, crossorigin and attributes, code or preset, placement,
+     * pages, consent: `scriptIdentity`): a script that was removed or changed on purpose (maybe because it was compromised) comes back only with `site:scripts`. A version made
+     * before identities were recorded is compared by its script files and outside hosts instead.
+     */
     private async scriptsOnlyIn(version: VersionRecord, site: SiteRecord): Promise<string[]> {
+        if (version.scriptIds) {
+            const now = new Set(enabledScriptIds(site.scripts));
+            return version.scriptIds.filter((id) => !now.has(id)).map((id) => `script ${id}`);
+        }
         const engine = new Set(Object.values(engineScripts).map((e) => e.address));
         const now = new Set([...siteScriptBodies(site.scripts).keys()].filter((a) => !engine.has(a)));
         const hosts = scriptHostsOf(site.scripts ?? []);

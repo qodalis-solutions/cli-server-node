@@ -217,7 +217,7 @@ describe('activating an old version', () => {
         const v2 = await publish(a, site.id, []);
         const service = (h.plugin as any).service;
         const without = { signedIn: true, can: (p: string) => p !== 'site:scripts' };
-        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ', extra: { scripts: expect.arrayContaining(['chat.example.com']) } });
+        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ', extra: { scripts: expect.arrayContaining([expect.stringMatching(/^script [0-9a-f]{20}$/)]) } });
         expect((await a.get(`/sites/${site.id}`)).body.activeVersionId).toBe(v2.id);
         expect((await service.activateVersion(v1.id, { signedIn: true, can: () => true })).id).toBe(v1.id);
         // back to the version with no scripts is always allowed
@@ -226,5 +226,40 @@ describe('activating an old version', () => {
         await a.put(`/sites/${site.id}`, { scripts: [code()] });
         const v3 = await publish(a, site.id, []);
         expect((await service.activateVersion(v3.id, without)).id).toBe(v3.id);
+    });
+});
+
+describe('activating an old version: the identity of every script', () => {
+    const external = (id: string, src: string, over: Record<string, unknown> = {}) => ({ id, name: id, enabled: true, kind: 'external', src, placement: 'bodyEnd', pages: 'all', consent: 'none', ...over });
+    const without = { signedIn: true, can: (p: string) => p !== 'site:scripts' };
+
+    it('an external script removed while another one stays on the same host comes back only with site:scripts', async () => {
+        const { h, a, site } = await start();
+        await a.put(`/sites/${site.id}`, { scripts: [external('gtm', 'https://cdn.example.com/gtm.js'), external('bad', 'https://cdn.example.com/bad@1/x.js')] });
+        const v1 = await publish(a, site.id, [site.homePageId]);
+        await a.put(`/sites/${site.id}`, { scripts: [external('gtm', 'https://cdn.example.com/gtm.js')] });
+        await publish(a, site.id, []);
+        const service = (h.plugin as any).service;
+        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ' });
+        expect((await service.activateVersion(v1.id, { signedIn: true, can: () => true })).id).toBe(v1.id);
+    });
+
+    it('a changed integrity, attribute, placement, page list, consent or code is a different script; a changed label or switch is not', async () => {
+        const { h, a, site } = await start();
+        const base = external('s', 'https://cdn.example.com/s.js', { attributes: { integrity: `sha384-${'A'.repeat(64)}`, crossorigin: 'anonymous' } });
+        await a.put(`/sites/${site.id}`, { scripts: [base] });
+        const v1 = await publish(a, site.id, [site.homePageId]);
+        const service = (h.plugin as any).service;
+        const still = async (script: Record<string, unknown>, allowed: boolean) => {
+            await a.put(`/sites/${site.id}`, { scripts: [script] });
+            await publish(a, site.id, []);
+            if (allowed) expect((await service.activateVersion(v1.id, without)).id).toBe(v1.id);
+            else await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ code: 'scripts_differ' });
+        };
+        await still({ ...base, name: 'Renamed' }, true);
+        await still({ ...base, attributes: { integrity: `sha384-${'B'.repeat(64)}`, crossorigin: 'anonymous' } }, false);
+        await still({ ...base, placement: 'head' }, false);
+        await still({ ...base, consent: 'analytics' }, false);
+        await still({ ...base, pages: { only: [site.homePageId] } }, false);
     });
 });
