@@ -3902,7 +3902,7 @@ export class SiteService {
         const limit = v.integer(body, 'limit', 1, LIMITS.maxPreviewRows) ?? 20;
         let result;
         try {
-            result = await this.data.rows(site, id, limit);
+            result = await this.data.rows(site, id, limit, undefined, caller.explorer);
         } catch (err) {
             if (!(err instanceof SourceUnavailableError)) throw err;
             const allowed = await this.data.allowed(site);
@@ -4034,7 +4034,7 @@ export class SiteService {
         if (!query) throw new SiteError('query is required', 400, 'query');
         this.requireSourceRight(explorer, source, caller);
         try {
-            return await this.data.testQuery(source, singleStatement(query), 20);
+            return await this.data.testQuery(source, singleStatement(query), 20, caller.explorer);
         } catch (err) {
             if (err instanceof SourceUnavailableError) throw new SiteError(err.message, 400, 'query', 'query_failed');
             throw err;

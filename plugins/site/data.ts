@@ -5,6 +5,7 @@ import {
     SITE_KEY_PATTERN,
     SITE_SOURCES_PREFIX,
     SITE_SOURCE_ID_PATTERN,
+    type DataExplorerCaller,
     type IQdDataExplorerService,
     type IQdPluginServices,
     type SiteCollection,
@@ -279,10 +280,12 @@ export class SiteData {
     }
 
     /** The rows of an allowed collection, coerced, at most `limit` (default and cap: `dataMaxRows`). `allowed` is what the request already worked out. Throws {@link SourceUnavailableError}. */
-    async rows(site: SiteRecord, collectionId: string, limit?: number, allowed?: Map<string, OfferedCollection>): Promise<{ rows: SiteRow[]; collection: OfferedCollection }> {
+    async rows(site: SiteRecord, collectionId: string, limit?: number, allowed?: Map<string, OfferedCollection>, caller?: DataExplorerCaller): Promise<{ rows: SiteRow[]; collection: OfferedCollection }> {
         const collection = (allowed ?? (await this.allowed(site))).get(collectionId);
         if (!collection) throw new SourceUnavailableError(`the site may not use ${collectionId}`);
         const cap = Math.max(1, this.options.maxRows());
+        // A person looking at a data set (a preview in the editor) runs the statement as that person, outside the shared cache: their rate limit and their audit entry, and the rows only if they may query the source
+        if (caller && collection.source === DATASETS_SOURCE) return { rows: (await this.datasetRows(collection, limit === undefined ? cap : Math.min(cap, limit), caller)) as SiteRow[], collection };
         const rows = await this.fetchRows(collection, cap);
         return { rows: limit === undefined ? rows : rows.slice(0, limit), collection };
     }
@@ -327,13 +330,13 @@ export class SiteData {
         return source.rows(c.collection, { limit: cap });
     }
 
-    private async datasetRows(c: OfferedCollection, cap: number): Promise<unknown[]> {
+    private async datasetRows(c: OfferedCollection, cap: number, caller?: DataExplorerCaller): Promise<unknown[]> {
         const explorer = this.options.explorer();
         if (!explorer) throw new SourceUnavailableError('the data explorer is not there');
         const dataset = await this.options.store.getDataset(c.collection);
         if (!dataset) throw new SourceUnavailableError('the data set is gone');
-        // Trusted code, no caller; the explorer's own limits, masking and allowed objects apply, and it only ever reads
-        const result = await explorer.execute({ source: dataset.source, query: dataset.query, maxRows: cap, origin: 'site' });
+        // Trusted code unless a person asked for a preview (`caller`); the explorer's own limits, masking and allowed objects apply, and it only ever reads
+        const result = await explorer.execute({ source: dataset.source, query: dataset.query, maxRows: cap, origin: 'site', ...(caller ? { caller } : {}) });
         if (!result.success) throw new SourceUnavailableError(result.error ?? 'the query failed');
         return mapResultRows(result.columns, result.rows).map((r) => {
             const row: Record<string, unknown> = {};
@@ -386,10 +389,10 @@ export class SiteData {
     }
 
     /** Runs a statement for the data set test: the columns and the first rows. Throws SourceUnavailableError. */
-    async testQuery(source: string, query: string, take: number): Promise<{ columns: string[]; rows: Array<Record<string, unknown>> }> {
+    async testQuery(source: string, query: string, take: number, caller?: DataExplorerCaller): Promise<{ columns: string[]; rows: Array<Record<string, unknown>> }> {
         const explorer = this.options.explorer();
         if (!explorer) throw new SourceUnavailableError('the data explorer is not there');
-        const result = await explorer.execute({ source, query, maxRows: take, origin: 'site' });
+        const result = await explorer.execute({ source, query, maxRows: take, origin: 'site', ...(caller ? { caller } : {}) });
         if (!result.success) throw new SourceUnavailableError(result.error ?? 'the query failed');
         const rows = mapResultRows(result.columns, result.rows).slice(0, take);
         const columns = result.columns ?? (rows[0] ? Object.keys(rows[0]) : []);

@@ -494,6 +494,24 @@ describe.each(STORES)('site contract: dynamic data, review rules (%s)', (kind) =
         expect(f.state.lastRequest.caller).toBeUndefined();
     });
 
+    it('12c the data set test and a preview of a data set run as the person asking (the explorer gets their caller: rate limit, audit); a visitor\'s page still runs as the system', async () => {
+        const a = await start({ cache: 0 });
+        expect((await a.post('/datasets', dataset)).status).toBe(201);
+        const site = await a.site();
+        await allow(a, site.id, ['datasets/people']);
+        const person = { name: 'ann', signedIn: true, can: () => true, explorer: { userId: 'u-ann', userName: 'ann', permissions: ['data:query'] } } as any;
+        const service = h.plugin.service;
+        await service.testDataset({ source: 'db', query: 'select 1' }, person);
+        expect(f.state.lastRequest.caller).toEqual(person.explorer);
+        f.state.lastRequest = undefined;
+        await service.sampleRows(site.id, { collection: 'datasets/people' }, person);
+        expect(f.state.lastRequest?.caller).toEqual(person.explorer);
+        // the rows a visitor's page shows are the system's
+        f.state.lastRequest = undefined;
+        await service.data.rows((await service.store.getSite(site.id))!, 'datasets/people');
+        expect(f.state.lastRequest?.caller).toBeUndefined();
+    });
+
     it.each([0, 30])('12b the order of serving is file, static child, redirect, item, 404: /blog/old with a redirect is 301 even when /blog has an item page, a redirect wins over a row with the same key; an old slug without a redirect is 404 (cache %i)', async (cache) => {
         const a = await start({ cache });
         const { site } = await blogSite(a);
