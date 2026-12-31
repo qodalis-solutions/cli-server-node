@@ -10,6 +10,15 @@ export interface ServerInfo {
     plugins: string[];
 }
 
+/** The server line from the result of `server_info`: the plugins come from `plugins` (never from `features`); missing is an empty list. */
+export function serverInfoOf(info: { name?: unknown; version?: unknown; plugins?: unknown }): ServerInfo {
+    return {
+        name: typeof info.name === 'string' && info.name ? info.name : 'Qodalis server',
+        version: typeof info.version === 'string' ? info.version : '',
+        plugins: Array.isArray(info.plugins) ? info.plugins.map(String) : [],
+    };
+}
+
 /** Where in the Console the person is (spec 6.4, at most 2 KiB), sent with a message. */
 export interface AiPageContext {
     route?: string;

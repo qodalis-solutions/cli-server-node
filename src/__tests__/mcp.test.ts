@@ -19,7 +19,7 @@ import * as nodePath from 'path';
 import { QdJobsBuilder } from '@qodalis/server-plugin-jobs';
 import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/server-abstractions';
 import { QdUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
-import { MCP_PROTOCOL_VERSIONS, MCP_SERVER_VERSION, McpToolProvider, mcpObjectSchema } from '../mcp';
+import { MCP_PROTOCOL_VERSIONS, MCP_SERVER_VERSION, McpToolProvider, mcpObjectSchema, ServerMcpToolProvider } from '../mcp';
 
 // These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
 process.env.QD_ALLOWED_HOSTS = '*';
@@ -413,6 +413,22 @@ describe('MCP: tools/call', () => {
         expect(info.capabilities).toMatchObject({ streaming: true, shell: false });
         expect(info.features).toEqual(expect.arrayContaining(['commands', 'mcp']));
         expect(info.commands).toEqual(expect.arrayContaining(['echo', 'Weather']));
+        expect(Array.isArray(info.plugins)).toBe(true);
+    });
+
+    it('server_info names the loaded plugins, sorted and without duplicates', async () => {
+        const provider = new ServerMcpToolProvider({
+            registry: server().registry,
+            serverName: 'x',
+            version: '1',
+            capabilities: () => ({}),
+            features: () => ['commands'],
+            plugins: () => ['users', 'ai', 'files', 'ai'],
+        });
+        const tool = provider.getTools()[0];
+        expect(tool.description).toBe('Server version, capabilities, enabled features, loaded plugins and registered command names');
+        const out = await tool.call({}, {} as never);
+        expect(out.structured?.plugins).toEqual(['ai', 'files', 'users']);
     });
 });
 

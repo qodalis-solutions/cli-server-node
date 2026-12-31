@@ -8,7 +8,7 @@ import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard
 import { filterVisible, matchesList, selectTools, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
-import { buildInstructions } from '../../plugins/ai/instructions';
+import { buildInstructions, serverInfoOf } from '../../plugins/ai/instructions';
 import { AiCompletion, UNKNOWN_CAPABILITIES } from '../../plugins/ai/completion';
 import { AiProviders } from '../../plugins/ai/providers';
 import { MemoryAiStore } from '../../plugins/ai/memory-store';
@@ -136,6 +136,13 @@ describe('instructions (vectors instructions)', () => {
     it('the text of the three stable paragraphs does not depend on the person or the page (the prefix can be cached)', () => {
         const [a, b] = vectors.instructions.cases;
         expect(a.text.split('\n\n').slice(0, 3)).toEqual(b.text.split('\n\n').slice(0, 3));
+    });
+});
+
+describe('server info of the instructions', () => {
+    it('plugins come from `plugins`, never from `features`; missing is an empty list', () => {
+        expect(serverInfoOf({ name: 'S', version: '1', features: ['mcp'], plugins: ['ai', 'users'] } as never).plugins).toEqual(['ai', 'users']);
+        expect(serverInfoOf({ name: 'S', version: '1', features: ['mcp'] } as never).plugins).toEqual([]);
     });
 });
 
