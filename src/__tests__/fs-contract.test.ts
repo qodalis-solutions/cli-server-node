@@ -564,6 +564,27 @@ describe.each(usable(ALL_KINDS))('filesystem API contract on %s storage', (kind)
             expect((await request(app()).post('/fs/rename').send({ path: h.p('zzz'), name: 'q' }).expect(404)).body.code).toBe('not_found');
         });
 
+        it('name-255: a name of 255 ASCII characters (legal) can be written, uploaded and made as a folder on every storage', async () => {
+            if (kind === 'read-only') return;
+            const name = 'n'.repeat(251) + '.txt';
+            expect(name.length).toBe(255);
+            const a = app();
+            const created = await request(a).put('/fs/write').query({ path: h.p(name) }).set('If-None-Match', '*').send('hello');
+            expect([created.status, created.body.code]).toEqual([200, undefined]);
+            expect((await request(a).get('/fs/cat').query({ path: h.p(name) }).expect(200)).body.content).toBe('hello');
+            await request(a).put('/fs/write').query({ path: h.p(name) }).set('If-Match', String(created.headers.etag)).send('again').expect(200);
+            const up = await request(a).post('/fs/upload').field('path', h.p('upl/' + 'u'.repeat(251) + '.txt')).attach('file', Buffer.from('up'), 'u.txt');
+            expect(up.status, JSON.stringify(up.body)).toBe(200);
+            const made = await request(a).post('/fs/mkdir').send({ path: h.p('d'.repeat(255)) });
+            expect([made.status, made.body.code]).toEqual([200, undefined]);
+            const listed = (await request(a).get('/fs/ls').query({ path: h.p() }).expect(200)).body.entries.map((e: { name: string }) => e.name);
+            expect(listed).toEqual(expect.arrayContaining([name, 'd'.repeat(255)]));
+            const uploaded = (await request(a).get('/fs/ls').query({ path: h.p('upl') }).expect(200)).body.entries.map((e: { name: string }) => e.name);
+            expect(uploaded).toContain('u'.repeat(251) + '.txt');
+            // no temp file is left beside them
+            expect(listed.filter((n: string) => n.endsWith('.qdtmp'))).toEqual([]);
+        });
+
         it('rename-3: the name rules: 1-255 code points, no / \\ NUL or control, not . or .., no leading or trailing space, no trailing dot', async () => {
             await h.put('a.txt', 'a');
             const bad = ['', '.', '..', 'a/b', 'a\\b', 'a\u0000b', 'a\u0007b', 'a\nb', 'a\u007fb', ' lead', 'trail ', 'dot.', 'x'.repeat(256), '😀'.repeat(256)];

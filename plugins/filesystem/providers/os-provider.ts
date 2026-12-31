@@ -238,7 +238,8 @@ export class OsFileStorageProvider implements IFileStorageProvider {
             throw new IsADirectoryError(path);
         }
         // Beside the target (same device, so the rename is atomic); a failed or aborted stream leaves nothing behind
-        const temp = `${resolved}.${createHash('sha1').update(`${process.hrtime.bigint()}${Math.random()}`).digest('hex').slice(0, 12)}.qdtmp`;
+        // a short name of its own, never derived from the target's (a legal 255-byte name plus a suffix would be too long for the file system)
+        const temp = nodePath.join(nodePath.dirname(resolved), `.${createHash('sha1').update(`${process.hrtime.bigint()}${Math.random()}`).digest('hex').slice(0, 12)}.qdtmp`);
         try {
             await pipeline(content, fsSync.createWriteStream(temp));
             await fs.rename(temp, resolved);
