@@ -2914,7 +2914,7 @@
     ]
   },
   "turns": {
-    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end. Fix round 1: a call id that was already used in an earlier step of the conversation gets the next free `<id>~n` too. Wave G: a model step that ends with reason stop, no call and no text (whitespace only) is asked once more per turn, with the user-role note `sentences.writeAnswer` appended to what is sent (never stored or shown); the extra step counts toward maxSteps; when that step is empty too the turn completes with the assistant text `sentences.noAnswer` (a text event and a stored message). Round I: the note `sentences.writeAnswer` is the new text. A tool call that returned an error is remembered for the rest of the turn (key: tool name and the canonical JSON of the arguments, keys sorted; the first 500 characters of the error); the identical call again in the same turn is not run and gets no approval: its result is an error (isError true, stored and streamed like any result, the call is announced with class read) with the text `sentences.repeatedCall` where {error} is the remembered text. A call that succeeded may be repeated. Built-in tools count. The memory is per turn (a new send starts empty).",
+    "description": "Section 4.3 and 5 with the scripted provider. A case: `settings` (overrides of the defaults: tools [], exclude [], alwaysAsk [], shell false, maxSteps 25, dailyTokensPerUser 2000000, monthlyTokens 0), `script` (one step per model call: a list of provider events, or {throw: <AiProviderError code>}), `actions` in order ({send: text}; {approve|deny: callId, scope?, args?, reason?, expectError?: {code, status}}), then `events` (the stored event stream of the conversation, whole: type and a partial match of data; a key ending in Contains is a substring test of the key without it), `messages` (the stored messages, whole, partial match) and `providerCalls` (how many model calls were made). Ids that are generated (turnId, messageId, approval id) are not compared. Between actions the turn is awaited to its end. Fix round 1: a call id that was already used in an earlier step of the conversation gets the next free `<id>~n` too. Wave G: a model step that ends with reason stop, no call and no text (whitespace only) is asked once more per turn, with the user-role note `sentences.writeAnswer` appended to what is sent (never stored or shown); the extra step counts toward maxSteps; when that step is empty too the turn completes with the assistant text `sentences.noAnswer` (a text event and a stored message). Round I: the note `sentences.writeAnswer` is the new text. A tool call that returned an error is remembered for the rest of the turn (key: tool name and the canonical JSON of the arguments, keys sorted; the first 500 characters of the error); the identical call again in the same turn is not run and gets no approval: its result is an error (isError true, stored and streamed like any result, the call is announced with class read) with the text `sentences.repeatedCall` where {error} is the remembered text. A call that succeeded may be repeated. Built-in tools count. The memory is per turn (a new send starts empty). Round I fix: every tool result with isError true is remembered for the turn, whatever made it: the tool itself, the arguments check (`Invalid arguments for tool <name>: ...`), an unknown tool, the own-settings guard, a built-in, a call run after approval; not remembered: a duplicate call id, the repeatedCall answer itself, a denial by the person and anything after a stop. The repeat check comes right after the duplicate-id check, before the arguments check and the approval.",
     "fakeTools": [
       {
         "name": "t_read",
@@ -5982,6 +5982,139 @@
               "callId": "c3",
               "isError": true,
               "text": "failed:y"
+            }
+          },
+          {
+            "role": "assistant",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Cannot."
+              }
+            ]
+          }
+        ],
+        "providerCalls": 3
+      },
+      {
+        "name": "an arguments refusal is remembered too: the identical call again gets repeatedCall with the refusal text",
+        "script": [
+          [
+            {
+              "type": "tool-call",
+              "callId": "c1",
+              "name": "t_read",
+              "args": {
+                "z": 1
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "tool-call",
+              "callId": "c2",
+              "name": "t_read",
+              "args": {
+                "z": 1
+              }
+            },
+            {
+              "type": "end",
+              "reason": "tool-calls"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "delta": "Cannot."
+            },
+            {
+              "type": "end",
+              "reason": "stop"
+            }
+          ]
+        ],
+        "actions": [
+          {
+            "send": "Go"
+          }
+        ],
+        "events": [
+          {
+            "type": "turn"
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c1",
+              "name": "t_read",
+              "class": "read"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c1",
+              "isError": true,
+              "text": "Invalid arguments for tool t_read: unknown argument 'z'"
+            }
+          },
+          {
+            "type": "tool-call",
+            "data": {
+              "callId": "c2",
+              "name": "t_read",
+              "class": "read"
+            }
+          },
+          {
+            "type": "tool-result",
+            "data": {
+              "callId": "c2",
+              "isError": true,
+              "text": "You already made this exact call in this turn and it failed with: Invalid arguments for tool t_read: unknown argument 'z'. Change the arguments, use another tool, or tell the person what is missing."
+            }
+          },
+          {
+            "type": "text",
+            "data": {
+              "delta": "Cannot."
+            }
+          },
+          {
+            "type": "done",
+            "data": {
+              "status": "completed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user"
+          },
+          {
+            "role": "assistant"
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c1",
+              "isError": true
+            }
+          },
+          {
+            "role": "assistant"
+          },
+          {
+            "role": "tool",
+            "result": {
+              "callId": "c2",
+              "isError": true,
+              "text": "You already made this exact call in this turn and it failed with: Invalid arguments for tool t_read: unknown argument 'z'. Change the arguments, use another tool, or tell the person what is missing."
             }
           },
           {

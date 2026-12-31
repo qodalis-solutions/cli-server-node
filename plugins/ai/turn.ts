@@ -175,9 +175,10 @@ function titleOf(description: string): string {
 /** The key of a call in the failures of a turn: the tool name and the canonical JSON of its arguments. */
 const callKey = (name: string, args: unknown): string => `${name} ${canonicalJson(args)}`;
 
-/** A call that returned an error is remembered for the rest of the turn (the first 500 characters of the error). */
+/** A call that ended in an error (its own, or a refusal of it: arguments, unknown tool) is remembered for the rest of the turn (the first 500 characters of the error). */
 function rememberFailure(run: Run, name: string, args: unknown, raw: RawResult): void {
-    if (!raw.isError) return;
+    // A stop or a cancel is not the failure of the call
+    if (!raw.isError || run.controller.signal.aborted) return;
     (run.failed ??= new Map()).set(callKey(name, args), raw.text.length > 500 ? raw.text.slice(0, 500) : raw.text);
 }
 
@@ -818,18 +819,21 @@ export class AiTurnRunner {
         const settings = this.deps.settings();
         const builtin = BUILTIN_NAMES.includes(call.name);
         const info = builtin ? BUILTIN_TOOLS.find((t) => t.name === call.name) : visible.find((t) => t.name === call.name);
-        const refuse = async (text: string, args: unknown): Promise<void> => {
+        // `own`: the refusal is the call's own failure (the same call fails the same way again), so the turn remembers it
+        const refuse = async (text: string, args: unknown, own = true): Promise<void> => {
+            if (own) rememberFailure(run, call.name, args, { text, isError: true });
             await this.emit(run.conversationId, 'tool-call', { callId: call.callId, name: call.name, title: info ? titleOf(info.description) : '', args: redactDeep(args), class: 'read' });
             await this.storeResult(run, call.callId, { text, isError: true });
         };
-        if (call.duplicate) return refuse(SENTENCES.duplicate, call.args);
+        if (call.duplicate) return refuse(SENTENCES.duplicate, call.args, false);
+        // The same call that failed earlier in this turn, whatever made it fail, is not run again (nor asked about)
+        const earlier = run.failed?.get(callKey(call.name, call.args));
+        if (earlier !== undefined) return refuse(SENTENCES.repeatedCall.replace('{error}', () => earlier), call.args, false);
         if (!info) return refuse(SENTENCES.unknownTool, call.args);
         if (!isPlainObject(call.args)) return refuse(SENTENCES.notAnObject, call.args);
         const args = call.args;
         if (targetsOwnSettings(call.name, args)) return refuse(OWN_SETTINGS_MESSAGE, args);
-        // The same call that failed earlier in this turn is not run again (nor asked about)
-        const earlier = run.failed?.get(callKey(call.name, args));
-        if (earlier !== undefined) return refuse(SENTENCES.repeatedCall.replace('{error}', () => earlier), args);
+
         const caller = this.callerOf(run);
         if (!builtin) {
             const invalid = await this.deps.tools.validate(caller, call.name, args).catch((error) => (error as Error).message);
