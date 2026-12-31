@@ -9,7 +9,7 @@ export const SHELL_ASK_TOOLS = ['shell_run', 'shell_start', 'shell_stop'];
 
 export interface ApprovalDecision {
     action: 'run' | 'ask';
-    /** The person may approve it for the rest of the conversation: only in rules 3 and 6. */
+    /** The person may approve it for the rest of the conversation: only in rule 6 (a grant never applies to a tool in `alwaysAsk`, rule 3 comes first). */
     canGrant: boolean;
 }
 
@@ -17,7 +17,7 @@ export interface ApprovalDecision {
 export function decideApproval(i: { tool: string; cls: AiToolClass; alwaysAsk: readonly string[]; grants: readonly string[] }): ApprovalDecision {
     if (SHELL_ASK_TOOLS.includes(i.tool)) return { action: 'ask', canGrant: false };
     if (i.cls === 'destructive') return { action: 'ask', canGrant: false };
-    if (matchesList(i.tool, i.alwaysAsk)) return { action: 'ask', canGrant: true };
+    if (matchesList(i.tool, i.alwaysAsk)) return { action: 'ask', canGrant: false };
     if (i.cls === 'read') return { action: 'run', canGrant: false };
     if (i.cls === 'change' && i.grants.includes(i.tool)) return { action: 'run', canGrant: false };
     return { action: 'ask', canGrant: true };
