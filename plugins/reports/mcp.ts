@@ -61,8 +61,8 @@ export const MCP_ROWS = 50;
  * Reports tools. Read-only: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first 50
  * rows of each dataset), `reports_export` (a signed download link, or `{ status: 'queued', runId }` for a format only a worker makes) (`reports:run`), `reports_run_status` (`reports:read`), and, to build reports,
  * `reports_providers`, `reports_sources`, `reports_schema` (`reports:write`, as the API). Left out of a read-only server
- * (they change data or run unsaved definitions): `reports_create`, `reports_update`, `reports_delete`, `reports_preview`,
- * `reports_compile` (`reports:write`) and `reports_schedule_create|update|delete` (`reports:schedule`). A definition
+ * (they change data or run unsaved definitions): `reports_create`, `reports_update`, `reports_delete`, `reports_preview`
+ * (`reports:write`; `reports_compile` only turns a builder model into a query and stays) and `reports_schedule_create|update|delete` (`reports:schedule`). A definition
  * error comes back with its path and message so the client can fix the definition.
  */
 export class ReportsMcpToolProvider {
@@ -242,6 +242,8 @@ export class ReportsMcpToolProvider {
                 description: 'Compiles a visual builder model to the query it runs ({ query, language, parameters })',
                 inputSchema: schema({ provider: { type: 'string' }, source: { type: 'string' }, model: { type: 'object', description: 'The builder model: from, columns, where, orderBy, limit' } }, ['provider', 'source', 'model']),
                 requiredPermissions: [P.Write],
+                // Only turns the model into the query text: nothing runs, nothing is written, no address is contacted
+                annotations: { readOnlyHint: true },
                 classify: () => 'read',
                 call: guarded(async (args, caller) => json({ ...(await s.compile({ provider: String(args.provider ?? ''), source: String(args.source ?? ''), model: args.model as never }, caller)) })),
             },
