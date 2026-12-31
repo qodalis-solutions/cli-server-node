@@ -469,6 +469,8 @@ export interface QdServerPluginRecord {
     optional?: Record<string, string>;
     requiresCapability?: string[];
     provides?: string[];
+    /** What it declared it does beyond its server (`QD_PLUGIN_CAPABILITIES`). */
+    capabilities?: string[];
     /** Installed as a dependency of another plugin. */
     auto?: true;
     /** Where its setup wizard stands; written at install when the plugin has setup, absent otherwise (and on installs from before the wizard). */
@@ -502,6 +504,8 @@ export interface QdServerPluginState {
     optional?: Record<string, string>;
     requiresCapability?: string[];
     provides?: string[];
+    /** What it declared it does beyond its server (`QD_PLUGIN_CAPABILITIES`). */
+    capabilities?: string[];
     /** Its declared dependencies and how each is doing (all of them; `needs-dependencies`: some are not `ok`). */
     dependencies?: QdPluginDependencyState[];
     /** Ids of the plugins of this start that hard-require it. */

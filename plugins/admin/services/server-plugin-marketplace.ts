@@ -7,6 +7,8 @@ import { dirname, join, resolve, sep } from 'path';
 import { gunzipSync } from 'zlib';
 import {
     normalizePluginDependencies,
+    normalizePluginCapabilities,
+    pluginCapabilityFields,
     pluginSetupPlan,
     parsePluginSetupManifest,
     qdPluginSetupSecretPrefix,
@@ -192,6 +194,8 @@ export interface MarketplaceServerVersion {
     requiresCapability?: string[];
     /** The capabilities it provides. */
     provides?: string[];
+    /** What it does beyond its server (`QD_PLUGIN_CAPABILITIES`), from its package's `qodalis.capabilities`. */
+    capabilities?: string[];
     [key: string]: unknown;
 }
 
@@ -283,6 +287,8 @@ export interface InstalledServerPlugin {
     optional?: Record<string, string>;
     requiresCapability?: string[];
     provides?: string[];
+    /** What it declared it does beyond its server (`QD_PLUGIN_CAPABILITIES`). */
+    capabilities?: string[];
     /** How its dependencies are doing (this start's, else the unmet ones the last start kept). */
     dependencies?: QdPluginDependencyState[];
     /** The installed and loaded plugins that hard-require it. */
@@ -340,7 +346,8 @@ export interface ServerPluginPlan {
     action: 'install' | 'update' | 'remove';
     /** False when there are conflicts (install, update) or dependents (remove). */
     ok: boolean;
-    plugin: { name: string; version: string | null };
+    /** `capabilities`: what the plugin declares it does beyond its server (`QD_PLUGIN_CAPABILITIES`), so the Console can show it before the install (absent: none). */
+    plugin: { name: string; version: string | null; capabilities?: string[] };
     install: ServerPluginPlanItem[];
     update: ServerPluginPlanItem[];
     /** Required plugins already there in range (`source`: `marketplace`, `code` or `host`). */
@@ -877,7 +884,7 @@ export class ServerPluginMarketplace {
         } else status = 'pending';
         const settings = (state?.version === record.version ? state.settings : undefined) ?? record.settings;
         if (!dependencies && record.unmetDependencies?.length) dependencies = record.unmetDependencies;
-        const declared = pluginDependencyFields(normalizePluginDependencies(record));
+        const declared = { ...pluginDependencyFields(normalizePluginDependencies(record)), ...pluginCapabilityFields(normalizePluginCapabilities(record)) };
         const dependents = this.dependentsOf(record.name).map((d) => d.name);
         return {
             name: record.name,
@@ -1164,6 +1171,8 @@ export class ServerPluginMarketplace {
         target: MarketplaceServerVersion,
     ): Promise<{ plan: ServerPluginPlan; steps: PlanStep[] }> {
         const plan = emptyPlan(action, plugin.name, target.version);
+        const declaredCapabilities = normalizePluginCapabilities(target);
+        if (declaredCapabilities.length) plan.plugin.capabilities = declaredCapabilities;
         const steps: PlanStep[] = [];
         const present = this.present();
         // What will be there once the plan is carried out: id -> version and dependencies
@@ -1465,6 +1474,7 @@ export class ServerPluginMarketplace {
             installedBy: actor.userName,
             // Its dependencies on other plugins, from the package: its dependents are known without loading it
             ...pluginDependencyFields(normalizePluginDependencies(q)),
+            ...pluginCapabilityFields(normalizePluginCapabilities(q)),
             ...(hasSetup ? { setup: { state: 'pending' as const, at: new Date().toISOString(), by: actor.userName } } : {}),
             ...(dependencies.length
                 ? { dependencies: dependencies.map(({ id, version, integrity, source, path }) => ({ id, version, integrity, source, ...(path !== id ? { path } : {}) })) }

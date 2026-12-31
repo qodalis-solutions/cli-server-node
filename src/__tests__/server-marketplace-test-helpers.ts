@@ -96,7 +96,7 @@ export interface FakePlatformVersion {
     /** The marketplace's dependency pins for the version (absent: none). */
     dependencies?: Array<{ id: string; version: string; integrity: string; range?: string }>;
     /** The version's plugin dependencies as the marketplace lists them (`requires`, `optional`, `requiresCapability`, `provides`). */
-    plugin?: { requires?: Record<string, string>; optional?: Record<string, string>; requiresCapability?: string[]; provides?: string[] };
+    plugin?: { requires?: Record<string, string>; optional?: Record<string, string>; requiresCapability?: string[]; provides?: string[]; capabilities?: string[] };
 }
 
 export interface FakeServerPlugin {

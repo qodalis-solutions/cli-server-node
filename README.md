@@ -546,6 +546,23 @@ A plugin's declared dependencies (below) come first: a plugin required by anothe
 takes the lowest order of the plugins that require it (its *effective order*, which the `AUTH` and `CONFIG_STORE`
 thresholds use). Without declarations the order is exactly the one above.
 
+### Plugin capabilities
+
+A plugin that does more than answer its own routes says so with `capabilities`, a closed list (`QD_PLUGIN_CAPABILITIES` in `@qodalis/server-abstractions`), in the `qodalis` block of `package.json` and/or the entry's `plugin` (a field there wins). An unknown value is ignored. The administrator sees them before installing (`GET /plan` answers `plugin.capabilities`), on the plugin's row (`GET /installed`, the install answer, `installed.json`) and in the loader's states.
+
+| capability | meaning shown to the administrator |
+|---|---|
+| `site-blocks` | adds blocks to the site builder |
+| `visitor-scripts` | runs scripts for the visitors of your sites |
+| `public-routes` | answers anonymous requests |
+| `outbound-http` | calls other servers |
+
+```ts
+export const plugin: QdPluginEntryInfo = { id: 'weather', package: '@acme/server-plugin-weather', capabilities: ['site-blocks', 'visitor-scripts', 'public-routes', 'outbound-http'] };
+```
+
+The host checks what a plugin uses against what it declared: `site.blocks.register(pack, 'weather')` refuses a pack from a loaded plugin that did not declare `site-blocks` (and `visitor-scripts` for a pack with scripts), with a log line that names the missing capability. A plugin the server did not load (the host's own code) is not checked. `npm run sync:plugin-config` writes `capabilities` into `package.json`.
+
 ### Plugin dependencies
 
 A plugin declares the plugins (or capabilities) it needs; the server loads them first, and a plugin whose dependencies

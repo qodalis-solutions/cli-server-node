@@ -207,7 +207,25 @@ export function satisfiesPluginVersionRange(version: string | undefined, range: 
 export type QdPluginRequirement = string | { range?: string; order?: 'before' | 'after' };
 
 /** The four fields as a package or an entry declares them. */
+/**
+ * What a plugin may declare it does beyond its own server (`capabilities` in its entry's `plugin` or the `qodalis` block of its package.json): a closed list, shown to the
+ * administrator before the plugin is installed and on its row. A plugin that uses one of these without declaring it is refused where the host checks (the site plugin refuses
+ * a block pack with scripts from a plugin without `visitor-scripts`). An unknown value is ignored.
+ */
+export const QD_PLUGIN_CAPABILITIES = {
+    'site-blocks': 'adds blocks to the site builder',
+    'visitor-scripts': 'runs scripts for the visitors of your sites',
+    'public-routes': 'answers anonymous requests',
+    'outbound-http': 'calls other servers',
+} as const;
+/** A declarable capability. */
+export type QdPluginCapability = keyof typeof QD_PLUGIN_CAPABILITIES;
+/** Whether a value is one of {@link QD_PLUGIN_CAPABILITIES}. */
+export const isPluginCapability = (value: unknown): value is QdPluginCapability => typeof value === 'string' && Object.prototype.hasOwnProperty.call(QD_PLUGIN_CAPABILITIES, value);
+
 export interface QdPluginDependencyDeclaration {
+    /** What the plugin does beyond its server (see {@link QD_PLUGIN_CAPABILITIES}). */
+    capabilities?: string[];
     requires?: Record<string, QdPluginRequirement>;
     optional?: Record<string, string>;
     requiresCapability?: string[];
@@ -269,6 +287,19 @@ export function normalizePluginDependencies(...sources: Array<Partial<QdPluginDe
         provides: listOf(field('provides')).filter(isValidPluginId),
     };
 }
+
+/**
+ * The declared capabilities (known values only, sorted, no repeats), from the same sources as {@link normalizePluginDependencies}. Separate from it: the dependency contract
+ * (and its shared vectors) has four fields.
+ */
+export function normalizePluginCapabilities(...sources: Array<Partial<QdPluginDependencyDeclaration> | Record<string, unknown> | null | undefined>): QdPluginCapability[] {
+    let found: unknown;
+    for (const s of sources) if (s && typeof s === 'object' && (s as Record<string, unknown>).capabilities !== undefined) found = (s as Record<string, unknown>).capabilities;
+    return listOf(found).filter(isPluginCapability).sort();
+}
+
+/** The declared capabilities as the fields of a state or a record (absent when none). */
+export const pluginCapabilityFields = (capabilities: readonly string[] | undefined): { capabilities?: string[] } => (capabilities?.length ? { capabilities: [...capabilities] } : {});
 
 /** True when a plugin declares anything. */
 export function hasPluginDependencies(d: QdPluginDependencies | undefined): boolean {

@@ -16,6 +16,8 @@ import {
     installedPluginOf,
     blockingPluginDependencies,
     normalizePluginDependencies,
+    normalizePluginCapabilities,
+    pluginCapabilityFields,
     pluginDependenciesAtLoad,
     pluginDependencyFields,
     pluginDependencyProblems,
@@ -359,6 +361,8 @@ interface Candidate {
     options: Readonly<Record<string, unknown>>;
     createPlugin: (c: QdPluginContext) => QdPluginEntryResult | Promise<QdPluginEntryResult>;
     record?: QdServerPluginRecord;
+    /** What it declared it does beyond its server (`QD_PLUGIN_CAPABILITIES`). */
+    capabilities: string[];
     /** Its dependencies on other plugins (the package's `qodalis` block, the entry's `plugin` winning). */
     dependencies: QdPluginDependencies;
 }
@@ -463,6 +467,9 @@ export class QdServerPlugins implements IQdServerPlugins {
         }
     }
 
+    /** The capabilities each plugin declared (`QD_PLUGIN_CAPABILITIES`), known from the moment its entry is read (before it mounts): what the host checks a plugin's registrations against. */
+    readonly declaredCapabilities = new Map<string, string[]>();
+
     states(): QdServerPluginState[] {
         return this._states.map((s) => ({ ...s, ...(s.missing ? { missing: [...s.missing] } : {}) }));
     }
@@ -518,6 +525,7 @@ export class QdServerPlugins implements IQdServerPlugins {
             const version = text(info.version) ?? pkg?.version;
             const description = text(info.description) ?? pkg?.description;
             const dependencies = normalizePluginDependencies(codePluginManifest(info.package), info);
+            const capabilities = normalizePluginCapabilities(codePluginManifest(info.package), info);
             candidates.push({
                 name: info.id,
                 package: info.package,
@@ -531,6 +539,7 @@ export class QdServerPlugins implements IQdServerPlugins {
                 options,
                 createPlugin: entry.createPlugin.bind(entry),
                 dependencies,
+                capabilities,
             });
         }
         if (this.enabled) {
@@ -690,6 +699,7 @@ export class QdServerPlugins implements IQdServerPlugins {
     private dependencyFields(candidate: Candidate, resolved: QdPluginResolved | undefined, dependencies: QdPluginDependencyState[]) {
         return {
             ...pluginDependencyFields(candidate.dependencies),
+            ...pluginCapabilityFields(candidate.capabilities),
             ...(dependencies.length ? { dependencies: dependencies.map((d) => ({ ...d, ...(d.providedBy ? { providedBy: [...d.providedBy] } : {}) })) } : {}),
             ...(resolved?.dependents.length ? { dependents: [...resolved.dependents] } : {}),
         };
@@ -782,10 +792,12 @@ export class QdServerPlugins implements IQdServerPlugins {
             createPlugin: entry.createPlugin.bind(entry) as Candidate['createPlugin'],
             record,
             dependencies: normalizePluginDependencies(manifest, info && typeof info === 'object' ? info : undefined),
+            capabilities: normalizePluginCapabilities(manifest, info && typeof info === 'object' ? info : undefined),
         };
     }
 
     private async loadOne(host: QdServerPluginsHost, candidate: Candidate, resolved?: QdPluginResolved): Promise<void> {
+        this.declaredCapabilities.set(candidate.name, candidate.capabilities);
         const fields = this.dependencyFields(candidate, resolved, resolved?.dependencies ?? []);
         const state: QdServerPluginState = {
             name: candidate.name,

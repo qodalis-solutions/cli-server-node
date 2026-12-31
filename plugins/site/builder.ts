@@ -365,6 +365,7 @@ export class QdSiteBuilder {
             setServices: (services) => {
                 // The file service of the filesystem plugin, unless the host gave one with `useFiles`
                 if (!this.filesGiven) this.filesLookup = () => services.get<SiteFiles>('filesystem.files');
+                service.options.plugins = () => services.get<{ capabilitiesOf(plugin: string): string[] | undefined }>('server.plugins');
                 service.options.hostCheck = () => services.get<{ enforcing: boolean; knows(host: string): boolean }>('server.hosts');
                 service.options.rootCheck = () => services.get<{ consoleRedirect?: () => boolean }>('server.root');
                 service.options.serverSegments = () => services.get<{ segments(): string[] }>('server.mounts')?.segments();

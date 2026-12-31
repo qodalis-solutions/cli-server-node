@@ -69,6 +69,8 @@ export class SiteBlockPacks {
             onChange?: () => void;
             /** Whether an installed theme has this id (a pack and a theme never share one: their block types share the prefix). */
             hasTheme?: (id: string) => boolean;
+            /** The capabilities a plugin the server loaded declared (undefined: not loaded by the server, the host's own code). */
+            capabilitiesOf?: (plugin: string) => string[] | undefined;
             /** The ids the administrator switched off (read on every use, so a change is effective at once), and how to save a change. */
             disabled?: () => string[];
             saveDisabled?: (ids: string[]) => Promise<void> | void;
@@ -112,6 +114,12 @@ export class SiteBlockPacks {
             const owner = plugin ?? pack.id.split('-')[0];
             if (!OWNER.test(owner)) return fail([issue('the plugin id is [a-z][a-z0-9-]{1,39}', 'invalid_plugin')]);
             if (pack.id !== owner && !pack.id.startsWith(`${owner}-`)) return fail([issue(`the pack id must be the plugin id "${owner}" or start with "${owner}-"`, 'invalid_pack_id')]);
+            // a pack with scripts runs code in the visitors' browsers: the plugin must have declared `visitor-scripts` (a pack without scripts: `site-blocks`)
+            const declared = this.o.capabilitiesOf?.(owner);
+            if (declared) {
+                const missing = [...(pack.js?.length ? ['visitor-scripts'] : []), 'site-blocks'].filter((c) => !declared.includes(c));
+                if (missing.length) return fail([issue(`the plugin "${owner}" did not declare the capabilit${missing.length === 1 ? 'y' : 'ies'} ${missing.join(', ')} (capabilities in its package.json or entry): its block pack is refused`, 'capability_missing')]);
+            }
             const held = this.packs.get(pack.id);
             if (held && held.owner !== owner) return fail([issue(`the pack id "${pack.id}" is held by the plugin "${held.owner}"`, 'pack_id_taken')]);
             if (this.o.hasTheme?.(pack.id)) return fail([issue(`a theme with the id "${pack.id}" is installed: a pack and a theme cannot share an id`, 'pack_id_is_theme')]);

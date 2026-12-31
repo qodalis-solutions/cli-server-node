@@ -46,6 +46,12 @@
         "optional": {
             "site": "*"
         },
+        "capabilities": [
+            "outbound-http",
+            "public-routes",
+            "site-blocks",
+            "visitor-scripts"
+        ],
         "title": "Weather",
         "icon": "🌤️",
         "platforms": {
@@ -53,7 +59,7 @@
             "dotnet": "Qodalis.Server.Plugin.Weather"
         },
         "setup": {
-            "intro": "Weather shows the current weather and a forecast. Pick the place it uses when a command names none; it needs no account or API key. With the Site plugin it also adds the block \"Weather forecast\" to the site builder: that block runs a script of this plugin in the browsers of your sites' visitors."
+            "intro": "Weather shows the current weather and a forecast. Pick the place it uses when a command names none; it needs no account or API key."
         },
         "config": {
             "entries": [

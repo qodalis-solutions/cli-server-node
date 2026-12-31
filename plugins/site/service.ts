@@ -153,6 +153,8 @@ export interface SiteServiceOptions {
     themeScripts?: ThemeScriptsMode;
     /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds). */
     textRebuildSeconds?: number;
+    /** What the loader knows of loaded plugins (`server.plugins`), for the capabilities a block pack needs. */
+    plugins?: () => { capabilitiesOf(plugin: string): string[] | undefined } | undefined;
     /** The block packs the administrator switched off (setting `disabledBlockPacks`): read on every use, and how to save a change. Absent: kept in memory. */
     blockPacks?: { disabled(): string[]; save(ids: string[]): Promise<void> | void };
     /** The sources other plugins share (`site.sources:<id>`), looked up when needed. */
@@ -410,7 +412,7 @@ export class SiteService {
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
-        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined, hasTheme: (id) => this.themes.knownIds.has(id), ...(options.blockPacks ? { disabled: () => options.blockPacks!.disabled(), saveDisabled: (ids) => options.blockPacks!.save(ids) } : {}) });
+        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined, hasTheme: (id) => this.themes.knownIds.has(id), capabilitiesOf: (plugin) => this.options.plugins?.()?.capabilitiesOf(plugin), ...(options.blockPacks ? { disabled: () => options.blockPacks!.disabled(), saveDisabled: (ids) => options.blockPacks!.save(ids) } : {}) });
         this.blocks.originAllowed = async (origin) => {
             try {
                 const host = new URL(origin).hostname;

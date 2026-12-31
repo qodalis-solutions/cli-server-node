@@ -62,6 +62,7 @@ describe('official plugins: dependencies', () => {
             site: { requires: { filesystem: '*' } },
             tasks: { requires: { databases: '*', users: '*' }, optional: { jobs: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
+            weather: { optional: { site: '*' } },
         });
     }, 30_000); // imports every official plugin: slow on a loaded machine
 

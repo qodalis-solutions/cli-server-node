@@ -414,3 +414,22 @@ describe('the dependency graph and the commands', () => {
     });
 });
 
+
+describe('server marketplace: capabilities a plugin declares', () => {
+    it('the plan, the install answer, the installed list and installed.json carry the known capabilities (sorted; an unknown value is dropped)', async () => {
+        const net = new FakeServerNet();
+        publish(net, 'widgets', [{ version: '1.0.0', capabilities: ['visitor-scripts', 'site-blocks', 'launch-missiles'] }]);
+        publish(net, 'plain', [{ version: '1.0.0' }]);
+        const h = await startServer({ net });
+        const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'widgets' }).set(bearer(h.token))).body;
+        expect(plan.plugin).toEqual({ name: 'widgets', version: '1.0.0', capabilities: ['site-blocks', 'visitor-scripts'] });
+        const plain = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'plain' }).set(bearer(h.token))).body;
+        expect(plain.plugin).toEqual({ name: 'plain', version: '1.0.0' });
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'widgets' });
+        expect(res.status).toBe(202);
+        expect(res.body.capabilities).toEqual(['site-blocks', 'visitor-scripts']);
+        const list = (await request(h.cli.app).get(`${SBASE}/installed`).set(bearer(h.token))).body as Array<{ name: string; capabilities?: string[] }>;
+        expect(list.find((p) => p.name === 'widgets')?.capabilities).toEqual(['site-blocks', 'visitor-scripts']);
+        expect(installedJson(h.dataDir).find((p) => p.name === 'widgets')?.capabilities).toEqual(['site-blocks', 'visitor-scripts']);
+    });
+});

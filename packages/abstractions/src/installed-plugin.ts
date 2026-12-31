@@ -37,6 +37,8 @@ export interface QdInstalledPlugin {
     optional?: Record<string, string>;
     requiresCapability?: string[];
     provides?: string[];
+    /** What it declared it does beyond its server (`QD_PLUGIN_CAPABILITIES`): shown by the Console before install and on the plugin's row. */
+    capabilities?: string[];
     /** Its declared dependencies and how each is doing. */
     dependencies?: QdPluginDependencyState[];
     /** Ids of the plugins that hard-require it. */

@@ -1609,6 +1609,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     const consolePrefixes = new Set<string>();
     // The public GET prefixes of CLI-route plugins, with their owners: checked against mounts that come later too, so the result does not depend on the mount order
     const claimedPublicPrefixes: Array<{ owner: MountablePlugin; prefix: string }> = [];
+    // What the loader knows of the plugins it loaded: the capabilities one declared (`QD_PLUGIN_CAPABILITIES`); undefined for a plugin it did not load (the host's own code)
+    builder.pluginServices.set('server.plugins', {
+        capabilitiesOf: (plugin: string): string[] | undefined => builder.serverPlugins.declaredCapabilities.get(plugin),
+    });
     // The first path segments the server answers itself, for plugins that give the root of the host to content (the site plugin): API and Console prefixes, mounts, public prefixes
     builder.pluginServices.set('server.mounts', {
         segments: (): string[] => {

@@ -11,7 +11,7 @@ import { QdWeatherBuilder } from './qd-weather-builder';
 /** After the site plugin (its order is 60), so `site.blocks` exists when the weather block is offered. */
 export const order = 80;
 
-export const plugin: QdPluginEntryInfo = { id: 'weather', package: '@qodalis/server-plugin-weather', title: 'Weather', icon: '🌤️', optional: { site: '*' } };
+export const plugin: QdPluginEntryInfo = { id: 'weather', package: '@qodalis/server-plugin-weather', title: 'Weather', icon: '🌤️', optional: { site: '*' }, capabilities: ['site-blocks', 'visitor-scripts', 'public-routes', 'outbound-http'] };
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */
 export const settings: QdConfigSettingDefinition[] = [

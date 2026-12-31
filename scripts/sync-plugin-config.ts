@@ -11,12 +11,14 @@ import {
     qdPluginConfigManifest,
     normalizePluginDependencies,
     pluginDependencyFields,
+    pluginCapabilityFields,
+    normalizePluginCapabilities,
     type QdConfigSettingDefinition,
     type QdPluginEntryInfo,
 } from '@qodalis/server-abstractions';
 
 const root = join(__dirname, '..', 'plugins');
-const DEPENDENCY_KEYS = ['requires', 'optional', 'requiresCapability', 'provides'] as const;
+const DEPENDENCY_KEYS = ['requires', 'optional', 'requiresCapability', 'provides', 'capabilities'] as const;
 const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', ...DEPENDENCY_KEYS, 'autoInstall', 'autoInstallReason', 'title', 'icon', 'platforms', 'setup', 'config'];
 
 /** The `qodalis` block a package should have, from its entry module. */
@@ -29,7 +31,7 @@ export function expectedQodalisBlock(
     delete next.autoInstallReason;
     if (typeof entry.order === 'number') next.order = entry.order;
     else delete next.order;
-    const declared = pluginDependencyFields(normalizePluginDependencies(entry.plugin));
+    const declared: Record<string, unknown> = { ...pluginDependencyFields(normalizePluginDependencies(entry.plugin)), ...pluginCapabilityFields(normalizePluginCapabilities(entry.plugin)) };
     for (const key of DEPENDENCY_KEYS) {
         if (declared[key]) next[key] = declared[key];
         else delete next[key];
