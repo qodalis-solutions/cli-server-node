@@ -4,6 +4,7 @@ import {
     QdMigrationRunner,
     codeSource,
     quoteIdent,
+    columnExists,
     quoteTable,
     tableExists,
     type QdMigrationSource,
@@ -62,6 +63,20 @@ const TYPES: Record<QdSqlDialect, { key: string; short: string; title: string; l
     mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
     sqlite: { key: 'TEXT', short: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
+
+/** Whether an index exists (a migration step that can be run again after a partial failure on an engine whose DDL is not transactional guards every statement). */
+async function indexExists(db: QdSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
+    switch (db.dialect) {
+        case 'postgres':
+            return (await db.query('SELECT 1 FROM pg_indexes WHERE tablename = ? AND indexname = ? AND schemaname = COALESCE(?, current_schema())', [table, index, schema ?? null])).length > 0;
+        case 'mysql':
+            return (await db.query('SELECT 1 FROM information_schema.statistics WHERE table_name = ? AND index_name = ? AND table_schema = DATABASE()', [table, index])).length > 0;
+        case 'mssql':
+            return (await db.query('SELECT 1 AS x FROM sys.indexes WHERE name = ? AND object_id = OBJECT_ID(?)', [index, schema ? `${schema}.${table}` : table])).length > 0;
+        case 'sqlite':
+            return (await db.query("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = ?", [index, table])).length > 0;
+    }
+}
 
 function tableNames(options: FlowsTableOptions): Record<TableBase, string> {
     return Object.fromEntries(FLOWS_TABLES.map((base) => [base, qdTableName(base, options)])) as Record<TableBase, string>;
@@ -312,9 +327,10 @@ export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSou
             up: async (db) => {
                 const d = db.dialect;
                 const add = (column: string) => `ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, column)} ${TYPES[d].short} NULL`;
-                await db.exec(add('ScopePlugin'));
-                await db.exec(add('ScopeId'));
-                await db.exec(`CREATE INDEX ${quoteIdent(d, `IX_${names.Flows}_Scope`)} ON ${quoteTable(d, names.Flows, schema)} (${quoteIdent(d, 'ScopePlugin')}, ${quoteIdent(d, 'ScopeId')})`);
+                // every statement guarded: MySQL commits DDL at once, so a step that stopped half way is run again from where it stopped
+                if (!(await columnExists(db, names.Flows, 'ScopePlugin', schema))) await db.exec(add('ScopePlugin'));
+                if (!(await columnExists(db, names.Flows, 'ScopeId', schema))) await db.exec(add('ScopeId'));
+                if (!(await indexExists(db, names.Flows, `IX_${names.Flows}_Scope`, schema))) await db.exec(`CREATE INDEX ${quoteIdent(d, `IX_${names.Flows}_Scope`)} ON ${quoteTable(d, names.Flows, schema)} (${quoteIdent(d, 'ScopePlugin')}, ${quoteIdent(d, 'ScopeId')})`);
             },
             down: async (db) => {
                 const d = db.dialect;
@@ -328,6 +344,7 @@ export function flowsMigrations(options: FlowsTableOptions = {}): QdMigrationSou
             name: 'what a plugin made a flow from (recipe)',
             up: async (db) => {
                 const d = db.dialect;
+                if (await columnExists(db, names.Flows, 'RecipeJson', schema)) return;
                 await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'RecipeJson')} ${TYPES[d].long} NULL`);
             },
             down: async (db) => {
