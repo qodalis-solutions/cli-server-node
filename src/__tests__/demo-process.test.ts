@@ -74,6 +74,15 @@ describe('the demo process', () => {
         });
         expect(sources.filter((s) => s.error).map((s) => `${s.id}: ${s.error}`)).toEqual([]);
         expect(log.join('')).not.toMatch(/flows: startup failed|failed to load/i);
+        // the demo site (it has a public address and a dynamic page) is seeded and served at the root, sitemap included
+        const root = `http://localhost:${port}`;
+        const served = await until('the demo site to be served', 90_000, async () => ((await fetch(`${root}/`)).status === 200 ? true : undefined));
+        expect(served).toBe(true);
+        expect(log.join('')).not.toMatch(/seeding the site failed/i);
+        const sitemap = await fetch(`${root}/sitemap.xml`);
+        expect([sitemap.status, sitemap.headers.get('content-type')]).toEqual([200, expect.stringMatching(/^application\/xml/)]);
+        expect(sitemap.headers.get('content-security-policy')).toContain('sandbox');
+        expect(await sitemap.text()).not.toContain('<!--qs:');
         const hello = await until('the hello flow', 60_000, async () => (await call('/flows?size=100', { token })).body?.items?.find((f: { name: string }) => f.name === 'hello'));
         const started = await until('the hello run to start', 60_000, async () => {
             const r = await call(`/flows/${hello.id}/run`, { method: 'POST', token, body: '{}' });
