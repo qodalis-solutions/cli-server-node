@@ -23,6 +23,9 @@
             ],
             "@qodalis/server-plugin-databases": [
                 "../databases/dist"
+            ],
+            "@qodalis/server-plugin-filesystem": [
+                "../filesystem/dist"
             ]
         }
     },

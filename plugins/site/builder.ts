@@ -316,7 +316,7 @@ export class QdSiteBuilder {
         });
 
         // Where the files of Files are used, and the follow-up of moves, renames and overwrites
-        const unregisterUsage = registerSiteUsageProvider(service);
+        const unregisterUsage = registerSiteUsageProvider(service, (m) => this.serviceOptions.logger?.warn(m));
 
         const scheduler = this.backgroundWork ? this.scheduler : undefined;
         let timer: NodeJS.Timeout | undefined;

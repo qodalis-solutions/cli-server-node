@@ -1,4 +1,5 @@
-import { registerFileUsageProvider, type FileUsageProvider } from '@qodalis/server-plugin-filesystem';
+import * as filesystem from '@qodalis/server-plugin-filesystem';
+import type { FileUsageProvider } from '@qodalis/server-plugin-filesystem';
 import { normalizeFilePath } from './media-files';
 import type { SiteService } from './service';
 
@@ -21,7 +22,16 @@ export function createSiteUsageProvider(service: SiteService): FileUsageProvider
     };
 }
 
-/** Registers the provider with the registry of the process. Returns the function that removes it. */
-export function registerSiteUsageProvider(service: SiteService): () => void {
-    return registerFileUsageProvider(createSiteUsageProvider(service));
+/**
+ * Registers the provider with the registry of the process. Returns the function that removes it.
+ * The registry is newer than the `^3.1.0` range the plugin asks of the filesystem plugin: with an older one the plugin still loads and works, the media usage is just not shown in Files
+ * (one log line, `warn` when given).
+ */
+export function registerSiteUsageProvider(service: SiteService, warn?: (message: string) => void): () => void {
+    const register = 'registerFileUsageProvider' in filesystem ? (filesystem as { registerFileUsageProvider?: (provider: FileUsageProvider) => () => void }).registerFileUsageProvider : undefined;
+    if (typeof register !== 'function') {
+        (warn ?? ((m: string) => console.warn(m)))('site: the installed filesystem plugin has no file usage registry (it is newer than that version): where media is used is not shown in Files; update @qodalis/server-plugin-filesystem');
+        return () => undefined;
+    }
+    return register(createSiteUsageProvider(service));
 }
