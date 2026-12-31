@@ -18,11 +18,36 @@ export function scriptHostsOf(scripts: readonly SiteScript[]): Set<string> {
         if (!s.enabled) continue;
         if (s.kind === 'external') hostOf(s.src);
         if (s.kind === 'preset') {
-            const preset = (siteScriptPresets as Array<{ id: string; hosts: string[]; hostFrom?: string; external?: { src: string } }>).find((p) => p.id === s.preset);
+            const preset = (siteScriptPresets as Array<{ id: string; hosts: string[]; hostFrom?: string; values?: Array<{ name: string; default?: string }>; external?: { src: string } }>).find((p) => p.id === s.preset);
             for (const h of preset?.hosts ?? []) out.add(h);
-            if (preset?.hostFrom) hostOf(s.values?.[preset.hostFrom]);
+            // the value that names the host, or the preset's own default when the value is left out (Umami without `scriptUrl` uses the engine's default host)
+            if (preset?.hostFrom) hostOf(s.values?.[preset.hostFrom] ?? preset.values?.find((x) => x.name === preset.hostFrom)?.default);
         }
     }
+    return out;
+}
+
+/**
+ * What the engine's check lets through that `new URL` refuses (a port above 65535 in `https://a.example.com:99999/x`): the address of an external script and the address a preset is
+ * given. Such a script could never be built into a page policy, so it is refused when it is saved. One entry per problem, as the engine's own.
+ */
+export function unreadableAddresses(scripts: readonly SiteScript[]): Array<{ code: string; message: string; field: string }> {
+    const out: Array<{ code: string; message: string; field: string }> = [];
+    const check = (address: unknown, field: string): void => {
+        if (typeof address !== 'string' || !/^https:/i.test(address)) return;
+        try {
+            new URL(address);
+        } catch {
+            out.push({ code: 'invalid_address', message: `The address "${address.slice(0, 100)}" is not a usable address (check its port: 1 to 65535).`, field });
+        }
+    };
+    scripts.forEach((s, i) => {
+        if (s.kind === 'external') check(s.src, `scripts[${i}].src`);
+        if (s.kind === 'preset') {
+            const preset = (siteScriptPresets as Array<{ id: string; hostFrom?: string }>).find((p) => p.id === s.preset);
+            if (preset?.hostFrom) check(s.values?.[preset.hostFrom], `scripts[${i}].values.${preset.hostFrom}`);
+        }
+    });
     return out;
 }
 

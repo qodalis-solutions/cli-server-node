@@ -48,7 +48,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
-import { enabledScriptIds, scriptIdentity, scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
+import { enabledScriptIds, scriptIdentity, scriptHostsOf, scriptSummary, siteScriptBodies, unreadableAddresses } from './site-scripts';
 import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -1741,6 +1741,14 @@ export class SiteService {
 
     /** Whether a published page, or a part, has a block field bound to the text (`{ bind: { text: <name> } }`). */
     private readonly notFoundSeen = new Map<string, number>();
+    private readonly warned = new Set<string>();
+
+    /** A warning in the log the first time only (a page is served again and again). */
+    private warnOnce(key: string, message: string): void {
+        if (this.warned.has(key) || this.warned.size > 500) return;
+        this.warned.add(key);
+        this.options.logger?.warn(message);
+    }
 
     /**
      * A visitor asked a live site for an address it does not have: raises `site:page-not-found` `{ path, referrer }`, sampled (the same address at most once a minute, the
@@ -2108,7 +2116,8 @@ export class SiteService {
     /** `scripts`: the owner's own scripts (at most 20), checked by the engine; absent: unchanged. 400 `invalid_scripts` with the engine's list of problems. */
     private async readScripts(body: Json, siteId: string): Promise<SiteScript[] | undefined> {
         if (body.scripts === undefined) return undefined;
-        const errors = validateSiteScripts(body.scripts, { pageIds: (await this.store.listPages(siteId)).map((p) => p.id) });
+        const errors: Array<{ code: string; message: string; field?: string }> = [...validateSiteScripts(body.scripts, { pageIds: (await this.store.listPages(siteId)).map((p) => p.id) })];
+        if (!errors.length) errors.push(...unreadableAddresses(body.scripts as SiteScript[]));
         if (errors.length) throw new SiteError(`the scripts are not valid: ${errors[0].message}`, 400, 'scripts', 'invalid_scripts', { errors });
         return structuredClone(body.scripts) as SiteScript[];
     }
@@ -2121,7 +2130,7 @@ export class SiteService {
         for (const key of ['text', 'accept', 'reject'] as const) {
             const value = body.consent[key];
             if (value === undefined || value === null || value === '') continue;
-            if (typeof value !== 'string' || [...value].length > 300 || /[\u0000-\u001f]/.test(value)) throw new SiteError(`consent.${key} must be text of at most 300 characters`, 400, `consent.${key}`);
+            if (typeof value !== 'string' || [...value].length > 300 || /[\u0000-\u001f\u007f]/.test(value) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value)) throw new SiteError(`consent.${key} must be text of at most 300 characters`, 400, `consent.${key}`);
             out[key] = value;
         }
         const extra = Object.keys(body.consent).find((k) => !['text', 'accept', 'reject'].includes(k));
@@ -2878,7 +2887,16 @@ export class SiteService {
         if (!exact.length && !own.length) return undefined;
         // Rows of the truth table in CHOICES.md ("Page policy of scripts")
         if (!trusted) return { csp: scriptPageCsp(origin, site.pathPrefix, scripts, routes) };
-        const outside = [...new Set([...hosts, ...own.filter((a) => /^https:/.test(a)).map((a) => new URL(a).host)])];
+        // an address that `new URL` refuses is skipped (the page then cannot load that script), and said once: serving a page never throws
+        const ownHosts: string[] = [];
+        for (const a of own.filter((x) => /^https:/.test(x))) {
+            try {
+                ownHosts.push(new URL(a).host);
+            } catch {
+                this.warnOnce(`script-address:${a}`, `site: a script address cannot be read and its host is left out of the page policy: ${a.slice(0, 100)}`);
+            }
+        }
+        const outside = [...new Set([...hosts, ...ownHosts])];
         // `connect-src 'self'` only where a script that needs it runs (the owner's, a trusted theme's); the engine's and the packs' reach the public routes of the site and the pack's own
         const wide = own.length > 0 || trustedThemed.length > 0;
         return { csp: trustedPageCsp(exact, outside, wide ? { self: true } : { origin, routes }) };

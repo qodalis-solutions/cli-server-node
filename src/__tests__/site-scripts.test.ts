@@ -59,6 +59,66 @@ describe('site scripts', () => {
         expect((await a.put(`/sites/${site.id}`, { consent: { text: 'x'.repeat(301) } })).status).toBe(400);
     });
 
+    it('a preset without the value that names its host uses the engine\'s default host (Umami: cloud.umami.is), and a value of the owner\'s own host is added', async () => {
+        const { a, site } = await start();
+        const umami = (values: Record<string, string>) => ({ id: 'um', name: 'Umami', enabled: true, kind: 'preset', preset: 'umami', values, placement: 'head', pages: 'all', consent: 'analytics' });
+        const id = '123e4567-e89b-12d3-a456-426614174000';
+        expect((await a.put(`/sites/${site.id}`, { scripts: [umami({ websiteId: id })] })).status).toBe(200);
+        const first = await publish(a, site.id, [site.homePageId]);
+        expect(first).toBeTruthy();
+        expect(csp(await a.agent.get('/p'))).toContain('https://cloud.umami.is');
+        // a build made by a client (the site-engine CLI) is checked against the same hosts: the default host is a known one
+        const uploaded = await publishOnClient(a, site.id, [site.homePageId]);
+        expect([uploaded.status, uploaded.body.code]).toEqual([201, undefined]);
+        expect((await a.put(`/sites/${site.id}`, { scripts: [umami({ websiteId: id, scriptUrl: 'https://stats.example.org/script.js' })] })).status).toBe(200);
+        await publish(a, site.id, [site.homePageId]);
+        const policy = csp(await a.agent.get('/p'));
+        expect(policy).toContain('https://stats.example.org');
+        expect(policy).not.toContain('cloud.umami.is');
+    });
+
+    it('an address the engine accepts but `new URL` refuses (a port above 65535) is refused when saved; serving a page with such an address never throws', async () => {
+        const { h, a, site } = await start();
+        const ext = (src: string) => ({ id: 'chat', name: 'Chat', enabled: true, kind: 'external', src, placement: 'bodyEnd', pages: 'all', consent: 'none' });
+        const bad = await a.put(`/sites/${site.id}`, { scripts: [ext('https://a.example.com:99999/x.js')] });
+        expect([bad.status, bad.body.code]).toEqual([400, 'invalid_scripts']);
+        const badPreset = await a.put(`/sites/${site.id}`, { scripts: [{ id: 'm', name: 'M', enabled: true, kind: 'preset', preset: 'matomo', values: { url: 'https://m.example.com:99999', siteId: '1' }, placement: 'head', pages: 'all', consent: 'analytics' }] });
+        expect([badPreset.status, badPreset.body.code]).toEqual([400, 'invalid_scripts']);
+        expect((await a.put(`/sites/${site.id}`, { scripts: [ext('https://a.example.com:8443/x.js')] })).status).toBe(200);
+        // a page that links such an address anyway (an old version, a hand-made upload): the policy is made, the host left out
+        const service = (h.plugin as any).service;
+        const published = await publish(a, site.id, [site.homePageId]);
+        void published;
+        const entry = (await service.routingTable())[0];
+        const html = '<html><body><script src="https://a.example.com:99999/x.js"></script></body></html>';
+        await expect(service.pagePolicy(entry, entry.activeVersionId, html, 'http://localhost')).resolves.toBeDefined();
+    });
+
+    it('consent texts refuse a lone surrogate and the DEL character like the other texts, and keep a real emoji', async () => {
+        const { a, site } = await start();
+        for (const text of ['half \ud83d pair', 'low \ude00 first', 'del \u007f', 'nul \u0000']) {
+            const res = await a.put(`/sites/${site.id}`, { consent: { text } });
+            expect([JSON.stringify(text), res.status]).toEqual([JSON.stringify(text), 400]);
+        }
+        expect((await a.put(`/sites/${site.id}`, { consent: { text: 'We use cookies 🍪' } })).status).toBe(200);
+    });
+
+    it('site scripts add takes value.<name> and attr.<name> words: a preset with values, an external script with an attribute', async () => {
+        const { h, site } = await start();
+        const id = '123e4567-e89b-12d3-a456-426614174000';
+        const run = (line: string) => runCommand(h.cli, line);
+        const addedPreset = await run(`site scripts add ${site.id} um name=Umami kind=preset preset=umami value.websiteId=${id} value.scriptUrl=https://stats.example.org/script.js consent=analytics`);
+        expect(JSON.stringify(addedPreset)).toContain('added');
+        const addedExt = await run(`site scripts add ${site.id} chat name=Chat kind=external src=https://chat.example.com/w.js attr.async=true`);
+        expect(JSON.stringify(addedExt)).toContain('added');
+        const list = (await api(h).get(`/sites/${site.id}/scripts`)).body.scripts;
+        expect(list.find((s: any) => s.id === 'um')).toMatchObject({ kind: 'preset', preset: 'umami', values: { websiteId: id, scriptUrl: 'https://stats.example.org/script.js' } });
+        expect(list.find((s: any) => s.id === 'chat').attributes).toEqual({ async: true });
+        // and set changes one value
+        await run(`site scripts set ${site.id} um value.scriptUrl=https://other.example.org/script.js`);
+        expect((await api(h).get(`/sites/${site.id}/scripts`)).body.scripts.find((s: any) => s.id === 'um').values.scriptUrl).toBe('https://other.example.org/script.js');
+    });
+
     it('an external script adds its host to script-src and connect-src; a preset brings its hosts; the list of presets is served', async () => {
         const { a, site } = await start();
         const presets = (await a.get('/script-presets')).body.items;

@@ -65,7 +65,7 @@ export function makeCtx(service: SiteService, out: ICliOutput, command: CliProce
     const pairs: Array<[string, string]> = [];
     for (const word of words) {
         const eq = word.indexOf('=');
-        if (eq > 0 && /^[A-Za-z][A-Za-z0-9-]*$/.test(word.slice(0, eq))) pairs.push([word.slice(0, eq), word.slice(eq + 1)]);
+        if (eq > 0 && /^[A-Za-z][A-Za-z0-9.-]*$/.test(word.slice(0, eq))) pairs.push([word.slice(0, eq), word.slice(eq + 1)]);
         else plain.push(word);
     }
     const flagJson = command.args?.json;
