@@ -1594,6 +1594,7 @@ export class SiteService {
 
     /** Stops the timers of the service (scheduled text rebuilds). */
     stop(): void {
+        this.themeStore.stop();
         for (const state of this.textRebuilds.values()) if (state.timer) clearTimeout(state.timer);
         this.textRebuilds.clear();
         // the refusals counted in the last second are written (best effort; the store may be closed already)

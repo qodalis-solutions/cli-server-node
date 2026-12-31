@@ -120,7 +120,7 @@ export class FakeServerNet {
     readonly calls: string[] = [];
     readonly distTags = new Map<string, Record<string, string>>();
     /** Site themes of the store (`kind=site-theme`) and their versions. */
-    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> }> }>();
+    readonly themes = new Map<string, { status?: string; title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ status?: string; version: string; integrity: string; tarball: string; size: number; hasScripts: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> }> }>();
     marketplaceDown = false;
     /** As the marketplace before `platform` filtered the list: every server plugin, whatever `platform` says. */
     ignorePlatformFilter = false;
@@ -191,16 +191,17 @@ export class FakeServerNet {
             reviewed?: boolean;
             incompatible?: string;
             title?: string;
-            versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; scripts?: Array<{ path: string; sha256: string; size?: number }> | 'omit'; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
+            status?: string;
+            versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; status?: string; scripts?: Array<{ path: string; sha256: string; size?: number }> | 'omit'; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
         },
     ): void {
-        const entry = { title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
+        const entry = { ...(options.status ? { status: options.status } : {}), title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
         for (const v of options.versions) {
             const tarball = makeTarball(Object.fromEntries(v.files.map((f) => [`package/${f.path}`, typeof f.content === 'string' ? f.content : Buffer.from(f.content)])));
             const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
             const served = v.served ?? (v.tampered ? makeTarball({ 'package/evil.json': '{}' }) : tarball);
             this.npm.set(`${name}@${v.version}`, { record: {}, tarball, served });
-            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false, ...(v.scripts === 'omit' ? {} : { scripts: v.scripts ?? v.files.filter((f) => f.path.startsWith('js/')).map((f) => { const b = Buffer.from(f.content); return { path: f.path, sha256: createHash('sha256').update(b).digest('hex'), size: b.length }; }) }) });
+            entry.versions.push({ version: v.version, integrity: v.storeIntegrity ?? sha512(tarball), tarball: url, size: tarball.length, hasScripts: v.hasScripts ?? false, ...(v.status ? { status: v.status } : {}), ...(v.scripts === 'omit' ? {} : { scripts: v.scripts ?? v.files.filter((f) => f.path.startsWith('js/')).map((f) => { const b = Buffer.from(f.content); return { path: f.path, sha256: createHash('sha256').update(b).digest('hex'), size: b.length }; }) }) });
         }
         this.themes.set(name, entry);
     }
@@ -266,10 +267,19 @@ export class FakeServerNet {
         });
     }
 
-    /** The store's site theme item (`summaryView` + `themeView` of the real store): the version asked for when listed, else the newest. */
-    private themeItem(name: string, e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>, want?: string | null) {
-        const sorted = [...e.versions].sort((a, b) => cmp(b.version, a.version));
-        const v = (want && e.versions.find((x) => x.version === want)) || sorted[0];
+    /** A canned answer of `/resolve` for the contract tests (`{ status, body }`; a thrown `TypeError` for the network); undefined: the store answers by itself. */
+    resolveAnswer?: (u: URL) => { status: number; body: unknown } | 'network' | undefined;
+
+    /** Marks a published theme (or one of its versions) as the real store does when a moderator acts: `unlisted`, `flagged`, `rejected` (a version), or `taken_down` (the plugin). */
+    setThemeStatus(name: string, status: string, version?: string): void {
+        const e = this.themes.get(name);
+        if (!e) throw new Error(`no theme ${name}`);
+        if (version) e.versions.find((x) => x.version === version)!.status = status;
+        else e.status = status;
+    }
+
+    /** The store's site theme item (`summaryView` + `themeView` of the real store) for `v`; `compatible: false` has no `version` (compat.version is null). */
+    private themeItem(name: string, e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>, v: NonNullable<ReturnType<FakeServerNet['themes']['get']>>['versions'][number], newest: string) {
         return {
             name,
             shortName: e.themeId,
@@ -282,9 +292,9 @@ export class FakeServerNet {
             official: false,
             featured: false,
             downloads: { weekly: 0 },
-            latest: sorted[0].version,
+            latest: newest,
             compatible: !e.incompatible,
-            version: v.version,
+            version: e.incompatible ? null : v.version,
             ...(e.incompatible ? { reason: e.incompatible } : {}),
             updatedAt: '2026-12-30T00:00:00.000Z',
             adminNote: 'not for clients',
@@ -297,16 +307,32 @@ export class FakeServerNet {
     }
 
     private themeStore(u: URL, path: string) {
+        const listedVersions = (e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>) => e.versions.filter((x) => (x.status ?? 'listed') === 'listed').sort((a, b) => cmp(b.version, a.version));
+        const isListed = (e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>) => (e.status ?? 'listed') === 'listed' && listedVersions(e).length > 0;
         if (path === '/plugins') {
             const query = (u.searchParams.get('query') ?? u.searchParams.get('q') ?? '').toLowerCase();
-            const items = [...this.themes.entries()].filter(([name]) => name.toLowerCase().includes(query)).map(([name, e]) => this.themeItem(name, e));
+            const items = [...this.themes.entries()].filter(([name, e]) => isListed(e) && name.toLowerCase().includes(query)).map(([name, e]) => this.themeItem(name, e, listedVersions(e)[0], listedVersions(e)[0].version));
             return response(200, { items, total: items.length, page: Number(u.searchParams.get('page') ?? 1), pageSize: Number(u.searchParams.get('size') ?? u.searchParams.get('pageSize') ?? 24) });
         }
         if (path === '/resolve') {
-            // `{ matches }`: the items of the package name or the short name (the theme id)
+            const canned = this.resolveAnswer?.(u);
+            if (canned === 'network') throw new TypeError('fetch failed');
+            if (canned) return response(canned.status, canned.body);
             const name = (u.searchParams.get('name') ?? '').toLowerCase();
-            const matches = [...this.themes.entries()].filter(([n, e]) => n === name || e.themeId === name).map(([n, e]) => this.themeItem(n, e, u.searchParams.get('version')));
-            return response(200, { matches });
+            const want = u.searchParams.get('version');
+            const found = [...this.themes.entries()].filter(([n, e]) => n === name || e.themeId === name);
+            if (want) {
+                // a version asked for exactly: a listed one is the item; one that exists but is not listed is answered as such; an unknown one is an empty list
+                const matches = found
+                    .filter(([, e]) => (e.status ?? 'listed') !== 'pending' && e.versions.some((x) => x.version === want))
+                    .map(([n, e]) => {
+                        const v = e.versions.find((x) => x.version === want)!;
+                        if ((e.status ?? 'listed') === 'listed' && (v.status ?? 'listed') === 'listed') return this.themeItem(n, e, v, listedVersions(e)[0].version);
+                        return { name: n, version: v.version, listed: false, status: (e.status ?? 'listed') === 'listed' ? v.status : e.status };
+                    });
+                return response(200, { matches });
+            }
+            return response(200, { matches: found.filter(([, e]) => isListed(e)).map(([n, e]) => this.themeItem(n, e, listedVersions(e)[0], listedVersions(e)[0].version)) });
         }
         return response(404, { error: 'not found' });
     }

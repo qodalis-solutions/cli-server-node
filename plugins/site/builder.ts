@@ -335,6 +335,8 @@ export class QdSiteBuilder {
         ready.catch((err) => warn('startup', err));
         // The bundled themes are installed once the store is ready; reads of themes wait for it, the server does not
         const themesReady = service.themes.startBundled(this.bundledThemesDir === false ? undefined : (this.bundledThemesDir ?? defaultBundledThemesDir(__dirname)), ready, (m) => this.serviceOptions.logger?.warn(m));
+        // store trust is checked on a timer (and once at start), not only when someone lists themes
+        if (this.backgroundWork) service.themeStore.start(themesReady);
         const page = siteConsolePage(this.consoleDir);
         return {
             prefix: SITE_PREFIX,

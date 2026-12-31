@@ -101,6 +101,12 @@ const text = (value: unknown, max = 300): string | undefined => (typeof value ==
 export class SiteThemeStore {
     private readonly latest = new Map<string, { at: number; version: string | null }>();
     private readonly refreshing = new Set<string>();
+    private timer: NodeJS.Timeout | undefined;
+    private first: NodeJS.Timeout | undefined;
+    private checking: Promise<void> | undefined;
+    private mono(): number {
+        return (this.o.mono ?? (() => performance.now()))();
+    }
     /** Installs from the store go one at a time: one holds up to about 150 MB while it is unpacked. */
     private queue: Promise<unknown> = Promise.resolve();
 
@@ -110,6 +116,8 @@ export class SiteThemeStore {
             themes: SiteThemes;
             now: () => number;
             warn: (message: string) => void;
+            /** A clock that only goes forward (milliseconds), for how long an answer is kept; a wall clock set back must not stop the refreshes. */
+            mono?: () => number;
             /** The caller of what the server does by itself (withdrawing a trust). */
             system: SiteCaller;
         },
@@ -177,10 +185,13 @@ export class SiteThemeStore {
         if (version) qs.set('version', version);
         const answer = await this.ask(`/resolve?${qs}`);
         // `{ matches }`: the items of that package name or short name; the one with this package name is meant (the item is the one of `list`)
+        if (answer === undefined) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
         const matches = isObject(answer) && Array.isArray(answer.matches) ? answer.matches.filter(isObject) : undefined;
         if (!matches) throw this.storeUnavailable('unreachable', 'unexpected answer');
         const body = matches.find((m) => m.name === name);
         if (!body) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
+        // a version that exists but is not listed (unlisted, flagged, rejected): `{ name, version, listed: false, status }`
+        if (body.listed === false) throw new SiteError(`the Plugin store does not list ${name}${version ? ` ${version}` : ''}`, 404, 'version', 'theme_not_found');
         // the store answers the newest listed version for one it does not have
         if (version && body.version !== version && body.compatible !== false) throw new SiteError(`the Plugin store has no version ${version} of the theme "${name}"`, 404, 'version', 'theme_not_found');
         const publisher = isObject(body.publisher) ? body.publisher : undefined;
@@ -296,7 +307,7 @@ export class SiteThemeStore {
     peekUpdate(theme: ThemeRecord): { version: string } | null {
         if (theme.source !== 'store' || !theme.package) return null;
         const kept = this.latest.get(theme.package);
-        if (!kept || this.o.now() - kept.at > UPDATE_TTL_MS) this.refresh(theme);
+        if (!kept || this.mono() - kept.at > UPDATE_TTL_MS) this.refresh(theme);
         return kept?.version && SEMVER.test(kept.version) && SEMVER.test(theme.version) && compareVersions(kept.version, theme.version) > 0 ? { version: kept.version } : null;
     }
 
@@ -306,33 +317,79 @@ export class SiteThemeStore {
         this.refreshing.add(name);
         void (async () => {
             try {
-                this.latest.set(name, { at: this.o.now(), version: (await this.resolve(name)).version });
+                this.latest.set(name, { at: this.mono(), version: (await this.resolve(name)).version });
             } catch (err) {
                 // remembered as "nothing known" for the interval, so a store that is down is not asked at every listing
-                this.latest.set(name, { at: this.o.now(), version: this.latest.get(name)?.version ?? null });
+                this.latest.set(name, { at: this.mono(), version: this.latest.get(name)?.version ?? null });
                 if (!(err instanceof SiteError && err.code === 'store_unavailable')) this.o.warn(`site: looking for an update of the theme ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
             }
-            await this.recheckTrust(theme).catch((err) => this.o.warn(`site: checking the trust of the theme ${theme.id} failed: ${err instanceof Error ? err.message : String(err)}`));
         })().finally(() => this.refreshing.delete(name));
     }
 
+    // ------------------------------------------------------------------ trust the store gave
+
     /**
-     * Trust the store gave is not a snapshot: the installed version is asked for again (`version=<installed>`) and the trust is withdrawn (audited) when the store no longer lists it,
-     * no longer says `scriptsReviewed`, or lists other scripts than the ones trusted. A store that cannot be reached changes nothing. An administrator's decision is never touched.
+     * Starts the check of store trust: once when the themes are ready, then every 10 minutes (a timer that does not keep the process alive), whether or not anyone opens the
+     * Console. `stop()` ends it.
+     */
+    start(ready: Promise<void>, intervalMs = UPDATE_TTL_MS): void {
+        this.stop();
+        this.first = setTimeout(() => void ready.then(() => this.checkTrust()).catch(() => undefined), 0);
+        this.first.unref();
+        this.timer = setInterval(() => void this.checkTrust().catch(() => undefined), intervalMs);
+        this.timer.unref();
+    }
+
+    stop(): void {
+        if (this.first) clearTimeout(this.first);
+        if (this.timer) clearInterval(this.timer);
+        this.first = this.timer = undefined;
+    }
+
+    /** Asks the store about every installed theme whose scripts the store vouched for, and withdraws the trust it no longer stands behind. One check runs at a time. */
+    checkTrust(): Promise<void> {
+        this.checking ??= (async () => {
+            if (!this.o.api()) return;
+            for (const theme of await this.o.themes.allRecords()) {
+                if (theme.source !== 'store' || theme.trust?.givenBy !== 'store' || !theme.trust.trusted || !theme.package) continue;
+                await this.recheckTrust(theme).catch((err) => this.o.warn(`site: checking the trust of the theme ${theme.id} failed: ${err instanceof Error ? err.message : String(err)}`));
+            }
+        })().finally(() => {
+            this.checking = undefined;
+        });
+        return this.checking;
+    }
+
+    /**
+     * Store-given trust is kept only on a positive answer: the same package and version, listed, `scriptsReviewed === true`, and `scripts` equal to the trusted ones. Every other
+     * answer of a store that can be reached withdraws it (audited): an unlisted or flagged version (`{ listed: false }`, or the older `compatible: false` with no version), no
+     * match, another package or version, a malformed answer. Only a failure to reach the store (the network, a 5xx) keeps it. An administrator's decision is never touched.
      */
     private async recheckTrust(theme: ThemeRecord): Promise<void> {
-        if (theme.trust?.givenBy !== 'store' || !theme.trust.trusted || !theme.package) return;
-        let reason: string | undefined;
+        const name = theme.package!;
+        const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1', version: theme.version });
+        let answer: unknown;
         try {
-            const now = await this.resolve(theme.package, theme.version);
-            if (!now.reviewed) reason = 'the Plugin store no longer says its scripts are reviewed';
-            else if (!sameScripts(now.scripts, theme.trust.scripts)) reason = 'the scripts the Plugin store lists are not the ones trusted';
-        } catch (err) {
-            if (err instanceof SiteError && err.code === 'theme_not_found') reason = 'the Plugin store no longer lists this version';
-            else if (err instanceof SiteError && err.code === 'theme_incompatible') reason = undefined;
-            else return;
+            answer = await this.api().json(`/resolve?${qs}`);
+        } catch {
+            return;
         }
+        const reason = this.whyNotStanding(answer, theme);
         if (reason) await this.o.themes.dropStoreTrust(theme.id, reason, this.o.system);
+    }
+
+    private whyNotStanding(answer: unknown, theme: ThemeRecord): string | undefined {
+        if (answer === undefined) return 'the Plugin store does not know this theme any more';
+        if (!isObject(answer) || !Array.isArray(answer.matches)) return 'the Plugin store answered in a shape this server does not know';
+        const item = answer.matches.filter(isObject).find((m) => m.name === theme.package);
+        if (!item) return 'the Plugin store has no version of this theme listed';
+        if (item.listed === false) return `the Plugin store no longer lists this version (${text(item.status, 40) ?? 'not listed'})`;
+        if (item.compatible === false) return `the Plugin store does not offer this version (${text(item.reason, 200) ?? 'not compatible'})`;
+        if (item.version !== theme.version) return 'the Plugin store answered another version';
+        const info = isObject(item.theme) ? item.theme : undefined;
+        if (info?.scriptsReviewed !== true) return 'the Plugin store no longer says its scripts are reviewed';
+        if (!sameScripts(scriptsOf(info.scripts), theme.trust?.scripts)) return 'the scripts the Plugin store lists are not the ones trusted';
+        return undefined;
     }
 
     /** `POST /themes/{id}/update`: installs the newest version the store has of a theme that came from it (a version it already has is `updated: false`). */
@@ -341,7 +398,7 @@ export class SiteThemeStore {
         const record = await this.o.themes.record(id);
         if (record.source !== 'store' || !record.package) throw new SiteError(`the theme "${id}" did not come from the Plugin store`, 409, undefined, 'not_a_store_theme');
         const newest = await this.resolve(record.package);
-        this.latest.set(record.package, { at: this.o.now(), version: newest.version });
+        this.latest.set(record.package, { at: this.mono(), version: newest.version });
         if (compareVersions(newest.version, record.version) <= 0) return { updated: false, version: record.version, latest: newest.version };
         const done = await this.install({ name: record.package, version: newest.version }, caller, { forceReplace: true });
         return { updated: true, previousVersion: record.version, ...done.theme };

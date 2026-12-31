@@ -328,36 +328,59 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
 d('trust the store gave is not a snapshot (review M2)', () => {
     const reviewedAt = (net: FakeServerNet, reviewed: boolean | undefined, versions = ['1.0.0']) =>
         net.publishTheme(NAME, { themeId: 'harbor', verified: true, ...(reviewed === undefined ? {} : { reviewed }), versions: versions.map((version) => ({ version, files: harbor(version), hasScripts: true })) });
-    const settle = () => new Promise((r) => setTimeout(r, 400));
 
-    it('the periodic check withdraws trust (audited) when the store no longer reviews the installed version, no longer lists it, or lists other scripts; an unreachable store changes nothing', async () => {
-        for (const change of ['unreviewed', 'unlisted', 'other scripts'] as const) {
+    const check = (env: Env) => (env.site as any).service.themeStore.checkTrust() as Promise<void>;
+
+    it('the check withdraws trust (audited) on every answer but a positive one of the store: not reviewed, version unlisted, flagged, plugin taken down, other scripts, package gone, not offered; only an unreachable store keeps it', async () => {
+        const cases: Record<string, (net: FakeServerNet) => void> = {
+            unreviewed: (net) => reviewedAt(net, false),
+            'version unlisted': (net) => net.setThemeStatus(NAME, 'unlisted', '1.0.0'),
+            'version flagged': (net) => net.setThemeStatus(NAME, 'flagged', '1.0.0'),
+            'plugin taken down': (net) => net.setThemeStatus(NAME, 'taken_down'),
+            'other scripts': (net) => net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: [{ path: 'js/harbor.js', sha256: 'a'.repeat(64) }] }] }),
+            'package gone': (net) => void net.themes.delete(NAME),
+            'not offered to this server': (net) => net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, incompatible: 'needs site theme API 2', versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] }),
+        };
+        for (const [what, change] of Object.entries(cases)) {
             const net = new FakeServerNet();
             reviewedAt(net, true);
             const env = await start(net);
             expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
-            // the install answer itself started the first check (a theme is checked at most every ten minutes): let it finish, then let ten minutes pass
-            await settle();
-            env.clock.now = new Date(env.clock.now.getTime() + 11 * 60_000);
-            if (change === 'unreviewed') reviewedAt(net, false);
-            else if (change === 'unlisted') reviewedAt(net, true, ['1.0.1']);
-            else net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: [{ path: 'js/harbor.js', sha256: 'a'.repeat(64) }] }] });
-            await env.get('/themes');
-            await settle();
-            expect([change, (await env.get('/themes/harbor')).body.trusted]).toEqual([change, false]);
+            await check(env);
+            expect([what, 'still trusted', (await env.get('/themes/harbor')).body.trusted]).toEqual([what, 'still trusted', true]);
+            change(net);
+            await check(env);
+            expect([what, (await env.get('/themes/harbor')).body.trusted]).toEqual([what, false]);
             expect(env.audit.some((e) => e.event === 'site.theme.trust' && /withdrawn/.test(JSON.stringify(e)))).toBe(true);
             await cleanupServerHosts();
         }
+        for (const outage of ['network', 'server error'] as const) {
+            const net = new FakeServerNet();
+            reviewedAt(net, true);
+            const env = await start(net);
+            await env.post('/themes/store/install', { name: NAME });
+            net.resolveAnswer = () => (outage === 'network' ? 'network' : { status: 503, body: { error: 'down' } });
+            await check(env);
+            expect([outage, (await env.get('/themes/harbor')).body.trusted]).toEqual([outage, true]);
+            await cleanupServerHosts();
+        }
+    });
+
+    it('the check runs on a timer, without anyone listing themes, and ends with stop()', async () => {
         const net = new FakeServerNet();
         reviewedAt(net, true);
         const env = await start(net);
         await env.post('/themes/store/install', { name: NAME });
-        await settle();
-        env.clock.now = new Date(env.clock.now.getTime() + 11 * 60_000);
-        net.marketplaceDown = true;
-        await env.get('/themes');
-        await settle();
-        expect((await env.get('/themes/harbor')).body.trusted).toBe(true);
+        const store = (env.site as any).service.themeStore;
+        store.start(Promise.resolve(), 30);
+        reviewedAt(net, false);
+        for (let i = 0; i < 40 && (await env.get('/themes/harbor')).body.trusted; i++) await new Promise((r) => setTimeout(r, 50));
+        expect((await env.get('/themes/harbor')).body.trusted).toBe(false);
+        store.stop();
+        // stopped: a later change of the store is not looked at (nothing to withdraw here, so ask for the calls)
+        const before = net.calls.length;
+        await new Promise((r) => setTimeout(r, 120));
+        expect(net.calls.length).toBe(before);
     });
 
     it('re-installing the same version refreshes the trust from the store\'s answer of now', async () => {
