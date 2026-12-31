@@ -416,6 +416,19 @@ describe('MCP: tools/call', () => {
         expect(Array.isArray(info.plugins)).toBe(true);
     });
 
+    it('server_info.plugins holds the ids of the plugins this server has, sorted', async () => {
+        const s = server({
+            configure: (b) => {
+                b.addInstalledPlugin({ id: '@acme/zeta-plugin', name: 'Zeta' });
+                b.addInstalledPlugin({ id: '@acme/alpha-plugin', name: 'Alpha' });
+            },
+        });
+        const plugins: string[] = (await call(s.app, 'server_info')).result.structuredContent.plugins;
+        expect(plugins).toEqual(expect.arrayContaining(['@acme/alpha-plugin', '@acme/zeta-plugin']));
+        expect(plugins.indexOf('@acme/alpha-plugin')).toBeLessThan(plugins.indexOf('@acme/zeta-plugin'));
+        expect(plugins).toEqual([...new Set(plugins)].sort());
+    });
+
     it('server_info names the loaded plugins, sorted and without duplicates', async () => {
         const provider = new ServerMcpToolProvider({
             registry: server().registry,
