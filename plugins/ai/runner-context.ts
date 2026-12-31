@@ -21,6 +21,10 @@ export interface Run {
     promise: Promise<void>;
     /** Model calls made by this run. */
     steps: number;
+    /** An empty answer was met once in this turn: the next one is not asked again (G3). */
+    nudged?: boolean;
+    /** The next model call is the one after an empty answer: its request ends with the note that asks for the answer. */
+    nudging?: boolean;
     /** A graceful shutdown began: no new provider call or tool call starts, the turn is left `restarting`. Tool calls keep their own signal. */
     halt: AbortController;
     /** The shutdown grace ran out on a tool call: its outcome is not stored (the next copy says it is unknown). */
@@ -32,7 +36,7 @@ export interface Run {
 }
 
 
-export type CallOutcome = { kind: 'answer' } | { kind: 'calls'; calls: PendingCall[] } | { kind: 'stopped' } | { kind: 'halted' } | { kind: 'error'; code: string; message: string };
+export type CallOutcome = { kind: 'answer' } | { kind: 'empty' } | { kind: 'calls'; calls: PendingCall[] } | { kind: 'stopped' } | { kind: 'halted' } | { kind: 'error'; code: string; message: string };
 export interface PendingCall {
     callId: string;
     name: string;

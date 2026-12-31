@@ -112,6 +112,15 @@ export async function afterCall(c: RunnerCtx, run: Run, model: ResolvedModel, st
         parts = [...parts, { kind: 'text', text }];
         await c.emit(run.conversationId, 'text', { messageId: state.messageId, delta: text });
     }
+    // The model stopped with nothing to say: once per turn it is asked again, then the person is told
+    if (end.reason === 'stop' && calls.length === 0 && !parts.some((p) => p.kind === 'text' && p.text.trim())) {
+        if (!run.nudged) {
+            if (parts.length > 0) await c.storeAssistant(run, state.messageId, parts, end.providerData, model);
+            return { kind: 'empty' };
+        }
+        parts = [...parts, { kind: 'text', text: SENTENCES.noAnswer }];
+        await c.emit(run.conversationId, 'text', { messageId: state.messageId, delta: SENTENCES.noAnswer });
+    }
     // A second use of an id in one answer gets its own id: the history sent back to the provider must not repeat one
     // ... and so does an id an earlier step of the conversation used (providers that count calls from 0 repeat them)
     const seen = new Set<string>(stored.flatMap((m) => m.parts.filter((p) => p.kind === 'tool-call').map((p) => (p as { callId: string }).callId)));
@@ -302,6 +311,8 @@ export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel,
             if (squeeze) squeeze.changed = fitted.summaryUpTo !== conversation.summaryUpTo;
         }
     }
+    // The call after an empty answer: the note is only sent, never stored or shown
+    if (run.nudging) request.messages = [...request.messages, { role: 'user', parts: [{ kind: 'text', text: SENTENCES.writeAnswer }] }];
     if (settings.effort && model.capabilities?.reasoning) request.effort = settings.effort;
     return request;
 }
