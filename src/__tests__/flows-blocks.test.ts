@@ -495,9 +495,9 @@ describe('trigger.webhook', () => {
         ],
         edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }],
     });
-    const setup = async (config: object = {}, enable = true, secrets: Record<string, string> = {}) => {
+    const setup = async (config: object = {}, enable = true, secrets: Record<string, string> = {}, clock?: () => Date) => {
         const request = (await import('supertest')).default;
-        const r = await rig((b) => b.setSecrets(secrets));
+        const r = await rig((b) => { b.setSecrets(secrets); if (clock) b.setClock(clock); });
         const flow = await r.publish('hooked', hookFlow(config), enable);
         const token = (await r.flows.service as any, await (r.flows as any).webhooks?.tokenOf?.(flow.id));
         return { r, request, flow, token };
@@ -585,15 +585,17 @@ describe('trigger.webhook', () => {
     });
 
     it('limits: 60 calls a minute per token (429) and a body over 256 KB (413)', async () => {
-        const { r, request } = await setup();
+        // the limit is a fixed window of the clock's minute: a frozen clock keeps all 71 calls in one window, whatever the speed of the machine
+        const frozen = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+        const { r, request } = await setup({}, true, {}, () => frozen);
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
         const hook = (await request(r.cli.app).get(`/api/v1/qd/flows/${flow.id}/webhook`)).body;
         const big = await request(r.cli.app).post(hook.path).send({ blob: 'x'.repeat(300 * 1024) });
         expect(big.status).toBe(413);
         let limited = 0;
         for (let i = 0; i < 70; i++) if ((await request(r.cli.app).post(hook.path).send({ i })).status === 429) limited++;
-        // one call was already counted by the 413 above
-        expect(limited).toBeGreaterThanOrEqual(9);
+        // 71 calls in all (the 413 above counts too) against 60 a minute
+        expect(limited).toBe(11);
     });
 
     it('an unknown token is 404 and leaves no rate-limit entry, its body is not read; the map is swept of tokens of earlier minutes', async () => {
