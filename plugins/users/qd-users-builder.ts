@@ -1,3 +1,4 @@
+import { UsersMcpToolProvider } from './mcp';
 import type { QdChoiceRegistration, IQdCache } from '@qodalis/server-abstractions';
 import { createUsersChoices } from './choices';
 import { invalidatingApiTokenStore, invalidatingGroupStore, invalidatingSessionStore, invalidatingUserStore, type PrincipalInvalidation } from './stores/invalidating-stores';
@@ -53,6 +54,8 @@ export interface UsersPluginResult {
     directory: DirectoryService;
     /** The host application manages the groups (`readOnlyGroups`): the group routes answer 501, and the plugin setup wizard grants nothing. */
     groupsReadOnly: boolean;
+    /** The `users_*` MCP tools (read-only). */
+    mcpProviders: UsersMcpToolProvider[];
     userStore: IQdUserStore;
     sessionStore: IQdSessionStore;
     credentialStore: IQdCredentialStore;
@@ -561,6 +564,7 @@ export class QdUsersBuilder {
             authService,
             directory,
             groupsReadOnly,
+            mcpProviders: [new UsersMcpToolProvider(() => directory, () => authService)],
             userStore,
             flowSteps: { plugin: 'users', steps: createUsersFlowSteps(() => userStore, () => groupStore, () => mounted ?? this.notificationsFn()) },
             // `mountPlugin` hands the server's notifications over
