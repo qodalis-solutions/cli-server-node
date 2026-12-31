@@ -12,7 +12,7 @@ import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { approvalView, argsHash, canGrantApproval, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
-import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, runBuiltin, type GuideTopic } from './builtin-tools';
+import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, rankTools, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 import { AiIdentity, type QdServerAuthContext } from './identity';
 import { AI_DECIDED_EVENT, AI_STOP_EVENT, type AiLease } from './lease';
@@ -35,7 +35,7 @@ import {
 } from './model';
 import type { AiProviders } from './providers';
 import type { AiStore } from './store';
-import { filterVisible, selectTools, type AiToolInfo } from './tool-list';
+import { MAX_LISTED_TOOLS, filterVisible, selectTools, type AiToolInfo } from './tool-list';
 import { truncateMiddle } from './truncate';
 import type { QdResolvedConnection } from '@qodalis/server-abstractions';
 import { SENTENCES } from './sentences';
@@ -698,6 +698,7 @@ export class AiTurnRunner {
             const used = await this.usedToday(run.userId);
             const blocked = await this.budgetProblem(run.userId, used);
             if (blocked) return this.finish(run, 'error', blocked.code, blocked.message);
+            if (run.steps === 0) await this.preloadTools(run);
             run.steps++;
             const outcome = await this.modelCall(run, used);
             run.nudging = false;
@@ -873,6 +874,24 @@ export class AiTurnRunner {
         } catch (error) {
             // A tool the person may no longer use is not a tool for them
             return { text: (error as Error)?.name === 'QdToolNotFoundError' ? SENTENCES.unknownTool : `Error executing tool: ${(error as Error)?.message ?? error}`, isError: true };
+        }
+    }
+
+    /**
+     * Before the first model step of a turn, on a server with more tools than are listed: the tools that fit the person's message best (score 3 or more:
+     * a word of the message is a segment of the tool's name or its plugin) are loaded as a `tools_search` would. Nothing is shown and no event is written.
+     */
+    private async preloadTools(run: Run): Promise<void> {
+        try {
+            const visible = await this.visibleTools(run);
+            if (visible.length <= MAX_LISTED_TOOLS) return;
+            const last = [...(await this.deps.store.messages.all(run.conversationId))].reverse().find((m) => m.role === 'user');
+            const text = last?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join(' ').trim();
+            if (!text) return;
+            const found = rankTools(text, 8, visible).filter((r) => r.score >= 3).map((r) => r.tool.name);
+            if (found.length > 0 && !(await this.notOurs(run))) await this.loadTools(run.conversationId, found);
+        } catch (error) {
+            this.deps.logger?.debug(`ai: the tools for the request of conversation ${run.conversationId} were not loaded: ${(error as Error)?.message ?? error}`);
         }
     }
 

@@ -594,6 +594,27 @@ describe('which tools the model gets', () => {
         expect((few.provider as unknown as { requests: AiChatRequest[] }).requests[0].system).not.toContain('Tools of this server by area');
     });
 
+    it('on a server with many tools the tools that fit the message are loaded before the first step, with no event; a message that fits none loads none', async () => {
+        const h = await harness({ extraTools: 50, script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('Run the tool 30 for me'));
+        await h.runner.idle(conv.id);
+        const loaded = (await h.store.conversations.get(conv.id))!.loadedTools;
+        expect(loaded).toEqual(['f_30']);
+        expect(names(h, 1)).toEqual(expect.arrayContaining(loaded));
+        expect((await h.events(conv.id)).map((e) => e.type)).toEqual(['turn', 'text', 'done']);
+        const none = await harness({ extraTools: 50, script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const c2 = await none.conversation();
+        await none.runner.send(c2.id, none.caller, message('go'));
+        await none.runner.idle(c2.id);
+        expect((await none.store.conversations.get(c2.id))!.loadedTools).toEqual([]);
+        const few = await harness({ script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const c3 = await few.conversation();
+        await few.runner.send(c3.id, few.caller, message('Run the tool 30 for me'));
+        await few.runner.idle(c3.id);
+        expect((await few.store.conversations.get(c3.id))!.loadedTools).toEqual([]);
+    });
+
     it('an empty answer gets one more step with a note that is not stored; its text is the answer', async () => {
         const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [END_STOP], [{ type: 'text', delta: 'Here it is.' }, END_STOP]] });
         const conv = await h.conversation();
