@@ -1,7 +1,11 @@
 import { QdJobScheduler, jobHasTags } from '@qodalis/server-plugin-jobs';
+import { queryJobExecutions } from '@qodalis/server-abstractions';
 import { QdEventPermissions, IQdEventBus } from '@qodalis/server-abstractions';
 import { QdServerPermissions as P } from '../../auth/qd-server-auth';
 import { McpTool, McpToolAnnotations, McpToolCallContext, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
+
+/** The statuses of a job run. */
+const JOB_RUN_STATUSES = ['running', 'completed', 'failed', 'cancelled', 'timed_out'] as const;
 
 const errorMessage = (err: unknown) => (err as Error)?.message ?? String(err);
 
@@ -101,20 +105,25 @@ export class JobsMcpToolProvider implements McpToolProvider {
             },
             {
                 name: 'jobs_history',
-                description: 'Recent executions of a job (newest first)',
-                inputSchema: mcpObjectSchema(
-                    { ...idProp, limit: { type: 'integer', description: 'Maximum executions (1-100)', default: 20 } },
-                    ['id'],
-                ),
+                description: 'Recent runs, newest first: of one job, or of every job when none is given; status filters them (for example failed)',
+                inputSchema: mcpObjectSchema({
+                    id: { type: 'string', description: 'Job id or unique job name; leave it out for the runs of every job' },
+                    status: { type: 'string', enum: [...JOB_RUN_STATUSES], description: 'Only runs with this status (for example failed)' },
+                    limit: { type: 'integer', description: 'Maximum executions (1-100)', default: 20 },
+                }),
                 requiredPermissions: [P.JobsRead],
                 annotations: { readOnlyHint: true },
                 call: async (args) => {
-                    const job = resolve(args.id);
-                    if ('error' in job) return mcpError(job.error);
-                    const id = job.id;
+                    const status = typeof args.status === 'string' && args.status ? args.status.toLowerCase() : undefined;
+                    if (status && !(JOB_RUN_STATUSES as readonly string[]).includes(status)) return mcpError(`Invalid status "${args.status}"; statuses: ${JOB_RUN_STATUSES.join(', ')}`);
                     const limit = Math.min(Math.max((args.limit as number | undefined) ?? 20, 1), 100);
+                    const named = typeof args.id === 'string' && args.id !== '';
+                    const job = named ? resolve(args.id) : undefined;
+                    if (job && 'error' in job) return mcpError(job.error);
                     try {
-                        const result = await s.storage.getExecutions(id, { limit, offset: 0 });
+                        const result = job
+                            ? await s.storage.getExecutions(job.id, { limit, offset: 0, ...(status ? { status: status as never } : {}) })
+                            : await queryJobExecutions(s.storage, { jobIds: s.getAll().map((j) => j.id), ...(status ? { status } : {}), limit, offset: 0 });
                         const items = result.items.map((exec) => {
                             const { logs, logCount, ...rest } = exec;
                             return { ...rest, properties: exec.properties ?? {}, logCount: logCount ?? logs?.length ?? 0 };

@@ -633,6 +633,32 @@ describe('MCP: tool providers', () => {
         await jobs.scheduler.stop();
     });
 
+    it('jobs_history without a job lists the runs of every job, newest first, and filters by status', async () => {
+        const s = server();
+        const ok = { executeAsync: async () => undefined } as any;
+        const bad = { executeAsync: async () => { throw new Error('boom'); } } as any;
+        const jobs = new QdJobsBuilder().addJob(ok, { name: 'good', interval: '1h' }).addJob(bad, { name: 'broken', interval: '1h' }).build();
+        s.mountPlugin(jobs);
+        expect((await call(s.app, 'jobs_trigger', { id: 'good' })).result.isError).toBe(false);
+        await new Promise((r) => setTimeout(r, 30));
+        expect((await call(s.app, 'jobs_trigger', { id: 'broken' })).result.isError).toBe(false);
+        await new Promise((r) => setTimeout(r, 50));
+        const tool = (await listTools(s.app)).find((t) => t.name === 'jobs_history');
+        expect(tool.description).toBe('Recent runs, newest first: of one job, or of every job when none is given; status filters them (for example failed)');
+        expect(tool.inputSchema.required ?? []).toEqual([]);
+        expect(tool.annotations).toEqual({ readOnlyHint: true });
+        const all = (await call(s.app, 'jobs_history', {})).result.structuredContent;
+        expect(all.items.map((e: any) => e.jobName)).toEqual(['broken', 'good']);
+        const failed = (await call(s.app, 'jobs_history', { status: 'failed' })).result.structuredContent;
+        expect(failed.items.map((e: any) => [e.jobName, e.status])).toEqual([['broken', 'failed']]);
+        expect(failed.total).toBe(1);
+        expect((await call(s.app, 'jobs_history', { id: 'good', status: 'failed' })).result.structuredContent.items).toEqual([]);
+        expect((await call(s.app, 'jobs_history', { limit: 1 })).result.structuredContent.items).toHaveLength(1);
+        const invalid = await call(s.app, 'jobs_history', { status: 'nope' });
+        expect(Boolean(invalid.result?.isError || invalid.error)).toBe(true); // refused by the schema's enum
+        await jobs.scheduler.stop();
+    });
+
     it('jobs tools accept a job id or a unique job name', async () => {
         const s = server();
         const noop = { executeAsync: async () => undefined } as any;
