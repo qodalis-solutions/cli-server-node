@@ -495,3 +495,9 @@ SVG is a site media type (`image/svg+xml`, extension `svg`) from **every** sourc
 - The origin a page or preview names in its policy comes from `requestOrigin(req)` (serve.ts): the `Host` header only when it is a plain host (name or IP literal, optional port, checked by pattern), else the fallback (`''` for a page: a sandboxed page then loads no script; `http://localhost` for preview and address check). Every place that built an origin from `req.get('host')` uses it.
 - Every HTML answer of a site carries the page policy, the 404 and 503 of a filled item page too.
 - `PUT /media/{id}` with `alt: null` is 400 (field `alt`): alt is a text, `""` is the way to clear it (only valid for a decorative picture).
+
+## Maintenance and public posts; deleting a submission
+
+- A site in maintenance answers its public form posts (`POST /api/qd/site/public/forms/{id}`) and action presses (`POST .../sites/{id}/actions/{id}`) with 503, `Retry-After: 300` and `{ error, code: 'maintenance' }`, whatever the client accepts (a browser form is not sent back to the page): nothing is stored, no flow is started. The service refuses too (`maintenance` 503) for any other caller.
+- Deleting a submission drops the public data cache only when that submission was shown publicly (approved for a moderated form; new, read, approved or done for one without moderation).
+- The MCP `status` hint of `site_form_submissions_list` names all six statuses (new, read, approved, rejected, spam, done).

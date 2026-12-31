@@ -127,6 +127,25 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         expect((await w.press(created.action.id, { _page: '/pricing' }, { Accept: 'text/html' })).headers.location).toBe('/shop');
     });
 
+    it('a site in maintenance answers 503 with Retry-After to public form posts and action presses: nothing stored, no flow started; after it, they work again', async () => {
+        const w = await world(kind);
+        const created = (await w.notifyRecipe()).body;
+        const form = (await w.a.post(`/sites/${w.site.id}/forms`, { name: 'Guestbook', fields: [{ name: 'who', label: 'Who', type: 'text', required: true }] })).body;
+        expect((await w.a.post(`/sites/${w.site.id}/maintenance`, { on: true, message: 'Back soon' })).status).toBe(200);
+        const post = (accept?: string) => w.a.agent.post(`/api/qd/site/public/forms/${form.id}`).set(accept ? { Accept: accept } : {}).type('form').send({ who: 'Ada' });
+        for (const accept of ['application/json', 'text/html']) {
+            const res = await post(accept);
+            expect([accept, res.status, res.headers['retry-after'], res.body.code]).toEqual([accept, 503, '300', 'maintenance']);
+        }
+        const pressed = await w.press(created.action.id);
+        expect([pressed.status, pressed.headers['retry-after'], pressed.body.code]).toEqual([503, '300', 'maintenance']);
+        expect((await w.a.get(`/forms/${form.id}/submissions`)).body.total).toBe(0);
+        expect(await w.runsOf(created.flow.id)).toHaveLength(0);
+        expect((await w.a.post(`/sites/${w.site.id}/maintenance`, { on: false })).status).toBe(200);
+        expect((await post('application/json')).status).toBeLessThan(400);
+        expect((await w.press(created.action.id)).body.ok).toBe(true);
+    });
+
     it('refusals: another origin, a filled honeypot (told it worked, nothing starts), too fast, bad fields, the limits per visitor; the last refusal is counted', async () => {
         const w = await world(kind);
         const created = (await w.notifyRecipe()).body;

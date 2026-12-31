@@ -8,6 +8,11 @@ import { parseRange } from './ranges';
 const etagMatches = (header: string | undefined, etag: string): boolean =>
     (header ?? '').split(',').map((t) => t.trim().replace(/^W\//, '').replace(/^"|"$/g, '')).some((t) => t === '*' || t === etag);
 
+/** A public post to a site in maintenance: 503 with Retry-After, whatever the client accepts (a browser form is not sent back to the page): nothing was stored and no flow started. */
+const refuseMaintenance = (res: Response): void => {
+    res.set('Retry-After', '300').status(503).json({ error: 'the site is in maintenance; try again later', code: 'maintenance' });
+};
+
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
 /**
@@ -94,6 +99,7 @@ export function createPublicSiteController(service: SiteService): Router {
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
     }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
+        if (await service.inMaintenance(req.params.siteId)) return void refuseMaintenance(res);
         const body = (req.body ?? {}) as Record<string, unknown>;
         const outcome = await service.actions.press(req.params.siteId, req.params.actionId, body, {
             ip: req.ip || req.socket?.remoteAddress || undefined,
@@ -120,6 +126,8 @@ export function createPublicSiteController(service: SiteService): Router {
     }, json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
+        const formSite = await service.siteOfForm(req.params.formId);
+        if (formSite && (await service.inMaintenance(formSite))) return void refuseMaintenance(res);
         const ip = req.ip || req.socket?.remoteAddress || undefined;
         const body = (req.body ?? {}) as Record<string, unknown>;
         let outcome: Awaited<ReturnType<SiteService['submitForm']>>;

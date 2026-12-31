@@ -299,7 +299,7 @@ export class SiteMcpToolProvider {
             {
                 name: 'site_form_submissions_list',
                 description: 'The submissions of a form, newest first: time, status (new, read, approved, rejected, spam, done), page and the data. Filter by status',
-                inputSchema: schema({ formId: { type: 'string', description: 'The form id' }, status: { type: 'string', description: 'new, read, spam or approved' }, ...PAGING }, ['formId']),
+                inputSchema: schema({ formId: { type: 'string', description: 'The form id' }, status: { type: 'string', description: 'new, read, approved, rejected, spam or done' }, ...PAGING }, ['formId']),
                 requiredPermissions: [SitePermissions.Forms],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => {

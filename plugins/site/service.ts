@@ -3986,8 +3986,10 @@ export class SiteService {
     async deleteSubmission(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Forms);
         const s = await this.requireSubmission(id);
+        const form = await this.store.getForm(s.formId);
         await this.store.deleteSubmission(id);
-        if (s.status === 'approved' || PUBLIC_UNMODERATED.includes(s.status)) await this.dataChanged(FORMS_SOURCE);
+        // the public data cache changes only when the submission was shown publicly (an unmoderated form shows new, read, approved and done ones; a moderated one approved ones only)
+        if (form && form.moderation === false ? PUBLIC_UNMODERATED.includes(s.status) : s.status === 'approved') await this.dataChanged(FORMS_SOURCE);
         await this.audit('site.submission.delete', caller, `submission:${id}`, 'Submission deleted', { siteId: s.siteId, formId: s.formId });
     }
 
@@ -4461,10 +4463,22 @@ export class SiteService {
      * A visitor's form post. Returns where to send the visitor (`target`, the site-relative page and the block's fragment base) and
      * whether it was stored; throws SiteError 400 (a field), 404 (no such form) or 429 (too many from this address).
      */
+    /** Whether a site is in maintenance (`POST /sites/{id}/maintenance`): its public form and action posts answer 503 `maintenance` with `Retry-After`, nothing stored and no flow started. */
+    async inMaintenance(siteId: string): Promise<boolean> {
+        const site = ID_PATTERN.test(siteId) ? await this.store.getSite(siteId) : undefined;
+        return !!site?.maintenance;
+    }
+
+    /** The site of a form for the same check. */
+    async siteOfForm(formId: string): Promise<string | undefined> {
+        return (ID_PATTERN.test(formId) ? await this.store.getForm(formId) : undefined)?.siteId;
+    }
+
     async submitForm(formId: string, body: Json, ip: string | undefined): Promise<{ form: FormRecord; site: SiteRecord; pagePath: string; blockId: string | null; spam: boolean }> {
         const form = ID_PATTERN.test(formId) ? await this.store.getForm(formId) : undefined;
         if (!form) throw new SiteError('form not found', 404);
         const site = await this.requireSite(form.siteId);
+        if (site.maintenance) throw new SiteError('the site is in maintenance; try again later', 503, undefined, 'maintenance');
         const one = (name: string) => (typeof body[name] === 'string' ? (body[name] as string) : undefined);
         const blockId = one('_block') && BLOCK_ID.test(one('_block')!) ? one('_block')! : null;
         const page = one('_page') ?? '';

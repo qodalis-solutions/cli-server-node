@@ -837,6 +837,7 @@ export class SiteActions {
         const site = await this.host.store.getSite(siteId);
         const action = site?.actions?.find((a) => a.id === actionId);
         if (!site || !action || !action.enabled || !action.flowId) throw new SiteError('not found', 404);
+        if (site.maintenance) throw new SiteError('the site is in maintenance; try again later', 503, undefined, 'maintenance');
         const text = this.messages(action);
         const ipHash = this.host.hashIp(ipKey(req.ip));
         if (req.forwardedUntrusted && !this.warnedForwarded) {
