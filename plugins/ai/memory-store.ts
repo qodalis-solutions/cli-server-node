@@ -68,6 +68,15 @@ export class MemoryAiStore implements AiStore {
             for (const c of mine) this.removeAll(c.id);
             return mine.length;
         },
+        latestUserNames: async (userIds) => {
+            const out = new Map<string, { at: string; name: string }>();
+            for (const c of this.convs.values()) {
+                if (!userIds.includes(c.userId) || !c.userName) continue;
+                const had = out.get(c.userId);
+                if (!had || c.updatedAt > had.at) out.set(c.userId, { at: c.updatedAt, name: c.userName });
+            }
+            return new Map([...out].map(([id, v]) => [id, v.name]));
+        },
     };
 
     readonly messages: AiMessageStore = {
@@ -190,11 +199,12 @@ export class MemoryAiStore implements AiStore {
 }
 
 function add(map: Map<string, AiUsageTotals>, key: string, r: AiUsageRow): void {
-    const t = map.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, billable: 0 };
+    const t = map.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, billable: 0, cost: null };
     t.input += r.input;
     t.output += r.output;
     t.cacheRead += r.cacheRead;
     t.cacheWrite += r.cacheWrite;
     t.billable += billableTokens(r);
+    if (r.cost !== undefined && r.cost !== null) t.cost = (t.cost ?? 0) + r.cost;
     map.set(key, t);
 }

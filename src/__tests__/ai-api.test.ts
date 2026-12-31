@@ -408,6 +408,34 @@ describe('usage', () => {
         expect(ranged.body.total).toBe(0);
         await s.get('ann', '/usage?from=yesterday').expect(400);
     });
+
+    it('/usage/all names each person (the name of the latest conversation) and every sum has a cost: null when no row has one', async () => {
+        const s = await apiServer({
+            script: [
+                [text('a'), { type: 'usage', input: 100, output: 20 }, END_STOP],
+                [text('b'), { type: 'usage', input: 7, output: 3 }, END_STOP],
+            ],
+        });
+        await s.say('ann', await s.conversation('ann', 'Ann'), 'one');
+        await s.say('dan', await s.conversation('dan', 'Dan'), 'two');
+        const before = (await s.get('bob', '/usage/all').expect(200)).body;
+        expect(before.items.map((r: { userId: string; userName?: string }) => r.userName)).toEqual(expect.arrayContaining([expect.any(String)]));
+        expect(before.items.every((r: { cost: number | null }) => r.cost === null)).toBe(true);
+        expect(before.byDay[0].cost).toBeNull();
+        expect(before.byModel[0].cost).toBeNull();
+        expect((await s.get('ann', '/usage')).body.items[0].cost).toBeNull();
+        const at = new Date().toISOString();
+        const row = { userId: 'ghost', purpose: 'assistant', providerType: 'test', model: 'test-model', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, at };
+        await s.store.usage.add({ ...row, cost: 0.25 });
+        await s.store.usage.add({ ...row, cost: 0.5 });
+        const after = (await s.get('bob', '/usage/all').expect(200)).body;
+        const ghost = after.items.find((r: { userId: string }) => r.userId === 'ghost');
+        expect(ghost.cost).toBeCloseTo(0.75);
+        expect('userName' in ghost).toBe(false);
+        expect(after.items.find((r: { userId: string }) => r.userId !== 'ghost').cost).toBeNull();
+        expect(after.byDay[0].cost).toBeCloseTo(0.75);
+        expect(after.byModel[0].cost).toBeCloseTo(0.75);
+    });
 });
 
 describe('accounts', () => {
