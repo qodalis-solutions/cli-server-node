@@ -118,6 +118,14 @@ describe('vectors: the request body', () => {
     });
 });
 
+describe('a step that had only reasoning (what the empty-step retry stores)', () => {
+    it('the assistant message with no text and no call is left out of the request: no empty assistant message is sent', () => {
+        const body = toOpenAiBody(request({ messages: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }, { role: 'assistant', parts: [{ kind: 'reasoning', text: 'thinking about it' }], providerData: { type: 'openai', data: { reasoning: 'x' } } }, { role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. If the tool you need is not in your list, call tools_search with its name now. Otherwise call the tool, or write the answer for the person.' }] }] })) as { messages: Array<{ role: string; content?: unknown }> };
+        expect(body.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+        for (const m of body.messages) expect(m.content).toBeTruthy();
+    });
+});
+
 describe('vectors: the stream', () => {
     for (const c of vectors.streamCases) {
         it(c.name, async () => {
