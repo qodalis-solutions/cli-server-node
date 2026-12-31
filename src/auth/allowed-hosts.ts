@@ -1,5 +1,16 @@
 import { isIP } from 'net';
+import type { IncomingMessage } from 'http';
+import type { NextFunction, Request, Response } from 'express';
 import { requestOrigin, type OriginCheckRequest } from './qd-server-auth';
+
+/**
+ * A plugin's say over which requests the server answers at all, asked before every route: `http` takes a request (or calls `next`), `upgrade` says whether a WebSocket upgrade may go on.
+ * The site plugin uses it to keep the Console off the hosts of a site that asked for it (`isolateHost`).
+ */
+export interface QdRequestGate {
+    http(req: Request, res: Response, next: NextFunction): void;
+    upgrade(req: IncomingMessage): Promise<boolean>;
+}
 
 /** The host name of a `Host` header value, a URL or an origin: lower case, no port, no brackets of an IPv6 literal. */
 export function hostnameOf(value: string): string {
@@ -27,6 +38,9 @@ export function parseAllowedHosts(option: readonly string[] | undefined, env: st
  * a page that rebinds a name has no session.
  */
 export class HostPolicy {
+    /** The gates plugins registered (`mountPlugin`: the result's `requestGate`). */
+    readonly gates: QdRequestGate[] = [];
+
     constructor(
         private readonly listed: () => readonly string[],
         private readonly enforced: () => boolean,
@@ -39,6 +53,25 @@ export class HostPolicy {
     /** The names an unprotected server accepts besides loopback and IP literals. */
     names(): string[] {
         return [...new Set(this.listed().map(hostnameOf).filter(Boolean))];
+    }
+
+    /** The gates in front of every route: the first that answers ends the request. */
+    runGates(req: Request, res: Response, next: NextFunction): void {
+        const gates = this.gates;
+        if (gates.length === 0) return next();
+        let i = 0;
+        const step = (): void => {
+            const gate = gates[i++];
+            if (!gate) return next();
+            gate.http(req, res, step);
+        };
+        step();
+    }
+
+    /** Whether a WebSocket upgrade may go on (every gate agrees). */
+    async allowsUpgrade(req: IncomingMessage): Promise<boolean> {
+        for (const gate of this.gates) if (!(await gate.upgrade(req).catch(() => false))) return false;
+        return true;
     }
 
     /** Whether a host name may reach the server (always true on a protected one). */

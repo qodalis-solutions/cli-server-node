@@ -93,6 +93,9 @@ export class MemorySiteStore implements SiteStore {
     async routingTable(): Promise<RoutingEntry[]> {
         return [...this.sites.values()].filter((s) => s.activeVersionId).map((s) => ({ siteId: s.id, pathPrefix: s.pathPrefix, hosts: [...s.hosts], ...(s.baseUrl ? { baseUrl: s.baseUrl } : {}), activeVersionId: s.activeVersionId!, ...(s.maintenance ? { maintenance: s.maintenance.message, ...(s.maintenance.retryAfter ? { retryAfter: s.maintenance.retryAfter } : {}) } : {}) }));
     }
+    async isolatedHosts() {
+        return [...this.sites.values()].filter((s) => s.isolateHost && s.hosts.length > 0).map((s) => ({ siteId: s.id, hosts: [...s.hosts] }));
+    }
     async countSites() {
         return this.sites.size;
     }

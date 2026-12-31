@@ -54,7 +54,7 @@ export interface WsUpgradeAuthOptions {
 
 export type WsUpgradeAuthResult =
     | { ok: true; ctx?: QdServerAuthContext }
-    | { ok: false; status: 401 | 403 };
+    | { ok: false; status: 401 | 403 | 404 };
 
 /**
  * Authorizes a WebSocket upgrade:
@@ -69,6 +69,8 @@ export async function authorizeWsUpgrade(
     url: URL,
     options: WsUpgradeAuthOptions,
 ): Promise<WsUpgradeAuthResult> {
+    // a host that answers only a site (isolateHost) has no sockets: first of all
+    if (options.hostPolicy && !(await options.hostPolicy.allowsUpgrade(request))) return { ok: false, status: 404 };
     if (options.hostPolicy && !options.hostPolicy.allowsRequest(request, options.trustProxy ?? false)) return { ok: false, status: 403 };
     const origin = request.headers.origin;
     // An upgrade that names an origin must come from the server's own or a listed one, with or without sign-in (a client without the header is not a browser)

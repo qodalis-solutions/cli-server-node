@@ -60,7 +60,7 @@ function regionCollections(file: VersionFileRecord): string[] | null {
     return result;
 }
 
-const RESERVED = /^\/(api|ws|qd)(\/|$)/;
+export const RESERVED = /^\/(api|ws|qd)(\/|$)/;
 
 /** The site of a request: among the sites whose prefix matches, one that lists the host wins over one with no hosts, then the longest prefix. */
 export function pickSite(table: RoutingEntry[], host: string, path: string): RoutingEntry | undefined {
@@ -245,7 +245,7 @@ export function createSiteHandler(service: SiteService): RequestHandler {
     };
 }
 
-async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
+export async function sendSiteNotFound(service: SiteService, site: RoutingEntry, req: import('express').Request, res: Response): Promise<void> {
     const notFound = await service.store.getVersionFile(site.activeVersionId, '/404');
     // sampled, never awaited by the visitor: the event is for "tell me about broken links"
     if (req.method === 'GET') void service.reportNotFound(site, req.path, String(req.headers.referer ?? '')).catch(() => undefined);

@@ -1,5 +1,5 @@
 import { blockTypesOf, forEachBlock, hasTextBinding, treeHas } from './tree';
-import { hasQdPermission } from '@qodalis/server-abstractions';
+import { getRequestOrigin, hasQdPermission } from '@qodalis/server-abstractions';
 import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { AuditEntry, DataExplorerCaller, IQdDataExplorerService, IQdNotifications, SiteDataSource } from '@qodalis/server-abstractions';
@@ -190,10 +190,16 @@ export interface SiteServiceOptions {
 
 type Json = Record<string, unknown>;
 const ROUTING_TTL_MS = 5000;
+
+/** A host name as the gate compares it: lower case, no port, no trailing dot (`example.com.` is the same name in DNS). */
+export const normalizeHost = (host: string): string => hostnameOf(host).replace(/\.+$/, '');
+
+/** The host name of a request origin (`https://shop.example.com:8443` -> `shop.example.com`); undefined without one. */
+const hostOfOrigin = (origin: string | undefined): string | undefined => (origin ? normalizeHost(origin) || undefined : undefined);
 /** The note of the version made when a live site's address changes. */
 const ADDRESS_CHANGED_NOTE = 'Address changed';
 
-const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'baseUrl', 'indexable', 'dataCollections', 'mediaFolder'] as const;
+const ADMIN_FIELDS = ['pathPrefix', 'hosts', 'isolateHost', 'baseUrl', 'indexable', 'dataCollections', 'mediaFolder'] as const;
 /** At most 32 characters: the column of the id is 32 wide on every database. (A collection id may be longer, which is why a data set's id is the shorter.) */
 const DATASET_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /**
@@ -552,6 +558,41 @@ export class SiteService {
     /** Forgets the routing table (every write, and the event of another copy). */
     invalidateRouting(): void {
         this.routing = undefined;
+        this.isolated = undefined;
+    }
+
+    private isolated?: { at: number; table: Array<{ siteId: string; hosts: string[] }> };
+
+    /** The site whose hosts answer only the site, for the host names a request carries (the `Host` header and the host Express derived), at most 5 seconds old; undefined when none is isolated. */
+    async isolatedSiteOf(hostNames: string[]): Promise<{ siteId: string; hosts: string[] } | undefined> {
+        const cached = this.isolated;
+        if (!cached || Date.now() - cached.at >= ROUTING_TTL_MS) {
+            this.isolated = { at: Date.now(), table: await this.store.isolatedHosts() };
+        }
+        const wanted = hostNames.map(normalizeHost).filter(Boolean);
+        return this.isolated!.table.find((e) => e.hosts.some((h) => wanted.includes(normalizeHost(h))));
+    }
+
+    /** Whether the site can be reached on a host that also serves the Console: it has no host, or its hosts are not isolated. */
+    sharesConsoleAddress(s: Pick<SiteRecord, 'hosts' | 'isolateHost'>): boolean {
+        return !(s.isolateHost && s.hosts.length > 0);
+    }
+
+    /**
+     * Whether the live pages run a script without the sandbox: an owner script, a script of a trusted or bundled theme, or a script of a block pack the pages use (a page that is
+     * sandboxed - an untrusted theme's script and no owner script - runs its packs' scripts in the sandbox too). The two files of the engine alone (consent banner, forms) do not
+     * count: they are this server's own code.
+     */
+    private async liveRunsUnsandboxedScript(s: SiteRecord): Promise<boolean> {
+        const live = s.activeVersionId ? await this.store.getVersion(s.activeVersionId) : undefined;
+        if (!live) return false;
+        if ((live.scriptIds ?? []).length > 0) return true;
+        const themeRecord = live.themeId ? await this.store.getTheme(live.themeId) : undefined;
+        const themeHasScripts = (live.themeScripts ?? []).length > 0 && !!themeRecord && this.themes.scriptsActive(themeRecord);
+        if (themeHasScripts && live.themeTrusted === true) return true;
+        const sandboxed = themeHasScripts && live.themeTrusted !== true;
+        if (sandboxed) return false;
+        return (live.packs ?? []).some((p) => !!this.blocks.pack(p.id)?.js?.length);
     }
 
     /** The sites that have an active version, at most 5 seconds old. */
@@ -756,8 +797,12 @@ export class SiteService {
     }
 
     private async siteJson(s: SiteRecord) {
+        const shares = this.sharesConsoleAddress(s);
         return {
             rebuildNeeded: await this.rebuildNeededOf(s),
+            isolateHost: s.isolateHost,
+            sharesConsoleAddress: shares,
+            scriptsShareConsole: shares && (await this.liveRunsUnsandboxedScript(s)),
             id: s.id, name: s.name, pathPrefix: s.pathPrefix, hosts: s.hosts, baseUrl: s.baseUrl, language: s.language, title: s.title, description: s.description,
             logoMediaId: s.logoMediaId, faviconMediaId: s.faviconMediaId, headerMenuId: s.headerMenuId, footerMenuId: s.footerMenuId, footerText: s.footerText, mediaFolder: s.mediaFolder, indexable: s.indexable,
             theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, maintenance: s.maintenance ?? null, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
@@ -933,7 +978,7 @@ export class SiteService {
                 revision: 1, createdAt: now, updatedAt: now, createdBy: actorName(caller), updatedBy: actorName(caller),
             };
             const record: SiteRecord = {
-                id: home.siteId, name, pathPrefix, hosts, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
+                id: home.siteId, name, pathPrefix, hosts, isolateHost: false, baseUrl, language, title, description, logoMediaId: null, faviconMediaId: null, headerMenuId: null, footerMenuId: null, footerText: '', mediaFolder: '',
                 indexable, theme, homePageId: home.id, header: null, footer: null, dataCollections: [], themeId: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.themeId : null, themeVersion: fromTheme && fromTheme.themeId !== BASE_THEME_ID ? fromTheme.manifest.version : null, themeScheme: fromTheme?.scheme ?? null, activeVersionId: null, revision: 1, sourceRevision: 0, createdAt: now, updatedAt: now,
             };
             await this.store.saveSite(record, { create: true });
@@ -983,6 +1028,7 @@ export class SiteService {
             set('name', v.text(body, 'name', 200, { required: body.name !== undefined }) ?? undefined);
             set('pathPrefix', this.readPrefix(body));
             set('hosts', this.readHosts(body));
+            set('isolateHost', v.boolean(body, 'isolateHost'));
             set('baseUrl', this.readBaseUrl(body));
             set('language', v.language(v.text(body, 'language', 35)));
             set('title', v.text(body, 'title', 200, { required: body.title !== undefined }) ?? undefined);
@@ -1022,6 +1068,13 @@ export class SiteService {
             for (const key of ['headerMenuId', 'footerMenuId'] as const) {
                 if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
             }
+            // A site-only host needs a host to be the site's (also when the last host is removed while it is on: refused, not turned off silently)
+            if (next.isolateHost && next.hosts.length === 0) throw new SiteError('isolateHost needs at least one host on the site: add a host first (or turn isolateHost off)', 400, 'isolateHost', 'isolate_needs_host');
+            // Nobody removes the Console from under themselves: turning it on, or adding a host to a site that has it on, is refused when this very request arrives on one of the site's hosts
+            if (next.isolateHost && (touched.has('isolateHost') || touched.has('hosts'))) {
+                const own = hostOfOrigin(getRequestOrigin());
+                if (own && next.hosts.some((h) => normalizeHost(h) === own)) throw new SiteError(`this request comes through ${own}, a host of the site: the Console would no longer answer there; make the change from another address or with the \`site address\` command`, 409, 'isolateHost', 'would_lock_out');
+            }
             // The revision is checked before the palette: a stale request is a conflict first
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);
             if (expected !== undefined && expected !== site.revision) throw new SiteError('the site was changed by someone else', 409, 'revision', 'conflict');
@@ -1059,6 +1112,7 @@ export class SiteService {
         });
         if (touched.size === 0) return this.siteJson(site);
         await this.audit('site.site.update', caller, `site:${site.id}`, `Site "${next.name}" changed: ${[...touched].join(', ')}`, { siteId: site.id, fields: [...touched] });
+        if (touched.has('isolateHost')) await this.audit('site.isolate-host', caller, `site:${site.id}`, `The hosts of "${next.name}" ${next.isolateHost ? 'now answer only the site (the Console is kept off them)' : 'serve the Console again'}`, { siteId: site.id, isolateHost: next.isolateHost, hosts: next.hosts });
         if (touched.has('scripts')) {
             // the entries' names and kinds and a hash of what they run, never the code
             await this.audit('site.scripts.change', caller, `site:${site.id}`, `Scripts of "${next.name}" changed (${(next.scripts ?? []).length})`, { siteId: site.id, scripts: (next.scripts ?? []).map(scriptSummary) });

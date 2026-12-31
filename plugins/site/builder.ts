@@ -13,6 +13,7 @@ import { explorerOf, sourcesOf } from './data';
 import { SITE_PUBLIC_PREFIX, SitePermissions } from './model';
 import { siteInstalledPlugin } from './package-info';
 import { createPublicSiteController } from './public-controller';
+import { createSiteGate } from './isolation';
 import { createSiteHandler, siteNotFoundOwner } from './serve';
 import { createSiteFlowSteps } from './flow-steps';
 import { SiteService, type SiteServiceOptions } from './service';
@@ -69,6 +70,8 @@ export interface QdSitePluginResult {
     publicRoutes: string[];
     /** The handler at the server's root that serves the published sites (by host name and path). */
     rootHandler: RequestHandler;
+    /** Asked before every other route and every WebSocket upgrade of the server: the hosts of a site with `isolateHost` answer only that site. */
+    requestGate: { http: RequestHandler; upgrade: (req: import('http').IncomingMessage) => Promise<boolean> };
     /** The `site` terminal commands. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
@@ -352,6 +355,7 @@ export class QdSiteBuilder {
             assetRoutes: [{ prefix: SITE_PUBLIC_PREFIX, handler: createPublicSiteController(service) }],
             publicRoutes: [`GET ${SITE_PUBLIC_PREFIX}/*`],
             rootHandler: createSiteHandler(service),
+            requestGate: createSiteGate(service),
             module: {
                 name: 'site',
                 version: siteInstalledPlugin.version ?? '1.0.0',

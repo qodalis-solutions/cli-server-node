@@ -237,6 +237,8 @@ const STEP7_COLUMNS: Array<[TableBase, Col]> = [
     // the counter of changes that feed the live pages, and the value a version was built from; null reads as 0 on both, which is what every site and version had when this was added
     ['SiteSites', ['SourceRevision', 'int', true]],
     ['SiteVersions', ['SourceRevision', 'int', true]],
+    // the site's hosts answer only the site (null reads as off)
+    ['SiteSites', ['IsolateHost', 'int', true]],
 ];
 /** Indexes of step 7, `[base, name, columns, unique]`: which sites use a theme. */
 const STEP7_INDEXES: Array<[TableBase, string, string[], boolean]> = [['SiteSites', 'ThemeId', ['ThemeId'], false], ['SiteActionPresses', 'SiteId_ActionId_At', ['SiteId', 'ActionId', 'At'], false]];
@@ -607,14 +609,14 @@ export class SqlSiteStore implements SiteStore {
 
     private siteValues(s: SiteRecord): Array<[string, unknown]> {
         return [
-            ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
+            ['Name', s.name], ['PathPrefix', s.pathPrefix], ['Hosts', JSON.stringify(s.hosts)], ['IsolateHost', s.isolateHost ? 1 : 0], ['BaseUrl', s.baseUrl], ['Language', s.language], ['Title', s.title], ['Description', s.description],
             ['LogoMediaId', s.logoMediaId], ['FaviconMediaId', s.faviconMediaId], ['HeaderMenuId', s.headerMenuId], ['FooterMenuId', s.footerMenuId], ['FooterText', s.footerText], ['MediaFolder', s.mediaFolder || null],
             ['Indexable', s.indexable ? 1 : 0], ['Theme', JSON.stringify(s.theme)], ['HomePageId', s.homePageId], ['DataCollections', JSON.stringify(s.dataCollections)], ['Header', s.header], ['Footer', s.footer], ['ThemeId', s.themeId], ['ThemeVersion', s.themeVersion], ['ThemeScheme', s.themeScheme], ['Maintenance', s.maintenance ? JSON.stringify(s.maintenance) : null], ['Texts', s.texts && Object.keys(s.texts).length ? JSON.stringify(s.texts) : null], ['Scripts', s.scripts && s.scripts.length ? JSON.stringify(s.scripts) : null], ['Consent', s.consent && Object.keys(s.consent).length ? JSON.stringify(s.consent) : null], ['Actions', s.actions && s.actions.length ? JSON.stringify(s.actions) : null], ['ActiveVersionId', s.activeVersionId], ['Revision', s.revision],
             ['CreatedAt', s.createdAt], ['UpdatedAt', s.updatedAt],
         ];
     }
     private siteFrom = (r: Row): SiteRecord => ({
-        id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
+        id: String(r.Id), name: String(r.Name), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), isolateHost: flag(r.IsolateHost), baseUrl: String(r.BaseUrl), language: String(r.Language), title: String(r.Title),
         description: String(r.Description), logoMediaId: str(r.LogoMediaId), faviconMediaId: str(r.FaviconMediaId), headerMenuId: str(r.HeaderMenuId), footerMenuId: str(r.FooterMenuId),
         footerText: String(r.FooterText ?? ''), mediaFolder: String(r.MediaFolder ?? ''), indexable: flag(r.Indexable), theme: json(r.Theme, {} as SiteRecord['theme']), homePageId: String(r.HomePageId), dataCollections: json<string[]>(r.DataCollections, []), header: str(r.Header), footer: str(r.Footer), themeId: str(r.ThemeId), themeVersion: str(r.ThemeVersion), themeScheme: str(r.ThemeScheme), maintenance: r.Maintenance ? json<{ message: string }>(r.Maintenance, { message: '' }) : null, texts: r.Texts ? json<Record<string, string>>(r.Texts, {}) : {}, scripts: r.Scripts ? json<SiteScript[]>(r.Scripts, []) : [], consent: r.Consent ? json<SiteConsentTexts>(r.Consent, {}) : {}, actions: r.Actions ? json<SiteAction[]>(r.Actions, []) : [], activeVersionId: str(r.ActiveVersionId),
         revision: num(r.Revision), sourceRevision: num(r.SourceRevision), createdAt: toIso(r.CreatedAt) ?? '', updatedAt: toIso(r.UpdatedAt) ?? '',
@@ -725,6 +727,9 @@ export class SqlSiteStore implements SiteStore {
             const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('PathPrefix')}, ${q('Hosts')}, ${q('BaseUrl')}, ${q('ActiveVersionId')}, ${q('Maintenance')} FROM ${t('SiteSites')} WHERE ${q('ActiveVersionId')} IS NOT NULL`);
             return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), ...(r.BaseUrl ? { baseUrl: String(r.BaseUrl) } : {}), activeVersionId: String(r.ActiveVersionId), ...(r.Maintenance ? (() => { const m = json<{ message: string; retryAfter?: number }>(r.Maintenance, { message: '' }); return { maintenance: m.message, ...(m.retryAfter ? { retryAfter: m.retryAfter } : {}) }; })() : {}) }));
         });
+    }
+    async isolatedHosts() {
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT ${q('Id')}, ${q('Hosts')} FROM ${t('SiteSites')} WHERE ${q('IsolateHost')} = 1`)).map((r) => ({ siteId: String(r.Id), hosts: json<string[]>(r.Hosts, []) })).filter((e) => e.hosts.length > 0));
     }
     async countSites() {
         return this.session(async ({ db, t, q }) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSites')}`))[0]?.N));

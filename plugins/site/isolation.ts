@@ -1,0 +1,64 @@
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { IncomingMessage } from 'http';
+import { RESERVED, createSiteHandler, sendSiteNotFound } from './serve';
+import { normalizeHost, type SiteService } from './service';
+
+/** The anonymous public routes of the site plugin (`/api/qd/site/public/...`). */
+const PUBLIC = '/api/qd/site/public/';
+
+/** The host names a request carries: the `Host` header and the forwarded host, as the server derived it. A name that is a site's isolated host in any of them makes it isolated. */
+function hostNames(headers: IncomingMessage['headers'], derived?: string): string[] {
+    const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? v[0] : v) ?? '';
+    return [one(headers.host), one(headers['x-forwarded-host']).split(',')[0], derived ?? ''].map((h) => h.trim()).filter(Boolean);
+}
+
+/**
+ * The gate of "a site and the Console on one address": a request whose host is one of an isolated site's hosts is answered only with that site, before every other route of the
+ * server (`http`) and every WebSocket upgrade (`upgrade`, asked by the socket managers before anything else). The site answers with its pages, its built files, its redirects,
+ * robots and sitemap (the site handler), the public routes of its own uploads, forms and buttons, and the public routes the enabled block packs declare; everything else (the
+ * Console, the private API, the sockets, other plugins' routes, another site's public routes) is the site's 404 page.
+ */
+export function createSiteGate(service: SiteService): { http: RequestHandler; upgrade: (req: IncomingMessage) => Promise<boolean> } {
+    const siteHandler = createSiteHandler(service);
+    const isolatedOf = (req: IncomingMessage, derived?: string) => service.isolatedSiteOf(hostNames(req.headers, derived));
+
+    /** Whether a public request is for this site's own resources, or for a route a pack declares. */
+    async function allowedPublic(siteId: string, req: Request): Promise<boolean> {
+        const path = req.path;
+        if (path.startsWith(PUBLIC)) {
+            const parts = path.slice(PUBLIC.length).split('/');
+            if (req.method === 'GET' && parts[0] === 'media' && parts.length === 3) return (await service.store.getMedia(parts[1]))?.siteId === siteId;
+            if (req.method === 'POST' && parts[0] === 'sites' && parts[2] === 'actions' && parts.length === 4) return parts[1] === siteId;
+            if (req.method === 'POST' && parts[0] === 'forms' && parts.length === 2) return (await service.siteOfForm(parts[1])) === siteId;
+            return false;
+        }
+        return service.blocks.bundlePacks().some((p) => (p.publicRoutes ?? []).some((r) => path.startsWith(r)));
+    }
+
+    const http: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
+        void (async () => {
+            const isolated = await isolatedOf(req, req.hostname);
+            if (!isolated) return next();
+            const path = req.path;
+            if ((req.method === 'GET' || req.method === 'HEAD') && !RESERVED.test(path)) {
+                // the site's own handler; whatever it does not serve is the site's 404 page
+                return void siteHandler(req, res, () => void notFound(isolated.siteId, req, res).catch(next));
+            }
+            if (RESERVED.test(path) && (await allowedPublic(isolated.siteId, req))) return next();
+            await notFound(isolated.siteId, req, res);
+        })().catch(next);
+    };
+
+    /** The site's 404 page when it has a live version (any path, also one outside its prefix), else a plain 404. */
+    async function notFound(siteId: string, req: Request, res: Response): Promise<void> {
+        const entry = (await service.routingTable()).find((e) => e.siteId === siteId);
+        if ((req.method === 'GET' || req.method === 'HEAD') && entry) return sendSiteNotFound(service, entry, req, res);
+        res.status(404);
+        if (req.method === 'GET' || req.method === 'HEAD') res.type('text/plain; charset=utf-8').send(req.method === 'HEAD' ? undefined : 'Not found');
+        else res.json({ error: 'not found', code: 'not_found' });
+    }
+
+    return { http, upgrade: async (req) => !(await isolatedOf(req)) };
+}
+
+export { normalizeHost };

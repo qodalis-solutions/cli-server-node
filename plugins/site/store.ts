@@ -54,6 +54,8 @@ export interface SiteStore {
      * the version being published (an address change made with a publish).
      */
     saveSite(site: SiteRecord, options: { create: boolean; expectedRevision?: number; built?: boolean }): Promise<void>;
+    /** The sites whose hosts answer only the site (`isolateHost` on and at least one host), live or not. */
+    isolatedHosts(): Promise<Array<{ siteId: string; hosts: string[] }>>;
     /** Raises `sourceRevision` of the sites (a change the store cannot see: a block pack switched on or off). */
     bumpSource(siteIds: string[]): Promise<void>;
     /** Removes the site and every row it owns. */

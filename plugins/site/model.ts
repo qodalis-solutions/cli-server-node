@@ -113,6 +113,8 @@ export interface SiteRecord {
     name: string;
     pathPrefix: string;
     hosts: string[];
+    /** The site's hosts answer only the site (never the Console, the private API or the sockets); needs at least one host. Not a feed: it changes no page. */
+    isolateHost: boolean;
     baseUrl: string;
     language: string;
     title: string;

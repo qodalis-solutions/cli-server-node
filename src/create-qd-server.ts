@@ -57,7 +57,7 @@ import {
     type IQdCache,
     type IQdCacheStore, DATA_EXPLORER_SERVICE, DataExplorerCaller, hasQdPermission, runWithRequestOrigin } from '@qodalis/server-abstractions';
 import { requestOrigin } from './auth/qd-server-auth';
-import { HostPolicy, parseAllowedHosts } from './auth/allowed-hosts';
+import { HostPolicy, parseAllowedHosts, type QdRequestGate } from './auth/allowed-hosts';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getQdCaller } from './auth/qd-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type QdRoutePermission } from './auth/qd-server-auth-gate';
@@ -150,6 +150,8 @@ export interface MountablePlugin {
     consoleRouter?: Router;
     /** Mounted at `/`, before the host's own routes: the admin plugin's redirect of the server's root address to the Console (it passes on everything else). */
     rootHandler?: RequestHandler;
+    /** Asked before every route and every WebSocket upgrade (see `QdRequestGate`). */
+    requestGate?: QdRequestGate;
     /**
      * Auth provider exposed by the users plugin. Mounting such a plugin
      * installs it: when `protectServer` is on, every server route and socket
@@ -674,6 +676,8 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         }
         res.status(403).json({ error: 'forbidden: this host name is not allowed on a server without sign-in (set allowedHosts or QD_ALLOWED_HOSTS)', code: 'host_not_allowed' });
     });
+    // The gates plugins registered (a site that keeps the Console off its hosts): before every route
+    app.use((req, res, next) => hostPolicy.runGates(req, res, next));
     // The request's origin for code without the request (terminal commands, MCP tools): getRequestOrigin()
     app.use((req, _res, next) => {
         const origin = requestOrigin(req);
@@ -1841,6 +1845,7 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             for (const route of plugin.assetRoutes ?? []) {
                 use(route.prefix, route.handler);
             }
+            if (plugin.requestGate) hostPolicy.gates.push(plugin.requestGate);
             if (plugin.rootHandler) use('/', plugin.rootHandler);
         }
         if (isJobScheduler(plugin.scheduler)) {
