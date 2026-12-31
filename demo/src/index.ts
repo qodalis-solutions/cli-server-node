@@ -447,8 +447,9 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
 // The demo's own events, each with its audience and schema, and the group that always fails
 registerDemoEvents(builder.pluginServices.get<QdEventCatalog>('events.catalog')!, eventBus);
 
-// The demo folder (next to `src` when run with tsx, two levels up from the compiled `dist`): reports, flows and jobs files
-const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
+// The demo folder: reports, flows and jobs files. Next to `src` when run with tsx; the compiled file is `demo/dist/demo/src/index.js`
+// (tsc keeps the repository layout because the demo imports the plugins' sources), so it is three levels up there (the image copies the folders to /app/demo)
+const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..'), path.resolve(__dirname, '..', '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
 // Hosts the HTTP step of flows and HTTP jobs may call: the weather-check flow and the ping-site job
 const demoHttpHosts = ['api.open-meteo.com', 'cli.qodalis.com'];
 
