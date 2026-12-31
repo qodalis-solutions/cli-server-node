@@ -219,6 +219,7 @@ export class SiteMcpToolProvider {
                 inputSchema: schema(
                     {
                         siteId: { type: 'string', description: 'The site id' },
+                        revision: { type: 'integer', description: 'The revision of the site you read (from site_sites_list); the call answers 409 conflict when the site changed since. Without it the revision read by this call is used, so two changes at once cannot overwrite each other' },
                         script: { type: 'object', description: 'The script: { id, name, enabled, kind, preset?, values?, src?, attributes?, code?, placement: head|bodyEnd, pages: all|{only:[ids]}|{except:[ids]}, consent: none|analytics|marketing|preferences }' },
                     },
                     ['siteId', 'script'],
@@ -227,9 +228,12 @@ export class SiteMcpToolProvider {
                 call: guarded(async (args, caller) => {
                     const siteId = String(args.siteId ?? '');
                     const script = args.script as { id?: unknown } | undefined;
+                    // the revision is read before the scripts: a change in between makes the save a 409 instead of a lost update
+                    const read = (await s.getSite(siteId)) as { revision: number };
                     const { scripts } = await s.listScripts(siteId, caller);
                     const next = [...scripts.filter((x) => x.id !== script?.id), script as never];
-                    const site = await s.updateSite(siteId, { scripts: next }, caller);
+                    const revision = typeof args.revision === 'number' ? args.revision : read.revision;
+                    const site = await s.updateSite(siteId, { scripts: next, revision }, caller);
                     return json({ scripts: site.scripts }, `Saved script ${String(script?.id)}; ${site.scripts.length} in all (not published)`);
                 }),
             },

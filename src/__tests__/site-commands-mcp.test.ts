@@ -175,6 +175,23 @@ describe('site MCP tools', () => {
         for (const name of ['site_page_create', 'site_page_update', 'site_publish', 'site_theme_apply']) expect(hint(name)?.readOnlyHint).toBeUndefined();
     });
 
+    it('site_script_set checks the revision like the route: a stale revision is a conflict, and a site changed between the read and the save is not overwritten', async () => {
+        const { call, a, site } = await mcp();
+        const script = { id: 'hello', name: 'Hello', enabled: true, kind: 'code', code: 'window.__h = 1;', placement: 'bodyEnd', pages: 'all', consent: 'none' };
+        const before = (await a.get(`/sites/${site.id}`)).body.revision;
+        // another change makes the revision the caller read stale
+        expect((await a.put(`/sites/${site.id}`, { title: 'Changed' })).status).toBe(200);
+        const stale = await call('site_script_set', { siteId: site.id, revision: before, script });
+        expect(stale.isError).toBe(true);
+        expect(JSON.stringify(stale.content)).toMatch(/changed by someone else|conflict/);
+        expect((await a.get(`/sites/${site.id}/scripts`)).body.scripts).toEqual([]);
+        // the current revision saves, and without a revision the one read by the call is used
+        const current = (await a.get(`/sites/${site.id}`)).body.revision;
+        expect((await call('site_script_set', { siteId: site.id, revision: current, script })).isError).toBeFalsy();
+        expect((await call('site_script_set', { siteId: site.id, script: { ...script, id: 'second', name: 'Second' } })).isError).toBeFalsy();
+        expect((await a.get(`/sites/${site.id}/scripts`)).body.scripts.map((x: any) => x.id).sort()).toEqual(['hello', 'second']);
+    });
+
     it('site_parts_list filters and pages; site_part_get answers the document, revision and usage', async () => {
         const { call, a, site } = await mcp();
         const header = (await a.post(`/sites/${site.id}/parts`, { kind: 'header', name: 'Top' })).body;
