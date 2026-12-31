@@ -9,7 +9,9 @@ const PUBLIC = '/api/qd/site/public/';
 /** The host names a request carries: the `Host` header and the forwarded host, as the server derived it. A name that is a site's isolated host in any of them makes it isolated. */
 function hostNames(headers: IncomingMessage['headers'], derived?: string): string[] {
     const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? v[0] : v) ?? '';
-    return [one(headers.host), one(headers['x-forwarded-host']).split(',')[0], derived ?? ''].map((h) => h.trim()).filter(Boolean);
+    // every value of X-Forwarded-Host (a comma list, a repeated header: Node joins repeated values with a comma) counts, not only the first
+    const forwarded = (Array.isArray(headers['x-forwarded-host']) ? headers['x-forwarded-host'] : [one(headers['x-forwarded-host'])]).flatMap((v) => v.split(','));
+    return [one(headers.host), ...forwarded, derived ?? ''].map((h) => h.trim()).filter(Boolean);
 }
 
 /**

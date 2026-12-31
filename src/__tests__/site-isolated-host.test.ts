@@ -97,12 +97,26 @@ describe.each(STORES)('a site-only host (%s store)', (kind) => {
     });
 
     it('the host is matched whatever its spelling, and a header that only names it cannot switch isolation off: case, port, trailing dot, X-Forwarded-Host', async () => {
-        const { get, isolate } = await start(kind);
+        const { h, get, isolate } = await start(kind);
         expect((await isolate(true)).status).toBe(200);
         for (const host of [SHOP.toUpperCase(), `${SHOP}:8443`, `${SHOP}.`, `${SHOP.toUpperCase()}.:80`]) expect([host, (await get(host, '/api/v1/qd/version')).status]).toEqual([host, 404]);
         // a forwarded host that is the site's host isolates the request too; a spoofed other name does not make the real host's requests open
         expect((await get(CONSOLE, '/api/v1/qd/version', { 'X-Forwarded-Host': SHOP })).status).toBe(404);
         expect((await get(SHOP, '/api/v1/qd/version', { 'X-Forwarded-Host': CONSOLE })).status).toBe(404);
+        // every value of the header counts, a list or a repeated header, whichever place the site's host has
+        for (const value of [`${OTHER}.test, ${SHOP}`, `${SHOP}, ${CONSOLE}`, `${CONSOLE},${SHOP}:8080`]) expect([value, (await get(CONSOLE, '/api/v1/qd/version', { 'X-Forwarded-Host': value })).status]).toEqual([value, 404]);
+        // a header sent twice (two lines): Node joins them, and the second one is the site's host
+        const server = http.createServer(h.cli.app);
+        servers.push(server);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const twice = (values: string[]) =>
+            new Promise<number>((resolve) => {
+                const req = http.request({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path: '/api/v1/qd/version', headers: { Host: CONSOLE, 'X-Forwarded-Host': values } }, (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+                req.end();
+            });
+        expect(await twice(['first.example.com', SHOP])).toBe(404);
+        expect(await twice(['first.example.com', 'second.example.com'])).toBe(200);
+        expect((await get(CONSOLE, '/api/v1/qd/version', { 'X-Forwarded-Host': 'first.example.com, second.example.com' })).status).toBe(200);
     });
 
     it('its own public routes work and another site\'s do not: a form post, a file of its media; and the routes of enabled packs only', async () => {
