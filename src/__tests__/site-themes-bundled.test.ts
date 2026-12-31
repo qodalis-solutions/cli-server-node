@@ -159,3 +159,49 @@ describe('the packed themes of the package', () => {
         expect(list.body.items.every((t: any) => t.source === 'bundled' && t.builtin && t.cover)).toBe(true);
     });
 });
+
+d('replacing a bundled theme (review 3)', () => {
+    it('no chain of replacements takes an id below its bundled copy: a newer upload replaces it, an older upload (even with downgrade=1) is refused', async () => {
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const a = api(h);
+        expect((await upload(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('3.2.0')))).status).toBe(200);
+        const down = await upload(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('3.0.0')));
+        expect([down.status, down.body.code]).toEqual([409, 'theme_builtin']);
+        const equal = await upload(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('3.1.1')));
+        expect([equal.status, equal.body.code]).toEqual([409, 'theme_builtin']);
+        // a version between the bundled copy and the installed upload is fine
+        expect((await upload(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('3.1.5')))).status).toBe(200);
+        expect((await a.get('/themes/harbor')).body.version).toBe('3.1.5');
+    });
+
+    it('theme-removed goes out after the lock of the theme is released', async () => {
+        const h = await start(false);
+        const a = api(h);
+        expect((await upload(a, '/themes/upload', packTheme('harbor'))).status).toBe(201);
+        const service = h.plugin.service as any;
+        let held: boolean | undefined;
+        const original = service.options.publishEvent;
+        service.options.publishEvent = async (type: string, data: unknown) => {
+            if (type === 'site:theme-removed') held = service.locks.has('theme:harbor');
+            await original?.(type, data);
+        };
+        expect((await a.del('/themes/harbor')).status).toBe(204);
+        expect(held).toBe(false);
+    });
+
+    it('a page file with a byte-order mark and a reserved address is refused with reserved_address, not skipped; a file that is not readable is refused too', async () => {
+        const h = await start(false);
+        const a = api(h);
+        const withBom = packTheme('harbor', (files) => {
+            const f = files.find((x) => x.path === 'pages/contact.json')!;
+            const j = JSON.parse(Buffer.from(f.content as Uint8Array).toString('utf8'));
+            j.slug = 'api';
+            f.content = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(j))]);
+        });
+        const check = await upload(a, '/themes/check', withBom);
+        expect(check.body.errors.map((e: any) => [e.path, e.code])).toEqual([['pages/contact.json', 'reserved_address']]);
+        const res = await upload(a, '/themes/upload', withBom);
+        expect(res.status).toBe(400);
+        expect((await a.get('/themes')).body.total).toBe(0);
+    });
+});

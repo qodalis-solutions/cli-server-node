@@ -7,7 +7,7 @@ import type request from 'supertest';
 import type { BlockPack } from '@qodalis/site-engine';
 import { ADMIN, api, publish, publishOnClient, startSite, type Harness } from './site/site-test-helpers';
 import { runCommand } from './command-test-helpers';
-import { hasEngineThemes, packTheme } from './site/theme-fixtures';
+import { hasEngineThemes, packTheme, withVersion } from './site/theme-fixtures';
 
 const harnesses: Harness[] = [];
 afterEach(async () => {
@@ -294,6 +294,30 @@ describe('trust of a theme script is decided by what the version was built with 
         expect(csp(await a.agent.get('/p/shop'))).not.toMatch(/sandbox/);
     });
 
+    upTheme('same id, bundled, but another script: the version\'s old script is not trusted (sandboxed), the new bundled script is trusted only after a publish', async () => {
+        const s = await start();
+        expect((await s.a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' })).status).toBe(201);
+        await setSource(s.h, 'bundled');
+        expect((await s.a.post(`/sites/${s.site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+        await publish(s.a, s.site.id, [s.site.homePageId, s.page.id]);
+        expect(csp(await s.a.agent.get('/p/shop'))).not.toMatch(/sandbox/);
+        // a newer bundled copy with a changed script replaces it
+        const bump = withVersion('9.9.9');
+        const changed = packTheme('harbor', (files, manifest) => {
+            bump(files, manifest);
+            for (const f of files) if (f.path.startsWith('js/') && f.path.endsWith('.js')) f.content = Buffer.concat([Buffer.from(f.content as Uint8Array), Buffer.from('\n;void 0;//changed')]);
+        });
+        const up2 = await s.a.agent.post(`${ADMIN}/themes/upload?replace=1`).attach('file', changed, { filename: 'h.zip', contentType: 'application/zip' });
+        expect([up2.status, JSON.stringify(up2.body).slice(0, 300)]).toEqual([200, expect.anything()]);
+        await setSource(s.h, 'bundled');
+        const oldPage = csp(await s.a.agent.get('/p/shop'));
+        expect(oldPage).toMatch(/sandbox allow-scripts/);
+        // after a publish the page is built with the new trusted script
+        await s.a.post(`/sites/${s.site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await publish(s.a, s.site.id, [s.site.homePageId, s.page.id]);
+        expect(csp(await s.a.agent.get('/p/shop'))).not.toMatch(/sandbox/);
+    });
+
     upTheme('a version built with a trusted theme is sandboxed once the installed theme with that id is an upload', async () => {
         const s = await start();
         expect((await s.a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' })).status).toBe(201);
@@ -386,5 +410,38 @@ describe('switching a pack off', () => {
         expect(csp(await a.agent.get('/p/shop'))).toContain(old);
         blocks.register(shop({ files: [{ path: 'blocks/grid.html', content: '<section class="shop-grid"><h2>{{title}}</h2></section>' }, { path: 'css/shop.css', content: '.shop-grid{display:grid}' }, { path: 'js/shop.js', content: 'window.__shop = 99;' }] }));
         expect(csp(await a.agent.get('/p/shop'))).not.toContain(old);
+    });
+});
+
+describe('what the Console is told (review 3 additions)', () => {
+    const upTheme = hasEngineThemes ? it : it.skip;
+
+    upTheme('a sandboxed page that uses a pack block with public routes: a publish warning and packWarnings on the site (none when the theme is trusted or the pack has no routes)', async () => {
+        const { a, site, page, blocks, h } = await start();
+        expect((await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' })).status).toBe(201);
+        blocks.register(shop());
+        expect((await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' })).status).toBe(200);
+        const version = await publish(a, site.id, [site.homePageId, page.id]);
+        expect(version.warnings.some((w: string) => /^pack_needs_origin: The block shop:grid \(shop\)/.test(w))).toBe(true);
+        expect((await a.get(`/sites/${site.id}`)).body.packWarnings).toEqual([{ code: 'pack_needs_origin', params: { block: 'shop:grid', pack: 'shop', theme: 'harbor' } }]);
+        // a pack without public routes has nothing to reach
+        blocks.register(shop({ publicRoutes: undefined }));
+        expect((await a.get(`/sites/${site.id}`)).body.packWarnings).toEqual([]);
+        blocks.register(shop());
+        // a trusted theme is not sandboxed
+        const store = h.plugin.store as any;
+        const record = await store.getTheme('harbor');
+        await store.saveTheme({ ...record, source: 'bundled' }, (await store.readThemeFiles('harbor')).map((f: any) => ({ ...f })), { replace: true });
+        expect((await a.get(`/sites/${site.id}`)).body.packWarnings).toEqual([]);
+    });
+
+    it('PUT /block-packs/{id}/disabled { disabled } switches a pack off and on (400 without a boolean, 404 for an unknown pack)', async () => {
+        const { a, blocks } = await start();
+        blocks.register(shop());
+        expect((await a.put('/block-packs/shop/disabled', { disabled: true })).body).toMatchObject({ id: 'shop', disabled: true });
+        expect(blocks.isDisabled('shop')).toBe(true);
+        expect((await a.put('/block-packs/shop/disabled', { disabled: false })).body.disabled).toBe(false);
+        expect((await a.put('/block-packs/shop/disabled', {})).status).toBe(400);
+        expect((await a.put('/block-packs/nope/disabled', { disabled: true })).status).toBe(404);
     });
 });

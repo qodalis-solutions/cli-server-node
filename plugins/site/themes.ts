@@ -23,6 +23,19 @@ export const MAX_THEME_UPLOAD_BYTES = 20 * 1024 * 1024;
 /** What the server does with the scripts of a theme (setting `themeScripts`). */
 export type ThemeScriptsMode = 'allow' | 'official' | 'deny';
 
+/**
+ * A package's JSON file as the package reader decodes it: UTF-8 that must be valid (a lone surrogate or a bad byte is an error), and one leading byte-order mark is dropped.
+ * Returns undefined when it is not readable JSON: a caller refuses then, it never skips the file.
+ */
+export function packageJson(content: Uint8Array | string): unknown | undefined {
+    try {
+        const text = typeof content === 'string' ? content : new TextDecoder('utf-8', { fatal: true }).decode(content);
+        return JSON.parse(text.replace(/^\uFEFF/, ''));
+    } catch {
+        return undefined;
+    }
+}
+
 /** Folders of a package whose files may be sent to a browser (the Console's preview, a published site); nothing else of a package is ever served. */
 const SERVED_FOLDERS = ['screenshots/', 'assets/', 'fonts/', 'css/', 'js/'];
 export const isServedThemePath = (path: string): boolean => SERVED_FOLDERS.some((f) => path.startsWith(f)) && !path.includes('..');
@@ -200,10 +213,10 @@ export class SiteThemes {
         const extra = this.o.reservedSegments();
         for (const f of files) {
             if (!/^(pages|parts|sections)\/[^/]+\.json$/.test(f.path)) continue;
-            let json: any;
-            try {
-                json = JSON.parse(bytesOf(f.content).toString('utf8'));
-            } catch {
+            const json: any = packageJson(f.content);
+            // the package reader accepted this file, so a file that does not read here is a disagreement: it is refused, never skipped
+            if (json === undefined) {
+                problems.push({ path: f.path, code: 'reserved_address', message: 'The file cannot be read as JSON, so its addresses cannot be checked' });
                 continue;
             }
             if (f.path.startsWith('pages/') && typeof json?.slug === 'string' && isReservedAddress(`/${json.slug.replace(/^\//, '')}`, extra)) {
@@ -228,6 +241,11 @@ export class SiteThemes {
         if (!flags.replace) return { installed, refusal: new SiteError(`the theme "${installed.id}" is installed (version ${installed.version}); send replace=1 to replace it`, 409, 'id', 'theme_exists', info) };
         const order = compareVersions(manifest.version, installed.version);
         const lower = order < 0;
+        // The bundled copy of an id is a floor for everything but the bundled install itself: no chain of replacements (a newer upload, then an older one) brings the id below it
+        const floor = flags.source === 'bundled' ? undefined : this.bundled.get(manifest.id);
+        if (floor && compareVersions(manifest.version, floor.manifest.version) <= 0) {
+            return { installed, refusal: new SiteError(`the theme "${installed.id}" is bundled with the server (version ${floor.manifest.version}); only a newer version can replace it`, 409, 'version', 'theme_builtin', info) };
+        }
         if (flags.source !== 'bundled') {
             // A package of the same id and version is the same package: the same bytes are a no-op, other bytes need a new version number
             if (order === 0 && installed.integrity === integrity) return { installed, same: true };
@@ -422,6 +440,7 @@ export class SiteThemes {
         this.o.require(caller, SitePermissions.Themes);
         if (id === BASE_THEME_ID) throw new SiteError('the built-in look cannot be removed', 409, undefined, 'theme_builtin');
         await this.starting; // before the lock: the bundled install takes it too, and waiting for the install while holding it is a deadlock
+        let removed: { name: string; version: string; source: string } | undefined;
         await this.o.locked(`theme:${id}`, async () => {
             const theme = await this.require(id);
             if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server and cannot be removed; install a newer version over it to replace it`, 409, undefined, 'theme_builtin');
@@ -436,7 +455,7 @@ export class SiteThemes {
             }
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
             this.knownIds.delete(id);
-            await this.o.emit('site:theme-removed', { themeId: id, name: theme.name, version: theme.version, source: theme.source });
+            removed = { name: theme.name, version: theme.version, source: theme.source };
             // A bundled theme that an upload replaced goes back to the bundled copy (in the same lock: an upload cannot slip in between)
             const bundled = this.bundled.get(id);
             if (bundled) {
@@ -447,6 +466,8 @@ export class SiteThemes {
                 }
             }
         });
+        // the event goes out after the lock is released: a subscriber must not be able to hold it
+        if (removed) await this.o.emit('site:theme-removed', { themeId: id, ...removed });
     }
 
     /** Packs the stored files of a theme again (when the packed file is not kept). */
@@ -493,7 +514,8 @@ export class SiteThemes {
     async readJson<T>(id: string, folder: 'parts' | 'pages' | 'sections', name: string): Promise<T | undefined> {
         const file = /^[a-z0-9-]{1,64}$/.test(name) ? await this.store.getThemeFile(id, `${folder}/${name}.json`) : undefined;
         if (!file) return undefined;
-        const json = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')) as T;
+        const json = packageJson(Buffer.from(file.content, 'base64')) as T | undefined;
+        if (json === undefined) throw new SiteError(`the theme "${id}" cannot be used: ${folder}/${name}.json cannot be read`, 409, 'themeId', 'theme_invalid');
         // Checked at install too; the second check keeps a theme stored by an older server from putting a page or link under a reserved prefix at apply
         const problem = this.reservedProblems([{ path: `${folder}/${name}.json`, content: Buffer.from(file.content, 'base64') }])[0];
         if (problem) throw new SiteError(`the theme "${id}" cannot be used: ${problem.message}`, 409, 'themeId', 'reserved_address');

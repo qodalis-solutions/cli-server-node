@@ -441,6 +441,10 @@ export function createSiteController(service: SiteService): Router {
     router.get('/block-packs', wrap(async (req, res) => {
         res.json(service.listBlockPacks(req.query));
     }));
+    router.put('/block-packs/:id/disabled', wrap(async (req, res) => {
+        if (typeof req.body?.disabled !== 'boolean') throw new SiteError('disabled must be true or false', 400, 'disabled');
+        res.json(await service.setBlockPackDisabled(req.params.id, req.body.disabled, caller(req)));
+    }));
     router.post('/block-packs/:id/disable', wrap(async (req, res) => {
         res.json(await service.setBlockPackDisabled(req.params.id, true, caller(req)));
     }));

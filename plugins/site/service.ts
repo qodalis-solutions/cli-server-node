@@ -740,7 +740,7 @@ export class SiteService {
 
     async getSite(id: string) {
         const site = await this.requireSite(id);
-        return { ...(await this.siteJson(site)), mediaFolderResolved: await this.mediaFolderResolved(site), themeScripts: await this.themeScriptState(site) };
+        return { ...(await this.siteJson(site)), mediaFolderResolved: await this.mediaFolderResolved(site), themeScripts: await this.themeScriptState(site), packWarnings: await this.packOriginWarnings(site) };
     }
 
     /** The folder uploads go to right now (read-only, for `GET /sites/{id}`): `null` without the Files service or a writable root. */
@@ -1460,7 +1460,7 @@ export class SiteService {
     async listScripts(siteId: string, caller: SiteCaller) {
         this.requirePermission(caller, SitePermissions.Read);
         const site = await this.requireSite(siteId);
-        return { scripts: site.scripts ?? [], consent: site.consent ?? {}, themeScripts: await this.themeScriptState(site) };
+        return { scripts: site.scripts ?? [], consent: site.consent ?? {}, themeScripts: await this.themeScriptState(site), packWarnings: await this.packOriginWarnings(site) };
     }
 
     /** The catalogue of script presets (analytics and the like) the engine knows, for the Console and the commands. */
@@ -1642,7 +1642,7 @@ export class SiteService {
                         const earlier = await this.store.findTextVariant(baseId);
                         const version: VersionRecord = {
                             id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
-                            routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
+                            routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
                             kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.packs ? { packs: active.packs } : {}),
                         };
@@ -2847,6 +2847,35 @@ export class SiteService {
     }
 
 
+    /**
+     * The blocks of packs that name `publicRoutes` on a page whose theme script runs sandboxed (an uploaded theme's script, none of the owner's): the page has no origin, so the
+     * block cannot reach its data. `documents` is the text of the pages and parts (a bundle's, or the live version's stored source).
+     */
+    private async originWarnings(themeId: string | null | undefined, scripts: SiteScript[] | undefined, documents: string): Promise<Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }>> {
+        const record = themeId ? await this.store.getTheme(themeId) : undefined;
+        if (!record || !record.hasScripts || !this.themes.scriptsActive(record) || record.source === 'bundled' || record.source === 'store') return [];
+        if ((scripts ?? []).some((x) => x.enabled)) return [];
+        const out: Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }> = [];
+        for (const pack of this.blocks.bundlePacks()) {
+            if (!pack.publicRoutes?.length) continue;
+            for (const block of pack.blocks) if (documents.includes(`"type":${JSON.stringify(block.type)}`)) out.push({ code: 'pack_needs_origin', params: { block: block.type, pack: pack.id, theme: record.id } });
+        }
+        return out;
+    }
+
+    /** The same as a publish warning (text), for a bundle about to be built. */
+    private async packOriginTexts(bundle: SiteBundle): Promise<string[]> {
+        const found = await this.originWarnings(bundle.theme?.id, bundle.site.scripts, JSON.stringify([bundle.pages, bundle.parts ?? []]));
+        return found.map((w) => `pack_needs_origin: The block ${w.params.block} (${w.params.pack}) cannot load its data on this page while the script of the theme "${w.params.theme}" is sandboxed; trust the theme or switch its script off`);
+    }
+
+    /** `packWarnings` of a site: what its live version has that the sandbox of its theme's script stops (`GET /sites/{id}`, next to `themeScripts`). */
+    async packOriginWarnings(site: SiteRecord) {
+        const source = site.activeVersionId ? await this.store.getVersionSource(site.activeVersionId) : undefined;
+        const version = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
+        return source && version ? this.originWarnings(version.themeId, site.scripts, source) : [];
+    }
+
     /** Whether the scripts of the site's theme run on its pages now, and why not: `site_scripts` (the owner's own scripts are on and the theme is not trusted), `policy` (the server's `themeScripts`), or `none` (the theme has none). For the Console. */
     async themeScriptState(site: SiteRecord): Promise<{ runs: boolean; reason: 'none' | 'policy' | 'site_scripts' | null }> {
         const record = site.themeId ? await this.store.getTheme(site.themeId) : undefined;
@@ -3000,7 +3029,7 @@ export class SiteService {
                 else toSave.set(r.fromPath, { ...r, toPath: to });
             }
             const number = (await this.store.lastVersionNumber(siteId)) + 1;
-            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}), ...(await this.versionMeta(bundle)) };
+            const version: VersionRecord = { id: newId(), siteId, number, createdAt: now, createdBy: actorName(caller), engineVersion: ENGINE_VERSION, routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), siteRevision: site.revision, ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}), ...(await this.versionMeta(bundle)) };
             const byPage = bundledPages;
             const toPublish = publish.filter((id) => pageIds.has(id) && byPage.get(id)!.publishedRevision !== revisions.get(id));
             await change?.save();
