@@ -523,7 +523,7 @@ export class SiteThemes {
             const scripts = themeScripts(theme.manifest.js, await this.store.listThemeFiles(id));
             // a fresh record: the store's facts (publisher, verified, what it said about the review) stay, nothing of the store's decision state (`unconfirmedSince`, `withdrawnAt`)
             const was = theme.trust;
-            const trust: ThemeTrust = { trusted: body.trusted as boolean, givenBy: 'admin', scripts, ...(was?.publisher !== undefined ? { publisher: was.publisher } : {}), ...(was?.verified !== undefined ? { verified: was.verified } : {}), ...(was?.storeReviewed !== undefined ? { storeReviewed: was.storeReviewed } : {}), by: caller.name ?? null, at: this.o.now().toISOString() };
+            const trust: ThemeTrust = { trusted: body.trusted as boolean, givenBy: 'admin', scripts, ...(was?.publisher !== undefined ? { publisher: was.publisher } : {}), ...(was?.verified !== undefined ? { verified: was.verified } : {}), ...(was?.storeReviewed !== undefined ? { storeReviewed: was.storeReviewed } : {}), ...(caller.name ? { by: caller.name } : {}), at: this.o.now().toISOString() };
             if (!(await this.store.setThemeTrust(id, trust))) throw new SiteError('theme not found', 404, undefined, 'not_found');
             this.built.delete(id);
             return theme.name;

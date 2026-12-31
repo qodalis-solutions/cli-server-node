@@ -329,8 +329,9 @@ export class SiteThemeStore {
             const prev = previous?.trust;
             let note: string | undefined;
             if (prev?.givenBy === 'admin') {
-                if (!prev.trusted) return { trust: { ...prev, ...base } };
-                if (sameScripts(prev.scripts, scripts)) return { trust: { ...prev, ...base } };
+                // the administrator's decision fields are kept as they are (a "no" always, a "yes" while the script hashes are equal); the store's facts are always the fresh answer's
+                const decision: ThemeTrust = { trusted: prev.trusted, givenBy: 'admin', ...(prev.scripts ? { scripts: prev.scripts } : {}), ...(prev.by ? { by: prev.by } : {}), ...(prev.at ? { at: prev.at } : {}) };
+                if (!prev.trusted || sameScripts(prev.scripts, scripts)) return { trust: { ...base, ...decision } };
                 note = `Trust of theme "${previous!.name}" dropped: scripts changed`;
             }
             const trusted = storeWordCounts(httpsStore, resolved.reviewed, resolved.scripts) && scripts.length > 0 && sameScripts(resolved.scripts, scripts);

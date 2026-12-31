@@ -996,4 +996,23 @@ d('the exact trust record the routes send, in every state', () => {
         expect([t.trusted, t.trust.givenBy]).toEqual([false, 'admin']);
         expect(JSON.stringify(t.trust)).not.toContain('null');
     });
+    it('an update with the same scripts keeps the administrator\'s decision field by field and takes the store\'s facts fresh (the review flipped); no null is stored', async () => {
+        const net = new FakeServerNet();
+        publish(net, true);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        let t = await trustOf(env);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: t.version, integrity: t.integrity })).status).toBe(200);
+        t = await trustOf(env);
+        const decided = t.trust;
+        expect(decided).toMatchObject({ givenBy: 'admin', storeReviewed: true });
+        expect(Object.keys(decided)).not.toContain('by'); // the harness has no account name: the field is left out, never null
+        // the store now says its review is gone, and has a new version with the same scripts
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }, { version: '1.1.0', files: harbor('1.1.0'), hasScripts: true }] });
+        expect((await env.post('/themes/harbor/update')).status).toBeLessThan(300);
+        t = await trustOf(env);
+        expect(t.version).toBe('1.1.0');
+        expect(t).toMatchObject({ trusted: true, trust: { givenBy: 'admin', at: decided.at, storeReviewed: false, verified: true } });
+        expect(JSON.stringify(t.trust)).not.toContain('null');
+    });
 });
