@@ -40,7 +40,12 @@ describe('official plugins: dependencies', () => {
                 .map((n) => [n.id, { ...(n.requires ? { requires: n.requires } : {}), ...(n.optional ? { optional: n.optional } : {}) }]),
         );
         const source = { optional: { 'data-explorer': '*' } };
+        const aiProvider = { requires: { ai: '*' } };
         expect(declared).toEqual({
+            ai: { optional: { databases: '*', users: '*' } },
+            'ai-anthropic': aiProvider,
+            'ai-ollama': aiProvider,
+            'ai-openai': aiProvider,
             'data-explorer-elasticsearch': source,
             'data-explorer-mongo': source,
             'data-explorer-mssql': source,
