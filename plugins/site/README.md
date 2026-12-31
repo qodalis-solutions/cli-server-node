@@ -250,11 +250,11 @@ wins). On a server that does not render, the publishing commands end with 1 and 
 
 ## MCP tools
 
-`site_sites_list`, `site_pages_list`, `site_page_get`, `site_parts_list`, `site_part_get`, `site_blocks_catalog`, `site_form_submissions_list` (read-only) and
-`site_data_collections`, `site_datasets_list` (read-only) and
-`site_themes_list` (read-only), `site_theme_apply` and
-`site_page_create`, `site_page_update`, `site_publish` (not on a read-only server; `site_publish` is an error where the
-server does not render).
+Read-only (`site:read` unless noted): `site_sites_list`, `site_pages_list`, `site_page_get`, `site_parts_list`, `site_part_get`, `site_blocks_catalog`, `site_block_packs_list`,
+`site_actions_list`, `site_scripts_list`, `site_script_presets_list` (the script presets with their values, as `GET /script-presets`), `site_themes_list`, `site_data_collections`,
+`site_datasets_list`; `site_form_submissions_list` (`site:forms`) and `site_themes_store_list` (`site:themes`).
+Writing (not on a read-only server): `site_theme_apply`, `site_page_create`, `site_page_update`, `site_publish` (an error where the server does not render), `site_script_set`
+(`site:scripts`) and `site_maintenance_set` (`site:admin`).
 
 ## Themes
 

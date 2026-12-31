@@ -191,6 +191,17 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_script_presets_list',
+                description: 'The ready-made scripts a site can add (analytics and the like): id, label, what each one needs (its values with a pattern, an example and a default), the hosts it talks to and the consent category it usually goes under. Add one with site_script_set (kind preset)',
+                inputSchema: schema({}),
+                requiredPermissions: [SitePermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async () => {
+                    const result = s.scriptPresets();
+                    return json({ ...result }, result.items.map((p: { id: string; label: string }) => `${p.id}: ${p.label}`).join('\n') || 'No presets');
+                }),
+            },
+            {
                 name: 'site_script_set',
                 description: 'Adds a script to a site, or replaces the one with the same id (other scripts are kept). kind preset (id of a preset with its values), external (an https src) or code (JavaScript). Needs site:scripts; publish the site afterwards',
                 inputSchema: schema(
