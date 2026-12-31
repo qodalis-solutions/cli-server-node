@@ -55,6 +55,28 @@ describe.each(STORES)('site media: SVG (%s)', (kind) => {
         expect([linked.status, linked.body.error, linked.body.mime]).toEqual([201, undefined, 'image/svg+xml']);
     });
 
+    it('an HTML file never becomes media, whatever its name or declared type (upload and link); the one SVG that is served keeps sandbox, nosniff and no inline HTML type', async () => {
+        const { a, site } = await start();
+        const html = Buffer.from('<!doctype html><html><body><script>alert(document.domain)</script></body></html>');
+        for (const name of ['page.html', 'page.svg', 'page.png', 'page.htm']) {
+            const up = await upload(a, site.id, html, name, { alt: 'x' });
+            expect([name, [400, 415].includes(up.status)]).toEqual([name, true]);
+        }
+        await put('/in/page.html', html);
+        expect([400, 415]).toContain((await a.post(`/sites/${site.id}/media`, { path: '/in/page.html', alt: 'x' })).status);
+        // an HTML page behind an SVG-looking start is not an SVG either
+        const polyglot = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg><html><script>alert(1)</script></html>');
+        expect([400, 415]).toContain((await upload(a, site.id, polyglot, 'poly.svg', { alt: 'x' })).status);
+        // the served SVG: sandbox policy, nosniff, an image type (never text/html), on GET and on HEAD
+        const svg = (await upload(a, site.id, CLEAN, 'logo.svg', { alt: 'Logo' })).body;
+        for (const method of ['get', 'head'] as const) {
+            const res = await (a.agent as any)[method](svg.url);
+            expect([method, res.status, res.headers['content-type'], res.headers['x-content-type-options']]).toEqual([method, 200, 'image/svg+xml', 'nosniff']);
+            expect(res.headers['content-security-policy']).toContain('sandbox');
+            expect(res.headers['content-type']).not.toContain('html');
+        }
+    });
+
     it.each(HOSTILE)('an SVG with %s is refused with 400 unsafe_svg, on upload and on link', async (_name, text) => {
         const { a, site } = await start();
         const up = await upload(a, site.id, Buffer.from(text), 'bad.svg', { alt: 'x' });
