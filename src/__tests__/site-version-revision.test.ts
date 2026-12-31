@@ -13,7 +13,12 @@ describe.each(STORES)('site: siteRevision of a version (%s)', (kind) => {
         const v1 = await publish(a, site.id, [site.homePageId]);
         // a version of before: no value stored (memory: the record loses the key; SQL: the column is NULL)
         if (h.db) h.db.exec('UPDATE QdSiteVersions SET SiteRevision = NULL');
-        else delete ((h.plugin.service.store as any).versions.get(v1.id) as any).siteRevision;
+        else if (h.real) {
+            const quote = (n: string) => (kind === 'mysql' ? `\`${n}\`` : kind === 'mssql' ? `[${n}]` : `"${n}"`);
+            const sql = `UPDATE ${quote(`${h.real.prefix}SiteVersions`)} SET ${quote('SiteRevision')} = NULL`;
+            if (kind === 'mssql') await h.real.pool.request().query(sql);
+            else await h.real.pool.query(sql);
+        } else delete ((h.plugin.service.store as any).versions.get(v1.id) as any).siteRevision;
         const one = (await a.get(`/versions/${v1.id}`)).body;
         expect('siteRevision' in one).toBe(false);
         const list = (await a.get(`/sites/${site.id}/versions`)).body.items[0];

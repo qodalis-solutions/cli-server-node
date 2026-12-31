@@ -89,7 +89,7 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
     it('step 6: a database of step 5 with an old media row gets the placeholder path, an empty etag and the indexes (twice); down and up again; fresh equals upgraded', async () => {
         const fresh = await open();
         const r = await open();
-        for (const step of await steps(fresh)) await fresh.connection.session((s: any) => step.up(s));
+        for (const step of (await steps(fresh)).slice(0, 6)) await fresh.connection.session((s: any) => step.up(s)); // steps 1 to 6: the later steps are not part of this comparison
         const list = await steps(r);
         for (const step of list.slice(0, 5)) await r.connection.session((s: any) => step.up(s));
         const t = (base: string) => quote(kind, `${r.prefix}${base}`);
@@ -108,6 +108,44 @@ async function columns(r: Awaited<ReturnType<typeof realConnection>>, kind: stri
         expect(Object.keys(await columns(r, kind)).sort()).toEqual(Object.keys(before).sort());
         await r.connection.session((s: any) => list[5].up(s));
         expect((await rows(r, kind, `SELECT COUNT(*) AS n FROM ${t('SiteMedia')}`))[0].n).toEqual(expect.anything());
+    });
+
+    it('upgrade from the released schema (steps 1 to 6, rows in it) to step 7: the rows read back, the source revision starts at 0 on both tables, a feeding change raises it and a version of before stays current', async () => {
+        const r = await open();
+        const list = await steps(r);
+        expect(list.map((x: any) => x.id)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+        for (const step of list.slice(0, 6)) await r.connection.session((s: any) => step.up(s));
+        const t = (base: string) => quote(kind, `${r.prefix}${base}`);
+        const q = (n: string) => quote(kind, n);
+        const at = '2026-01-01T00:00:00.000Z';
+        await run(r, kind, `INSERT INTO ${t('SiteSites')} (${['Id', 'Name', 'PathPrefix', 'Hosts', 'BaseUrl', 'Language', 'Title', 'Description', 'FooterText', 'Indexable', 'Theme', 'HomePageId', 'Revision', 'CreatedAt', 'UpdatedAt'].map(q).join(', ')}) VALUES ('s1', ${kind === 'mssql' ? 'N' : ''}'Old${EMOJI}', '/old', '[]', '', 'en', 'T', 'D', '', 1, '{}', 'p1', 1, '${at}', '${at}')`);
+        await run(r, kind, `INSERT INTO ${t('SiteVersions')} (${['Id', 'SiteId', 'Number', 'CreatedAt', 'EngineVersion', 'Routes', 'FileCount', 'Note', 'Warnings'].map(q).join(', ')}) VALUES ('v1', 's1', 1, '${at}', '1.0.0', '[]', 0, '', '[]')`);
+        await run(r, kind, `UPDATE ${t('SiteSites')} SET ${q('ActiveVersionId')} = 'v1' WHERE ${q('Id')} = 's1'`);
+        // the plugin starts on the database of the released schema: its own migration run brings it to step 7 (and a second start finds nothing to do)
+        const { QdSiteBuilder } = await import('../../plugins/site/index');
+        for (let start = 0; start < 2; start++) {
+            const plugin = new QdSiteBuilder().background(false).setConsoleDir(false).setBundledThemesDir(false).useConnection(r.connection, { tablePrefix: r.prefix }).build();
+            await plugin.ready;
+            try {
+                const site = (await plugin.store.getSite('s1'))!;
+                expect([site.name, site.pathPrefix, site.sourceRevision]).toEqual([`Old${EMOJI}`, '/old', start === 0 ? 0 : 1]);
+                const version = (await plugin.store.getVersion('v1'))!;
+                expect(version.sourceRevision ?? 0).toBe(0);
+                expect(await (plugin.service as any).rebuildNeededOf(site)).toBe(start === 1);
+                if (start === 0) {
+                    // the first feeding change after the upgrade raises the counter, in the same transaction as the save
+                    await plugin.store.saveSite({ ...site, title: 'Changed', revision: 2 }, { create: false, expectedRevision: 1 });
+                    const changed = (await plugin.store.getSite('s1'))!;
+                    expect(changed.sourceRevision).toBe(1);
+                    expect(await (plugin.service as any).rebuildNeededOf(changed)).toBe(true);
+                    // a save that changes nothing that feeds the pages leaves it
+                    await plugin.store.saveSite({ ...changed, maintenance: { message: 'm' }, revision: 3 }, { create: false, expectedRevision: 2 });
+                    expect((await plugin.store.getSite('s1'))!.sourceRevision).toBe(1);
+                }
+            } finally {
+                plugin.dispose();
+            }
+        }
     });
 
     it('step 4: down drops the parts table and the header, footer and warning columns, up brings them back (twice); a site and a page of step 3 keep their rows and read header and footer as null', async () => {
