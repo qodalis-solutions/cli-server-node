@@ -137,7 +137,7 @@ jobs:
           }
 
           # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package.
-          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content site:site messaging:messaging reports:reports flows:flows tasks:tasks; do
+          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content site:site messaging:messaging reports:reports flows:flows tasks:tasks ai:ai; do
             dir="plugins/${page%%:*}"
             module="@qodalis/console-module-${page##*:}"
             # The module's files are unpacked next to the plugin's dependencies without resolving the plugin's own
