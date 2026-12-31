@@ -138,6 +138,10 @@ describe.each(STORES)('site: media (%s)', (kind) => {
         expect((await a.get(`/media/${one.id}`)).body.alt).toBe('Dark logo');
         const changed = await a.put(`/media/${one.id}`, { alt: 'Light logo' });
         expect(changed.body.alt).toBe('Light logo');
+        // alt: null is a type error (400), not a silent no-op; "" clears it only for a decorative picture
+        const nulled = await a.put(`/media/${one.id}`, { alt: null });
+        expect([nulled.status, nulled.body.field]).toEqual([400, 'alt']);
+        expect((await a.get(`/media/${one.id}`)).body.alt).toBe('Light logo');
         expect((await a.put(`/media/${one.id}`, { alt: '' })).status).toBe(400);
         expect((await a.get('/media/nope')).status).toBe(404);
     });

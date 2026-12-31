@@ -4269,6 +4269,7 @@ export class SiteService {
         if (!v.isObject(body)) throw new SiteError('the body must be a JSON object');
         this.require(caller, SitePermissions.Edit);
         const media = await this.requireMedia(id);
+        if (body.alt === null) throw new SiteError('alt must be a text (send "" to clear it, or mark the picture decorative)', 400, 'alt');
         const alt = v.text(body, 'alt', 500);
         const decorative = this.readDecorative(body, alt ?? '');
         if (alt === undefined && decorative === undefined) {

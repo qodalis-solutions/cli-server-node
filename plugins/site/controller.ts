@@ -4,6 +4,7 @@ import { Router, json, type NextFunction, type Request, type Response } from 'ex
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { SiteError, SitePermissions, StoreConflictError } from './model';
 import { explorerCaller, SYSTEM_CALLER, type SiteCaller, type SiteService } from './service';
+import { requestOrigin } from './serve';
 import { MAX_THEME_UPLOAD_BYTES } from './themes';
 
 export const SITE_PREFIX = '/api/v1/qd/site';
@@ -105,7 +106,7 @@ export function createSiteController(service: SiteService): Router {
     }));
     // Registered before `/sites/:id` is read by id: the check does not save anything and needs no more than the permission to read
     router.post('/sites/address-check', wrap(async (req, res) => {
-        res.json(await service.checkSiteAddress(req.body, `${req.protocol}://${req.get('host') ?? 'localhost'}`));
+        res.json(await service.checkSiteAddress(req.body, requestOrigin(req, undefined, 'http://localhost')));
     }));
     router.get('/sites/:id', wrap(async (req, res) => {
         res.json(await service.getSite(req.params.id));
@@ -165,7 +166,7 @@ export function createSiteController(service: SiteService): Router {
         res.status(created ? 201 : 200).json(theme);
     }));
     router.post('/sites/:id/preview', wrap(async (req, res) => {
-        res.json(await service.previewPage(req.params.id, req.body, caller(req), `${req.protocol}://${req.get('host')}`));
+        res.json(await service.previewPage(req.params.id, req.body, caller(req), requestOrigin(req, undefined, 'http://localhost')));
     }));
 
     // Publishing and versions

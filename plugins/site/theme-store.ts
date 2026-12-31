@@ -77,8 +77,8 @@ export class SiteThemeStore {
         this.o.themes.requireThemes(caller);
         const { page, size } = v.pageParams(query);
         const q = typeof query.q === 'string' ? query.q.trim().slice(0, 200) : '';
-        const qs = new URLSearchParams({ kind: 'site-theme', siteThemeApi: '1', page: String(page), pageSize: String(size) });
-        if (q) qs.set('query', q);
+        const qs = new URLSearchParams({ kind: 'site-theme', siteThemeApi: '1', page: String(page), size: String(size), pageSize: String(size) });
+        if (q) { qs.set('query', q); qs.set('q', q); }
         const body = await this.ask(`/plugins?${qs}`);
         if (!isObject(body) || !Array.isArray(body.items)) throw this.storeUnavailable('unreachable', 'unexpected answer');
         const installed = await this.o.themes.allRecords();
@@ -93,27 +93,30 @@ export class SiteThemeStore {
             items,
             total: typeof body.total === 'number' ? body.total : items.length,
             page: typeof body.page === 'number' ? body.page : page,
-            size: typeof body.pageSize === 'number' ? body.pageSize : size,
+            size: typeof body.pageSize === 'number' ? body.pageSize : typeof body.size === 'number' ? body.size : size,
         };
     }
 
     // ------------------------------------------------------------------ installing
 
     /** What the store answers for a name (and version): where the tarball is, its integrity and who published it. */
-    private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed?: boolean; publisher?: string }> {
+    private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed: boolean; publisher?: string }> {
         const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
         if (version) qs.set('version', version);
         const body = await this.ask(`/resolve?${qs}`);
         if (body === undefined || body === null) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
         if (!isObject(body)) throw this.storeUnavailable('unreachable', 'unexpected answer');
         const publisher = isObject(body.publisher) ? body.publisher : undefined;
+        const info = isObject(body.theme) ? body.theme : undefined;
+        if (body.compatible === false) throw new SiteError(`the theme "${name}" cannot be installed on this server${text(body.reason, 300) ? `: ${text(body.reason, 300)}` : ''}`, 409, undefined, 'theme_incompatible');
         const resolved = {
             name: text(body.name, 214) ?? '',
             version: text(body.version, 64) ?? '',
             tarball: text(body.tarball, 2000) ?? '',
             integrity: text(body.integrity, 200) ?? '',
-            verified: body.verified === true || publisher?.verified === true,
-            ...(typeof body.reviewed === 'boolean' ? { reviewed: body.reviewed } : {}),
+            verified: publisher?.verified === true,
+            // the store's review of the scripts of exactly this version; a missing field is not reviewed
+            reviewed: info?.scriptsReviewed === true,
             ...(text(publisher?.name, 100) ? { publisher: text(publisher?.name, 100) } : {}),
         };
         if (resolved.name !== name || !SEMVER.test(resolved.version) || !resolved.tarball || !SHA512.test(resolved.integrity)) {
@@ -126,7 +129,7 @@ export class SiteThemeStore {
     /**
      * `POST /themes/store/install { name, version?, replace?, downgrade? }`: resolve, download (the resolved address only, an allowed host, size capped), verify the integrity,
      * unpack, and install through the path of an upload (`source: 'store'`, set here). The store's word about the publisher is recorded; the scripts of the theme are trusted
-     * only when the publisher is verified and the theme was not marked unreviewed.
+     * only when the store says `theme.scriptsReviewed === true` for the installed version (a missing field is false); the publisher's `verified` flag is only recorded.
      */
     async install(body: unknown, caller: SiteCaller, options: { forceReplace?: boolean } = {}): Promise<{ theme: Record<string, unknown>; created: boolean }> {
         this.o.themes.requireThemes(caller);
@@ -150,13 +153,13 @@ export class SiteThemeStore {
         if (api.integrity(bytes) !== resolved.integrity) throw new SiteError(`the tarball of ${name}@${resolved.version} is not the one the Plugin store described (integrity mismatch)`, 502, undefined, 'integrity_mismatch');
         const files = this.packageOf(api, bytes, name, resolved.version);
         const previous = (await this.o.themes.allRecords()).find((t: ThemeRecord) => t.package === name);
-        const storeTrusted = resolved.verified && resolved.reviewed !== false;
+        const storeTrusted = resolved.reviewed;
         // an administrator's decision about this theme survives an update (the store's word is only about the new version)
         const kept = previous?.trust?.admin && previous.trust.trusted;
-        const trust: ThemeTrust = { trusted: storeTrusted || !!kept, verified: resolved.verified, ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }), ...(resolved.publisher ? { publisher: resolved.publisher } : {}), ...(kept && !storeTrusted ? { admin: true } : {}), by: caller.name ?? null, at: new Date(this.o.now()).toISOString() };
+        const trust: ThemeTrust = { trusted: storeTrusted || !!kept, verified: resolved.verified, reviewed: resolved.reviewed, ...(resolved.publisher ? { publisher: resolved.publisher } : {}), ...(kept && !storeTrusted ? { admin: true } : {}), by: caller.name ?? null, at: new Date(this.o.now()).toISOString() };
         const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trust };
         const done = await this.o.themes.installPackage(files, caller, flagsOf);
-        return { theme: { ...done.theme, store: { name, version: resolved.version, verified: resolved.verified, ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }), trusted: trust.trusted } }, created: done.created };
+        return { theme: { ...done.theme, store: { name, version: resolved.version, verified: resolved.verified, reviewed: resolved.reviewed, trusted: trust.trusted } }, created: done.created };
     }
 
     /** The files of a verified tarball as a theme package: refuses an archive that is not a theme or has a path that could leave its folder. */

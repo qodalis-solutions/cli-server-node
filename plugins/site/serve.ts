@@ -111,8 +111,27 @@ export function trustedPageCsp(scripts: string[], hosts: string[], connect: { se
 }
 
 /** The Content-Security-Policy of an HTML response, decided when it is served from the scripts the page links and the current settings (see `SiteService.pagePolicy`). */
+const PLAIN_HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?$/;
+
+/**
+ * The origin (`scheme://host[:port]`) a page or preview names in its policy, from the request: only a plain host (a name or an IP literal with an optional port, checked
+ * by pattern) is taken from the `Host` header. Anything else (`a.com; script-src *`, spaces, `;`, `,`) would add directives to the policy, so the origin of the site's own
+ * `baseUrl` is used, and without one `fallback` ('' for a page: the sandboxed page then loads no script rather than one from a stranger's address).
+ */
+export function requestOrigin(req: { protocol: string; get(name: string): string | undefined }, baseUrl?: string, fallback = ''): string {
+    const host = req.get('host') ?? '';
+    if (PLAIN_HOST.test(host)) return `${req.protocol === 'https' ? 'https' : 'http'}://${host}`;
+    try {
+        const u = new URL(baseUrl ?? '');
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && PLAIN_HOST.test(u.host)) return u.origin;
+    } catch {
+        /* no usable baseUrl */
+    }
+    return fallback;
+}
+
 async function applyPagePolicy(service: SiteService, site: RoutingEntry, versionId: string, html: string, req: import('express').Request, res: Response): Promise<void> {
-    const policy = await service.pagePolicy(site, versionId, html, `${req.protocol}://${req.get('host') ?? ''}`);
+    const policy = await service.pagePolicy(site, versionId, html, requestOrigin(req));
     if (policy) res.set('Content-Security-Policy', policy.csp);
 }
 
@@ -302,6 +321,7 @@ async function sendFilled(service: SiteService, entry: RoutingEntry, file: Versi
             baseHeaders(res, down ? 'no-store' : `public, max-age=${Math.min(service.cacheSeconds, service.dataCacheSeconds)}`);
             if (down) res.set('Retry-After', '30');
             res.status(down ? 503 : 404).type('text/html; charset=utf-8');
+            if (notFound) await applyPagePolicy(service, entry, entry.activeVersionId, String(notFound.content), req, res);
             res.send(req.method === 'HEAD' ? undefined : (notFound?.content ?? (down ? 'Unavailable' : 'Not found')));
             return;
         }

@@ -71,7 +71,7 @@ d('themes from the Plugin store', () => {
 
     it('installs a store theme through the upload path: source store set by the server, the package recorded, audited; the replace rules apply', async () => {
         const net = new FakeServerNet();
-        net.publishTheme(NAME, { themeId: 'harbor', verified: true, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }, { version: '3.2.0', files: harbor('3.2.0'), hasScripts: true }] });
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }, { version: '3.2.0', files: harbor('3.2.0'), hasScripts: true }] });
         const env = await start(net);
         // the client cannot pick the source
         const res = await env.post('/themes/store/install', { name: NAME, version: '3.1.1', source: 'bundled', trust: { trusted: true } });
@@ -91,6 +91,9 @@ d('themes from the Plugin store', () => {
         expect((await env.post('/themes/store/install', { name: 'Not A Name' })).status).toBe(400);
         expect((await env.post('/themes/store/install', { name: NAME, version: '9.9.9' })).body.code).toBe('theme_not_found');
         expect((await env.post('/themes/store/install', { name: '@acme/nope' })).status).toBe(404);
+        net.publishTheme('@acme/future', { themeId: 'harbor', incompatible: 'needs siteThemeApi 2', versions: [{ version: '1.0.0', files: harbor('1.0.0') }] });
+        const future = await env.post('/themes/store/install', { name: '@acme/future' });
+        expect([future.status, future.body.code]).toEqual([409, 'theme_incompatible']);
     });
 
     it('refuses a wrong integrity, other bytes than described, an oversized tarball, an address the store may not send, a path that leaves the folder, another top folder and a package that is not a theme', async () => {
@@ -160,7 +163,7 @@ d('trust of a store theme and its updates', () => {
         expect(csp(await request(ok.h.cli.app).get('/demo'))).not.toMatch(/sandbox/);
 
         const net3 = new FakeServerNet();
-        net3.publishTheme('@acme/unreviewed', { themeId: 'harbor', verified: true, reviewed: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        net3.publishTheme('@acme/unreviewed', { themeId: 'harbor', verified: true, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
         const no = await start(net3);
         expect((await no.post('/themes/store/install', { name: '@acme/unreviewed' })).body).toMatchObject({ trusted: false, store: { verified: true, reviewed: false, trusted: false } });
     });
@@ -230,6 +233,38 @@ d('site themes store commands', () => {
         expect((await env.get('/themes/harbor')).body.trusted).toBe(true);
         expect((await run('site themes trust harbor maybe')).plain).toMatch(/on\|off/);
         expect((await run('site themes trust harbor off')).plain).toMatch(/no longer trusted/);
+    });
+});
+
+d('origin of the page policy and the 404 page (findings of the Python port)', () => {
+    it('a Host that is not a plain host never reaches the policy; the 404 page carries the page policy too; alt null is 400', async () => {
+        const { requestOrigin } = await import('../../plugins/site/serve');
+        const req = (host: string | undefined, protocol = 'https') => ({ protocol, get: () => host });
+        expect(requestOrigin(req('example.com'))).toBe('https://example.com');
+        expect(requestOrigin(req('127.0.0.1:8047', 'http'))).toBe('http://127.0.0.1:8047');
+        expect(requestOrigin(req('[::1]:8047', 'http'))).toBe('http://[::1]:8047');
+        for (const bad of ['a.com; script-src *', 'a.com script-src', 'a.com,b.com', "a.com'", 'a.com/x', '', undefined, 'a..com:99999x']) expect(requestOrigin(req(bad as string))).toBe('');
+        expect(requestOrigin(req('x y'), 'https://site.example/')).toBe('https://site.example');
+        expect(requestOrigin(req('x;y'), undefined, 'http://localhost')).toBe('http://localhost');
+
+        const net = new FakeServerNet();
+        net.publishTheme('@acme/unverified', { themeId: 'harbor', verified: false, versions: [{ version: '3.1.1', files: harbor('3.1.1'), hasScripts: true }] });
+        const env = await start(net);
+        expect((await env.post('/themes/store/install', { name: '@acme/unverified' })).status).toBe(201);
+        const site = (await env.post('/sites', { name: 'Demo', pathPrefix: '/demo' })).body;
+        await env.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
+        await env.post(`/sites/${site.id}/publish`, { publish: [site.homePageId] });
+        const hostile = await request(env.h.cli.app).get('/demo').set('Host', 'a.com; script-src *');
+        const policy = String(hostile.headers['content-security-policy'] ?? '');
+        // the server's own host filter (allowedHosts) answers 403 first; when a deployment lets the host through, the policy still must not carry it
+        if (hostile.status === 200) {
+            expect(policy).not.toContain('script-src *');
+            expect(policy).not.toContain('a.com');
+        }
+        const missing = await request(env.h.cli.app).get('/demo/nope');
+        expect(missing.status).toBe(404);
+        expect(missing.text).toMatch(/<script/);
+        expect(String(missing.headers['content-security-policy'])).toMatch(/sandbox allow-scripts/);
     });
 });
 

@@ -120,7 +120,7 @@ export class FakeServerNet {
     readonly calls: string[] = [];
     readonly distTags = new Map<string, Record<string, string>>();
     /** Site themes of the store (`kind=site-theme`) and their versions. */
-    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> }>();
+    readonly themes = new Map<string, { title: string; verified: boolean; reviewed?: boolean; incompatible?: string; themeId: string; versions: Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> }>();
     marketplaceDown = false;
     /** As the marketplace before `platform` filtered the list: every server plugin, whatever `platform` says. */
     ignorePlatformFilter = false;
@@ -174,7 +174,7 @@ export class FakeServerNet {
 
     /**
      * A site theme in the store (`kind=site-theme`): `GET /plugins?kind=site-theme&siteThemeApi=1` lists it and `GET /resolve?name=&kind=site-theme` answers
-     * `{ name, version, tarball, integrity, size, verified, reviewed?, publisher }`; the tarball (`package/<files>`) is served at the registry's address (or `tarballUrl`).
+     * `{ name, version, tarball, integrity, size, publisher, compatible, theme: { scriptsReviewed } }` (scriptsReviewed = `reviewed: true`); the tarball (`package/<files>`) is served at the registry's address (or `tarballUrl`).
      */
     publishTheme(
         name: string,
@@ -182,11 +182,12 @@ export class FakeServerNet {
             themeId: string;
             verified?: boolean;
             reviewed?: boolean;
+            incompatible?: string;
             title?: string;
             versions: Array<{ version: string; files: Array<{ path: string; content: Uint8Array | string }>; hasScripts?: boolean; tampered?: boolean; storeIntegrity?: string; tarballUrl?: string; served?: Buffer }>;
         },
     ): void {
-        const entry = { title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
+        const entry = { title: options.title ?? name, verified: options.verified ?? true, ...(options.reviewed === undefined ? {} : { reviewed: options.reviewed }), ...(options.incompatible ? { incompatible: options.incompatible } : {}), themeId: options.themeId, versions: [] as Array<{ version: string; integrity: string; tarball: string; size: number; hasScripts: boolean }> };
         for (const v of options.versions) {
             const tarball = makeTarball(Object.fromEntries(v.files.map((f) => [`package/${f.path}`, typeof f.content === 'string' ? f.content : Buffer.from(f.content)])));
             const url = v.tarballUrl ?? `${REGISTRY}/-/tarballs/${encodeURIComponent(`${name}@${v.version}`)}`;
@@ -274,7 +275,7 @@ export class FakeServerNet {
             const want = u.searchParams.get('version');
             const v = want ? e.versions.find((x) => x.version === want) : e.versions.find((x) => x.version === newest(e).version);
             if (!v) return response(404, { error: 'version not found' });
-            return response(200, { name, version: v.version, tarball: v.tarball, integrity: v.integrity, size: v.size, verified: e.verified, ...(e.reviewed === undefined ? {} : { reviewed: e.reviewed }), publisher: { name: 'qodalis', verified: e.verified } });
+            return response(200, { name, version: v.version, tarball: v.tarball, integrity: v.integrity, size: v.size, publisher: { name: 'qodalis', verified: e.verified }, compatible: !e.incompatible, ...(e.incompatible ? { reason: e.incompatible } : {}), theme: { id: e.themeId, hasScripts: v.hasScripts ?? false, scriptsReviewed: e.reviewed === true, validatedBy: 'engine' } });
         }
         return response(404, { error: 'not found' });
     }
