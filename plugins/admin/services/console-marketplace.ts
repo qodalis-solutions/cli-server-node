@@ -74,7 +74,7 @@ export interface MarketplaceFetchResponse {
 }
 
 /** `fetch` as the marketplace client calls it (the global one by default; tests pass a fake). */
-export type MarketplaceFetch = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<MarketplaceFetchResponse>;
+export type MarketplaceFetch = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal; redirect?: 'follow' | 'manual' | 'error' }) => Promise<MarketplaceFetchResponse>;
 
 /** The admin plugin's marketplace options (`QdAdminBuilder.setMarketplace`). */
 export interface ConsoleMarketplaceOptions {

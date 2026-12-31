@@ -1,4 +1,8 @@
 import { createHash } from 'crypto';
+import { lookup as dnsLookup } from 'dns';
+import { request as httpsRequest } from 'https';
+import { isIP } from 'net';
+import { Readable } from 'stream';
 import { StoreListCache } from './store-list-cache';
 import { existsSync, readFileSync } from 'fs';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
@@ -479,6 +483,55 @@ export function satisfiesServerRange(version: string, range: string | null | und
     });
 }
 
+// ------------------------------------------------------------------------ guarded downloads
+
+/** Whether an address is one a download must not go to: private, loopback, link-local, unspecified, multicast, carrier-grade NAT, unique-local. */
+export function isPrivateAddress(address: string): boolean {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+    const ip = mapped ? mapped[1] : address;
+    if (isIP(ip) === 4) {
+        const [a, b] = ip.split('.').map(Number);
+        return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || a >= 224;
+    }
+    const v6 = ip.toLowerCase();
+    return v6 === '::' || v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('ff');
+}
+
+/** A GET over `https` that resolves the host itself, refuses private addresses (unless `allowPrivate`) and connects to the address it checked, and never follows a redirect. */
+function guardedGet(url: URL, signal: AbortSignal, allowPrivate: boolean): Promise<MarketplaceFetchResponse> {
+    return new Promise((resolveResponse, reject) => {
+        const req = httpsRequest(
+            url,
+            {
+                signal,
+                headers: { 'User-Agent': 'qodalis-server' },
+                lookup: (host, options, callback) => {
+                    dnsLookup(host, { all: true }, (err, addresses) => {
+                        if (err) return callback(err, '', 4);
+                        const safe = allowPrivate ? addresses : addresses.filter((a) => !isPrivateAddress(a.address));
+                        if (!safe.length || safe.length !== addresses.length) return callback(new ConsoleMarketplaceError(502, 'download refused: the host resolves to a private address'), '', 4);
+                        if ((options as { all?: boolean }).all) (callback as unknown as (e: null, a: typeof safe) => void)(null, safe);
+                        else callback(null, safe[0].address, safe[0].family);
+                    });
+                },
+            },
+            (res) => {
+                const body = Readable.toWeb(res) as unknown as { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } };
+                resolveResponse({
+                    ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
+                    status: res.statusCode ?? 0,
+                    headers: { get: (name: string) => (res.headers[name.toLowerCase()] as string | undefined) ?? null },
+                    body,
+                    json: async () => undefined,
+                    arrayBuffer: async () => new ArrayBuffer(0),
+                } as unknown as MarketplaceFetchResponse);
+            },
+        );
+        req.on('error', reject);
+        req.end();
+    });
+}
+
 // ------------------------------------------------------------------------ tarballs
 
 /**
@@ -649,6 +702,8 @@ export class ServerPluginMarketplace {
     readonly install: ConsoleInstallPolicy;
     readonly npmRegistry: string;
     private readonly fetchFn: MarketplaceFetch;
+    /** No fetch was passed: downloads for other plugins go out through a guarded `https` request (the address is checked when it is resolved, and that address is the one connected to). A passed fetch is used as it is. */
+    private readonly realNetwork: boolean;
     private readonly timeoutMs: number;
     readonly trustedDependencies: readonly string[];
     private readonly downloadHosts: Set<string>;
@@ -671,6 +726,7 @@ export class ServerPluginMarketplace {
         this.install = install;
         this.npmRegistry = registry;
         this.fetchFn = fetchFn;
+        this.realNetwork = !options.fetch;
         this.timeoutMs = options.timeoutMs ?? 15_000;
         this.trustedDependencies = (options.trustedDependencies ?? []).filter((t) => typeof t === 'string' && t.trim());
         this.hostPackageVersion = options.hostPackageVersion ?? defaultHostPackageVersion;
@@ -1693,17 +1749,48 @@ export class ServerPluginMarketplace {
         return this.fetchBytes(url, SERVER_PLUGIN_MAX_TARBALL_BYTES);
     }
 
-    /** A download for another plugin: only from an allowed host (and `https`, unless the store is `http`), at most `maxBytes`. */
+    /**
+     * A download for another plugin (a site theme): only from an allowed host over `https` (`http` for the first address when the store itself is `http`), at most `maxBytes`.
+     * Redirects are not followed by the client: at most 3 hops are followed here, each one checked like the first (https, an allowed host, no credentials), and an IP-literal host or
+     * a name that resolves to a private, loopback or link-local address is refused (the store's own host excepted: an operator may run it locally). An error never carries what the
+     * other side answered.
+     */
     private async downloadFrom(url: string, maxBytes: number): Promise<Uint8Array> {
-        let parsed: URL;
-        try {
-            parsed = new URL(url);
-        } catch {
-            throw new ConsoleMarketplaceError(502, 'download refused: not an address');
+        let current = url;
+        for (let hop = 0; hop <= 3; hop++) {
+            let parsed: URL;
+            try {
+                parsed = new URL(current);
+            } catch {
+                throw new ConsoleMarketplaceError(502, 'download refused: not an address');
+            }
+            const secure = parsed.protocol === 'https:' || (hop === 0 && parsed.protocol === 'http:' && this.url.startsWith('http:'));
+            const bare = parsed.hostname.replace(/^\[|\]$/g, '');
+            if (!secure || !this.downloadHosts.has(parsed.host.toLowerCase()) || parsed.username || parsed.password || isIP(bare)) {
+                throw new ConsoleMarketplaceError(502, `download refused: ${parsed.host.slice(0, 100)} is not a host the plugin store's downloads may come from`);
+            }
+            let res: MarketplaceFetchResponse;
+            try {
+                const signal = AbortSignal.timeout(Math.max(this.timeoutMs, 60_000));
+                res = this.realNetwork && parsed.protocol === 'https:' ? await guardedGet(parsed, signal, parsed.host.toLowerCase() === new URL(this.url).host.toLowerCase()) : await this.fetchFn(current, { signal, redirect: 'manual' });
+            } catch (err) {
+                if (err instanceof ConsoleMarketplaceError) throw err;
+                throw new ConsoleMarketplaceError(502, 'download failed: tarball');
+            }
+            if (res.status >= 300 && res.status < 400) {
+                const location = res.headers.get('location');
+                await res.body?.getReader?.().cancel().catch(() => undefined);
+                if (!location || hop === 3) throw new ConsoleMarketplaceError(502, 'download refused: too many redirects');
+                try {
+                    current = new URL(location, current).toString();
+                } catch {
+                    throw new ConsoleMarketplaceError(502, 'download refused: not an address');
+                }
+                continue;
+            }
+            return this.readBytes(res, maxBytes);
         }
-        const secure = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && this.url.startsWith('http:'));
-        if (!secure || !this.downloadHosts.has(parsed.host.toLowerCase()) || parsed.username || parsed.password) throw new ConsoleMarketplaceError(502, `download refused: ${parsed.host.slice(0, 100)} is not a host the plugin store's downloads may come from`);
-        return this.fetchBytes(url, maxBytes);
+        throw new ConsoleMarketplaceError(502, 'download refused: too many redirects');
     }
 
     /** The bytes of a URL, at most `maxBytes`: refused by `content-length` before anything is read, and again while the body streams. */
@@ -1714,7 +1801,12 @@ export class ServerPluginMarketplace {
         } catch {
             throw new ConsoleMarketplaceError(502, 'download failed: tarball');
         }
-        if (!res.ok) throw new ConsoleMarketplaceError(502, `download failed: tarball (${res.status})`);
+        return this.readBytes(res, maxBytes);
+    }
+
+    /** The body of a download answer, at most `maxBytes`: refused by `content-length` before anything is read, and again while the body streams. */
+    private async readBytes(res: MarketplaceFetchResponse, maxBytes: number): Promise<Uint8Array> {
+        if (!res.ok) throw new ConsoleMarketplaceError(502, 'download failed: tarball');
         const length = Number(res.headers.get('content-length'));
         if (Number.isFinite(length) && length > maxBytes) throw new ConsoleMarketplaceError(502, 'tarball too large');
         const reader = res.body?.getReader?.();

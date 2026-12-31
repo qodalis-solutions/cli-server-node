@@ -349,6 +349,43 @@ d('trust the store gave is not a snapshot (review M2)', () => {
     });
 });
 
+d('downloads follow at most three checked hops (review M3)', () => {
+    const published = (net: FakeServerNet, name: string, tarballUrl: string) => net.publishTheme(name, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, tarballUrl }] });
+    const REG = 'https://registry.test/-/tarballs';
+
+    it('a redirect to an allowed https host is followed; to another host, to http, to an IP literal, to an address with credentials, or more than three times is refused, and the upstream answer is never echoed', async () => {
+        const net = new FakeServerNet();
+        const real = `${REG}/${encodeURIComponent(`${NAME}@1.0.0`)}`;
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        published(net, '@acme/hop', `${REG}/hop1`);
+        net.redirects.set(`${REG}/hop1`, real);
+        net.npm.set(`${NAME}@1.0.0`, net.npm.get(`${NAME}@1.0.0`)!);
+        const bad: Record<string, string> = {
+            '@acme/elsewhere': 'https://evil.test/x.tgz',
+            '@acme/plain-http': 'http://registry.test/x.tgz',
+            '@acme/ip': 'https://127.0.0.1/x.tgz',
+            '@acme/ipv6': 'https://[::1]/x.tgz',
+            '@acme/credentials': 'https://user:pw@registry.test/x.tgz',
+        };
+        for (const [name, to] of Object.entries(bad)) {
+            published(net, name, `${REG}/start-${name.slice(6)}`);
+            net.redirects.set(`${REG}/start-${name.slice(6)}`, to);
+        }
+        published(net, '@acme/loop', `${REG}/loop0`);
+        for (let i = 0; i < 6; i++) net.redirects.set(`${REG}/loop${i}`, `${REG}/loop${i + 1}`);
+        published(net, '@acme/ip-start', 'https://10.0.0.5/theme.tgz');
+        const env = await start(net);
+        const hop = await env.post('/themes/store/install', { name: '@acme/hop' });
+        expect(hop.status).toBe(201);
+        for (const name of [...Object.keys(bad), '@acme/loop', '@acme/ip-start']) {
+            const res = await env.post('/themes/store/install', { name });
+            expect([name, res.status, res.body.code]).toEqual([name, 502, 'download_refused']);
+            expect(JSON.stringify(res.body)).not.toMatch(/302|<html/i);
+        }
+        expect(net.calls.some((c) => c.startsWith('https://evil.test') || c.includes('127.0.0.1') || c.includes('10.0.0.5'))).toBe(false);
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();
@@ -404,3 +441,11 @@ d('origin of the page policy and the 404 page (findings of the Python port)', ()
 });
 
 void publish;
+
+describe('private addresses a download must not go to', () => {
+    it('isPrivateAddress', async () => {
+        const { isPrivateAddress } = await import('../../plugins/admin/services/server-plugin-marketplace');
+        for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1']) expect([a, isPrivateAddress(a)]).toEqual([a, true]);
+        for (const a of ['8.8.8.8', '172.32.0.1', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) expect([a, isPrivateAddress(a)]).toEqual([a, false]);
+    });
+});
