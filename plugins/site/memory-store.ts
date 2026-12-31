@@ -252,20 +252,38 @@ export class MemorySiteStore implements SiteStore {
     async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
         return [...this.submissions.values()].filter((s) => s.formId === formId && s.ipHash === ipHash && s.createdAt >= since).length;
     }
+    private readonly counters = new Map<string, { pressed: number; refused: number; lastPressedAt: string | null; lastRefusedAt: string | null; reason: string | null }>();
+    private counterOf(siteId: string, actionId: string) {
+        const key = `${siteId}\n${actionId}`;
+        let c = this.counters.get(key);
+        if (!c) this.counters.set(key, (c = { pressed: 0, refused: 0, lastPressedAt: null, lastRefusedAt: null, reason: null }));
+        return c;
+    }
     async addPress(press: ActionPressRecord) {
         this.presses.push(copy(press));
+        const c = this.counterOf(press.siteId, press.actionId);
+        c.pressed++;
+        c.lastPressedAt = press.at;
     }
-    async countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null) {
-        return this.presses.filter((p) => p.siteId === siteId && p.actionId === actionId && p.outcome === 'started' && p.at >= since && (ipHash == null || p.ipHash === ipHash)).length;
+    async addRefusals(siteId: string, actionId: string, count: number, at: string, reason: string) {
+        const c = this.counterOf(siteId, actionId);
+        c.refused += count;
+        c.lastRefusedAt = at;
+        c.reason = reason;
     }
     async pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats> {
-        const mine = this.presses.filter((p) => p.siteId === siteId && p.actionId === actionId);
-        const started = mine.filter((p) => p.outcome === 'started');
-        const refused = [...mine].reverse().filter((p) => p.outcome !== 'started').sort((a, b) => byText(b.at, a.at))[0];
-        return { total: started.length, last7Days: started.filter((p) => p.at >= since7Days).length, lastAt: started.map((p) => p.at).sort().pop() ?? null, lastRefused: refused ? { at: refused.at, reason: refused.reason ?? refused.outcome } : null };
+        const c = this.counters.get(`${siteId}\n${actionId}`);
+        return {
+            total: c?.pressed ?? 0,
+            last7Days: this.presses.filter((p) => p.siteId === siteId && p.actionId === actionId && p.at >= since7Days).length,
+            lastAt: c?.lastPressedAt ?? null,
+            refused: c?.refused ?? 0,
+            lastRefused: c?.lastRefusedAt ? { at: c.lastRefusedAt, reason: c.reason ?? 'refused' } : null,
+        };
     }
     async deletePresses(siteId: string, actionId?: string) {
         this.presses = this.presses.filter((p) => !(p.siteId === siteId && (actionId === undefined || p.actionId === actionId)));
+        for (const key of [...this.counters.keys()]) if (key.startsWith(`${siteId}\n`) && (actionId === undefined || key === `${siteId}\n${actionId}`)) this.counters.delete(key);
     }
     async purgePresses(before: string) {
         this.presses = this.presses.filter((p) => p.at >= before);

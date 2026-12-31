@@ -44,7 +44,7 @@ import type { PublishCommit, SiteStore } from './store';
 export const SITE_MIGRATION_SOURCE = 'qd-site';
 
 /** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
-export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles', 'SiteActionPresses'] as const;
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles', 'SiteActionPresses', 'SiteActionCounters'] as const;
 type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -143,8 +143,14 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
     },
     // Presses of action buttons (step 7): outcome and reason are short words; the address is the salted hash used for the limits
     SiteActionPresses: {
-        cols: [['Id', 'key'], ['SiteId', 'key'], ['ActionId', 'key'], ['At', 'time'], ['Outcome', 'key'], ['Reason', 'short', true], ['IpHash', 'key', true]],
+        cols: [['Id', 'key'], ['SiteId', 'key'], ['ActionId', 'key'], ['At', 'time'], ['IpHash', 'key', true]],
         pk: ['Id'],
+        since: 7,
+    },
+    // One row per action: presses that started the flow and presses that were refused (counted, never stored one by one), when, and why the last one was refused
+    SiteActionCounters: {
+        cols: [['SiteId', 'key'], ['ActionId', 'key'], ['Pressed', 'int'], ['Refused', 'int'], ['LastPressedAt', 'time', true], ['LastRefusedAt', 'time', true], ['LastRefusedReason', 'short', true]],
+        pk: ['SiteId', 'ActionId'],
         since: 7,
     },
     SiteDatasets: {
@@ -430,7 +436,7 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     for (const [base, [name]] of [...STEP7_COLUMNS].reverse()) {
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${q(name)}`);
                     }
-                    for (const base of ['SiteActionPresses', 'SiteThemeFiles', 'SiteThemes'] as const) {
+                    for (const base of ['SiteActionCounters', 'SiteActionPresses', 'SiteThemeFiles', 'SiteThemes'] as const) {
                         if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(d, names[base], schema)}`);
                     }
                 },
@@ -663,7 +669,7 @@ export class SqlSiteStore implements SiteStore {
             const versionIds = `SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`;
             await db.query(`DELETE FROM ${t('SiteRevisions')} WHERE ${q('PageId')} IN (${pageIds})`, [id]);
             await db.query(`DELETE FROM ${t('SiteVersionFiles')} WHERE ${q('VersionId')} IN (${versionIds})`, [id]);
-            for (const base of ['SiteActionPresses', 'SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SiteParts', 'SitePages'] as const) {
+            for (const base of ['SiteActionCounters', 'SiteActionPresses', 'SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SiteParts', 'SitePages'] as const) {
                 await db.query(`DELETE FROM ${t(base)} WHERE ${q('SiteId')} = ?`, [id]);
             }
             await db.query(`DELETE FROM ${t('SiteSites')} WHERE ${q('Id')} = ?`, [id]);
@@ -876,24 +882,51 @@ export class SqlSiteStore implements SiteStore {
         );
     }
     async addPress(p: ActionPressRecord) {
-        await this.tx((c) => this.insert(c, 'SiteActionPresses', [['Id', p.id], ['SiteId', p.siteId], ['ActionId', p.actionId], ['At', p.at], ['Outcome', p.outcome], ['Reason', p.reason], ['IpHash', p.ipHash]]));
+        await this.tx(async (c) => {
+            await this.insert(c, 'SiteActionPresses', [['Id', p.id], ['SiteId', p.siteId], ['ActionId', p.actionId], ['At', p.at], ['IpHash', p.ipHash]]);
+        });
+        await this.bump(p.siteId, p.actionId, { pressed: 1, lastPressedAt: p.at });
     }
-    async countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null) {
-        return this.session(async ({ db, t, q }) =>
-            num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteActionPresses')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ? AND ${q('Outcome')} = ? AND ${q('At')} >= ?${ipHash == null ? '' : ` AND ${q('IpHash')} = ?`}`, [siteId, actionId, 'started', since, ...(ipHash == null ? [] : [ipHash])]))[0]?.N),
-        );
+    async addRefusals(siteId: string, actionId: string, count: number, at: string, reason: string) {
+        await this.bump(siteId, actionId, { refused: count, lastRefusedAt: at, reason });
+    }
+    /** The counter row of an action moved in place (made when it is not there: a second writer that made it first is retried as an update). */
+    private async bump(siteId: string, actionId: string, by: { pressed?: number; refused?: number; lastPressedAt?: string; lastRefusedAt?: string; reason?: string }) {
+        const write = (create: boolean) =>
+            this.tx(async (c) => {
+                const { db, t, q } = c;
+                const found = (await db.query<Row>(`SELECT ${q('Pressed')} FROM ${t('SiteActionCounters')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ?`, [siteId, actionId]))[0];
+                if (!found) {
+                    if (!create) throw new StoreConflictError('counter');
+                    await this.insert(c, 'SiteActionCounters', [['SiteId', siteId], ['ActionId', actionId], ['Pressed', by.pressed ?? 0], ['Refused', by.refused ?? 0], ['LastPressedAt', by.lastPressedAt ?? null], ['LastRefusedAt', by.lastRefusedAt ?? null], ['LastRefusedReason', by.lastRefusedAt ? by.reason ?? 'refused' : null]]);
+                    return;
+                }
+                await db.query(
+                    `UPDATE ${t('SiteActionCounters')} SET ${[`${q('Pressed')} = ${q('Pressed')} + ?`, `${q('Refused')} = ${q('Refused')} + ?`, ...(by.lastPressedAt ? [`${q('LastPressedAt')} = ?`] : []), ...(by.lastRefusedAt ? [`${q('LastRefusedAt')} = ?`, `${q('LastRefusedReason')} = ?`] : [])].join(', ')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ?`,
+                    [by.pressed ?? 0, by.refused ?? 0, ...(by.lastPressedAt ? [by.lastPressedAt] : []), ...(by.lastRefusedAt ? [by.lastRefusedAt, by.reason ?? 'refused'] : []), siteId, actionId],
+                );
+            });
+        try {
+            await write(true);
+        } catch (err) {
+            // two writers made the first row at once: the loser adds to it
+            if (!isUniqueViolation(err)) throw err;
+            await write(false);
+        }
     }
     async pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats> {
         return this.session(async ({ db, t, q }) => {
-            const where = `${q('SiteId')} = ? AND ${q('ActionId')} = ?`;
-            const started = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('At')}) AS ${q('Last')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} = 'started'`, [siteId, actionId]))[0];
-            const recent = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} = 'started' AND ${q('At')} >= ?`, [siteId, actionId, since7Days]))[0]?.N);
-            const refused = (await db.query<Row>(`SELECT ${q('At')}, ${q('Reason')}, ${q('Outcome')} FROM ${t('SiteActionPresses')} WHERE ${where} AND ${q('Outcome')} <> 'started' ORDER BY ${q('At')} DESC, ${q('Id')} DESC`, [siteId, actionId]))[0];
-            return { total: num(started?.N), last7Days: recent, lastAt: str(started?.Last), lastRefused: refused ? { at: String(refused.At), reason: str(refused.Reason) ?? String(refused.Outcome) } : null };
+            const row = (await db.query<Row>(`SELECT ${['Pressed', 'Refused', 'LastPressedAt', 'LastRefusedAt', 'LastRefusedReason'].map(q).join(', ')} FROM ${t('SiteActionCounters')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ?`, [siteId, actionId]))[0];
+            const recent = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteActionPresses')} WHERE ${q('SiteId')} = ? AND ${q('ActionId')} = ? AND ${q('At')} >= ?`, [siteId, actionId, since7Days]))[0]?.N);
+            return { total: num(row?.Pressed), last7Days: recent, lastAt: str(row?.LastPressedAt), refused: num(row?.Refused), lastRefused: row?.LastRefusedAt ? { at: String(row.LastRefusedAt), reason: str(row.LastRefusedReason) ?? 'refused' } : null };
         });
     }
     async deletePresses(siteId: string, actionId?: string) {
-        await this.tx(({ db, t, q }) => db.query(`DELETE FROM ${t('SiteActionPresses')} WHERE ${q('SiteId')} = ?${actionId === undefined ? '' : ` AND ${q('ActionId')} = ?`}`, actionId === undefined ? [siteId] : [siteId, actionId]));
+        await this.tx(async ({ db, t, q }) => {
+            for (const base of ['SiteActionPresses', 'SiteActionCounters'] as const) {
+                await db.query(`DELETE FROM ${t(base)} WHERE ${q('SiteId')} = ?${actionId === undefined ? '' : ` AND ${q('ActionId')} = ?`}`, actionId === undefined ? [siteId] : [siteId, actionId]);
+            }
+        });
     }
     async purgePresses(before: string) {
         await this.tx(({ db, t, q }) => db.query(`DELETE FROM ${t('SiteActionPresses')} WHERE ${q('At')} < ?`, [before]));

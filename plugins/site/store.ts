@@ -106,13 +106,16 @@ export interface SiteStore {
     allSubmissions(formId: string): Promise<SubmissionRecord[]>;
     /** Submissions of the form from this hashed address since `since` (any status). */
     countSubmissionsByIp(formId: string, ipHash: string, since: string): Promise<number>;
-    // Presses of action buttons (limits and counters)
+    // Presses of action buttons: accepted ones are rows (the last 7 days are counted from them), refusals only move a counter row of the action
+    /** Stores an accepted press and counts it in the action's counters (`total`, `lastAt`). */
     addPress(press: ActionPressRecord): Promise<void>;
-    /** The presses that started the flow since `since`: of one action, of one visitor address when `ipHash` is given. */
-    countPresses(siteId: string, actionId: string, since: string, ipHash?: string | null): Promise<number>;
+    /** Adds `count` refused presses to the action's counters (`lastRefused` is `at` and `reason`). One row per action, updated in place. */
+    addRefusals(siteId: string, actionId: string, count: number, at: string, reason: string): Promise<void>;
+    /** The counters of an action: from its counter row, and the accepted presses since `since7Days` (a count by the index, never a scan of refusals). */
     pressStats(siteId: string, actionId: string, since7Days: string): Promise<ActionStats>;
-    /** Removes the presses of an action, or of the whole site; and (with `before`) the presses older than it. */
+    /** Removes the counters and the presses of an action, or of the whole site. */
     deletePresses(siteId: string, actionId?: string): Promise<void>;
+    /** Removes the accepted presses older than `before` (the counters stay). */
     purgePresses(before: string): Promise<void>;
     /** Removes the form's submissions created before `before`, except the approved ones (they are published content); returns how many. */
     purgeSubmissions(formId: string, before: string): Promise<number>;

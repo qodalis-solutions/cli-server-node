@@ -95,6 +95,29 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const ACTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** A value as one line of text: control characters (CR, LF, NUL, ...) are removed, so it can be put in a subject or a header. */
+const oneLine = (value: string): string => value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
+
+/** Counts per key inside a fixed hour window, in memory, with a cap on the number of keys (the oldest are dropped first). */
+class HourLimiter {
+    private readonly windows = new Map<string, { start: number; count: number }>();
+    constructor(private readonly cap = 20_000) {}
+    /** Counts one hit; false when the key already has `max` in this hour. */
+    hit(key: string, max: number, now: number): boolean {
+        const start = Math.floor(now / HOUR) * HOUR;
+        const w = this.windows.get(key);
+        if (!w || w.start !== start) {
+            this.windows.delete(key);
+            this.windows.set(key, { start, count: 1 });
+            if (this.windows.size > this.cap) this.windows.delete(this.windows.keys().next().value as string);
+            return max >= 1;
+        }
+        if (w.count >= max) return false;
+        w.count++;
+        return true;
+    }
+}
+
 /** Every block of a document, depth first. */
 function* blocksOf(blocks: unknown): Generator<{ id: string; settings: unknown }> {
     if (!Array.isArray(blocks)) return;
@@ -106,7 +129,38 @@ function* blocksOf(blocks: unknown): Generator<{ id: string; settings: unknown }
 
 /** The actions of a site: the things its buttons start, their flows made from recipes, the public press, the counters. */
 export class SiteActions {
+    private readonly limiter = new HourLimiter();
+    /** Refusals not yet written to the counter rows: per action, flushed at most once a second. */
+    private readonly refusals = new Map<string, { siteId: string; actionId: string; count: number; reason: string; at: number; flushedAt: number }>();
+
     constructor(private readonly host: ActionsHost) {}
+
+    private async noteRefusal(siteId: string, actionId: string, reason: string, at: number): Promise<void> {
+        const key = `${siteId}\n${actionId}`;
+        const r = this.refusals.get(key) ?? { siteId, actionId, count: 0, reason, at, flushedAt: 0 };
+        r.count++;
+        r.reason = reason;
+        r.at = at;
+        this.refusals.set(key, r);
+        if (at - r.flushedAt >= 1000) await this.flushRefusals(key);
+    }
+
+    /** Writes the pending refusals of an action (or of all) to its counter row. */
+    async flushRefusals(only?: string): Promise<void> {
+        for (const [key, r] of [...this.refusals]) {
+            if (only && key !== only) continue;
+            if (!r.count) continue;
+            const count = r.count;
+            r.count = 0;
+            r.flushedAt = r.at;
+            try {
+                await this.host.store.addRefusals(r.siteId, r.actionId, count, iso(r.at), r.reason);
+            } catch (err) {
+                r.count += count;
+                throw err;
+            }
+        }
+    }
 
     private port(): FlowsPort | undefined {
         return this.host.flows();
@@ -297,7 +351,7 @@ export class SiteActions {
     }
 
     private async view(site: SiteRecord, a: SiteAction, flows: FlowsPort | undefined) {
-        const [flow, stats] = await Promise.all([this.flowState(flows, a.flowId), this.host.store.pressStats(site.id, a.id, iso(this.host.now().getTime() - 7 * DAY))]);
+        const [flow, stats] = await Promise.all([this.flowState(flows, a.flowId), this.statsOf(site.id, a.id, iso(this.host.now().getTime() - 7 * DAY))]);
         return { ...a, flowId: a.flowId ?? null, flow, stats };
     }
 
@@ -570,7 +624,7 @@ export class SiteActions {
         for (const a of site.actions ?? []) {
             const flow = a.flowId && flows ? await flows.get(SYSTEM_FLOWS, a.flowId).catch(() => undefined) : undefined;
             if (a.flowId) usedFlows.add(a.flowId);
-            const stats = await this.host.store.pressStats(siteId, a.id, week);
+            const stats = await this.statsOf(siteId, a.id, week);
             const recipe = flow?.recipe ? { id: flow.recipe.recipe, params: flow.recipe.params } : null;
             const used = await this.usedBy(site, a.id);
             rows.push({
@@ -669,22 +723,26 @@ export class SiteActions {
         }
         const pagePath = page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && /^\/[A-Za-z0-9._~\-/%]*$/.test(page) ? page : '';
         const now = this.host.now().getTime();
-        const refuse = async (code: string, status: number, message: string, outcome: 'refused' | 'failed' = 'refused'): Promise<PressOutcome> => {
-            await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), outcome, reason: code, ipHash: ipHash || null });
-            return { ok: false, status, code, message, redirect: null, site, pagePath };
+        // A refusal costs nothing lasting: it moves a counter in memory (written to the action's counter row at most once a second) and answers one generic body
+        const refuse = async (code: string, status: number, message: string): Promise<PressOutcome> => {
+            await this.noteRefusal(siteId, actionId, code, now);
+            return { ok: false, status, code: 'refused', message, redirect: null, site, pagePath };
         };
-        // the origin: a browser sends it on a post; it must be one of the site's own addresses
-        const allowed = new Set([...site.hosts.map((h) => h.toLowerCase()), ...(site.baseUrl ? [hostnameOf(site.baseUrl)] : []), ...(req.host ? [hostnameOf(req.host)] : [])]);
+        // a site in maintenance, or never published, takes no presses
+        if (site.maintenance || !site.activeVersionId) return refuse('unavailable', 503, text.failure);
+        // the origin: a browser sends it on a post; it must be one of the site's own addresses (the host the request came to counts only for a site that names no address)
+        const own = [...site.hosts.map((h) => h.toLowerCase()), ...(site.baseUrl ? [hostnameOf(site.baseUrl)] : [])];
+        const allowed = new Set(own.length ? own : req.host ? [hostnameOf(req.host)] : []);
         const from = req.origin && req.origin !== 'null' ? req.origin : req.referer;
         if (!from || !allowed.has(hostnameOf(from))) return refuse('origin', 403, text.failure);
         if (typeof body.website === 'string' && body.website.trim() !== '') {
             // a robot filled the hidden field: it is told it worked
-            await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), outcome: 'refused', reason: 'spam', ipHash: ipHash || null });
+            await this.noteRefusal(siteId, actionId, 'spam', now);
             return { ok: true, status: 200, code: 'ok', message: text.ok, redirect: await this.redirectOf(site, action, pagePath), site, pagePath };
         }
         const t = body._t === undefined ? undefined : Number(body._t);
         if (t !== undefined && Number.isFinite(t) && t < MIN_PRESS_MS) return refuse('too_fast', 429, text.failure);
-        // the fields the action allows, with their type and length
+        // the fields the action allows, with their type and length; control characters are removed (a value may end up in a subject line)
         const fields: Json = {};
         for (const f of action.fields ?? []) {
             const raw = body[f.name];
@@ -695,29 +753,27 @@ export class SiteActions {
                 if (!/^-?\d{1,15}(\.\d{1,6})?$/.test(value.trim())) return refuse('invalid_field', 400, text.failure);
                 fields[f.name] = Number(value);
             } else {
-                if (value.length > f.maxLength) return refuse('invalid_field', 400, text.failure);
-                fields[f.name] = value.replace(/\u0000/g, '');
+                const clean = oneLine(value);
+                if (clean.length > f.maxLength) return refuse('invalid_field', 400, text.failure);
+                fields[f.name] = clean;
             }
         }
+        // the limits, in memory (bounded): a visitor address and the site, per hour
+        const limits = { perVisitor: action.limit?.perVisitor ?? this.host.limits?.().perVisitor ?? DEFAULT_PER_VISITOR, perSite: action.limit?.perSite ?? this.host.limits?.().perSite ?? DEFAULT_PER_SITE };
+        const visitor = this.limiter.hit(`${siteId}:${actionId}:v:${ipHash}`, ipHash ? limits.perVisitor : Number.POSITIVE_INFINITY, now);
+        if (!visitor) return refuse('limit_visitor', 429, text.failure);
+        if (!this.limiter.hit(`${siteId}:${actionId}:s`, limits.perSite, now)) return refuse('limit_site', 429, text.failure);
         // the flow must be there, published and on
         const flows = this.port();
         const flow = flows ? await flows.get(SYSTEM_FLOWS, action.flowId).catch(() => undefined) : undefined;
-        if (!flow || !flow.enabled || flow.publishedVersion === null) return refuse('flow_unavailable', 503, text.failure, 'failed');
-        const limits = { perVisitor: action.limit?.perVisitor ?? this.host.limits?.().perVisitor ?? DEFAULT_PER_VISITOR, perSite: action.limit?.perSite ?? this.host.limits?.().perSite ?? DEFAULT_PER_SITE };
-        const outcome = await this.host.locked(`action:${siteId}:${actionId}`, async (): Promise<'ok' | 'visitor' | 'site'> => {
-            const since = iso(now - HOUR);
-            if (ipHash && (await this.host.store.countPresses(siteId, actionId, since, ipHash)) >= limits.perVisitor) return 'visitor';
-            if ((await this.host.store.countPresses(siteId, actionId, since)) >= limits.perSite) return 'site';
-            await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), outcome: 'started', reason: null, ipHash: ipHash || null });
-            return 'ok';
-        });
-        if (outcome !== 'ok') return refuse(`limit_${outcome}`, 429, text.failure);
+        if (!flow || !flow.enabled || flow.publishedVersion === null) return refuse('flow_unavailable', 503, text.failure);
+        await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), ipHash: ipHash || null });
         const route = pagePath && site.activeVersionId ? (await this.host.store.getVersion(site.activeVersionId))?.routes.find((r) => r.path === pagePath) : undefined;
         const pageId = route?.pageId ?? null;
         const pageTitle = pageId ? (await this.host.store.getPage(pageId))?.title ?? '' : '';
         await this.host.emit(SITE_ACTION_PRESSED_EVENT, site, {
             actionId, actionName: action.name, pageId, pagePath: route ? pagePath : '', pageTitle, input: action.input ?? {}, fields,
-            visitor: { addressHash: ipHash, userAgent: (req.userAgent ?? '').slice(0, 200), language: (req.language ?? '').split(',')[0].slice(0, 35) },
+            visitor: { addressHash: ipHash, userAgent: oneLine(req.userAgent ?? '').slice(0, 200), language: oneLine((req.language ?? '').split(',')[0]).slice(0, 35) },
         });
         return { ok: true, status: 200, code: 'ok', message: text.ok, redirect: await this.redirectOf(site, action, pagePath), site, pagePath };
     }
@@ -739,7 +795,15 @@ export class SiteActions {
     }
 
     async stats(siteId: string, actionId: string): Promise<ActionStats> {
-        return this.host.store.pressStats(siteId, actionId, iso(this.host.now().getTime() - 7 * DAY));
+        return this.statsOf(siteId, actionId, iso(this.host.now().getTime() - 7 * DAY));
+    }
+
+    /** The counters of an action: its row plus the refusals that were not written yet. */
+    private async statsOf(siteId: string, actionId: string, since: string): Promise<ActionStats> {
+        const base = await this.host.store.pressStats(siteId, actionId, since);
+        const pending = this.refusals.get(`${siteId}\n${actionId}`);
+        if (!pending?.count) return base;
+        return { ...base, refused: base.refused + pending.count, lastRefused: !base.lastRefused || iso(pending.at) >= base.lastRefused.at ? { at: iso(pending.at), reason: pending.reason } : base.lastRefused };
     }
 
     /** The prefix of the press route: where the engine's forms post to. */

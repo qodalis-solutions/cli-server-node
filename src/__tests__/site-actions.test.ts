@@ -48,6 +48,7 @@ async function world(kind: 'memory' | 'sqlite' = 'memory') {
     await tasks.store.replaceMembers(demo.id, [{ projectId: demo.id, kind: 'user', subjectId: 'owner', role: 'admin' }], new Date().toISOString());
     const site = await a.site({ name: 'Shop', pathPrefix: '/shop' });
     const page = await a.page(site.id, { title: 'Pricing', slug: 'pricing' });
+    await publish(a, site.id, [site.homePageId]);
     await h.cli.startEvents();
     await new Promise((r) => setTimeout(r, 100));
     const press = (actionId: string, body: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
@@ -129,16 +130,16 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const created = (await w.notifyRecipe()).body;
         const id = created.action.id;
         await w.a.put(`/sites/${w.site.id}/actions/${id}`, { ...created.action, fields: [{ name: 'n', type: 'number', maxLength: 5 }, { name: 't', type: 'text', maxLength: 3 }], limit: { perVisitor: 2 } });
-        expect((await w.press(id, {}, { Origin: 'https://evil.example.org' })).body).toMatchObject({ ok: false, code: 'origin' });
+        expect((await w.press(id, {}, { Origin: 'https://evil.example.org' })).body).toMatchObject({ ok: false, code: 'refused' });
         expect((await w.press(id, {}, { Origin: '' })).status).toBe(403);
         expect((await w.press(id, { website: 'http://spam' })).body.ok).toBe(true);
-        expect((await w.press(id, { _t: '50' })).body).toMatchObject({ ok: false, code: 'too_fast' });
-        expect((await w.press(id, { n: 'abc' })).body).toMatchObject({ ok: false, code: 'invalid_field' });
-        expect((await w.press(id, { t: 'toolong' })).body).toMatchObject({ ok: false, code: 'invalid_field' });
+        expect((await w.press(id, { _t: '50' })).body).toMatchObject({ ok: false, code: 'refused' });
+        expect((await w.press(id, { n: 'abc' })).body).toMatchObject({ ok: false, code: 'refused' });
+        expect((await w.press(id, { t: 'toolong' })).body).toMatchObject({ ok: false, code: 'refused' });
         expect((await w.press(id, { n: '1' })).status).toBe(200);
         expect((await w.press(id, { n: '2' })).status).toBe(200);
         const limited = await w.press(id, {});
-        expect([limited.status, limited.body.code]).toEqual([429, 'limit_visitor']);
+        expect([limited.status, limited.body.code]).toEqual([429, 'refused']);
         const stats = (await w.a.get(`/sites/${w.site.id}/actions/${id}`)).body.stats;
         expect(stats).toMatchObject({ total: 2, lastRefused: { reason: 'limit_visitor' } });
         // nothing but the two real presses started a run
@@ -155,7 +156,7 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const created = (await w.notifyRecipe({ failure: 'Call us instead' })).body;
         await request(h!.cli.app).post(`/api/v1/qd/flows/${created.flow.id}/disable`);
         const off = await w.press(created.action.id);
-        expect([off.status, off.body]).toEqual([503, { ok: false, message: 'Call us instead', redirect: null, code: 'flow_unavailable' }]);
+        expect([off.status, off.body]).toEqual([503, { ok: false, message: 'Call us instead', redirect: null, code: 'refused' }]);
         expect((await w.a.get(`/sites/${w.site.id}/actions/${created.action.id}`)).body.flow.state).toBe('off');
     });
 
@@ -354,5 +355,27 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const detached = await edit(ev.flow.id, { do: 'notify-me', message: 'three' });
         expect([detached.status, detached.body.code]).toEqual([409, 'recipe_detached']);
         expect((await w.a.put(`/sites/${w.site.id}/automations/flow:nope/recipe`, { params: {} })).status).toBe(404);
+    });
+
+    it('refused presses are not stored: a storm of them moves one counter row, answers one generic body, and the lists stay as cheap as before', async () => {
+        const w = await world(kind);
+        const made = (await w.notifyRecipe()).body;
+        const id = made.action.id;
+        const bodies = new Set<string>();
+        for (let i = 0; i < 300; i++) {
+            const res = await w.press(id, {}, { Origin: i % 2 ? 'https://evil.example.org' : '', Referer: '' });
+            bodies.add(JSON.stringify(res.body));
+        }
+        expect([...bodies]).toEqual([JSON.stringify({ ok: false, message: 'That did not work. Please try again later.', redirect: null, code: 'refused' })]);
+        const stats = (await w.a.get(`/sites/${w.site.id}/actions/${id}`)).body.stats;
+        expect(stats).toMatchObject({ total: 0, last7Days: 0, refused: 300, lastRefused: { reason: 'origin' } });
+        if (kind === 'sqlite') {
+            const count = (table: string) => (h!.db!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+            expect(count('QdSiteActionPresses')).toBe(0);
+            expect(count('QdSiteActionCounters')).toBeLessThanOrEqual(1);
+        }
+        // accepted presses are rows and counted; a refusal after them does not hide them
+        expect((await w.press(id, { _t: '5000' })).status).toBe(200);
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${id}`)).body.stats).toMatchObject({ total: 1, last7Days: 1, refused: 300 });
     });
 });

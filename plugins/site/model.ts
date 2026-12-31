@@ -267,22 +267,22 @@ export interface DatasetRecord {
     updatedAt: string;
 }
 
-/** One press of an action button, kept for the limits and the counters of the Flows tab: nothing personal beyond the hashed address. */
+/** One accepted press of an action button (a refused one is only counted, never stored): kept for the counters of the last 7 days. Nothing personal beyond the hashed address. */
 export interface ActionPressRecord {
     id: string;
     siteId: string;
     actionId: string;
     at: string;
-    /** `started` (the event was published), `refused` (a limit, the origin, the time check, the honeypot, a field), `failed` (the action could not start: flow gone or off). */
-    outcome: 'started' | 'refused' | 'failed';
-    reason: string | null;
     ipHash: string | null;
 }
 
 export interface ActionStats {
+    /** Presses that started the flow, since the action was made. */
     total: number;
     last7Days: number;
     lastAt: string | null;
+    /** Presses that were refused, since the action was made. */
+    refused: number;
     lastRefused: { at: string; reason: string } | null;
 }
 
