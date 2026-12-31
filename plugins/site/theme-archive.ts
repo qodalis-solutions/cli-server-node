@@ -8,7 +8,7 @@ import { SiteError } from './model';
 // The reader uses node:zlib, so the engine keeps it out of its main entry: the subpath `@qodalis/site-engine/zip`. The types come from its file (the plugin's
 // module resolution does not read `exports`); the module is loaded by its subpath.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { readZip, writeZip, ZipError }: typeof import('@qodalis/site-engine/dist/zip') = require('@qodalis/site-engine/zip');
+const { readZip, writeZip, ZipError }: typeof import('@qodalis/site-engine/zip') = require('@qodalis/site-engine/zip');
 
 export { ZipError };
 

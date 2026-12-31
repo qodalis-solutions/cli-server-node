@@ -26,6 +26,9 @@
             ],
             "@qodalis/server-plugin-filesystem": [
                 "../filesystem/dist"
+            ],
+            "@qodalis/site-engine/zip": [
+                "./node_modules/@qodalis/site-engine/dist/zip"
             ]
         }
     },

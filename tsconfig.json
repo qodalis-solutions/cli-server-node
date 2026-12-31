@@ -23,6 +23,7 @@
             "@qodalis/server-plugin-databases": ["./plugins/databases/index.ts"],
             "@qodalis/server-plugin-content": ["./plugins/content/index.ts"],
             "@qodalis/server-plugin-site": ["./plugins/site/index.ts"],
+            "@qodalis/site-engine/zip": ["./plugins/site/node_modules/@qodalis/site-engine/dist/zip"],
             "@qodalis/server-plugin-reports": ["./plugins/reports/index.ts"],
             "@qodalis/server-plugin-reports-xlsx": ["./plugins/reports-xlsx/index.ts"],
             "@qodalis/server-plugin-reports-pdf": ["./plugins/reports-pdf/index.ts"],

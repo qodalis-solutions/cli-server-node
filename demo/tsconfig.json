@@ -18,6 +18,7 @@
             "@qodalis/server-plugin-filesystem-s3": ["../plugins/filesystem-s3/index.ts"],
             "@qodalis/server-plugin-jobs": ["../plugins/jobs/index.ts"],
             "@qodalis/server-plugin-weather": ["../plugins/weather/index.ts"],
+            "@qodalis/site-engine/zip": ["../plugins/site/node_modules/@qodalis/site-engine/dist/zip"],
             "@qodalis/server-plugin-data-explorer-sql": ["../plugins/data-explorer-sql/index.ts"],
             "@qodalis/server-plugin-data-explorer-mongo": ["../plugins/data-explorer-mongo/index.ts"],
             "@qodalis/server-plugin-data-explorer-postgres": ["../plugins/data-explorer-postgres/index.ts"],
