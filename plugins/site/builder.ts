@@ -195,6 +195,12 @@ export class QdSiteBuilder {
     }
 
     /** The most form posts per hour from one address to one form (default 10). */
+    /** The most form posts per hour to one form from everyone (default 200). */
+    submissionsPerFormPerHour(count: number): this {
+        this.serviceOptions.submissionsPerFormPerHour = count;
+        return this;
+    }
+
     submissionsPerHour(count: number): this {
         this.serviceOptions.submissionsPerHour = count;
         return this;

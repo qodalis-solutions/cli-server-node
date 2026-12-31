@@ -133,7 +133,7 @@ export class PressLimiter {
     private readonly entries = new Map<string, ActionWindow>();
 
     /** Counts one press; the outcome says which limit refused it (nothing is counted past a refusal). */
-    hit(siteId: string, actionId: string, visitor: string | undefined, wide: string | undefined, limits: { perVisitor: number; perSite: number }, now: number): 'ok' | 'limit_visitor' | 'limit_site' {
+    hit(siteId: string, actionId: string, visitor: string | undefined, wide: string | undefined, limits: { perVisitor: number; perSite: number }, now: number, count = true): 'ok' | 'limit_visitor' | 'limit_site' {
         const start = Math.floor(now / HOUR) * HOUR;
         const key = `${siteId}:${actionId}`;
         let w = this.entries.get(key);
@@ -151,6 +151,8 @@ export class PressLimiter {
             if (wide !== undefined && (w.wide.get(wide) ?? 0) >= limits.perVisitor * WIDE_FACTOR) return 'limit_visitor';
         }
         if (w.site >= limits.perSite) return 'limit_site';
+        // `count` false only asks (a refusal before a body is read); nothing is counted
+        if (!count) return 'ok';
         w.site++;
         if (visitor !== undefined) {
             if (w.visitors.has(visitor) || w.visitors.size < MAX_VISITOR_KEYS) w.visitors.set(visitor, (w.visitors.get(visitor) ?? 0) + 1);

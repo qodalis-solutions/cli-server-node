@@ -56,6 +56,17 @@ const countBody = (max: number): RequestHandler => (req, res, next) => {
     next();
 };
 
+/** A form that would refuse this address anyway is refused before its body is read (the post is then not counted twice: the real check counts it). */
+const busyFirst = (service: SiteService): RequestHandler => (req, res, next) => {
+    // a browser's form post is answered by the handler (it goes back to the page with the message); the early refusal is for scripts
+    if (!/application\/json/i.test(String(req.headers.accept ?? ''))) return next();
+    void service.formBusy(req.params.formId, req.ip || req.socket?.remoteAddress || undefined).then((busy) => {
+        if (!busy) return next();
+        res.setHeader('Connection', 'close');
+        res.status(429).json({ error: 'too many submissions; try again later', code: 'too_many_requests' });
+    }, next);
+};
+
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
 /**
@@ -168,7 +179,7 @@ export function createPublicSiteController(service: SiteService): Router {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), countBody(LIMITS.maxFormBodyBytes), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
+    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), busyFirst(service), countBody(LIMITS.maxFormBodyBytes), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
         const formSite = await service.siteOfForm(req.params.formId);

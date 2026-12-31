@@ -107,7 +107,7 @@ import { SiteBlockPacks, packHash } from './block-packs';
 import { SiteThemeStore, type PluginStoreApi } from './theme-store';
 import { isTrustedTheme } from './model';
 import { SiteThemes, type ThemeScriptsMode } from './themes';
-import { PRESS_KEEP_DAYS, SiteActions, type FlowsPort } from './actions';
+import { PRESS_KEEP_DAYS, PressLimiter, SiteActions, ipKey, ipWideKey, type FlowsPort } from './actions';
 
 /** Who makes a request: the signed-in user (protected servers), or an open server's anonymous caller who may do everything. */
 export interface SiteCaller {
@@ -144,6 +144,8 @@ export interface SiteServiceOptions {
     cacheSeconds?: number;
     /** Setting `submissionsPerHour` (default 10). */
     submissionsPerHour?: number;
+    /** The most form posts per hour to one form from everyone (default 200); a post over it stores nothing and starts nothing. */
+    submissionsPerFormPerHour?: number;
     /** Presses of one action per visitor address per hour when the action sets none (default 10) and per site (default 1,000). */
     actionsPerVisitorPerHour?: number;
     actionsPerSitePerHour?: number;
@@ -4573,6 +4575,17 @@ export class SiteService {
 
     // ---------------------------------------------------------------- public form posts
 
+    private readonly formLimiter = new PressLimiter();
+
+    /** Whether a post to the form would be refused for the address now (asked before the body is read; counts nothing). */
+    async formBusy(formId: string, ip: string | undefined): Promise<boolean> {
+        const form = ID_PATTERN.test(formId) ? await this.store.getForm(formId) : undefined;
+        if (!form) return false;
+        const visitor = this.hashIp(ip ? ipKey(ip) : undefined);
+        const wide = ip && ipWideKey(ip) ? this.hashIp(ipWideKey(ip)) : '';
+        return this.formLimiter.hit(form.siteId, form.id, visitor || undefined, wide || undefined, { perVisitor: this.options.submissionsPerHour ?? 10, perSite: this.options.submissionsPerFormPerHour ?? 200 }, this.now().getTime(), false) !== 'ok';
+    }
+
     private hashIp(ip: string | undefined): string {
         return ip ? createHash('sha256').update(`${SITE_IP_HASH_PREFIX}${ip}`).digest('hex').slice(0, 32) : '';
     }
@@ -4642,7 +4655,9 @@ export class SiteService {
         // `_page` is only used as a target when it is a path of the active version; stored as given when it looks like a path
         let pagePath = '';
         if (page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && BUILD_PATH.test(page)) pagePath = page;
-        const ipHash = this.hashIp(ip);
+        // an IPv6 address counts by its /56 and, in a wider bucket, by its /48, as a button press does; the form has a total of its own per hour
+        const ipHash = this.hashIp(ip ? ipKey(ip) : undefined);
+        const wideHash = ip && ipWideKey(ip) ? this.hashIp(ipWideKey(ip)) : '';
         const spam = typeof body.website === 'string' && body.website.trim() !== '';
         const now = this.now();
         let submission!: SubmissionRecord;
@@ -4652,6 +4667,10 @@ export class SiteService {
                 const since = new Date(now.getTime() - 3_600_000).toISOString();
                 if ((await this.store.countSubmissionsByIp(form.id, ipHash, since)) >= (this.options.submissionsPerHour ?? 10)) throw new SiteError('too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
             }
+            // in memory, per process; counted before anything is stored, and a refusal counts nothing (the trap's posts count too: they are stored)
+            const perAddress = this.options.submissionsPerHour ?? 10;
+            const counted = this.formLimiter.hit(site.id, form.id, ipHash || undefined, wideHash || undefined, { perVisitor: perAddress, perSite: this.options.submissionsPerFormPerHour ?? 200 }, now.getTime());
+            if (counted !== 'ok') throw new SiteError(counted === 'limit_site' ? 'this form gets too many submissions; try again later' : 'too many submissions from this address; try again later', 429, undefined, 'too_many_requests');
             const data: Record<string, string | boolean> = {};
             if (spam) {
                 for (const f of form.fields) if (!f.setByFlow && typeof body[f.name] === 'string') data[f.name] = (body[f.name] as string).replace(/\u0000/g, '').slice(0, 2000);

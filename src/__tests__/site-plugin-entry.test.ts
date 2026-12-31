@@ -161,7 +161,7 @@ describe('site plugin entry', () => {
         expect(pkg.name).toBe('@qodalis/server-plugin-site');
         expect(siteEntry.order).toBe(60);
         const keys = pkg.qodalis.config.entries.map((e: any) => e.key);
-        expect(keys).toEqual(['database', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'dataMaxRows', 'dataCacheSeconds', 'themeScripts', 'disabledBlockPacks', 'keepVersions']);
+        expect(keys).toEqual(['database', 'maxUploadMb', 'cacheSeconds', 'submissionsPerHour', 'submissionsPerFormPerHour', 'dataMaxRows', 'dataCacheSeconds', 'themeScripts', 'disabledBlockPacks', 'keepVersions']);
     });
 });
 
