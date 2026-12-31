@@ -85,7 +85,12 @@ export class MemorySiteStore implements SiteStore {
         for (const m of [...this.parts.values()].filter((x) => x.siteId === id)) this.parts.delete(m.id);
         for (const f of [...this.forms.values()].filter((x) => x.siteId === id)) await this.deleteForm(f.id);
         for (const m of [...this.media.values()].filter((x) => x.siteId === id)) this.media.delete(m.id);
-        for (const v of [...this.versions.values()].filter((x) => x.siteId === id)) await this.deleteVersion(v.id);
+        for (const v of [...this.versions.values()].filter((x) => x.siteId === id)) {
+            // the site goes with its versions: no guard about the active one here
+            this.versions.delete(v.id);
+            this.versionFiles.delete(v.id);
+            this.versionSources.delete(v.id);
+        }
         for (const r of [...this.redirects.values()].filter((x) => x.siteId === id)) this.redirects.delete(r.id);
         await this.deletePresses(id);
         this.sites.delete(id);
@@ -276,6 +281,9 @@ export class MemorySiteStore implements SiteStore {
     }
     async allSubmissions(formId: string) {
         return [...this.submissions.values()].filter((s) => s.formId === formId).sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.id, b.id)).map(copy);
+    }
+    async submissionsAfter(formId: string, after: { createdAt: string; id: string } | undefined, take: number) {
+        return [...this.submissions.values()].filter((s) => s.formId === formId).sort((a, b) => byText(a.createdAt, b.createdAt) || byText(a.id, b.id)).map(copy).filter((s) => !after || s.createdAt > after.createdAt || (s.createdAt === after.createdAt && s.id > after.id)).slice(0, take);
     }
     async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
         return [...this.submissions.values()].filter((s) => s.formId === formId && s.ipHash === ipHash && s.createdAt >= since).length;

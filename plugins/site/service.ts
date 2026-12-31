@@ -367,6 +367,8 @@ export function isCalendarDate(value: string): boolean {
     return y >= 1 && date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
 }
 
+/** Rows an export reads at a time. */
+export const EXPORT_PAGE = 500;
 const BUILD_TYPES = ['text/html', 'text/css', 'application/xml', 'text/plain', ...Object.values(ASSET_TYPES)];
 const BLOCK_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -4190,20 +4192,35 @@ export class SiteService {
         await this.audit('site.submission.delete', caller, `submission:${id}`, 'Submission deleted', { siteId: s.siteId, formId: s.formId });
     }
 
-    /** The submissions of a form as CSV: id, createdAt, status, pagePath, one column per field, `_consent`. Cells that start like a formula are prefixed with a quote. */
-    async exportSubmissions(formId: string, caller: SiteCaller): Promise<string> {
+    /**
+     * The submissions of a form as CSV, in pieces: the header line, then one piece per page of {@link EXPORT_PAGE} rows read after the last one seen (id, createdAt, status, pagePath, one column per
+     * field, `_consent`). Cells that start like a formula are prefixed with a quote. Nothing holds more than one page.
+     */
+    async *exportSubmissionsChunks(formId: string, caller: SiteCaller): AsyncGenerator<string> {
         this.require(caller, SitePermissions.Forms);
         const form = await this.requireForm(formId);
-        const rows = await this.store.allSubmissions(formId);
         const names = [...form.fields.map((f) => f.name), ...(form.consentLabel ? ['_consent'] : [])];
         const cell = (value: unknown): string => {
             let text = value === undefined || value === null ? '' : String(value);
             if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
             return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
         };
-        const lines = [['id', 'createdAt', 'status', 'pagePath', ...names].map(cell).join(',')];
-        for (const s of rows) lines.push([s.id, s.createdAt, s.status, s.pagePath, ...names.map((n) => s.data[n])].map(cell).join(','));
-        return `${lines.join('\r\n')}\r\n`;
+        yield `${['id', 'createdAt', 'status', 'pagePath', ...names].map(cell).join(',')}\r\n`;
+        let after: { createdAt: string; id: string } | undefined;
+        for (;;) {
+            const rows = await this.store.submissionsAfter(formId, after, EXPORT_PAGE);
+            if (!rows.length) return;
+            yield rows.map((s) => `${[s.id, s.createdAt, s.status, s.pagePath, ...names.map((n) => s.data[n])].map(cell).join(',')}\r\n`).join('');
+            if (rows.length < EXPORT_PAGE) return;
+            after = { createdAt: rows[rows.length - 1].createdAt, id: rows[rows.length - 1].id };
+        }
+    }
+
+    /** The whole CSV as one text (the terminal command prints it). */
+    async exportSubmissions(formId: string, caller: SiteCaller): Promise<string> {
+        let text = '';
+        for await (const piece of this.exportSubmissionsChunks(formId, caller)) text += piece;
+        return text;
     }
 
     // ---------------------------------------------------------------- media

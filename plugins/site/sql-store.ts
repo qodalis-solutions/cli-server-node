@@ -943,6 +943,15 @@ export class SqlSiteStore implements SiteStore {
         const q = (n: string) => quoteIdent(this.connection.dialect, n);
         return this.many('SiteSubmissions', [['FormId', formId]], [q('CreatedAt'), q('Id')], this.submissionFrom);
     }
+    async submissionsAfter(formId: string, after: { createdAt: string; id: string } | undefined, take: number) {
+        return this.session(async ({ db, t, q }) => {
+            const where = `${q('FormId')} = ?${after ? ` AND (${q('CreatedAt')} > ? OR (${q('CreatedAt')} = ? AND ${q('Id')} > ?))` : ''}`;
+            const params = after ? [formId, after.createdAt, after.createdAt, after.id] : [formId];
+            const page = SqlSiteStore.page(db.dialect, 0, take);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('SiteSubmissions')} WHERE ${where} ORDER BY ${q('CreatedAt')}, ${q('Id')}${page.sql}`, [...params, ...page.params]);
+            return rows.map(this.submissionFrom);
+        });
+    }
     async countSubmissionsByIp(formId: string, ipHash: string, since: string) {
         return this.session(async ({ db, t, q }) =>
             num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('SiteSubmissions')} WHERE ${q('FormId')} = ? AND ${q('IpHash')} = ? AND ${q('CreatedAt')} >= ?`, [formId, ipHash, since]))[0]?.N),

@@ -117,6 +117,8 @@ export interface SiteStore {
     setSubmissionData(id: string, data: Record<string, string | boolean>): Promise<void>;
     /** Every submission of the form, oldest first (CSV export). */
     allSubmissions(formId: string): Promise<SubmissionRecord[]>;
+    /** The submissions of a form oldest first, one page after the given position (`createdAt`, `id`; none: from the start): what an export reads in pages. */
+    submissionsAfter(formId: string, after: { createdAt: string; id: string } | undefined, take: number): Promise<SubmissionRecord[]>;
     /** Submissions of the form from this hashed address since `since` (any status). */
     countSubmissionsByIp(formId: string, ipHash: string, since: string): Promise<number>;
     // Presses of action buttons: accepted ones are rows (the last 7 days are counted from them), refusals only move a counter row of the action

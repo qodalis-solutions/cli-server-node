@@ -283,8 +283,22 @@ export function createSiteController(service: SiteService): Router {
         res.status(204).end();
     }));
     router.get('/forms/:id/submissions/export', wrap(async (req, res) => {
-        const csv = await service.exportSubmissions(req.params.id, caller(req));
-        res.status(200).set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="submissions-${req.params.id}.csv"` }).send(csv);
+        // in pages: the first piece is read before anything is sent (a refusal is still a plain error answer), the rest follows as it is read
+        const pieces = service.exportSubmissionsChunks(req.params.id, caller(req));
+        const first = await pieces.next();
+        res.status(200).set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="submissions-${req.params.id}.csv"` });
+        if (first.done) return void res.end();
+        res.write(first.value);
+        try {
+            for await (const piece of pieces) {
+                if (!res.write(piece)) await new Promise<void>((resolve) => { res.once('drain', resolve); res.once('close', resolve); });
+                if (res.destroyed) return;
+            }
+        } catch {
+            // the answer has started: the connection is cut, a half file never looks complete
+            return void res.destroy();
+        }
+        res.end();
     }));
     router.get('/forms/:id/submissions', wrap(async (req, res) => {
         res.json(await service.listSubmissions(req.params.id, q(req), caller(req)));
