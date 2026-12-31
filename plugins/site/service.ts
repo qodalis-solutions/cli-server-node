@@ -1073,7 +1073,7 @@ export class SiteService {
             // Nobody removes the Console from under themselves: turning it on, or adding a host to a site that has it on, is refused when this very request arrives on one of the site's hosts
             if (next.isolateHost && (touched.has('isolateHost') || touched.has('hosts'))) {
                 const own = hostOfOrigin(getRequestOrigin());
-                if (own && next.hosts.some((h) => normalizeHost(h) === own)) throw new SiteError(`this request comes through ${own}, a host of the site: the Console would no longer answer there; make the change from another address or with the \`site address\` command`, 409, 'isolateHost', 'would_lock_out');
+                if (own && next.hosts.some((h) => normalizeHost(h) === own)) throw new SiteError(`this request comes through ${own}, a host of the site: the Console would no longer answer there; make the change from another address or from a terminal with \`site sites set <site> isolate-host=off\``, 409, 'isolateHost', 'would_lock_out');
             }
             // The revision is checked before the palette: a stale request is a conflict first
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);

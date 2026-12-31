@@ -181,13 +181,14 @@ describe('waits: a resolveWait that throws, and failEventWaits', () => {
         const { runId } = await parked(w, 'throws', 'k1');
         w.seen.boomOnResolve = true;
         await w.cli.eventBus.publish('demo:ping', { key: 'k1' }, {} as never);
-        await until(() => w.seen.resolved >= 2 || undefined);
+        // the bus delivers the event again after its own back-off (wall-clock, a few seconds, longer on a busy machine): wait for the second delivery itself, not for a time
+        await until(() => w.seen.resolved >= 2 || undefined, 30_000);
         expect((await w.flows.service.run(SYSTEM_CALLER, runId)).status).toBe('waiting');
         expect(await w.flows.store.eventWaitsOfTypes(['demo:ping'])).toHaveLength(1);
         w.seen.boomOnResolve = false;
         await until(async () => (await w.flows.service.run(SYSTEM_CALLER, runId)).status === 'completed', 30_000);
         await until(async () => (await w.flows.store.eventWaitsOfTypes(['demo:ping'])).length === 0);
-    }, 40_000);
+    }, 75_000);
 
     it('failEventWaits fails the parked step with the error and drops its rows; a filter keeps the others', async () => {
         const w = await start();
