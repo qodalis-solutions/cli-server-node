@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-secrets-azure",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "Azure Key Vault as an external backend of the Qodalis server's secrets vault: mount a vault and its secrets appear in the vault, read with an app registration (no SDK)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

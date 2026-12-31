@@ -3,6 +3,16 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.5.0
+
+### Added
+
+- **Shell in token mode:** a server whose shell is protected by a static token (no users plugin) answers `POST /api/v1/qd/sessions/ws-ticket` for that token with a single-use ticket that is valid for 30 seconds, and the shell socket accepts `?ticket=`. The web terminal 3.0 and later opens the shell this way, so the token is no longer in a URL (web-cli#275). The `Authorization` header and `_header_Authorization` keep working.
+
+### Upgrading
+
+- Nothing to do.
+
 ## 3.4.0
 
 ### Added

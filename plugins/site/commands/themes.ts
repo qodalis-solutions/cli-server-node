@@ -88,7 +88,7 @@ export function themesCommands(service: SiteService): ICliCommandProcessor[] {
         command: 'install',
         description: 'Installs a theme package (a zip of Files, needs files:read; needs site:themes). A bad package is refused with the reasons',
         usage: 'site themes install <file> [--replace] [--downgrade]  |  site themes install <name>[@version] --store [--replace] [--downgrade]',
-        example: 'site themes install /data/themes/harbor-3.4.0.zip',
+        example: 'site themes install /data/themes/harbor-3.5.0.zip',
         permission: SitePermissions.Themes,
         parameters: [new CliCommandParameterDescriptor('store', 'Install the theme with this package name from the Plugin store (the argument is the name, `name@version` for one version)', false, 'boolean'), new CliCommandParameterDescriptor('replace', 'Replace the theme when its id is installed', false, 'boolean'), new CliCommandParameterDescriptor('downgrade', 'With --replace: allow an older version', false, 'boolean')],
         async run(c) {

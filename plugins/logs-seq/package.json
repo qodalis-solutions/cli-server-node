@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-logs-seq",
-    "version": "3.4.0",
+    "version": "3.5.0",
     "description": "The server's logs shipped to Seq, and the Qodalis Console's Logs page reading its history from there: persistent, shared by several services",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
