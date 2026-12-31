@@ -10,6 +10,7 @@ import { scriptedProvider } from '../../plugins/ai/testing/scripted-provider';
 import { AI_SERVICE } from '../../plugins/ai/model';
 import { AI_CONSOLE_MODULE, aiConsolePage } from '../../plugins/ai/console-page';
 import { AI_PERMISSION_ENTRIES } from '../../plugins/ai/plugin';
+import { qdConfigContext } from '@qodalis/server-abstractions';
 import { createQdServer, type QdServerOptions, type QdServerResult } from '../create-qd-server';
 import { expectedQodalisBlock } from '../../scripts/sync-plugin-config';
 
@@ -217,6 +218,57 @@ describe('the Console and permissions of the plugin', () => {
     });
     it('the permissions ai:use, ai:admin and ai:audit are in the catalog group "AI assistant"', () => {
         expect(AI_PERMISSION_ENTRIES.map((p) => [p.name, p.group])).toEqual([['ai:use', 'AI assistant'], ['ai:admin', 'AI assistant'], ['ai:audit', 'AI assistant']]);
+    });
+});
+
+describe('the model choices need ai:admin', () => {
+    const manual = [{ id: 'fine', capabilities: { tools: true, parallelTools: true, streaming: true, images: false, files: false, reasoning: false, structuredOutput: false, promptCaching: false, contextWindow: 8000, maxOutput: 1000 }, listed: 'manual' }];
+    const ask = (cli: QdServerResult, permissions: string[] | undefined) =>
+        cli.builder.choices.list('ai.models', { params: {}, caller: qdConfigContext(permissions ? { permissions } : undefined, 'api') }).then((page) => page.items);
+
+    it('answers an empty list to a caller without ai:admin, the models to one with it and to a server without authentication', async () => {
+        const cli = await start();
+        await cli.config.update('ai', 'settings', { changes: { models: manual } } as never, admin);
+        expect((await ask(cli, ['ai:admin'])).map((c) => c.value)).toEqual(['fine']);
+        expect(await ask(cli, ['ai:use'])).toEqual([]);
+        expect(await ask(cli, ['ai:audit', 'config:read'])).toEqual([]);
+        expect((await ask(cli, undefined)).map((c) => c.value)).toEqual(['fine']);
+    });
+});
+
+describe('the database of the plugin', () => {
+    const withDatabase = async (options: Record<string, unknown>, sql = true): Promise<QdServerResult> => {
+        const cli = createQdServer({
+            dataDir: dataDir(),
+            allowAnonymousAdmin: true,
+            configure: (b) => {
+                b.addConnectionType({ id: 'ai-test', title: 'Test model', kind: 'ai', fields: [] });
+                b.addConnection('main', { type: 'ai-test' });
+                if (sql) {
+                    b.addConnectionType({ id: 'sql-test', title: 'SQL', kind: 'sql', fields: [] });
+                    b.addConnection('db', { type: 'sql-test', default: true });
+                }
+                b.addPlugin(aiEntry, { connection: 'main', model: 'm', ...options });
+            },
+        });
+        servers.push(cli);
+        await cli.serverPlugins.ready();
+        return cli;
+    };
+    const state = (cli: QdServerResult) => cli.serverPlugins.states().find((s) => s.name === 'ai')!;
+
+    it('unset, with a default SQL connection but no databases plugin: the plugin loads (memory store)', async () => {
+        expect(state(await withDatabase({})).status).toBe('loaded');
+    });
+
+    it('a named database without the databases plugin fails the plugin, naming it', async () => {
+        const cli = await withDatabase({ database: 'db' });
+        expect(state(cli).status).toBe('failed');
+        expect(state(cli).error).toMatch(/databases plugin is not loaded/);
+    });
+
+    it('no SQL connection at all and nothing named: memory', async () => {
+        expect(state(await withDatabase({}, false)).status).toBe('loaded');
     });
 });
 

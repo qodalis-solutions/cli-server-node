@@ -163,7 +163,9 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     if (typeof context.provide === 'function') context.provide(AI_SERVICE, service);
     else context.services.set(AI_SERVICE, service);
 
-    context.builder.addChoiceProvider?.('ai.models', async () => {
+    context.builder.addChoiceProvider?.('ai.models', async (request) => {
+        // The model ids of the provider are for ai:admin (a server without authentication has no caller to refuse)
+        if (request.caller && !request.caller.hasPermission('ai:admin')) return [];
         const connection = configured();
         if (!connection) return manualModels().map((m) => ({ value: m.id, label: m.title ?? m.id }));
         const models = await service.providers.models(connection, manualModels()).catch(() => manualModels());
@@ -173,9 +175,14 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const missing = provider.missingRequired();
     if (missing.length) return context.needsConfiguration(missing);
 
-    const named = String(connections.forSetting('database')?.name ?? '');
+    // The connection the setting names; unset: the default SQL one when the databases plugin is loaded, else memory (as in the tasks plugin)
+    const explicit = String(provider.value('settings', 'database') ?? '').trim();
+    const named = String(connections.forSetting('database')?.name ?? explicit);
     const databases = named ? context.services.get<QdDatabases>('databases') : undefined;
-    if (named && !databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before ai, or empty the database setting');
+    if (named && !databases) {
+        if (explicit) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before ai, or empty the database setting');
+        context.logger.warn('ai: the databases plugin is not loaded: the conversations stay in memory');
+    }
     let store: AiStore;
     // A store given in code (a test, a host with its own) wins over the setting
     const given = context.options.store as AiStore | undefined;
