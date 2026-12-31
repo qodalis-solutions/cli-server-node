@@ -26,6 +26,8 @@ export interface Run {
     nudged?: boolean;
     /** The next model call is the one after an empty answer: its request ends with the note that asks for the answer. */
     nudging?: boolean;
+    /** The calls of this turn that returned an error (tool name and canonical JSON of the arguments) with the first 500 characters of the error. */
+    failed?: Map<string, string>;
     /** A graceful shutdown began: no new provider call or tool call starts, the turn is left `restarting`. Tool calls keep their own signal. */
     halt: AbortController;
     /** The shutdown grace ran out on a tool call: its outcome is not stored (the next copy says it is unknown). */

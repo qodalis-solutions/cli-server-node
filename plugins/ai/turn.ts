@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
-import { approvalView, argsHash, canGrantApproval, decideApproval } from './approvals';
+import { approvalView, argsHash, canonicalJson, canGrantApproval, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
 import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, rankTools, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
@@ -170,6 +170,15 @@ const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 function titleOf(description: string): string {
     const line = description.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
     return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+
+/** The key of a call in the failures of a turn: the tool name and the canonical JSON of its arguments. */
+const callKey = (name: string, args: unknown): string => `${name} ${canonicalJson(args)}`;
+
+/** A call that returned an error is remembered for the rest of the turn (the first 500 characters of the error). */
+function rememberFailure(run: Run, name: string, args: unknown, raw: RawResult): void {
+    if (!raw.isError) return;
+    (run.failed ??= new Map()).set(callKey(name, args), raw.text.length > 500 ? raw.text.slice(0, 500) : raw.text);
 }
 
 /** The turn runner: one per plugin; every method works on the conversations of the store. */
@@ -818,6 +827,9 @@ export class AiTurnRunner {
         if (!isPlainObject(call.args)) return refuse(SENTENCES.notAnObject, call.args);
         const args = call.args;
         if (targetsOwnSettings(call.name, args)) return refuse(OWN_SETTINGS_MESSAGE, args);
+        // The same call that failed earlier in this turn is not run again (nor asked about)
+        const earlier = run.failed?.get(callKey(call.name, args));
+        if (earlier !== undefined) return refuse(SENTENCES.repeatedCall.replace('{error}', () => earlier), args);
         const caller = this.callerOf(run);
         if (!builtin) {
             const invalid = await this.deps.tools.validate(caller, call.name, args).catch((error) => (error as Error).message);
@@ -830,6 +842,7 @@ export class AiTurnRunner {
         if (decision.action === 'run') {
             const raw = await this.execute(run, call.name, args, visible);
             if (run.abandoned) return;
+            rememberFailure(run, call.name, args, raw);
             await this.storeResult(run, call.callId, raw);
             return;
         }
@@ -925,6 +938,7 @@ export class AiTurnRunner {
                 }
                 const raw = await this.runApproved(run, approval);
                 if (run.abandoned) return;
+                rememberFailure(run, approval.tool, approval.args, raw);
                 const changed = approval.argsHash !== argsHash(isPlainObject(part.args) ? part.args : {});
                 await this.storeResult(run, part.callId, changed ? { ...raw, text: `[The person changed the arguments before approving. The call ran with: ${JSON.stringify(approval.args)}]\n${raw.text}` } : raw);
             }
