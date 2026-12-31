@@ -44,7 +44,7 @@ import { buildInstructions, type AiPageContext, type InstructionsInput, type Ser
 import type { AiCompletion } from './completion';
 import { budgetProblem } from './budget';
 import * as titles from './title';
-import { EVENT_BLOCKS_LIMIT, EVENT_RESULT_LIMIT, MODEL_RESULT_LIMIT, STORED_RESULT_LIMIT, cutToBytes, isPlainObject, redactDeep } from './results';
+import { EVENT_BLOCKS_LIMIT, EVENT_RESULT_LIMIT, MODEL_RESULT_LIMIT, STORED_RESULT_LIMIT, cutToBytes, isPlainObject, redactDeep, restoreMasked } from './results';
 import type { CallOutcome, PendingCall, RawResult, ResolvedModel, Run, RunnerCtx } from './runner-context';
 import * as modelStep from './model-step';
 import * as ownership from './ownership';
@@ -422,12 +422,14 @@ export class AiTurnRunner {
         let edited: { args: Record<string, unknown>; argsHash: string; class: AiToolClass } | undefined;
         if (approving && d.args !== undefined) {
             if (!isPlainObject(d.args)) throw new AiError('bad_request', SENTENCES.notAnObject, 400);
-            if (targetsOwnSettings(approval.tool, d.args)) throw new AiError('bad_request', OWN_SETTINGS_MESSAGE, 400);
-            const invalid = BUILTIN_NAMES.includes(approval.tool) ? undefined : await this.deps.tools.validate(caller, approval.tool, d.args).catch(() => SENTENCES.unknownTool);
+            // The view showed the arguments redacted: a value sent back as it was shown is the original again
+            const args = restoreMasked(d.args, approval.args) as Record<string, unknown>;
+            if (targetsOwnSettings(approval.tool, args)) throw new AiError('bad_request', OWN_SETTINGS_MESSAGE, 400);
+            const invalid = BUILTIN_NAMES.includes(approval.tool) ? undefined : await this.deps.tools.validate(caller, approval.tool, args).catch(() => SENTENCES.unknownTool);
             if (invalid) throw new AiError('bad_request', `Invalid arguments for tool ${approval.tool}: ${invalid}`, 400);
             // The class of the arguments that will run, not of the ones the model sent
-            const cls: AiToolClass = BUILTIN_NAMES.includes(approval.tool) ? 'read' : await this.deps.tools.classify(caller, approval.tool, d.args).catch(() => 'destructive' as const);
-            edited = { args: d.args, argsHash: argsHash(d.args), class: cls };
+            const cls: AiToolClass = BUILTIN_NAMES.includes(approval.tool) ? 'read' : await this.deps.tools.classify(caller, approval.tool, args).catch(() => 'destructive' as const);
+            edited = { args, argsHash: argsHash(args), class: cls };
         }
         const approvedClass = edited?.class ?? approval.class;
         if (approving && d.scope === 'conversation' && !canGrantApproval(approval.tool, approvedClass, settings.alwaysAsk)) {

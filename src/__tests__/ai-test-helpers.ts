@@ -108,7 +108,7 @@ export function fakeTools(log: ToolLog, startSlow: () => void, writeAudit?: (ent
             't_change',
             'Changes a thing',
             { annotations: {}, preview: async (a) => ({ blocks: [{ type: 'text', value: `Will set ${a.v}` }] }) },
-            { v: { type: 'string' } },
+            { v: { type: 'string' }, note: { type: 'string' }, nested: { type: 'object' } },
             ['v'],
             async (a) => text(`changed:${a.v}`),
         ),
