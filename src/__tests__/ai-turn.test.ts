@@ -577,6 +577,22 @@ describe('which tools the model gets', () => {
         expect(names(h, 1).length).toBeLessThan(20);
     });
 
+    it('with more than 40 tools the instructions name the areas of the tools; with fewer they do not', async () => {
+        const many = await harness({ extraTools: 50, script: [[END_STOP]] });
+        const conv = await many.conversation();
+        await many.runner.send(conv.id, many.caller, message('go'));
+        await many.runner.idle(conv.id);
+        const system = (many.provider as unknown as { requests: AiChatRequest[] }).requests[0].system;
+        expect(system).toContain('Tools of this server by area (find and load them with tools_search): ');
+        expect(system.indexOf('Tools of this server by area')).toBeGreaterThan(system.indexOf('The server is'));
+        expect(system.indexOf('Tools of this server by area')).toBeLessThan(system.indexOf('The person is'));
+        const few = await harness({ script: [[END_STOP]] });
+        const c2 = await few.conversation();
+        await few.runner.send(c2.id, few.caller, message('go'));
+        await few.runner.idle(c2.id);
+        expect((few.provider as unknown as { requests: AiChatRequest[] }).requests[0].system).not.toContain('Tools of this server by area');
+    });
+
     it('the tools of the page the person is on are listed when there are more than 40', async () => {
         const h = await harness({ extraTools: 50, script: [[END_STOP]] });
         const conv = await h.conversation();
