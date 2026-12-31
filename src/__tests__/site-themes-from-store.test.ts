@@ -292,6 +292,29 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         expect(now.trusted).toBe(false);
     });
 
+    it('M4: the version is compared inside the lock: with an update queued before the trust call, the trust call sees the new version (409 theme_changed) and writes nothing', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }, { version: '1.1.0', files: evil('1.1.0'), hasScripts: true }] });
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME, version: '1.0.0' });
+        const service = (env.site as any).service;
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        // the lock of the theme id is held; the update is queued first, then the trust call (which names 1.0.0, what the administrator saw)
+        const held = service.locked('theme:harbor', () => gate);
+        const update = env.post('/themes/store/install', { name: NAME, version: '1.1.0', replace: true }).then((r) => r);
+        await new Promise((r) => setTimeout(r, 200));
+        const trust = env.post('/themes/harbor/trust', { trusted: true, version: '1.0.0' }).then((r) => r);
+        await new Promise((r) => setTimeout(r, 200));
+        release();
+        await held;
+        const [u, t] = await Promise.all([update, trust]);
+        expect(u.status).toBe(200);
+        expect([t.status, t.body.code]).toEqual([409, 'theme_changed']);
+        const now = (await env.get('/themes/harbor')).body;
+        expect([now.version, now.trusted]).toEqual(['1.1.0', false]);
+    });
+
     it('M3: the store\'s word is not taken over a plain-http store (installed, sandboxed)', async () => {
         const net = new FakeServerNet();
         net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
