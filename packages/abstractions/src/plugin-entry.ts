@@ -345,11 +345,12 @@ export interface QdPluginContext {
     /** What plugins share (the users plugin, its stores, the public API, ...). */
     readonly services: IQdPluginServices;
     /**
-     * Shares a service (`services.set`) remembering this plugin as its provider: a warning is logged when another
-     * plugin replaces it. By convention a capability's name is the name of the service its provider shares.
+     * Shares a service (`services.set`) remembering this plugin as its provider. A service the host or another plugin already shares is not replaced:
+     * the plugin fails to load with an error naming both, unless the first provider shared it with `{ replaceable: true }` (an override point it designed;
+     * default false). A plugin may always replace its own. By convention a capability's name is the name of the service its provider shares.
      * Undefined on servers before it.
      */
-    provide?(name: string, value: unknown): void;
+    provide?(name: string, value: unknown, options?: { replaceable?: boolean }): void;
     /**
      * A plugin or host package of this start (`{ id, version, status }`), undefined when there is none or it has not
      * been attempted yet (it loads later): how a plugin checks an optional dependency

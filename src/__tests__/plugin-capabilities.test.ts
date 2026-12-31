@@ -183,4 +183,33 @@ describe('capabilities', () => {
         expect(blocks.has('other')).toBe(false);
         expect(cli.builder.pluginServices.has('site')).toBe(false);
     });
+    it('a plugin may not replace a service the host or another plugin provided (it fails to load, naming both); replaceable and its own are allowed; site.blocks cannot be replaced', async () => {
+        const provider = (id: string, order: number, run: (context: any) => void) => ({
+            plugin: { id, package: `@test/${id}`, title: id },
+            order,
+            createPlugin: async (context: any) => {
+                run(context);
+                return { prefix: `/api/v1/qd/${id}`, router: Router() };
+            },
+        });
+        const cli = await boot((b) => {
+            b.addPlugin(siteEntry);
+            b.addPlugin(provider('first', 70, (c) => { c.provide('shared.fixed', 1); c.provide('shared.open', 1, { replaceable: true }); }));
+            b.addPlugin(provider('second', 71, (c) => { c.provide('shared.open', 2); }));
+            b.addPlugin(provider('third', 72, (c) => { c.provide('shared.fixed', 3); }));
+            b.addPlugin(provider('fourth', 73, (c) => { c.provide('shared.own', 1); c.provide('shared.own', 2); }));
+            b.addPlugin(provider('fifth', 74, (c) => { c.provide('site.blocks', {}); }));
+            b.addPlugin(provider('sixth', 75, (c) => { c.services.set('server.hosts', {}); }));
+            b.addPlugin(provider('seventh', 76, (c) => { c.services.set('shared.fixed', 7); }));
+        });
+        const state = (name: string) => cli.serverPlugins.states().find((x) => x.name === name)!;
+        expect(['first', 'second', 'fourth'].map((n) => state(n).status)).toEqual(['loaded', 'loaded', 'loaded']);
+        expect(cli.builder.pluginServices.get('shared.open')).toBe(2);
+        expect(cli.builder.pluginServices.get('shared.own')).toBe(2);
+        expect(cli.builder.pluginServices.get('shared.fixed')).toBe(1);
+        expect(state('third')).toMatchObject({ status: 'failed', error: expect.stringContaining('"shared.fixed": it is already provided by the plugin "first"') });
+        expect(state('fifth')).toMatchObject({ status: 'failed', error: expect.stringContaining('"site.blocks": it is already provided by the plugin "site"') });
+        expect(state('sixth')).toMatchObject({ status: 'failed', error: expect.stringContaining('already provided by the host') });
+        expect(state('seventh').status).toBe('failed');
+    });
 });

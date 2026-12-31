@@ -1795,7 +1795,11 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
         // a plugin the loader initialised gets the services bound to its own identity (`site.blocks` registers as that plugin); a plugin mounted in code gets them as they are
         plugin.setServices?.(owner ? boundPluginServices(builder.pluginServices, owner) : builder.pluginServices);
         plugin.setNotifications?.(notifications);
-        for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
+        for (const share of plugin.shared ?? []) {
+            if (builder.pluginServices.has(share.name)) continue;
+            builder.pluginServices.set(share.name, share.value);
+            if (owner) builder.serverPlugins.noteProvider(share.name, owner);
+        }
         for (const choice of plugin.choices ?? []) builder.choices.add(choice.id, choice.provider, { ...(choice.permission ? { permission: choice.permission } : {}), replace: true });
         if (plugin.copyRuns) mountedRuns.push(plugin.copyRuns);
         if (plugin.ready && typeof (plugin.ready as Promise<unknown>).then === 'function') {

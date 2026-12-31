@@ -1,7 +1,7 @@
 /**
  * The plugin services as one plugin sees them. The server knows which plugin it is initialising, so what it hands that plugin is bound to its identity: `site.blocks` is a
  * closed facade (frozen, only the calls a plugin needs) whose `register` and `unregister` act as that plugin and no other (the owner is the loader's word, not the pack's id
- * and not an argument the plugin passes), and there is no way from it to the registry behind it. A plugin cannot replace a shared service that already exists. A host that
+ * and not an argument the plugin passes), and there is no way from it to the registry behind it. A plugin cannot replace a shared service that exists (the loader's `claim` decides: the host's and other plugins' services are refused, a plugin's own and the replaceable ones are not). A host that
  * registers in code, with no loader, uses the shared registry itself and passes the owner itself.
  */
 type Services = { get<T = unknown>(name: string): T | undefined; set(name: string, value: unknown): void; has(name: string): boolean };
@@ -24,7 +24,7 @@ const bindBlocks = (blocks: object, owner: string): object => {
 };
 
 /** `services` as plugin `owner` sees it. */
-export function boundPluginServices<S extends Services>(services: S, owner: string): S {
+export function boundPluginServices<S extends Services>(services: S, owner: string, claim?: (name: string, value: unknown) => void): S {
     return new Proxy(services, {
         get(target, prop) {
             const value = (target as unknown as Record<string | symbol, unknown>)[prop];
@@ -35,7 +35,9 @@ export function boundPluginServices<S extends Services>(services: S, owner: stri
                 };
             }
             if (prop === 'set') {
+                // the loader's rule (`context.provide`): the same one for both ways of sharing; without a loader no plugin replaces what exists
                 return (name: string, shared: unknown) => {
+                    if (claim) return claim(name, shared);
                     if (target.has(name)) throw new Error(`the service "${name}" is already shared: a plugin cannot replace it`);
                     target.set(name, shared);
                 };

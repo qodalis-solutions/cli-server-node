@@ -399,8 +399,14 @@ export class QdServerPlugins implements IQdServerPlugins {
     private authWaiters: Array<() => void> = [];
     /** The host's packages (installed without an entry) at this start: loaded plugins for the dependencies. */
     private hostPackages: QdPluginGraphHost[] = [];
+    /** A service the host mounted for a plugin (`shared` of its result) belongs to that plugin: another plugin cannot replace it. */
+    noteProvider(name: string, plugin: string): void {
+        if (!this.providers.has(name)) this.providers.set(name, plugin);
+    }
     /** Which plugin shared a service (`context.provide`). */
     private readonly providers = new Map<string, string>();
+    /** The services whose provider said another plugin may replace them (`context.provide(name, value, { replaceable: true })`). */
+    private readonly replaceable = new Set<string>();
     private readonly logger = createLogger('ServerPlugins');
     /** The setup wizard's answers for plugins that have not loaded yet: applied inside `context.settings(...)`. */
     readonly setupAnswers: QdSetupAnswers;
@@ -839,6 +845,22 @@ export class QdServerPlugins implements IQdServerPlugins {
                 : undefined;
         /** The settings providers this plugin registered: `connections.forSetting` reads their `connection` settings. */
         const ownProviders: QdStoredConfigProvider[] = [];
+        // A service already shared (by the host or by another plugin) is not replaced: the plugin fails to load, naming both. A plugin may replace its own, and a service whose
+        // provider declared it replaceable (an override point it designed) may be replaced by any plugin.
+        const claim = (name: string, value: unknown, replaceable: boolean): void => {
+            const services = host.builder.pluginServices;
+            if (services.has(name)) {
+                const previous = this.providers.get(name);
+                if (previous !== candidate.name && !(previous !== undefined && this.replaceable.has(name))) {
+                    throw new Error(`the plugin "${candidate.name}" cannot provide the service "${name}": it is already provided by ${previous === undefined ? 'the host' : `the plugin "${previous}"`}`);
+                }
+                if (previous !== undefined && previous !== candidate.name) logger.warn(`replaces the service ${name} provided by ${previous}`);
+            }
+            services.set(name, value);
+            this.providers.set(name, candidate.name);
+            if (replaceable) this.replaceable.add(name);
+            else this.replaceable.delete(name);
+        };
         const context: QdPluginContext = {
             pluginId: candidate.name,
             packageName: candidate.package,
@@ -867,13 +889,8 @@ export class QdServerPlugins implements IQdServerPlugins {
             ...(host.builder.connections ? { connections: pluginConnections(host.builder.connections, ownProviders) } : {}),
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
-            services: boundPluginServices(host.builder.pluginServices, candidate.name),
-            provide: (name: string, value: unknown) => {
-                const previous = this.providers.get(name);
-                if (previous !== undefined && previous !== candidate.name) logger.warn(`replaces the service ${name} provided by ${previous}`);
-                host.builder.pluginServices.set(name, value);
-                this.providers.set(name, candidate.name);
-            },
+            services: boundPluginServices(host.builder.pluginServices, candidate.name, (name, value) => claim(name, value, false)),
+            provide: (name: string, value: unknown, options?: { replaceable?: boolean }) => claim(name, value, options?.replaceable === true),
             plugin: (id: string) => this.pluginInfo(id),
             settings: async (options: QdPluginSettingsOptions) => {
                 const id = options.id ?? candidate.name;
