@@ -448,7 +448,7 @@ export class SiteService {
                 }
             },
         });
-        this.themeStore = new SiteThemeStore({ api: () => this.options.pluginStore?.(), themes: this.themes, now: () => Date.now(), system: SYSTEM_CALLER, warn: (m) => this.options.logger?.warn(m) });
+        this.themeStore = new SiteThemeStore({ api: () => this.options.pluginStore?.(), themes: this.themes, now: () => this.now().getTime(), system: SYSTEM_CALLER, warn: (m) => this.options.logger?.warn(m) });
         this.data = new SiteData({
             store: options.store,
             sources: options.sources ?? (() => []),

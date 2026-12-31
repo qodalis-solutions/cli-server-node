@@ -25,6 +25,7 @@ interface Env {
     site: QdSitePluginResult;
     net: FakeServerNet;
     audit: Array<Record<string, any>>;
+    clock: { now: Date };
     get(path: string): request.Test;
     post(path: string, body?: object): request.Test;
 }
@@ -32,16 +33,17 @@ interface Env {
 async function start(net = new FakeServerNet()): Promise<Env> {
     let site!: QdSitePluginResult;
     const audit: Array<Record<string, any>> = [];
+    const clock = { now: new Date() };
     const h = await startServer({
         net,
         configure: (cli) => {
             cli.builder.setFileStorageProvider(new InMemoryFileStorageProvider());
-            site = new QdSiteBuilder().setAudit(async (entry) => void audit.push(entry)).background(false).setConsoleDir(false).setBundledThemesDir(false).textRebuildSeconds(0).build();
+            site = new QdSiteBuilder().setClock(() => clock.now).setAudit(async (entry) => void audit.push(entry)).background(false).setConsoleDir(false).setBundledThemesDir(false).textRebuildSeconds(0).build();
             cli.mountPlugin(site);
         },
     });
     await site.ready;
-    return { h, site, net, audit, get: (path) => request(h.cli.app).get(`${ADMIN}${path}`), post: (path, body) => request(h.cli.app).post(`${ADMIN}${path}`).send(body ?? {}) };
+    return { h, site, net, audit, clock, get: (path) => request(h.cli.app).get(`${ADMIN}${path}`), post: (path, body) => request(h.cli.app).post(`${ADMIN}${path}`).send(body ?? {}) };
 }
 
 const harbor = (version: string) => themeFiles('harbor', withVersion(version));
@@ -297,6 +299,53 @@ d('trust is bound to the script bytes (review C1, H1, L5, M4)', () => {
         const env = await start(net);
         const res = await env.post('/themes/store/install', { name: NAME });
         expect([res.status, res.body.trusted]).toEqual([201, false]);
+    });
+});
+
+d('trust the store gave is not a snapshot (review M2)', () => {
+    const reviewedAt = (net: FakeServerNet, reviewed: boolean | undefined, versions = ['1.0.0']) =>
+        net.publishTheme(NAME, { themeId: 'harbor', verified: true, ...(reviewed === undefined ? {} : { reviewed }), versions: versions.map((version) => ({ version, files: harbor(version), hasScripts: true })) });
+    const settle = () => new Promise((r) => setTimeout(r, 400));
+
+    it('the periodic check withdraws trust (audited) when the store no longer reviews the installed version, no longer lists it, or lists other scripts; an unreachable store changes nothing', async () => {
+        for (const change of ['unreviewed', 'unlisted', 'other scripts'] as const) {
+            const net = new FakeServerNet();
+            reviewedAt(net, true);
+            const env = await start(net);
+            expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
+            // the install answer itself started the first check (a theme is checked at most every ten minutes): let it finish, then let ten minutes pass
+            await settle();
+            env.clock.now = new Date(env.clock.now.getTime() + 11 * 60_000);
+            if (change === 'unreviewed') reviewedAt(net, false);
+            else if (change === 'unlisted') reviewedAt(net, true, ['1.0.1']);
+            else net.publishTheme(NAME, { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: [{ path: 'js/harbor.js', sha256: 'a'.repeat(64) }] }] });
+            await env.get('/themes');
+            await settle();
+            expect([change, (await env.get('/themes/harbor')).body.trusted]).toEqual([change, false]);
+            expect(env.audit.some((e) => e.event === 'site.theme.trust' && /withdrawn/.test(JSON.stringify(e)))).toBe(true);
+            await cleanupServerHosts();
+        }
+        const net = new FakeServerNet();
+        reviewedAt(net, true);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        await settle();
+        env.clock.now = new Date(env.clock.now.getTime() + 11 * 60_000);
+        net.marketplaceDown = true;
+        await env.get('/themes');
+        await settle();
+        expect((await env.get('/themes/harbor')).body.trusted).toBe(true);
+    });
+
+    it('re-installing the same version refreshes the trust from the store\'s answer of now', async () => {
+        const net = new FakeServerNet();
+        reviewedAt(net, true);
+        const env = await start(net);
+        expect((await env.post('/themes/store/install', { name: NAME })).body.trusted).toBe(true);
+        reviewedAt(net, false);
+        const again = await env.post('/themes/store/install', { name: NAME, replace: true });
+        expect([again.status, again.body.unchanged, again.body.trusted]).toEqual([200, true, false]);
+        expect((await env.get('/themes/harbor')).body.trusted).toBe(false);
     });
 });
 

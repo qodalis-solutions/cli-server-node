@@ -226,21 +226,43 @@ export class SiteThemeStore {
     peekUpdate(theme: ThemeRecord): { version: string } | null {
         if (theme.source !== 'store' || !theme.package) return null;
         const kept = this.latest.get(theme.package);
-        if (!kept || this.o.now() - kept.at > UPDATE_TTL_MS) this.refresh(theme.package);
+        if (!kept || this.o.now() - kept.at > UPDATE_TTL_MS) this.refresh(theme);
         return kept?.version && SEMVER.test(kept.version) && SEMVER.test(theme.version) && compareVersions(kept.version, theme.version) > 0 ? { version: kept.version } : null;
     }
 
-    private refresh(name: string): void {
+    private refresh(theme: ThemeRecord): void {
+        const name = theme.package!;
         if (this.refreshing.has(name) || !this.o.api()) return;
         this.refreshing.add(name);
-        void this.resolve(name)
-            .then((r) => this.latest.set(name, { at: this.o.now(), version: r.version }))
-            .catch((err) => {
+        void (async () => {
+            try {
+                this.latest.set(name, { at: this.o.now(), version: (await this.resolve(name)).version });
+            } catch (err) {
                 // remembered as "nothing known" for the interval, so a store that is down is not asked at every listing
                 this.latest.set(name, { at: this.o.now(), version: this.latest.get(name)?.version ?? null });
                 if (!(err instanceof SiteError && err.code === 'store_unavailable')) this.o.warn(`site: looking for an update of the theme ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
-            })
-            .finally(() => this.refreshing.delete(name));
+            }
+            await this.recheckTrust(theme).catch((err) => this.o.warn(`site: checking the trust of the theme ${theme.id} failed: ${err instanceof Error ? err.message : String(err)}`));
+        })().finally(() => this.refreshing.delete(name));
+    }
+
+    /**
+     * Trust the store gave is not a snapshot: the installed version is asked for again (`version=<installed>`) and the trust is withdrawn (audited) when the store no longer lists it,
+     * no longer says `scriptsReviewed`, or lists other scripts than the ones trusted. A store that cannot be reached changes nothing. An administrator's decision is never touched.
+     */
+    private async recheckTrust(theme: ThemeRecord): Promise<void> {
+        if (theme.trust?.givenBy !== 'store' || !theme.trust.trusted || !theme.package) return;
+        let reason: string | undefined;
+        try {
+            const now = await this.resolve(theme.package, theme.version);
+            if (!now.reviewed) reason = 'the Plugin store no longer says its scripts are reviewed';
+            else if (!sameScripts(now.scripts, theme.trust.scripts)) reason = 'the scripts the Plugin store lists are not the ones trusted';
+        } catch (err) {
+            if (err instanceof SiteError && err.code === 'theme_not_found') reason = 'the Plugin store no longer lists this version';
+            else if (err instanceof SiteError && err.code === 'theme_incompatible') reason = undefined;
+            else return;
+        }
+        if (reason) await this.o.themes.dropStoreTrust(theme.id, reason, this.o.system);
     }
 
     /** `POST /themes/{id}/update`: installs the newest version the store has of a theme that came from it (a version it already has is `updated: false`). */
