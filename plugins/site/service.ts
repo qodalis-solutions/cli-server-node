@@ -1546,8 +1546,9 @@ export class SiteService {
             await this.audit('site.text.' + action, caller, `site:${siteId}`, `Text "${name}" ${action === 'set' ? 'set' : 'deleted'}`, { siteId, name });
             return { site: next, changed: true };
         });
-        // The text goes live in the pages that show it by building the active version again from its own stored source with only the texts replaced: nothing else that is
-        // pending (drafts, parts, menus, settings) goes live with it, so a text change needs no `site:publish`
+        // On a server-rendered site the text goes live in the pages that show it by building the active version again from its own stored source with only the texts replaced:
+        // nothing else that is pending (drafts, parts, menus, settings) goes live with it, so a text change needs no `site:publish`. A client-rendered site is not rebuilt here
+        // (`rebuilt: false`, no `live`).
         let live: { rebuilt: boolean; live?: boolean; reason?: string } = { rebuilt: false };
         if (done.changed && done.site.activeVersionId && this.render === 'server') {
             const source = await this.store.getVersionSource(done.site.activeVersionId);
@@ -1761,7 +1762,8 @@ export class SiteService {
     }
 
     /**
-     * `POST /sites/{id}/maintenance` `{ on, message? }`: puts one site in maintenance (every address of it answers 503 with the message, up to 300 characters) or takes it out. Needs
+     * `POST /sites/{id}/maintenance` `{ on, message?, retryAfter? }`: puts one site in maintenance (every address of it answers 503 with the message, up to 300 characters, and
+     * `Retry-After: <retryAfter>`, 1 to 86400 seconds, 300 when not given) or takes it out. Needs
      * `site:admin`. The server-wide maintenance of the admin plugin stays what it is.
      */
     async setMaintenance(siteId: string, body: unknown, caller: SiteCaller) {
@@ -1770,12 +1772,15 @@ export class SiteService {
         const on = v.boolean(body, 'on');
         if (on === undefined) throw new SiteError('on must be true or false', 400, 'on');
         const message = v.text(body, 'message', 300) ?? '';
+        const retry = body.retryAfter;
+        if (retry !== undefined && retry !== null && (typeof retry !== 'number' || !Number.isInteger(retry) || retry < 1 || retry > 86400)) throw new SiteError('retryAfter must be a whole number of seconds from 1 to 86400', 400, 'retryAfter');
+        const retryAfter = typeof retry === 'number' && retry !== 300 ? retry : undefined;
         return this.lockSite(siteId, async () => {
             const site = await this.requireSite(siteId);
-            const next: SiteRecord = { ...site, maintenance: on ? { message } : null, revision: site.revision + 1, updatedAt: this.iso() };
+            const next: SiteRecord = { ...site, maintenance: on ? { message, ...(retryAfter ? { retryAfter } : {}) } : null, revision: site.revision + 1, updatedAt: this.iso() };
             await this.store.saveSite(next, { create: false, expectedRevision: site.revision });
             await this.audit('site.site.maintenance', caller, `site:${siteId}`, `Maintenance ${on ? 'on' : 'off'}`, { siteId, on });
-            return { siteId, maintenance: on, message: on ? message : '' };
+            return { siteId, maintenance: on, message: on ? message : '', retryAfter: on ? retryAfter ?? 300 : null };
         });
     }
 
@@ -4478,9 +4483,9 @@ export class SiteService {
      * whether it was stored; throws SiteError 400 (a field), 404 (no such form) or 429 (too many from this address).
      */
     /** Whether a site is in maintenance (`POST /sites/{id}/maintenance`): its public form and action posts answer 503 `maintenance` with `Retry-After`, nothing stored and no flow started. */
-    async inMaintenance(siteId: string): Promise<boolean> {
+    async inMaintenance(siteId: string): Promise<{ retryAfter: number } | undefined> {
         const site = ID_PATTERN.test(siteId) ? await this.store.getSite(siteId) : undefined;
-        return !!site?.maintenance;
+        return site?.maintenance ? { retryAfter: site.maintenance.retryAfter ?? 300 } : undefined;
     }
 
     /** The site of a form for the same check. */

@@ -139,7 +139,7 @@ export interface SiteRecord {
     /** The colour scheme of the theme the site picked; null: the theme's own tokens. */
     themeScheme: string | null;
     /** Maintenance of this site: while it is set the site answers 503 with the message (every address of it, the admin and API stay); null: off. */
-    maintenance?: { message: string } | null;
+    maintenance?: { message: string; /** Seconds the 503 asks clients to wait (`Retry-After`); 300 when unset. */ retryAfter?: number } | null;
     /** Named texts any text field can show (`{ bind: { text: '<name>' } }`), at most 100 of at most 2000 characters; changed by a person or by the step `site.setting.set`. */
     texts?: Record<string, string>;
     /** The things buttons start (at most 50): each names a flow; the engine writes a button with an action as a small form. */
@@ -454,6 +454,8 @@ export interface RoutingEntry {
     activeVersionId: string;
     /** The message of the site's maintenance page while it is in maintenance; undefined: it is not. */
     maintenance?: string;
+    /** The `Retry-After` seconds of its 503 (300 when unset). */
+    retryAfter?: number;
 }
 
 const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';

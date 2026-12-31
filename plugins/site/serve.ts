@@ -169,7 +169,7 @@ export function createSiteHandler(service: SiteService): RequestHandler {
             // This site is in maintenance (a flow or a person set it): every address of it answers 503 with its message
             if (site.maintenance !== undefined) {
                 baseHeaders(res, 'no-store');
-                res.set('Retry-After', '300').status(503).type('text/html; charset=utf-8');
+                res.set('Retry-After', String(site.retryAfter ?? 300)).status(503).type('text/html; charset=utf-8');
                 res.send(req.method === 'HEAD' ? undefined : `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Back soon</title></head><body><main style="font-family:system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem"><h1>Back soon</h1><p>${escapeHtml(site.maintenance || 'This site is being updated. Please come back in a few minutes.')}</p></main></body></html>`);
                 return;
             }

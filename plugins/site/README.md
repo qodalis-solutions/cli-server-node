@@ -237,6 +237,7 @@ wins). On a server that does not render, the publishing commands end with 1 and 
 | `site versions activate <version> --yes`, `site redirects add <site> <from> <to>`, `site redirects rm <id> --yes` | rollback; redirects | `site:publish` |
 | `site redirects list <site>` | redirects | `site:read` |
 | `site versions rm <version> --yes`, `site versions export <version>`, `site export <site>` | deletes a version; prints the address of the zip | `site:admin` |
+| `site maintenance <site> [on\|off] [--message text] [--retry-after seconds]` | shows the maintenance state of a site, or turns it on (every address answers 503 with the message and Retry-After; public form posts and button presses are refused too) or off | `site:read` to look, `site:admin` to turn |
 | `site themes list [--q]`, `show <theme>` | installed themes; one theme (what it brings, who uses it) | `site:read` |
 | `site themes install <file in Files> [--replace] [--downgrade]`, `download <theme>`, `rm <theme> --yes` | installs a zip (needs `files:read`); prints the address of the zip; removes | `site:themes` |
 | `site themes store [q]`, `install <name>[@version] --store`, `update <theme>` | Plugin store themes: list, install, update | `site:themes` |

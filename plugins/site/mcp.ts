@@ -130,6 +130,24 @@ export class SiteMcpToolProvider {
                 }),
             },
             {
+                name: 'site_maintenance_set',
+                description: 'Puts one site in maintenance or takes it out (needs site:admin): while on, every address of the site answers 503 with the message and a Retry-After; forms and buttons of the site refuse posts too. Nothing is deleted or unpublished',
+                inputSchema: schema(
+                    {
+                        siteId: { type: 'string', description: 'The site id' },
+                        on: { type: 'boolean', description: 'true: in maintenance, false: out of it' },
+                        message: { type: 'string', description: 'The text of the maintenance page (up to 300 characters)' },
+                        retryAfter: { type: 'integer', description: 'Seconds the 503 asks clients to wait, 1 to 86400 (default 300)' },
+                    },
+                    ['siteId', 'on'],
+                ),
+                requiredPermissions: [SitePermissions.Admin],
+                call: guarded(async (args, caller) => {
+                    const result = (await s.setMaintenance(String(args.siteId ?? ''), { on: args.on, message: args.message, retryAfter: args.retryAfter }, caller)) as { maintenance: boolean };
+                    return json({ ...result }, result.maintenance ? 'The site is in maintenance' : 'The site is out of maintenance');
+                }),
+            },
+            {
                 name: 'site_theme_apply',
                 description: 'Puts an installed theme on a site: its colours and fonts and its header and footer (each can be kept as it is). Nothing is published: publish the site afterwards. The answer has `undo`, which restores the earlier look when sent as `restore`',
                 inputSchema: schema(

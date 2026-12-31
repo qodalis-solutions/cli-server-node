@@ -698,7 +698,7 @@ export class SqlSiteStore implements SiteStore {
     async routingTable(): Promise<RoutingEntry[]> {
         return this.session(async ({ db, t, q }) => {
             const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('PathPrefix')}, ${q('Hosts')}, ${q('BaseUrl')}, ${q('ActiveVersionId')}, ${q('Maintenance')} FROM ${t('SiteSites')} WHERE ${q('ActiveVersionId')} IS NOT NULL`);
-            return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), ...(r.BaseUrl ? { baseUrl: String(r.BaseUrl) } : {}), activeVersionId: String(r.ActiveVersionId), ...(r.Maintenance ? { maintenance: json<{ message: string }>(r.Maintenance, { message: '' }).message } : {}) }));
+            return rows.map((r) => ({ siteId: String(r.Id), pathPrefix: String(r.PathPrefix), hosts: json<string[]>(r.Hosts, []), ...(r.BaseUrl ? { baseUrl: String(r.BaseUrl) } : {}), activeVersionId: String(r.ActiveVersionId), ...(r.Maintenance ? (() => { const m = json<{ message: string; retryAfter?: number }>(r.Maintenance, { message: '' }); return { maintenance: m.message, ...(m.retryAfter ? { retryAfter: m.retryAfter } : {}) }; })() : {}) }));
         });
     }
     async countSites() {

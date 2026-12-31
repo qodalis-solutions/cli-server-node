@@ -1,4 +1,4 @@
-import { col } from '@qodalis/server-abstractions';
+import { col, CliCommandParameterDescriptor } from '@qodalis/server-abstractions';
 import { SiteError, SitePermissions } from '../model';
 import type { SiteService } from '../service';
 import { command, group, inSite, keysHelp, need, printJson, printList, readPairs, resolveSite, revisionOf, structured, confirmed, jsonOutParam, paging, pagingParams, qParam, revisionParam, yesParam, arg, type Ctx, type Json, type KeySpec } from './helpers';
@@ -163,6 +163,36 @@ export const sitesGroup = (service: SiteService): ICliCommandProcessor => {
 
 export function infoCommands(service: SiteService): ICliCommandProcessor[] {
     return [
+        command(service, {
+            command: 'maintenance',
+            description: 'Shows, or turns on or off, the maintenance page of one site: while on, every address of the site answers 503 with the message and Retry-After (turning it needs site:admin)',
+            usage: 'site maintenance <site> [on|off] [--message <text>] [--retry-after <seconds>] [--json]',
+            example: 'site maintenance shop on --message "Back at noon" --retry-after 3600',
+            permission: SitePermissions.Read,
+            parameters: [
+                new CliCommandParameterDescriptor('message', 'The text of the maintenance page (up to 300 characters; with on)', false, 'string'),
+                new CliCommandParameterDescriptor('retry-after', 'Seconds the 503 asks clients to wait, 1 to 86400 (default 300; with on)', false, 'string'),
+                jsonOutParam,
+            ],
+            async run(c) {
+                const site = await resolveSite(c, need(c, 0, 'site maintenance <site> [on|off]'));
+                const mode = c.plain[1];
+                if (mode === undefined) {
+                    const m = site.maintenance as { message: string; retryAfter?: number } | null | undefined;
+                    const state = { siteId: site.id, maintenance: !!m, message: m?.message ?? '', retryAfter: m ? m.retryAfter ?? 300 : null };
+                    if (c.wantsJson) return void printJson(c, state);
+                    c.out.text(m ? `Site "${site.name}" is in maintenance (503, Retry-After ${state.retryAfter}): ${m.message || 'no message'}` : `Site "${site.name}" is not in maintenance.`);
+                    return;
+                }
+                if (mode !== 'on' && mode !== 'off') throw new Error('site maintenance <site> [on|off] [--message <text>] [--retry-after <seconds>]');
+                const retry = arg(c, 'retry-after');
+                if (retry !== undefined && !/^\d{1,6}$/.test(retry)) throw new SiteError('--retry-after is a whole number of seconds from 1 to 86400', 400, 'retryAfter');
+                const message = arg(c, 'message');
+                const done = (await service.setMaintenance(site.id as string, { on: mode === 'on', ...(message !== undefined ? { message } : {}), ...(retry !== undefined ? { retryAfter: Number(retry) } : {}) }, c.caller)) as Json;
+                if (c.wantsJson) return void printJson(c, done);
+                c.out.success(mode === 'on' ? `Site "${site.name}" is in maintenance (503, Retry-After ${String(done.retryAfter)}).` : `Site "${site.name}" is out of maintenance.`);
+            },
+        }),
         command(service, {
             command: 'info',
             description: 'The engine, the render mode and the file types uploads accept',

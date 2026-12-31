@@ -568,7 +568,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
                     const site = await siteOf(ctx);
                     await inScope(ctx, site.id);
                     const on = ctx.config.on === true || ctx.config.on === 'true';
-                    return run(async () => ({ port: 'out', output: await service.setMaintenance(site.id, { on, message: ctx.config.message }, callerOf(ctx)) }));
+                    return run(async () => ({ port: 'out', output: await service.setMaintenance(site.id, { on, message: ctx.config.message, ...(ctx.config.retryAfter ? { retryAfter: Number(ctx.config.retryAfter) } : {}) }, callerOf(ctx)) }));
                 },
             },
         ];

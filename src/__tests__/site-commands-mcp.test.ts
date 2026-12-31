@@ -166,10 +166,10 @@ describe('site MCP tools', () => {
         return { h, a, site, about, tools, call };
     }
 
-    it('lists the eighteen tools; the reading ones are read-only, the writing ones are not', async () => {
+    it('lists the nineteen tools; the reading ones are read-only, the writing ones are not', async () => {
         const { tools } = await mcp();
         const list = await tools();
-        expect(list.map((t) => t.name).sort()).toEqual(['site_actions_list', 'site_block_packs_list', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_publish', 'site_script_set', 'site_scripts_list', 'site_sites_list', 'site_theme_apply', 'site_themes_list', 'site_themes_store_list']);
+        expect(list.map((t) => t.name).sort()).toEqual(['site_actions_list', 'site_block_packs_list', 'site_blocks_catalog', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_maintenance_set', 'site_page_create', 'site_page_get', 'site_page_update', 'site_pages_list', 'site_part_get', 'site_parts_list', 'site_publish', 'site_script_set', 'site_scripts_list', 'site_sites_list', 'site_theme_apply', 'site_themes_list', 'site_themes_store_list']);
         const hint = (name: string) => list.find((t) => t.name === name).annotations;
         for (const name of ['site_sites_list', 'site_actions_list', 'site_scripts_list', 'site_pages_list', 'site_page_get', 'site_parts_list', 'site_part_get', 'site_blocks_catalog', 'site_block_packs_list', 'site_data_collections', 'site_datasets_list', 'site_form_submissions_list', 'site_themes_list', 'site_themes_store_list']) expect(hint(name)).toEqual({ readOnlyHint: true });
         for (const name of ['site_page_create', 'site_page_update', 'site_publish', 'site_theme_apply']) expect(hint(name)?.readOnlyHint).toBeUndefined();
@@ -198,6 +198,11 @@ describe('site MCP tools', () => {
         const catalog = await call('site_blocks_catalog');
         expect(catalog.structuredContent.blocks.map((b: any) => b.type)).toContain('hero');
         expect((await call('site_page_get', { id: 'nope' })).isError).toBe(true);
+        // maintenance: on with a message and a Retry-After, then off; bad input is an error result
+        const on = await call('site_maintenance_set', { siteId: site.id, on: true, message: 'Back soon', retryAfter: 120 });
+        expect([on.isError ?? false, on.structuredContent]).toEqual([false, expect.objectContaining({ maintenance: true, message: 'Back soon', retryAfter: 120 })]);
+        expect((await call('site_maintenance_set', { siteId: site.id, on: true, retryAfter: 0 })).isError).toBe(true);
+        expect((await call('site_maintenance_set', { siteId: site.id, on: false })).structuredContent).toMatchObject({ maintenance: false });
         expect((await call('site_pages_list', {})).isError).toBe(true);
     });
 

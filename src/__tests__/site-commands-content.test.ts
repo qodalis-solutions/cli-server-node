@@ -1,7 +1,7 @@
 /** The site commands for menus, media and forms: success, validation error, permission refusal, not found, the round trips, --yes, targets. */
 import { describe, expect, it } from 'vitest';
 import type { FileService } from './../filesystem/file-service';
-import { PNG } from './site/site-test-helpers';
+import { PNG, publish } from './site/site-test-helpers';
 import { cleanup, json } from './site/commands-helpers';
 
 const t = cleanup();
@@ -174,5 +174,41 @@ describe('site forms', () => {
         expect((await run('site forms export Demo:Contact', tokens.forms)).exitCode).toBe(0);
         const noEdit = await run('site forms rm Demo:Contact --yes', tokens.reader);
         expect(noEdit.plain + JSON.stringify(noEdit.body)).toMatch(/site:edit/);
+    });
+});
+
+describe('site maintenance', () => {
+    it('shows the state, turns it on with a message and a Retry-After, answers 503 with them, turns it off; refuses what is not valid', async () => {
+        const { h, a, run, site } = await t.start();
+        expect((await run('site maintenance Demo')).plain).toMatch(/is not in maintenance/);
+        expect(json((await run('site maintenance Demo --json')).text)).toEqual({ siteId: site.id, maintenance: false, message: '', retryAfter: null });
+        expect((await run('site maintenance')).plain).toMatch(/usage: site maintenance/);
+        expect((await run('site maintenance Demo maybe')).plain).toMatch(/site maintenance <site> \[on\|off\]/);
+        expect((await run('site maintenance Demo on --retry-after soon')).plain).toMatch(/whole number of seconds/);
+        expect((await run('site maintenance Demo on --retry-after 0')).plain).toMatch(/1 to 86400/);
+        expect((await run('site maintenance nope on')).plain).toMatch(/site not found/);
+        const on = await run('site maintenance Demo on --message "Back at noon" --retry-after 3600');
+        expect(on.plain).toMatch(/in maintenance \(503, Retry-After 3600\)/);
+        expect((await run('site maintenance Demo')).plain).toMatch(/Retry-After 3600\): Back at noon/);
+        expect(json((await run('site maintenance Demo --json')).text)).toMatchObject({ maintenance: true, message: 'Back at noon', retryAfter: 3600 });
+        // published sites answer 503 with it
+        await run('site maintenance Demo off');
+        await publish(a, site.id, [site.homePageId]);
+        await run('site maintenance Demo on --message "Back at noon" --retry-after 3600');
+        const down = await h.http().get('/demo');
+        expect([down.status, down.headers['retry-after']]).toEqual([503, '3600']);
+        expect((await run('site maintenance Demo off')).plain).toMatch(/out of maintenance/);
+        expect(json((await run('site maintenance Demo --json')).text).maintenance).toBe(false);
+        // without a Retry-After the answer is 300
+        await run('site maintenance Demo on');
+        expect((await h.http().get('/demo')).headers['retry-after']).toBe('300');
+    });
+
+    it('needs site:read to look and site:admin to change', async () => {
+        const { h, run } = await t.start();
+        const tokens = await t.protectServer(h, { reader: ['commands:execute', 'site:read'], admin: ['commands:execute', 'site:read', 'site:admin'] });
+        expect((await run('site maintenance Demo', tokens.reader)).plain).toMatch(/not in maintenance/);
+        expect((await run('site maintenance Demo on', tokens.reader)).plain).toMatch(/forbidden|permission/i);
+        expect((await run('site maintenance Demo on', tokens.admin)).plain).toMatch(/in maintenance/);
     });
 });
