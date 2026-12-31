@@ -630,6 +630,30 @@ describe('which tools the model gets', () => {
         expect((none.provider as unknown as { requests: AiChatRequest[] }).requests[0].system).not.toContain('Guide for this request');
     });
 
+    it('a call that failed is not run again in the same turn, but the same call may run in the next turn; a successful call repeats freely; built-ins count', async () => {
+        const h = await harness({ script: [[call('c1', 't_fail', { q: 'x', nested: { a: 1, b: 2 } }), END_CALLS], [call('c2', 't_fail', { nested: { b: 2, a: 1 }, q: 'x' }), call('c3', 't_read', { q: 'a' }), call('c4', 't_read', { q: 'a' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP], [call('c5', 't_fail', { q: 'x', nested: { a: 1, b: 2 } }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        expect(results.map((r) => [r.callId, r.isError])).toEqual([['c1', true], ['c2', true], ['c3', false], ['c4', false]]);
+        expect(results[1].text).toBe('You already made this exact call in this turn and it failed with: failed:x. Change the arguments, use another tool, or tell the person what is missing.');
+        expect(h.log.calls.filter((c) => c.tool === 't_fail')).toHaveLength(1);
+        expect(h.log.calls.filter((c) => c.tool === 't_read')).toHaveLength(2);
+        await h.runner.send(conv.id, h.caller, message('again'));
+        await h.runner.idle(conv.id);
+        expect(h.log.calls.filter((c) => c.tool === 't_fail')).toHaveLength(2);
+    });
+
+    it('a failed built-in call is not run again either', async () => {
+        const h = await harness({ script: [[call('c1', 'guide_read', { topic: 'nope' }), END_CALLS], [call('c2', 'guide_read', { topic: 'nope' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('go'));
+        await h.runner.idle(conv.id);
+        const results = (await h.messages(conv.id)).filter((m) => m.role === 'tool').map((m) => m.result!);
+        expect(results[1].text).toContain('You already made this exact call in this turn and it failed with: Unknown topic: nope');
+    });
+
     it('an empty answer gets one more step with a note that is not stored; its text is the answer', async () => {
         const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [END_STOP], [{ type: 'text', delta: 'Here it is.' }, END_STOP]] });
         const conv = await h.conversation();
@@ -638,10 +662,10 @@ describe('which tools the model gets', () => {
         const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
         expect(requests).toHaveLength(3);
         const note = requests[2].messages[requests[2].messages.length - 1];
-        expect(note).toEqual({ role: 'user', parts: [{ kind: 'text', text: 'Write your answer for the person now, from the tool results above.' }] });
-        expect(JSON.stringify(requests[1].messages)).not.toContain('Write your answer');
+        expect(note).toEqual({ role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. Call the tool you need now, or write the answer for the person.' }] });
+        expect(JSON.stringify(requests[1].messages)).not.toContain('Your last step had no answer');
         const stored = await h.messages(conv.id);
-        expect(JSON.stringify(stored)).not.toContain('Write your answer');
+        expect(JSON.stringify(stored)).not.toContain('Your last step had no answer');
         expect(stored.filter((m) => m.role === 'user')).toHaveLength(1);
         expect(JSON.stringify(stored[stored.length - 1])).toContain('Here it is.');
         expect(await doneOf(h, conv.id)).toMatchObject({ status: 'completed' });

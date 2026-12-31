@@ -112,6 +112,7 @@ export function fakeTools(log: ToolLog, startSlow: () => void, writeAudit?: (ent
             ['v'],
             async (a) => text(`changed:${a.v}`),
         ),
+        tool('t_fail', 'Reads a thing and fails', { annotations: { readOnlyHint: true } }, { q: { type: 'string' }, nested: { type: 'object' } }, [], async (a) => ({ text: `failed:${a.q ?? ''}`, isError: true })),
         tool('t_flex', 'A call whose class depends on its arguments', { classify: (a) => (a.mode === 'delete' ? 'destructive' : 'change') }, { mode: { type: 'string' } }, ['mode'], async (a) => text(`flex:${a.mode}`)),
         tool('t_wide', 'Returns long text and long blocks', { annotations: { readOnlyHint: true } }, {}, [], async () => ({ text: 'x'.repeat(600_000), blocks: [{ type: 'text', value: 'y'.repeat(600_000) }], isError: false })),
         tool('t_utf8', 'Returns long multi-byte text', { annotations: { readOnlyHint: true } }, {}, [], async () => text('é'.repeat(700_000))),
