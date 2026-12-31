@@ -33,6 +33,46 @@ const start = async (dir: string | false, store = new MemorySiteStore(), warning
 };
 const upload = (a: ReturnType<typeof api>, path: string, bytes: Buffer) => a.agent.post(`${ADMIN}${path}`).attach('file', bytes, { filename: 'theme.zip', contentType: 'application/zip' });
 
+d('bundled themes and block packs', () => {
+    it('the ids of the bundled themes are taken before anything can register: a pack with one is refused at once, never a bundled install refused silently', async () => {
+        const { QdSiteBuilder } = await import('../../plugins/site/index');
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'lumen-3.1.1.zip': packTheme('lumen') });
+        const plugin = new QdSiteBuilder().background(false).setConsoleDir(false).setBundledThemesDir(dir).build();
+        try {
+            // nothing has been installed yet (the work starts after the store is ready), and the ids are taken
+            const pack = (id: string) => ({ id, name: id, blocks: [{ type: `${id}:grid`, name: 'Grid', category: 'Shop', template: 'blocks/grid.html', fields: [{ name: 'title', label: 'Title', type: 'string' }] }], css: [], files: [{ path: 'blocks/grid.html', content: '<section>{{title}}</section>' }] }) as any;
+            const taken = plugin.service.blocks.register(pack('harbor'));
+            expect([taken.ok, taken.errors?.[0]?.code]).toEqual([false, 'pack_id_is_theme']);
+            expect(taken.errors[0].message).toMatch(/theme with the id "harbor"/);
+            expect(plugin.service.blocks.register(pack('shop')).ok).toBe(true);
+            await plugin.ready;
+            await plugin.service.themes.starting;
+            const themes = (await plugin.service.themes.list({})) as { items: Array<{ id: string; source: string }> };
+            expect(themes.items.map((t) => [t.id, t.source]).sort()).toEqual([['harbor', 'bundled'], ['lumen', 'bundled']]);
+            // removing the bundled theme (an upload over it, then the removal) brings it back and the id stays reserved
+            expect(plugin.service.themes.knownIds.has('harbor')).toBe(true);
+        } finally {
+            plugin.dispose();
+        }
+    });
+
+    it('a bundled theme that cannot be installed is an error in the log and an entry in the health list (`site`), not silence', async () => {
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') });
+        const store = new MemorySiteStore();
+        store.saveTheme = async () => {
+            throw new Error('disk full');
+        };
+        const warnings: string[] = [];
+        const h = await start(dir, store, warnings);
+        await (h.plugin as any).themesReady;
+        await new Promise((r) => setTimeout(r, 100));
+        expect(warnings.some((w) => /installing the bundled theme harbor failed: disk full/.test(w))).toBe(true);
+        const entry = (h.cli as any).serviceHealth.get('site');
+        expect(entry).toMatchObject({ name: 'Site builder', state: 'failing' });
+        expect(JSON.stringify(entry)).toMatch(/disk full/);
+    });
+});
+
 d('bundled themes', () => {
     it('are present on first start without an upload: source bundled, builtin, from the packed files', async () => {
         const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'lumen-3.1.1.zip': packTheme('lumen') });

@@ -387,6 +387,26 @@ export function withSuffix(base: string, suffix: string, max: number): string {
 export const nameKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 
 /** Control characters (C0, C1 and DEL, NUL included) are removed from a text of a build log. */
+/** The types of the blocks in documents (any depth: the `blocks` and `children` lists of the trees); a text that merely contains `"type":"x"` is not a block. */
+export function blockTypesOf(documents: unknown): Set<string> {
+    const out = new Set<string>();
+    const walk = (node: unknown, depth: number): void => {
+        if (depth > 200 || node === null || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+            for (const item of node) walk(item, depth + 1);
+            return;
+        }
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+            if ((key === 'blocks' || key === 'children') && Array.isArray(value)) {
+                for (const block of value) if (block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string') out.add((block as { type: string }).type);
+            }
+            walk(value, depth + 1);
+        }
+    };
+    walk(documents, 0);
+    return out;
+}
+
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
 
 /** The warnings of a build as they are stored: no control characters, each at most 500 code points, at most 100 lines (more: the first 99 and `… and N more`). */
@@ -2906,21 +2926,23 @@ export class SiteService {
      * The blocks of packs that name `publicRoutes` on a page whose theme script runs sandboxed (an uploaded theme's script, none of the owner's): the page has no origin, so the
      * block cannot reach its data. `documents` is the text of the pages and parts (a bundle's, or the live version's stored source).
      */
-    private async originWarnings(themeId: string | null | undefined, scripts: SiteScript[] | undefined, documents: string): Promise<Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }>> {
+    private async originWarnings(themeId: string | null | undefined, scripts: SiteScript[] | undefined, documents: unknown): Promise<Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }>> {
         const record = themeId ? await this.store.getTheme(themeId) : undefined;
         if (!record || !record.hasScripts || !this.themes.scriptsActive(record) || isTrustedTheme(record)) return [];
         if ((scripts ?? []).some((x) => x.enabled)) return [];
         const out: Array<{ code: 'pack_needs_origin'; params: { block: string; pack: string; theme: string } }> = [];
+        // the block types the documents really use (the blocks of the tree), not a text that happens to contain `"type":"..."`
+        const used = blockTypesOf(documents);
         for (const pack of this.blocks.bundlePacks()) {
             if (!pack.publicRoutes?.length) continue;
-            for (const block of pack.blocks) if (documents.includes(`"type":${JSON.stringify(block.type)}`)) out.push({ code: 'pack_needs_origin', params: { block: block.type, pack: pack.id, theme: record.id } });
+            for (const block of pack.blocks) if (used.has(block.type)) out.push({ code: 'pack_needs_origin', params: { block: block.type, pack: pack.id, theme: record.id } });
         }
         return out;
     }
 
     /** The same as a publish warning (text), for a bundle about to be built. */
     private async packOriginTexts(bundle: SiteBundle): Promise<string[]> {
-        const found = await this.originWarnings(bundle.theme?.id, bundle.site.scripts, JSON.stringify([bundle.pages, bundle.parts ?? []]));
+        const found = await this.originWarnings(bundle.theme?.id, bundle.site.scripts, [bundle.pages, bundle.parts ?? []]);
         return found.map((w) => `pack_needs_origin: The block ${w.params.block} (${w.params.pack}) cannot load its data on this page while the script of the theme "${w.params.theme}" is sandboxed; trust the theme or switch its script off`);
     }
 
@@ -2928,7 +2950,14 @@ export class SiteService {
     async packOriginWarnings(site: SiteRecord) {
         const source = site.activeVersionId ? await this.store.getVersionSource(site.activeVersionId) : undefined;
         const version = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
-        return source && version ? this.originWarnings(version.themeId, site.scripts, source) : [];
+        if (!source || !version) return [];
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(source);
+        } catch {
+            return [];
+        }
+        return this.originWarnings(version.themeId, site.scripts, parsed);
     }
 
     /** Whether the scripts of the site's theme run on its pages now, and why not: `site_scripts` (the owner's own scripts are on and the theme is not trusted), `policy` (the server's `themeScripts`), or `none` (the theme has none). For the Console. */

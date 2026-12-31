@@ -348,6 +348,17 @@ describe('who may register what (review 3 Lows)', () => {
         expect(blocks.unregister('shop-extra')).toBe(true);
     });
 
+    it('a text that merely contains "type":"weather:forecast" gives no pack_needs_origin; a block of that type does, also deep in the tree', async () => {
+        const { blockTypesOf } = await import('../../plugins/site/service');
+        const text = '{"type":"shop:grid"} is how a block looks in JSON';
+        const doc = (blocks: unknown[]) => ({ document: { version: 1, blocks } });
+        expect([...blockTypesOf([doc([{ id: 'b1', type: 'richText', settings: { body: text } }])])]).toEqual(['richText']);
+        expect([...blockTypesOf([doc([{ id: 'b1', type: 'columns', children: [{ id: 'b2', type: 'columns', children: [{ id: 'b3', type: 'shop:grid', settings: {} }] }] }])])].sort()).toEqual(['columns', 'shop:grid']);
+        // odd spacing and key order do not hide a block; a setting named type is not a block
+        expect([...blockTypesOf({ pages: [{ document: { blocks: [{ settings: {}, id: 'x', type: 'shop:grid' }] } }] })]).toEqual(['shop:grid']);
+        expect([...blockTypesOf([{ blocks: [{ id: 'a', type: 'hero', settings: { link: { type: 'shop:grid' } } }] }])]).toEqual(['hero']);
+    });
+
     it('a pack and a theme never share an id, in either order', async () => {
         const { a, h, blocks } = await start();
         const up = hasEngineThemes ? await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' }) : undefined;

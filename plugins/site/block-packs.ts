@@ -168,6 +168,14 @@ export class SiteBlockPacks {
         return this.packs.has(id) && !this.isDisabled(id);
     }
 
+    /**
+     * A gate for the public routes a plugin declares for its pack (`publicRoutes`): `(req, res, next)` answers 404 while the pack is not registered or is switched off
+     * (Settings, Plugin blocks), else goes on. A plugin puts it in front of its own handler (or tests `has` in its own `enabled` hook): the site plugin decides, the plugin's route obeys.
+     */
+    gate(id: string): (req: unknown, res: { status(code: number): { json(body: unknown): unknown } }, next: () => void) => void {
+        return (_req, res, next) => (this.has(id) ? next() : void res.status(404).json({ error: 'not found' }));
+    }
+
     /** Whether a plugin has registered the pack (switched off or not). */
     registered(id: string): boolean {
         return this.packs.has(id);

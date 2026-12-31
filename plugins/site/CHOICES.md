@@ -516,3 +516,10 @@ SVG is a site media type (`image/svg+xml`, extension `svg`) from **every** sourc
 - **A refusal that is the server's fault does not cost the visitor** a press: the flow (there, published, on) is checked before the visitor's budget is used (`flow_unavailable` 503).
 - **The page a no-script press goes back to** is a page that is live in the site's active version, else the site's root: a path the visitor made up never becomes the 303 target (nor the event's `pagePath`).
 - **An event recipe whose effect needs a plugin that is missing** (`do: email-me` without messaging) is 409 `recipe_needs`, not 400.
+
+## Block packs: review rules (Python port)
+
+- **Bundled theme ids are reserved first.** `startBundled` reads the ids from the packaged file names (`<id>-<version>.zip`) before anything else can register, so a pack cannot take one (`pack_id_is_theme`, "a theme with the id ... is installed"), and removing a bundled theme leaves its id reserved. A bundled theme that cannot be installed for any reason but "another copy installed it at the same moment" is a warning in the log and a `failing` entry `site` ("Site builder") in the health list.
+- **A switched-off pack's public routes answer 404.** The site plugin decides (`blocks.has(id)`, and `blocks.gate(id)` as an Express middleware for any plugin); the plugin's route obeys (weather: `enabled: () => blocks.has('weather')`).
+- **`pack_needs_origin` reads the block tree**: the types in the `blocks` and `children` lists at any depth, never a substring of the text (a text that contains `"type":"weather:forecast"` is not a block).
+- **The address a public limit counts** is `ipKey` of the abstractions (an IPv6 address by its /56, an IPv4-mapped one as IPv4), for the site actions and for the weather public route. Behind a reverse proxy every visitor has the proxy's address unless the server trusts it (`trust proxy` of the host application): without that all visitors share one bucket.

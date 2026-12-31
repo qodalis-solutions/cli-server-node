@@ -5,6 +5,7 @@
  * and a sandboxed page has no origin of its own).
  */
 import { Router, type Request, type Response } from 'express';
+import { ipKey } from '@qodalis/server-abstractions';
 import { mapWeatherForecast, PlaceNotFoundError, type WeatherCache } from './weather-data';
 
 /** The address the route is mounted at (also the `publicRoutes` entry of the block pack). */
@@ -22,18 +23,6 @@ const CITY = /^[\p{L}\p{M}][\p{L}\p{M} .,'’-]*$/u;
 /** What a city is looked up and cached by: trimmed, case folded, spaces collapsed. */
 export const normalCity = (city: string): string => city.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en');
 
-/** The address a limit counts: an IPv6 address by its /64, an IPv4-mapped one as IPv4. */
-function addressKey(ip: string | undefined): string {
-    if (!ip) return 'unknown';
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-    if (mapped) return mapped[1];
-    if (!ip.includes(':')) return ip;
-    const [left, right = ''] = ip.split('%')[0].split('::');
-    const groups = left ? left.split(':') : [];
-    const tail = right ? right.split(':') : [];
-    const full = ip.includes('::') ? [...groups, ...Array(Math.max(0, 8 - groups.length - tail.length)).fill('0'), ...tail] : groups;
-    return full.slice(0, 4).join(':').toLowerCase();
-}
 
 /** The most upstream lookups (cache misses) the route makes a minute for everybody together. */
 export const UPSTREAM_CALLS_PER_MINUTE = 30;
@@ -95,7 +84,7 @@ export function createWeatherPublicRouter(cache: WeatherCache, _defaultLocation:
 
     router.get('/forecast', async (req: Request, res: Response) => {
         if (options.enabled && !options.enabled()) return void res.status(404).json({ error: 'not found' });
-        if (!allowed(addressKey(req.ip))) return json(req, res, 429, { error: 'too many requests' });
+        if (!allowed(ipKey(req.ip) ?? 'unknown')) return json(req, res, 429, { error: 'too many requests' });
         const rawCity = req.query.city;
         const rawUnits = req.query.units;
         if (typeof rawCity !== 'string' || (rawUnits !== undefined && typeof rawUnits !== 'string')) return json(req, res, 400, { error: 'city is required; city and units are text' });

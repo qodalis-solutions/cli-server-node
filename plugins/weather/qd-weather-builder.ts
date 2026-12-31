@@ -15,6 +15,8 @@ interface SiteBlocks {
     unregister(id: string): boolean;
     /** Whether a page of this origin is served by a site on its own host name (the route then sends it a CORS header). */
     originAllowed?(origin: string): Promise<boolean>;
+    /** Whether the pack is registered and not switched off in the site builder (Settings, Plugin blocks): a switched-off pack's public routes answer 404. */
+    has?(id: string): boolean;
 }
 
 export interface QdWeatherPluginResult {
@@ -107,7 +109,7 @@ export class QdWeatherBuilder {
         return {
             prefix: '/api/v1/qd/weather',
             router: createWeatherController(cache, defaultLocation),
-            assetRoutes: [{ prefix: WEATHER_PUBLIC_PREFIX, handler: createWeatherPublicRouter(cache, defaultLocation, { enabled: () => !!blocks, originAllowed: (origin) => blocks?.originAllowed?.(origin) ?? false }) }],
+            assetRoutes: [{ prefix: WEATHER_PUBLIC_PREFIX, handler: createWeatherPublicRouter(cache, defaultLocation, { enabled: () => !!blocks && (blocks.has ? blocks.has('weather') : true), originAllowed: (origin) => blocks?.originAllowed?.(origin) ?? false }) }],
             publicRoutes: [`GET ${WEATHER_PUBLIC_PREFIX}/*`],
             module: new WeatherModule({ defaultLocation, fetch: watched }),
             installedPlugin: weatherInstalledPlugin,

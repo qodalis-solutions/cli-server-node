@@ -385,3 +385,7 @@ implementation: choices where the spec was silent are listed in `CHOICES.md` nex
 ### Warnings of apply, add, create from a theme and export
 
 Every warning is `{ code, message, params }` (English message, `params` the values it names, for a client that translates). Codes: `media_skipped` (count, files), `form_created` (form), `form_reused` (form), `part_missing` (kind[, name]), `menu_missing` (kind, count: the site has no menu at all), `palette_kept` (colours), `blocks_unavailable` (count, from, to), `menu_left_out` (count), `shared_inlined` (count), `shared_left_out` (count), `picture_left_out` (count), `font_not_exported` (font), `font_included` (font). Menu binding rule: the header menu block shows the menu asked for, else the one the site's current header uses, else the site's header menu setting, else its first menu; the footer one the menu asked for, else the current footer's, else the site's footer menu setting, else the header's.
+
+## Behind a reverse proxy
+
+The public limits (button presses, the weather forecast route) count the visitor's address as Express reports it (`req.ip`). Behind a proxy that address is the proxy's unless the host application sets `trust proxy` (`app.set('trust proxy', ...)`, or the option of `createQdServer`): configure it, or every visitor shares one bucket and a few visitors use it up. An IPv6 address counts by its /56.

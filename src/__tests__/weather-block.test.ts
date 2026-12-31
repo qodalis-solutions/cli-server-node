@@ -42,6 +42,28 @@ async function start(fetchFn: WeatherFetch, mountWeather = true) {
     return { h, weather, a: api(h) };
 }
 
+describe('a switched-off pack and its public route', () => {
+    it('Settings, Plugin blocks: while the pack weather is off its forecast route answers 404, switched on again it answers 200', async () => {
+        const { fn } = fakeFetch();
+        const { a } = await start(fn);
+        expect((await a.agent.get('/api/qd/weather/public/forecast?city=Paris')).status).toBe(200);
+        expect((await a.put('/block-packs/weather/disabled', { disabled: true })).body.disabled).toBe(true);
+        const off = await a.agent.get('/api/qd/weather/public/forecast?city=Paris');
+        expect([off.status, off.body]).toEqual([404, { error: 'not found' }]);
+        expect((await a.put('/block-packs/weather/disabled', { disabled: false })).body.disabled).toBe(false);
+        expect((await a.agent.get('/api/qd/weather/public/forecast?city=Paris')).status).toBe(200);
+    });
+
+    it('the gate of the site plugin (blocks.gate) is for any plugin\'s route: 404 while the pack is off or not registered', async () => {
+        const { h } = await start(fakeFetch().fn, false);
+        const blocks = (h.plugin as any).service.blocks;
+        const seen: number[] = [];
+        const res = () => ({ status: (code: number) => ({ json: () => void seen.push(code) }) });
+        blocks.gate('weather')({}, res(), () => void seen.push(200));
+        expect(seen).toEqual([404]);
+    });
+});
+
 describe('the public forecast route', () => {
     it('answers without credentials, in metric or imperial, with a short cache and no CORS header; the place is looked up once whatever its spelling', async () => {
         const { fn, urls } = fakeFetch();
@@ -55,6 +77,13 @@ describe('the public forecast route', () => {
         expect(f.body.days.map((d: any) => [d.min, d.max])).toEqual([[32, 50], [41, 68], [50, 86]]);
         expect((await a.agent.get('/api/qd/weather/public/forecast?city=pa%20%20ris')).status).toBe(200);
         expect(urls.filter((u) => /geocoding/.test(u)).map((u) => new URL(u).searchParams.get('name'))).toEqual(['Paris', 'pa ris']);
+    });
+
+    it('the limit counts the address by the shared helper: an IPv6 address by its /56, an IPv4-mapped one as IPv4', async () => {
+        const { ipKey } = await import('@qodalis/server-abstractions');
+        expect(ipKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
+        expect(ipKey('2001:db8:1:2:3:4:5:6')).toBe(ipKey('2001:db8:1:2:ffff::1'));
+        expect(ipKey('2001:db8:1:2:3:4:5:6')).not.toBe(ipKey('2001:db8:1:200::1'));
     });
 
     it('only the origin of a site on its own host name gets a CORS header (exactly that origin)', async () => {

@@ -162,6 +162,8 @@ export class SiteThemes {
 
     /** The ids of the installed themes, kept in memory so the block packs can check theirs without waiting (filled when the bundled themes are done, and on every install and removal). */
     readonly knownIds = new Set<string>();
+    /** The ids of the themes packaged with the server (from the file names), known before they are installed. */
+    private readonly bundledIds = new Set<string>();
 
     /** Resolves when the bundled themes are installed (every read waits for it); never rejects. */
     private starting: Promise<void> = Promise.resolve();
@@ -176,7 +178,18 @@ export class SiteThemes {
      * Reads the packed themes of `dir` (`<id>-<version>.zip`) and installs each one that the server does not have, or has in an older version, with source `bundled`
      * (an upload of the same or a newer version stays). A file that is not a valid theme, or a theme that fails to install, is logged and skipped: the server always starts.
      */
-    startBundled(dir: string | undefined, afterStore: Promise<void>, warn: (message: string) => void): Promise<void> {
+    startBundled(dir: string | undefined, afterStore: Promise<void>, warn: (message: string) => void, problem?: (message: string) => void): Promise<void> {
+        // The ids of the bundled themes are taken before anything else can register: they are in the names of the packaged files (`<id>-<version>.zip`), so a block pack cannot
+        // take one while the themes are still being installed
+        if (dir && existsSync(dir)) {
+            for (const name of readdirSync(dir)) {
+                const m = /^([a-z][a-z0-9-]{1,39})-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.zip$/.exec(name);
+                if (m) {
+                    this.bundledIds.add(m[1]);
+                    this.knownIds.add(m[1]);
+                }
+            }
+        }
         this.starting = (async () => {
             try {
                 await afterStore;
@@ -197,8 +210,14 @@ export class SiteThemes {
                         if (installed && compareVersions(installed.version, b.manifest.version) >= 0) continue;
                         await this.install(b.manifest, b.files, b.bytes, START_CALLER, { source: 'bundled', replace: true, downgrade: true, silent: true });
                     } catch (err) {
-                        // another copy of the server installed it at the same moment (409), or the store failed: the next start tries again
-                        if (!(err instanceof SiteError && err.status === 409)) warn(`site: installing the bundled theme ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+                        // another copy of the server installed it at the same moment (409), or the store failed: the next start tries again. A bundled theme that cannot be installed
+                        // for any other reason (its id taken by a block pack, say) is an error, in the log and in the health list, never silent.
+                        const sameMoment = err instanceof SiteError && err.status === 409 && err.code !== 'pack_id';
+                        if (!sameMoment) {
+                            const message = `site: installing the bundled theme ${id} failed: ${err instanceof Error ? err.message : String(err)}`;
+                            warn(message);
+                            problem?.(message);
+                        }
                     }
                 }
             } catch (err) {
@@ -568,7 +587,7 @@ export class SiteThemes {
                 throw inUse();
             }
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
-            this.knownIds.delete(id);
+            if (!this.bundledIds.has(id)) this.knownIds.delete(id);
             removed = { name: theme.name, version: theme.version, source: theme.source };
             // A bundled theme that an upload replaced goes back to the bundled copy (in the same lock: an upload cannot slip in between)
             const bundled = this.bundled.get(id);

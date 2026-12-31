@@ -1,3 +1,4 @@
+import { ipKey, ipWideKey } from '@qodalis/server-abstractions';
 import { randomBytes } from 'crypto';
 import { validateSiteActions, type SiteAction } from '@qodalis/site-engine';
 import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormRecord, type PageRecord, type PartRecord, type SiteRecord, SITE_PUBLIC_PREFIX } from './model';
@@ -101,29 +102,8 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const ACTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The address a limit counts: an IPv6 address by its /56 (one person holds billions of /64s), an IPv4-mapped one as IPv4. */
-export function ipKey(ip: string | undefined): string | undefined {
-    return v6Prefix(ip, 56);
-}
-
-/** The wider bucket of an IPv6 address (its /48, what a home or an office is given); undefined for IPv4 (no second bucket). */
-export function ipWideKey(ip: string | undefined): string | undefined {
-    return ip && ip.includes(':') && !/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip) ? v6Prefix(ip, 48) : undefined;
-}
-
-function v6Prefix(ip: string | undefined, bits: 48 | 56): string | undefined {
-    if (!ip) return ip;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-    if (mapped) return mapped[1];
-    if (!ip.includes(':')) return ip;
-    const [head] = ip.split('%');
-    const [left, right = ''] = head.split('::');
-    const groups = left ? left.split(':') : [];
-    const tail = right ? right.split(':') : [];
-    const full = (head.includes('::') ? [...groups, ...Array(Math.max(0, 8 - groups.length - tail.length)).fill('0'), ...tail] : groups).map((g) => parseInt(g || '0', 16) || 0);
-    const keep = full.slice(0, bits === 48 ? 3 : 4).map((g, i) => (bits === 56 && i === 3 ? g & 0xff00 : g));
-    return keep.map((g) => g.toString(16)).join(':') + `::/${bits}`;
-}
+// The address a limit counts is shared with the other plugins that limit public requests (see client-address.ts of the abstractions)
+export { ipKey, ipWideKey };
 
 /** A value as one line of text: control characters (CR, LF, NUL, ...) are removed, so it can be put in a subject or a header. */
 const oneLine = (value: string): string => value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();

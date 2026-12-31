@@ -474,3 +474,4 @@ export { actorsEmpty, actorsMatch, actorKeys, validateActors } from './definitio
 export type { FlowActors, FlowActorCandidate, ActorIssue } from './definitions/actors';
 export * from './events/qd-scheduled-event';
 export * from './site-data';
+export * from './client-address';

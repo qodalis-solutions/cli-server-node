@@ -1,6 +1,6 @@
 import type { Router, RequestHandler, Request, Response } from 'express';
 import type { IQdPluginServices, AuditEntry, QdEventDeclaration, QdConsoleModulePage, QdInstalledPlugin, IQdEventBus, ICliModule, IQdNotifications, IQdJob, QdJobOptions } from '@qodalis/server-abstractions';
-import { SITE_DATA_CHANGED_EVENT, eventFields, type FlowStepType } from '@qodalis/server-abstractions';
+import { SITE_DATA_CHANGED_EVENT, eventFields, registerPluginHealth, type FlowStepType, type QdPluginHealthHandle } from '@qodalis/server-abstractions';
 import type { QdDatabases, QdMigrationSource, QdSqlConnection } from '@qodalis/server-plugin-databases';
 import { CliSiteCommandProcessor } from './commands';
 import { SITE_PERMISSION_ENTRIES, SITE_PREFIX, createSiteController } from './controller';
@@ -331,10 +331,17 @@ export class QdSiteBuilder {
             timer.unref();
         }
 
+        // A bundled theme that cannot be installed is an error in the log and an entry in the health list (`site`); the handle exists once the server hands its services over
+        let health: QdPluginHealthHandle | undefined;
+        let bundledFailure: string | undefined;
+        const bundledProblem = (message: string): void => {
+            bundledFailure = message;
+            health?.failing(message);
+        };
         const ready = store.ready;
         ready.catch((err) => warn('startup', err));
         // The bundled themes are installed once the store is ready; reads of themes wait for it, the server does not
-        const themesReady = service.themes.startBundled(this.bundledThemesDir === false ? undefined : (this.bundledThemesDir ?? defaultBundledThemesDir(__dirname)), ready, (m) => this.serviceOptions.logger?.warn(m));
+        const themesReady = service.themes.startBundled(this.bundledThemesDir === false ? undefined : (this.bundledThemesDir ?? defaultBundledThemesDir(__dirname)), ready, (m) => this.serviceOptions.logger?.warn(m), (m) => bundledProblem(m));
         // store trust is checked on a timer (and once at start), not only when someone lists themes
         if (this.backgroundWork) service.themeStore.start(themesReady);
         const page = siteConsolePage(this.consoleDir);
@@ -366,6 +373,10 @@ export class QdSiteBuilder {
             themesReady,
             // The server hands its services over when the plugin is mounted: the host check of the address check comes from them
             setServices: (services) => {
+                health?.unregister();
+                health = registerPluginHealth(services, 'site', 'Site builder', 'The bundled themes');
+                if (bundledFailure) health.failing(bundledFailure);
+                else void themesReady.then(() => (bundledFailure ? health?.failing(bundledFailure) : health?.ok()));
                 // The file service of the filesystem plugin, unless the host gave one with `useFiles`
                 if (!this.filesGiven) this.filesLookup = () => services.get<SiteFiles>('filesystem.files');
                 service.options.pluginStore = () => services.get<PluginStoreApi>('plugin-store');
@@ -411,6 +422,8 @@ export class QdSiteBuilder {
                 { type: SITE_ADDRESS_CHANGED_EVENT, description: 'The address of a site (its path or hosts) was changed', group: 'Site', audience: { permission: SitePermissions.Read }, sample: { siteId: '01H...', siteName: 'Company', pathPrefix: '/shop', hosts: [], previousPathPrefix: '', previousHosts: [], rebuilt: true }, schema: eventFields({ siteId: 'string', siteName: 'string', pathPrefix: 'string', hosts: 'array', previousPathPrefix: 'string', previousHosts: 'array', rebuilt: { type: 'boolean', description: 'A live site was built again for the new address' } }) },
             ],
             dispose: () => {
+                health?.unregister();
+                health = undefined;
                 service.stop();
                 unregisterUsage();
                 if (timer) clearInterval(timer);
