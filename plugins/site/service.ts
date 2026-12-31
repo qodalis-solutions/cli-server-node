@@ -3129,10 +3129,13 @@ export class SiteService {
             if (known && /\.(m?js|cjs)$/i.test(f.path)) {
                 // a client may upload only a script this server knows, byte for byte, under the hash of its body
                 if (known.get(f.path) !== f.content) throw new SiteError(`the script ${f.path} is not one this server knows for the site (a script of its theme or of a block pack it uses, under the hash of its body)`, 400, 'files', 'script_unknown', { path: f.path });
-            } else if (known && THEME_ASSET.test(f.path)) {
-                // a built picture, font or stylesheet: the name holds the hash of the bytes
+            } else if (known && f.path.startsWith('/assets/')) {
+                // every built asset: the name holds the hash of the bytes by the engine's rule for its kind (a theme or pack file and the engine's own `site.<hash>.css`: the first 20 or 12 hex of the SHA-256),
+                // so a name already live (and cached for a year) can never be taken by other bytes; an asset whose name carries no hash has no place in a build
+                const hashed = /\.([0-9a-f]{8,64})\.[a-z0-9]+$/.exec(f.path);
+                if (!hashed) throw bad(`the name of ${f.path} holds no hash of its content`);
                 const bytes = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
-                if (createHash('sha256').update(bytes).digest('hex').slice(0, 20) !== /\.([0-9a-f]{20})\.[a-z0-9]+$/.exec(f.path)![1]) throw bad(`the name of ${f.path} is not the hash of its content`);
+                if (createHash('sha256').update(bytes).digest('hex').slice(0, hashed[1].length) !== hashed[1]) throw bad(`the name of ${f.path} is not the hash of its content`);
             }
             // An item page's file ends in the segment `[key]` (and only that segment may hold brackets)
             const shown = f.path.endsWith('/[key]') ? f.path.slice(0, -'/[key]'.length) || '/' : f.path;

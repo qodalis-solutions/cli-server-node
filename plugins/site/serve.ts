@@ -61,6 +61,9 @@ function regionCollections(file: VersionFileRecord): string[] | null {
     return result;
 }
 
+/** A built asset whose name holds the hash of its bytes: `/assets/<name>.<hash>.<ext>` (8 to 64 hex). */
+const HASHED_ASSET = /^\/assets\/[A-Za-z0-9._-]+\.[0-9a-f]{8,64}\.[a-z0-9]+$/;
+
 export const RESERVED = /^\/(api|ws|qd)(\/|$)/;
 
 /** The site of a request: among the sites whose prefix matches, one that lists the host wins over one with no hosts, then the longest prefix. */
@@ -196,7 +199,8 @@ export function createSiteHandler(service: SiteService, only?: (req: import('exp
                 const isHtml = /^text\/html/i.test(file.contentType);
                 const collections = !isHtml || file.encoding === 'base64' || THEME_ASSET.test(rel) ? null : regionCollections(file);
                 if (!collections) {
-                    baseHeaders(res, rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : maxAge);
+                    // `immutable` only for a name that holds the hash of its content (checked when a client's build came in): any other file keeps the ordinary cache time
+                    baseHeaders(res, HASHED_ASSET.test(rel) ? 'public, max-age=31536000, immutable' : maxAge);
                     // A file a theme or a plugin brought (an SVG above all) never runs anything, whatever the checks missed: sandboxed, nothing loadable, never sniffed
                     // and so does every other file that is not a page (a .xml a browser opens as a document runs no script): sandboxed, nothing loadable, never sniffed
                     if (!isHtml) res.set('Content-Security-Policy', THEME_FILE_CSP);

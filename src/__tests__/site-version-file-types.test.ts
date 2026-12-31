@@ -57,3 +57,42 @@ describe.each(STORES)('files of a version that are not pages (%s store)', (kind)
         expect((await request(h.cli.app).get('/').set({ Accept: 'text/html' })).headers['content-type']).toContain('text/html');
     });
 });
+
+describe.each(STORES)('hashed asset names of an uploaded build (%s store)', (kind) => {
+    it('every /assets/ file carries the hash of its bytes: the engine\'s own site.<12hex>.css under another one\'s name, an unhashed name and a wrong hash are 400; the right one is 201; only hashed names are immutable', async () => {
+        const h = await startSite(kind, { server: { allowedHosts: ['*'] } });
+        harnesses.push(h);
+        const a = api(h);
+        const site = await a.site({ name: 'Shop', pathPrefix: '' });
+        await publish(a, site.id, [site.homePageId]);
+        const bundleRes = await a.post(`/sites/${site.id}/bundle`, { publish: [site.homePageId], unpublish: [] });
+        const built = engine.buildSite(reviveBundle(bundleRes.body.bundle));
+        const css = built.files.find((f: any) => /^\/assets\/site\.[0-9a-f]{12}\.css$/.test(f.path))!;
+        const send = (files: any[]) => a.post(`/sites/${site.id}/versions`, { stamp: bundleRes.body.stamp, publish: [site.homePageId], unpublish: [], files, routes: built.routes });
+        const others = built.files.filter((f: any) => f !== css);
+        // the live stylesheet's exact name with other bytes
+        const defaced = await send([...others, { ...css, content: `${css.content}\nbody{display:none}` }]);
+        expect([defaced.status, defaced.body.code]).toEqual([400, 'invalid_build']);
+        // an asset with no hash in its name, and one whose hash is of something else
+        expect((await send([...built.files, { path: '/assets/extra.css', contentType: 'text/css', content: 'a{}' }])).status).toBe(400);
+        expect((await send([...built.files, { path: '/assets/extra.00000000aaaa.css', contentType: 'text/css', content: 'a{}' }])).status).toBe(400);
+        // untouched: fine, and its stylesheet is immutable
+        expect((await send(built.files)).status).toBe(201);
+        const served = await request(h.cli.app).get(css.path);
+        expect(served.headers['cache-control']).toContain('immutable');
+    });
+
+    it('a file under /assets/ whose name holds no hash is served with the ordinary cache time, never immutable', async () => {
+        const h = await startSite(kind, { server: { allowedHosts: ['*'] } });
+        harnesses.push(h);
+        const a = api(h);
+        const site = await a.site({ name: 'Shop', pathPrefix: '' });
+        await publish(a, site.id, [site.homePageId]);
+        const store = h.plugin.service.store as any;
+        const real = store.getVersionFile.bind(store);
+        store.getVersionFile = async (versionId: string, path: string) => (path === '/assets/plain.css' ? { path, contentType: 'text/css; charset=utf-8', content: 'a{}', etag: '"p1"', status: 200 } : real(versionId, path));
+        const res = await request(h.cli.app).get('/assets/plain.css');
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).not.toContain('immutable');
+    });
+});
