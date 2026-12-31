@@ -157,6 +157,7 @@ describe('ai plugin entry', () => {
         expect(refused?.errors?.effort).toMatch(/reasoning/);
         await expect(set({ model: 'thinker', effort: 'high' })).resolves.toBeUndefined();
         await expect(set({ effort: 'low' })).resolves.toBeUndefined();
+        await expect(set({ model: 'plain', effort: 'off' })).resolves.toBeUndefined();
         // an unknown model: nothing to say against it
         await expect(set({ model: 'unlisted', effort: 'medium' })).resolves.toBeUndefined();
     });

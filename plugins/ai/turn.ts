@@ -63,7 +63,7 @@ export interface AiSettings {
     model: string;
     /** The model for titles, summaries and short completions; empty: the assistant model. */
     smallModel?: string;
-    effort?: 'low' | 'medium' | 'high';
+    effort?: 'off' | 'low' | 'medium' | 'high';
     /** The manual models of the settings (they win over the provider's list). */
     models: AiModelInfo[];
     /** Text the administrator adds to the instructions. */

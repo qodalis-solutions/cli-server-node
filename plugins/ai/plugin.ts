@@ -51,7 +51,7 @@ export const settings: QdConfigSettingDefinition[] = [
     },
     { key: 'model', label: 'Model', description: 'The model of the assistant; it must support tools', type: 'string', required: true, validation: { max: 200 } },
     { key: 'smallModel', label: 'Small model', description: 'The model for titles, summaries and short completions; empty: the model of the assistant', type: 'string', validation: { max: 200 } },
-    { key: 'effort', label: 'Effort', description: 'How much a model that reasons thinks: low, medium or high', type: 'enum', default: 'medium', validation: { options: ['low', 'medium', 'high'] } },
+    { key: 'effort', label: 'Effort', description: 'How much a model that reasons thinks: off (no reasoning, fastest), low, medium or high', type: 'enum', default: 'medium', validation: { options: ['off', 'low', 'medium', 'high'] } },
     {
         key: 'models',
         label: 'Manual models',
@@ -154,7 +154,7 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
             const known = await knownModel(model.trim(), changes);
             if (known && known.capabilities.tools === false) errors.model = `${model.trim()} cannot be the assistant model: it has no tools capability (tools is false)`;
         }
-        if ('effort' in changes && !errors.effort && typeof model === 'string' && model.trim()) {
+        if ('effort' in changes && changes.effort !== 'off' && !errors.effort && typeof model === 'string' && model.trim()) {
             const known = await knownModel(model.trim(), changes);
             if (known && known.capabilities.reasoning === false) errors.effort = `${model.trim()} has no reasoning capability: it takes no effort level`;
         }
@@ -212,7 +212,7 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     const aiSettings = (): AiSettings => ({
         model: text('model').trim(),
         smallModel: text('smallModel').trim(),
-        ...(['low', 'medium', 'high'].includes(text('effort')) ? { effort: text('effort') as AiSettings['effort'] } : {}),
+        ...(['off', 'low', 'medium', 'high'].includes(text('effort')) ? { effort: text('effort') as AiSettings['effort'] } : {}),
         models: manualModels(),
         instructions: text('instructions'),
         tools: list('tools'),
