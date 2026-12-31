@@ -4,7 +4,6 @@ import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormR
 import type { SiteCaller } from './service';
 import type { SiteStore } from './store';
 import { buildRecipeFlow, checkParams, eventLabel, eventRecipe, humanSchedule, isEventRecipe, plainText, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
-import { hostnameOf } from './serve';
 
 type Json = Record<string, unknown>;
 
@@ -79,6 +78,8 @@ export interface PressRequest {
     origin?: string;
     referer?: string;
     host?: string;
+    /** The scheme of the request (`http`/`https`, as Express knows it: it follows `X-Forwarded-Proto` only with `trust proxy`). */
+    scheme?: string;
     userAgent?: string;
     language?: string;
     /** The request has `X-Forwarded-For` but the server does not trust a proxy: every visitor looks like the proxy. */
@@ -441,20 +442,21 @@ export class SiteActions {
         return f && f.hasDraftChanges === true ? { ...f, recipe: undefined } : f;
     }
 
-    private async flowState(flows: FlowsPort | undefined, flowId: string | null | undefined) {
+    private async flowState(flows: FlowsPort | undefined, flowId: string | null | undefined, canReadFlows = false) {
         if (!flowId) return { id: null, name: null, title: null, state: 'unbound' as const, recipe: null as null | { id: string; params: Json } };
         if (!flows) return { id: flowId, name: null, title: null, state: 'no_flows' as const, recipe: null };
         try {
             const f = await this.flowOf(flows, flowId);
             const state = f.publishedVersion === null ? 'unpublished' : f.enabled ? 'on' : 'off';
-            return { id: f.id as string, name: f.name as string, title: f.title as string, state, recipe: f.recipe ? { id: f.recipe.recipe as string, params: f.recipe.params as Json } : null };
+            // what a recipe was given (addresses, project keys, URLs) is for someone who may read flows; the others see which recipe, with no values
+            return { id: f.id as string, name: f.name as string, title: f.recipe && !canReadFlows ? recipeSentence(f.recipe.recipe as string, {}, true) : (f.title as string), state, recipe: f.recipe ? { id: f.recipe.recipe as string, params: canReadFlows ? (f.recipe.params as Json) : {}, ...(canReadFlows ? {} : { masked: true }) } : null };
         } catch {
             return { id: flowId, name: null, title: null, state: 'missing' as const, recipe: null };
         }
     }
 
-    private async view(site: SiteRecord, a: SiteAction, flows: FlowsPort | undefined) {
-        const [flow, stats] = await Promise.all([this.flowState(flows, a.flowId), this.statsOf(site.id, a.id, iso(this.host.now().getTime() - 7 * DAY))]);
+    private async view(site: SiteRecord, a: SiteAction, flows: FlowsPort | undefined, canReadFlows = false) {
+        const [flow, stats] = await Promise.all([this.flowState(flows, a.flowId, canReadFlows), this.statsOf(site.id, a.id, iso(this.host.now().getTime() - 7 * DAY))]);
         return { ...a, flowId: a.flowId ?? null, flow, stats };
     }
 
@@ -466,7 +468,7 @@ export class SiteActions {
         const page = Math.max(1, Number(query.page) || 1);
         const all = site.actions ?? [];
         const flows = this.port();
-        return { items: await Promise.all(all.slice((page - 1) * size, page * size).map((a) => this.view(site, a, flows))), total: all.length };
+        return { items: await Promise.all(all.slice((page - 1) * size, page * size).map((a) => this.view(site, a, flows, caller.can('flows:read')))), total: all.length };
     }
 
     async get(siteId: string, actionId: string, caller: SiteCaller) {
@@ -474,7 +476,7 @@ export class SiteActions {
         const site = await this.host.requireSite(siteId);
         const found = (site.actions ?? []).find((a) => a.id === actionId);
         if (!found) throw new SiteError('action not found', 404);
-        return this.view(site, found, this.port());
+        return this.view(site, found, this.port(), caller.can('flows:read'));
     }
 
     /** `PUT /sites/{id}/actions/{actionId}`: makes the action or replaces it. Needs `site:edit`, and `flows:read` for the flow it names. */
@@ -486,7 +488,7 @@ export class SiteActions {
         const { id: _id, flow: _view, stats: _stats, ...own } = body as Json & { id?: unknown; flow?: unknown; stats?: unknown };
         const action = { ...own, id: this.newActionId(), enabled: own.enabled === undefined ? true : own.enabled, flowId: own.flowId ?? null } as unknown as SiteAction;
         const saved = await this.save(siteId, caller, action, 'create');
-        return this.view(await this.host.requireSite(siteId), saved, this.port());
+        return this.view(await this.host.requireSite(siteId), saved, this.port(), caller.can('flows:read'));
     }
 
     /** `PUT /sites/{id}/actions/{actionId}`: replaces an action that exists (404 for another id: ids are never chosen, see `create`). Needs `site:edit`, and `flows:read` for the flow it names. */
@@ -500,7 +502,7 @@ export class SiteActions {
         const { flow: _view, stats: _stats, ...own } = body as Json & { flow?: unknown; stats?: unknown };
         const action = { ...own, id: actionId, enabled: own.enabled === undefined ? existing.enabled : own.enabled, flowId: own.flowId === undefined ? existing.flowId ?? null : own.flowId } as unknown as SiteAction;
         const saved = await this.save(siteId, caller, action, 'change');
-        return this.view(await this.host.requireSite(siteId), saved, this.port());
+        return this.view(await this.host.requireSite(siteId), saved, this.port(), caller.can('flows:read'));
     }
 
     /** Checks and saves one action in the site's list; builds the live site again when a published page shows its button. */
@@ -543,9 +545,9 @@ export class SiteActions {
         const site = await this.host.requireSite(siteId);
         const found = (site.actions ?? []).find((a) => a.id === actionId);
         if (!found) throw new SiteError('action not found', 404);
-        if (found.enabled === body.enabled) return this.view(site, found, this.port());
+        if (found.enabled === body.enabled) return this.view(site, found, this.port(), caller.can('flows:read'));
         const saved = await this.save(siteId, caller, { ...found, enabled: body.enabled }, 'enabled');
-        return this.view(await this.host.requireSite(siteId), saved, this.port());
+        return this.view(await this.host.requireSite(siteId), saved, this.port(), caller.can('flows:read'));
     }
 
     /** `GET /sites/{id}/actions/{id}/usage`: the buttons that use the action, in pages and in parts. */
@@ -578,19 +580,22 @@ export class SiteActions {
         if (!found) throw new SiteError('action not found', 404);
         const used = await this.usedBy(first, actionId);
         if (used.length) throw new SiteError(`${used.length} button(s) still use this action`, 409, undefined, 'in_use', { usedBy: used });
-        // the flows that start from this action: a recipe-made one goes with it, any other one is switched off (an action that is gone starts nothing)
+        // the flows that start from this action, whatever their scope: a flow the site's recipe made goes with it, every other one is switched off (an action that is gone starts
+        // nothing, and no flow stays on pointing at it). Nothing changes before everything the person may not do is refused.
         const listening: Array<{ id: string; name: string; recipe: boolean; enabled: boolean }> = [];
         if (flows) {
-            const scopedAll: any[] = [];
+            const everyFlow: any[] = [];
             for (let page = 1; ; page++) {
-                const part = await flows.list(SYSTEM_FLOWS, { scope: `site:${siteId}`, size: 100, page });
-                scopedAll.push(...part.items);
+                const part = await flows.list(SYSTEM_FLOWS, { size: 100, page });
+                everyFlow.push(...part.items);
                 if (page * 100 >= part.total || !part.items.length) break;
             }
-            for (const row of scopedAll) {
+            for (const row of everyFlow) {
                 const filter: string = row.trigger?.filter ?? '';
                 if (row.trigger?.event !== 'site:action-pressed' || !filter.includes(`'${actionId}'`)) continue;
-                listening.push({ id: row.id, name: row.name, recipe: !!row.recipe && row.hasDraftChanges !== true, enabled: row.enabled === true });
+                const scope = await flows.scopeOf(row.id);
+                const own = scope?.plugin === 'site' && scope.id === siteId;
+                listening.push({ id: row.id, name: row.name, recipe: own && !!row.recipe && row.hasDraftChanges !== true, enabled: row.enabled === true });
             }
             if (found.flowId && !listening.some((l) => l.id === found.flowId)) {
                 const own = await this.flowOf(flows, found.flowId).catch(() => undefined);
@@ -598,18 +603,40 @@ export class SiteActions {
                 if (own?.recipe && scope?.plugin === 'site' && scope.id === siteId) listening.push({ id: own.id, name: own.name, recipe: true, enabled: own.enabled === true });
             }
             if (listening.some((l) => l.recipe) && !caller.can('flows:edit')) throw new SiteError('removing this action removes its flow, which needs flows:edit', 403, undefined, 'forbidden');
-            if (listening.some((l) => !l.recipe && l.enabled) && !caller.can('flows:publish')) throw new SiteError('this action starts flows that must be switched off, which needs flows:publish', 403, undefined, 'forbidden');
+            if (listening.some((l) => l.enabled) && !caller.can('flows:publish')) throw new SiteError('this action starts flows that must be switched off, which needs flows:publish', 403, undefined, 'forbidden');
         }
-        await this.host.lockSite(siteId, async () => {
-            const site = await this.host.requireSite(siteId);
-            await this.host.store.saveSite({ ...site, actions: (site.actions ?? []).filter((a) => a.id !== actionId), revision: site.revision + 1, updatedAt: this.host.now().toISOString() }, { create: false, expectedRevision: site.revision });
-            await this.host.audit('site.action.remove', caller, `site:${siteId}`, `Action "${found.name}" removed`, { siteId, actionId, flows: listening.map((l) => l.name) });
-        });
-        await this.host.store.deletePresses(siteId, actionId);
+        // 1. every flow that is on is switched off, and switched on again if one of them cannot be: the action and its flows stay as they were
+        const switchedOff: string[] = [];
+        const switchBack = async () => {
+            for (const id of switchedOff.reverse()) await flows!.setEnabled(flowsCaller(caller), id, true).catch((e) => this.host.warn?.(`site: switching a flow back on failed: ${String(e)}`));
+        };
         if (flows) {
-            for (const l of listening) {
-                if (l.recipe) await flows.remove(flowsCaller(caller), l.id, { force: true });
-                else if (l.enabled) await flows.setEnabled(flowsCaller(caller), l.id, false);
+            try {
+                for (const l of listening.filter((x) => x.enabled)) {
+                    await flows.setEnabled(flowsCaller(caller), l.id, false);
+                    switchedOff.push(l.id);
+                }
+            } catch (err) {
+                await switchBack();
+                throw err;
+            }
+        }
+        // 2. the action goes (and if that fails the flows are switched on again)
+        try {
+            await this.host.lockSite(siteId, async () => {
+                const site = await this.host.requireSite(siteId);
+                await this.host.store.saveSite({ ...site, actions: (site.actions ?? []).filter((a) => a.id !== actionId), revision: site.revision + 1, updatedAt: this.host.now().toISOString() }, { create: false, expectedRevision: site.revision });
+                await this.host.audit('site.action.remove', caller, `site:${siteId}`, `Action "${found.name}" removed`, { siteId, actionId, flows: listening.map((l) => l.name), switchedOff: switchedOff.length });
+            });
+        } catch (err) {
+            await switchBack();
+            throw err;
+        }
+        // 3. what cannot be undone any more is only cleaning up: the counters, and the flows the recipe made (a flow that cannot be removed stays, switched off)
+        await this.host.store.deletePresses(siteId, actionId).catch((e) => this.host.warn?.(`site: removing the counters of an action failed: ${String(e)}`));
+        if (flows) {
+            for (const l of listening.filter((x) => x.recipe)) {
+                await flows.remove(flowsCaller(caller), l.id, { force: true }).catch((e) => this.host.warn?.(`site: the flow "${l.name}" of a removed action could not be removed and stays switched off: ${String(e)}`));
             }
         }
     }
@@ -641,7 +668,7 @@ export class SiteActions {
         }
         await this.moveProject(flow.id, this.projectOf(flow.recipe.recipe, flow.recipe.params as Record<string, string>), this.projectOf(flow.recipe.recipe, checked.values), caller);
         await this.host.audit('site.action.recipe', caller, `site:${siteId}`, `Recipe of action "${action.name}" changed`, { siteId, actionId, flowId: flow.id });
-        return this.view(site, action, flows);
+        return this.view(site, action, flows, caller.can('flows:read'));
     }
 
     /**
@@ -748,6 +775,10 @@ export class SiteActions {
             return { id: flow.lastRun.id, status: flow.lastRun.status, error };
         };
         const usedFlows = new Set<string>();
+        // what a recipe was given is for someone who may read flows; the others get the sentence without the values
+        const mayRead = caller.can('flows:read');
+        const shown = (recipe: { id: string; params: Json } | null) => (recipe && !mayRead ? { id: recipe.id, params: {}, masked: true } : recipe);
+        const sentence = (recipe: { id: string; params: Json } | null, fallback: string) => (recipe ? recipeSentence(recipe.id, recipe.params, !mayRead) : plainText(fallback));
         for (const a of site.actions ?? []) {
             const flow = a.flowId && flows ? await this.flowOf(flows, a.flowId).catch(() => undefined) : undefined;
             if (a.flowId) usedFlows.add(a.flowId);
@@ -756,10 +787,10 @@ export class SiteActions {
             const used = await this.usedBy(site, a.id);
             rows.push({
                 id: `action:${a.id}`, kind: 'action', enabled: a.enabled && flow?.enabled === true,
-                flow: flow ? { id: flow.id, name: flow.name, title: flow.title } : { id: a.flowId ?? null, name: null, title: null },
-                recipe,
+                flow: flow ? { id: flow.id, name: flow.name, title: recipe && !mayRead ? sentence(recipe, '') : flow.title } : { id: a.flowId ?? null, name: null, title: null },
+                recipe: shown(recipe),
                 when: { kind: 'action', label: a.name, actionId: a.id, ...(used[0]?.pageId ? { pageId: used[0].pageId, pageTitle: used[0].pageTitle } : {}) },
-                then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : plainText(flow?.title ?? 'a flow that is not there any more') },
+                then: { text: sentence(recipe, flow?.title ?? 'a flow that is not there any more') },
                 usedBy: used.map((u) => ({ pageId: u.pageId, pageTitle: u.pageTitle, blockId: u.blockId, ...(u.partId ? { partId: u.partId, partName: u.partName } : {}) })),
                 stats: { last7Days: stats.last7Days, lastAt: stats.lastAt, lastRun: await lastRun(flow) },
                 editable: recipe ? 'recipe' : 'flow',
@@ -786,10 +817,10 @@ export class SiteActions {
                 const runs = flows.runs ? await flows.runs(SYSTEM_FLOWS, { flow: row.id, from: week, size: 1 }).catch(() => undefined) : undefined;
                 rows.push({
                     id: `flow:${row.id}`, kind, enabled: row.enabled === true,
-                    flow: { id: row.id, name: row.name, title: row.title },
-                    recipe,
+                    flow: { id: row.id, name: row.name, title: recipe && !mayRead ? sentence(recipe, '') : row.title },
+                    recipe: shown(recipe),
                     when: kind === 'form' ? { kind, label: `${form?.name ?? 'A form'} is submitted`, formId, formName: form?.name } : kind === 'schedule' ? { kind, label: humanSchedule(String(row.trigger?.cron ?? '')), schedule: row.trigger?.cron } : { kind, label, event, ...(formId ? { formId, formName: form?.name } : {}), ...(pressed ? { actionId: pressed.id } : {}) },
-                    then: { text: recipe ? recipeSentence(recipe.id, recipe.params) : plainText(row.title) },
+                    then: { text: sentence(recipe, row.title) },
                     usedBy: [],
                     stats: { last7Days: runs?.total ?? 0, lastAt: row.lastRun?.startedAt ?? null, lastRun: await lastRun(row) },
                     editable: recipe ? 'recipe' : 'flow',
@@ -859,7 +890,7 @@ export class SiteActions {
                 page = '';
             }
         }
-        const pagePath = page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && /^\/[A-Za-z0-9._~\-/%]*$/.test(page) ? page : '';
+        let pagePath = page.startsWith('/') && !page.startsWith('//') && page.length <= LIMITS.maxPathLength && /^\/[A-Za-z0-9._~\-/%]*$/.test(page) ? page : '';
         const now = this.host.now().getTime();
         // A refusal costs nothing lasting: it moves a counter in memory (written to the action's counter row at most once a second) and answers one generic body
         const refuse = async (code: string, status: number, message: string): Promise<PressOutcome> => {
@@ -868,11 +899,41 @@ export class SiteActions {
         };
         // a site in maintenance, or never published, takes no presses
         if (site.maintenance || !site.activeVersionId) return refuse('unavailable', 503, text.failure);
-        // the origin: a browser sends it on a post; it must be one of the site's own addresses (the host the request came to counts only for a site that names no address)
-        const own = [...site.hosts.map((h) => h.toLowerCase()), ...(site.baseUrl ? [hostnameOf(site.baseUrl)] : [])];
-        const allowed = new Set(own.length ? own : req.host ? [hostnameOf(req.host)] : []);
+        // the page the visitor is sent back to (and the event's page) is a page of this site that is live, else the site's root: never a path the visitor made up
+        if (pagePath) {
+            const live = await this.host.store.getVersion(site.activeVersionId);
+            if (!live?.routes.some((r) => r.path === pagePath)) pagePath = '';
+        }
+        // the origin: a browser sends it on a post; it must be one of the site's own origins (scheme, host and port, not the host alone). The site's hosts count with the port the
+        // request came to; `https` is always taken for a site's host (a proxy that does not say so is common), `http` only when the request itself was `http`. The origin of the
+        // `baseUrl` counts as it is. A site that names no address takes the origin of the host the request came to.
+        const asked = (() => {
+            try {
+                return new URL(`http://${req.host ?? ''}`);
+            } catch {
+                return undefined;
+            }
+        })();
+        const requestPort = asked?.port ?? '';
+        const schemes = new Set(['https', ...(req.scheme === 'http' ? ['http'] : [])]);
+        const allowedOrigins = new Set<string>();
+        const hostsOf = site.hosts.map((h) => h.toLowerCase());
+        if (site.baseUrl) {
+            try {
+                allowedOrigins.add(new URL(site.baseUrl).origin);
+            } catch {
+                /* a base address that is not one names no origin */
+            }
+        }
+        for (const host of hostsOf.length ? hostsOf : asked && !site.baseUrl ? [asked.hostname.toLowerCase()] : []) for (const scheme of schemes) allowedOrigins.add(new URL(`${scheme}://${host}${requestPort ? `:${requestPort}` : ''}`).origin);
         const from = req.origin && req.origin !== 'null' ? req.origin : req.referer;
-        if (!from || !allowed.has(hostnameOf(from))) return refuse('origin', 403, text.failure);
+        let fromOrigin = '';
+        try {
+            fromOrigin = from ? new URL(from).origin : '';
+        } catch {
+            fromOrigin = '';
+        }
+        if (!fromOrigin || fromOrigin === 'null' || !allowedOrigins.has(fromOrigin.toLowerCase())) return refuse('origin', 403, text.failure);
         if (typeof body.website === 'string' && body.website.trim() !== '') {
             // a robot filled the hidden field: it is told it worked
             await this.noteRefusal(siteId, actionId, 'spam', now);
@@ -899,12 +960,12 @@ export class SiteActions {
         // the limits, in memory (bounded): a visitor address and the site, per hour
         const limits = { perVisitor: action.limit?.perVisitor ?? this.host.limits?.().perVisitor ?? DEFAULT_PER_VISITOR, perSite: action.limit?.perSite ?? this.host.limits?.().perSite ?? DEFAULT_PER_SITE };
         const wideHash = ipWideKey(req.ip) ? this.host.hashIp(ipWideKey(req.ip)) : undefined;
-        const counted = this.limiter.hit(siteId, actionId, ipHash || undefined, wideHash || undefined, limits, now);
-        if (counted !== 'ok') return refuse(counted, 429, text.failure);
-        // the flow must be there, published and on
+        // the flow must be there, published and on: asked before the visitor's budget is used, so that a refusal that is the server's fault does not cost the visitor a press
         const flows = this.port();
         const flow = flows ? await this.flowOf(flows, action.flowId).catch(() => undefined) : undefined;
         if (!flow || !flow.enabled || flow.publishedVersion === null) return refuse('flow_unavailable', 503, text.failure);
+        const counted = this.limiter.hit(siteId, actionId, ipHash || undefined, wideHash || undefined, limits, now);
+        if (counted !== 'ok') return refuse(counted, 429, text.failure);
         await this.host.store.addPress({ id: newId(), siteId, actionId, at: iso(now), ipHash: ipHash || null });
         const route = pagePath && site.activeVersionId ? (await this.host.store.getVersion(site.activeVersionId))?.routes.find((r) => r.path === pagePath) : undefined;
         const pageId = route?.pageId ?? null;

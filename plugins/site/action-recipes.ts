@@ -290,8 +290,19 @@ export function humanSchedule(cron: string): string {
 }
 
 /** The sentence the Flows tab shows for what the recipe does. */
-export function recipeSentence(recipeId: string, params: Record<string, unknown>): string {
-    if (isEventRecipe(recipeId)) return recipeSentence(String(params.do ?? 'notify-me'), params);
+export function recipeSentence(recipeId: string, params: Record<string, unknown>, masked = false): string {
+    if (isEventRecipe(recipeId)) return recipeSentence(String(params.do ?? 'notify-me'), params, masked);
+    // masked: for someone who may not read flows, the sentence says what is done and not to whom or where (no address, project, task title or flow name)
+    if (masked) {
+        switch (recipeId) {
+            case 'email-me': return 'send an email';
+            case 'notify-me': return 'notify me in the Console';
+            case 'create-task': return 'create a task';
+            case 'call-url': return 'call an address';
+            case 'run-flow': return 'run a flow';
+            default: return recipeId;
+        }
+    }
     const p = (name: string) => plainText(String(params[name] ?? ''));
     switch (recipeId) {
         case 'email-me': return `email ${p('to')}`;

@@ -107,6 +107,7 @@ export function createPublicSiteController(service: SiteService): Router {
             origin: req.get('origin') ?? undefined,
             referer: req.get('referer') ?? undefined,
             host: req.get('host') ?? undefined,
+            scheme: req.protocol,
             userAgent: req.get('user-agent') ?? undefined,
             language: req.get('accept-language') ?? undefined,
             forwardedUntrusted: !!req.get('x-forwarded-for') && !req.app.get('trust proxy'),

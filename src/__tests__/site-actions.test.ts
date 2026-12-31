@@ -1,5 +1,5 @@
 /** Buttons that start a flow: recipes, actions, the public press with its checks and limits, counters, automations, test runs. Run for real on the site, flows and messaging plugins in memory. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { QdFlowsBuilder } from '../../plugins/flows/index';
 import { QdMessagingBuilder } from '../../plugins/messaging/index';
@@ -32,7 +32,7 @@ const HOST = 'shop.example.com';
 const notified: any[] = [];
 const notes = { notify: (input: any) => void notified.push(input), resolve: () => true, resolveMissing: () => 0, get: () => undefined };
 
-async function world(kind: 'memory' | 'sqlite' = 'memory') {
+async function world(kind: 'memory' | 'sqlite' = 'memory', options: { messaging?: boolean } = {}) {
     notified.length = 0;
     h = await startSite(kind, { server: { allowedHosts: [HOST] } });
     const a = api(h);
@@ -40,7 +40,7 @@ async function world(kind: 'memory' | 'sqlite' = 'memory') {
     messaging = new QdMessagingBuilder().useMemory().setConsoleDir(false).build();
     messaging.service.addBuiltinProvider('capture');
     tasks = new QdTasksBuilder().useMemory().build();
-    h.cli.mountPlugin(messaging);
+    if (options.messaging !== false) h.cli.mountPlugin(messaging);
     h.cli.mountPlugin(tasks);
     h.cli.mountPlugin(flows);
     await Promise.all([messaging.ready, tasks.ready, flows.ready]);
@@ -118,6 +118,11 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         const made = await w.notifyRecipe({ success: { type: 'page', pageId: undefined } }).catch(() => undefined);
         void made;
         const created = (await w.notifyRecipe({ name: 'Plain' })).body;
+        // only a page that is live in the site goes back to itself; a path the visitor made up, or a page not published, goes to the site's root
+        const made_up = await w.press(created.action.id, { _page: '/pricing' }, { Accept: 'text/html' });
+        expect([made_up.status, made_up.headers.location]).toEqual([303, '/shop']);
+        expect((await w.press(created.action.id, { _page: '/nowhere/at/all' }, { Accept: 'text/html' })).headers.location).toBe('/shop');
+        await publish(w.a, w.site.id, [w.site.homePageId, w.page.id]);
         const res = await w.press(created.action.id, { _page: '/pricing' }, { Accept: 'text/html' });
         expect(res.status).toBe(303);
         expect(res.headers.location).toBe('/shop/pricing');
@@ -125,6 +130,116 @@ describe.each(['memory', 'sqlite'] as const)('site actions (%s store)', (kind) =
         await w.a.put(`/sites/${w.site.id}/actions/${created.action.id}`, { ...created.action, success: { pageId: w.site.homePageId } });
         await publish(w.a, w.site.id, [w.site.homePageId]);
         expect((await w.press(created.action.id, { _page: '/pricing' }, { Accept: 'text/html' })).headers.location).toBe('/shop');
+    });
+
+    it('what a recipe was given is shown only to someone who may read flows: the others get the recipe and a sentence without the values (actions list, one action, automations)', async () => {
+        const w = await world(kind);
+        const made = (await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'email-me', params: { to: 'secret.person@example.com' }, target: { kind: 'button', pageId: w.page.id, blockId: 'cta', field: 'primaryLink' }, name: 'Mail me' })).body;
+        const service = (h!.plugin as any).service;
+        const reader = { name: 'r', signedIn: true, can: (p: string) => p === 'site:read' };
+        const flowsReader = { name: 'f', signedIn: true, can: (p: string) => p === 'site:read' || p === 'flows:read' };
+        const dump = async (caller: any) => JSON.stringify([await service.actions.list(w.site.id, {}, caller), await service.actions.get(w.site.id, made.action.id, caller), await service.actions.automations(w.site.id, {}, caller)]);
+        expect(await dump(flowsReader)).toContain('secret.person@example.com');
+        const masked = await dump(reader);
+        expect(masked).not.toContain('secret.person');
+        expect(masked).toContain('"masked":true');
+        expect(masked).toContain('send an email');
+        const row = (await service.actions.automations(w.site.id, {}, reader)).items.find((r: any) => r.id === `action:${made.action.id}`);
+        expect([row.recipe.id, row.recipe.params, row.then.text]).toEqual(['email-me', {}, 'send an email']);
+    });
+
+    it('the origin of a press is compared whole: another port, or http for a site asked over https, is refused; the site\'s own origin and baseUrl pass', async () => {
+        const w = await world(kind);
+        const created = (await w.notifyRecipe()).body;
+        const press = (origin: string, host = HOST) => w.press(created.action.id, {}, { Origin: origin, Host: host });
+        // the host the request came to names the port; supertest asks over http
+        expect((await press(`https://${HOST}`)).body.ok).toBe(true);
+        expect((await press(`http://${HOST}`)).body.ok).toBe(true);
+        for (const other of [`https://${HOST}:8443`, `http://${HOST}:81`, `https://evil.example.org`, `https://${HOST}.evil.example.org`]) {
+            const res = await press(other);
+            expect([other, res.status, res.body.code]).toEqual([other, 403, 'refused']);
+        }
+        // a host with a port: the same port only
+        const withPort = `${HOST}:8443`;
+        const w2 = await w.a.put(`/sites/${w.site.id}`, { hosts: [HOST] });
+        expect(w2.status).toBe(200);
+        await publish(w.a, w.site.id, [w.site.homePageId]);
+        expect((await press(`https://${HOST}:8443`, withPort)).body.ok).toBe(true);
+        expect((await press(`https://${HOST}`, withPort)).body.code).toBe('refused');
+        expect((await press(`https://${HOST}:9000`, withPort)).body.code).toBe('refused');
+        // the site's baseUrl counts as an origin of its own
+        await w.a.put(`/sites/${w.site.id}`, { baseUrl: 'https://www.shop.example.org' });
+        await publish(w.a, w.site.id, [w.site.homePageId]);
+        expect((await press('https://www.shop.example.org')).body.ok).toBe(true);
+        expect((await press('http://www.shop.example.org')).body.code).toBe('refused');
+    });
+
+    it('a press refused because the flow is not there or is off does not use the visitor\'s budget', async () => {
+        const w = await world(kind);
+        const created = (await w.notifyRecipe()).body;
+        const id = created.action.id;
+        await w.a.put(`/sites/${w.site.id}/actions/${id}`, { ...created.action, limit: { perVisitor: 1 } });
+        await publish(w.a, w.site.id, [w.site.homePageId]);
+        expect((await w.a.put(`/sites/${w.site.id}/actions/${id}`, { ...created.action, limit: { perVisitor: 1 }, enabled: true })).status).toBe(200);
+        await request(h!.cli.app).post(`/api/v1/qd/flows/${created.flow.id}/disable`).send({});
+        await flows!.service.setEnabled({ userId: 'system', userName: 'system', can: () => true } as any, created.flow.id, false);
+        for (let i = 0; i < 3; i++) expect((await w.press(id)).status).toBe(503);
+        await flows!.service.setEnabled({ userId: 'system', userName: 'system', can: () => true } as any, created.flow.id, true);
+        const first = await w.press(id);
+        expect([first.status, first.body.ok]).toEqual([200, true]);
+        // and now the budget of one is used
+        expect((await w.press(id)).status).toBe(429);
+    });
+
+    it('removing an action switches off every flow that starts from it, of any scope, and leaves everything as it was when one of them cannot be switched off', async () => {
+        const w = await world(kind);
+        const made = (await w.notifyRecipe()).body;
+        const id = made.action.id;
+        const sys = { userId: 'system', userName: 'system', can: () => true } as any;
+        const definition = (scope?: { plugin: string; id: string }) => ({ schema: 1, permissions: ['site:edit'], ...(scope ? { scope } : {}), nodes: [{ id: 'trigger', type: 'trigger.event', config: { event: 'site:action-pressed', filter: `data.actionId == '${id}'` } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e', from: 'trigger', to: 'done', port: 'out' }] });
+        const unscoped = await flows!.service.create(sys, { name: 'global-on-button', definition: definition() });
+        await flows!.service.publish(sys, unscoped.id, {});
+        await flows!.service.setEnabled(sys, unscoped.id, true);
+        const other = await flows!.service.create(sys, { name: 'other-site-on-button', definition: definition({ plugin: 'site', id: 'someone-else' }) });
+        await flows!.service.publish(sys, other.id, {});
+        await flows!.service.setEnabled(sys, other.id, true);
+        const enabled = async (flowId: string) => (await request(h!.cli.app).get(`/api/v1/qd/flows/${flowId}`)).body.enabled;
+        // one of them cannot be switched off: the action stays, the flows that were switched off are on again
+        const real = flows!.service.setEnabled.bind(flows!.service);
+        const spy = vi.spyOn(flows!.service, 'setEnabled').mockImplementation(async (caller: any, flowId: string, on: boolean) => {
+            if (flowId === other.id && on === false) throw new Error('flows are busy');
+            return real(caller, flowId, on);
+        });
+        const failed = await w.a.del(`/sites/${w.site.id}/actions/${id}?flow=1`);
+        expect(failed.status).toBeGreaterThanOrEqual(400);
+        spy.mockRestore();
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${id}`)).status).toBe(200);
+        expect([await enabled(made.flow.id), await enabled(unscoped.id), await enabled(other.id)]).toEqual([true, true, true]);
+        // all of it works: the recipe flow is gone, the others are off
+        expect((await w.a.del(`/sites/${w.site.id}/actions/${id}`)).status).toBe(204);
+        expect((await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).status).toBe(404);
+        expect([await enabled(unscoped.id), await enabled(other.id)]).toEqual([false, false]);
+    });
+
+    it('removing an action: a recipe flow that cannot be removed afterwards stays, switched off, and the action is gone', async () => {
+        const w = await world(kind);
+        const made = (await w.notifyRecipe()).body;
+        const spy = vi.spyOn(flows!.service, 'remove').mockImplementation(async () => {
+            throw new Error('cannot remove');
+        });
+        expect((await w.a.del(`/sites/${w.site.id}/actions/${made.action.id}`)).status).toBe(204);
+        spy.mockRestore();
+        expect((await w.a.get(`/sites/${w.site.id}/actions/${made.action.id}`)).status).toBe(404);
+        const left = (await request(h!.cli.app).get(`/api/v1/qd/flows/${made.flow.id}`)).body;
+        expect(left.enabled).toBe(false);
+    });
+
+    it('an event recipe whose effect is an email, on a server without the messaging plugin, is 409 recipe_needs (not a parameter error)', async () => {
+        const w = await world(kind, { messaging: false });
+        const res = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'email-me', to: 'a@b.co' }, target: { kind: 'event', event: 'site:publish-failed' } });
+        expect([res.status, res.body.code]).toEqual([409, 'recipe_needs']);
+        const bare = await w.a.post(`/sites/${w.site.id}/actions/from-recipe`, { recipe: 'publish-failed', params: { do: 'email-me' }, target: { kind: 'event', event: 'site:publish-failed' } });
+        expect([bare.status, bare.body.code]).toEqual([409, 'recipe_needs']);
     });
 
     it('a site in maintenance answers 503 with Retry-After to public form posts and action presses: nothing stored, no flow started; after it, they work again', async () => {
