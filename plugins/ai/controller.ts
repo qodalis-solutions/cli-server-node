@@ -427,7 +427,7 @@ export function createAiController(deps: AiApiDeps): Router {
                 sumInto(byDay, row.day, { day: row.day }, row);
             }
             const names = await store.conversations.latestUserNames(people.items.map((p) => p.userId));
-            const items = people.items.map((p) => ({ userId: p.userId, ...(names.has(p.userId) ? { userName: names.get(p.userId) } : {}), ...p }));
+            const items = people.items.map((p) => ({ ...p, ...(names.has(p.userId) ? { userName: names.get(p.userId) } : {}) }));
             // The totals by model (and so the model ids) only with ai:admin as well
             res.json({ items, total: people.total, ...(can(context, 'ai:admin') ? { byModel: [...byModel.values()] } : {}), byDay: [...byDay.values()] });
         }),
