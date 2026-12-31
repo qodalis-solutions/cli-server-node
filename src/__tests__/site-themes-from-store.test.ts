@@ -569,6 +569,32 @@ d('L2 and L3 of review 2', () => {
     });
 });
 
+d('what the routes send of a store theme (the Console needs integrity and who gave trust)', () => {
+    it('GET /themes and GET /themes/{id} carry integrity and trust.givenBy/by/at after the install and after an administrator\'s decision; a trust call without integrity is 400', async () => {
+        const net = new FakeServerNet();
+        net.publishTheme(NAME, { themeId: 'harbor', verified: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        const shapes = async () => {
+            const list = (await env.get('/themes?page=1&size=50')).body.items.find((t: any) => t.id === 'harbor');
+            const one = (await env.get('/themes/harbor')).body;
+            return { list, one };
+        };
+        let { list, one } = await shapes();
+        for (const item of [list, one]) {
+            expect(item.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+            expect(item).toMatchObject({ trusted: false, source: 'store', package: NAME, trust: { givenBy: 'store', at: expect.any(String), verified: false, reviewed: false } });
+            expect(Object.keys(item.trust)).toContain('by');
+        }
+        expect(list.integrity).toBe(one.integrity);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: one.version })).status).toBe(400);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: one.version, integrity: one.integrity })).status).toBe(200);
+        ({ list, one } = await shapes());
+        for (const item of [list, one]) expect(Object.keys(item.trust)).toContain('by');
+        for (const item of [list, one]) expect(item).toMatchObject({ trusted: true, integrity: one.integrity, trust: { givenBy: 'admin', at: expect.any(String) } });
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();

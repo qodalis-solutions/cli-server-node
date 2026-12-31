@@ -452,7 +452,7 @@ export class SiteThemes {
                 const colors = { ...(theme.manifest.tokens.colors as unknown as Record<string, string>), ...((s.tokens as { colors?: Record<string, string> }).colors ?? {}) };
                 return { id: s.id, name: s.name, primary: colors.primary ?? null, background: colors.background ?? null };
             }),
-            hasScripts: theme.hasScripts, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, reviewed: theme.trust.reviewed ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
+            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, reviewed: theme.trust.reviewed ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
         };
     }
 
