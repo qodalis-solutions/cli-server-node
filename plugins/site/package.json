@@ -40,7 +40,7 @@
         "@qodalis/server-abstractions": "file:../../packages/abstractions",
         "@qodalis/server-plugin-databases": "^3.1.0",
         "@qodalis/server-plugin-filesystem": "^3.1.0",
-        "@qodalis/site-engine": "^3.4.0",
+        "@qodalis/site-engine": "^3.6.1",
         "multer": "^2.5.0"
     },
     "peerDependencies": {
