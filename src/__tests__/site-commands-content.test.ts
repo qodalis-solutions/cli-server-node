@@ -119,6 +119,8 @@ describe('site forms', () => {
         await put(h, '/forms/news.json', JSON.stringify({ name: 'Newsletter', fields: [{ name: 'email', label: 'Email', type: 'email' }], submitLabel: 'Join' }));
         expect((await run('site forms create Demo --file /forms/news.json')).plain).toMatch(/Form "Newsletter" created/);
         expect(json((await run('site forms list Demo --json')).text).total).toBe(2);
+        // an unknown form names the forms of the site
+        expect((await run('site forms show Demo:Nope')).plain).toMatch(/form not found: Nope; forms of Demo: Contact \([0-9A-Z]{26}\), Newsletter \([0-9A-Z]{26}\)/);
         expect((await run('site forms list Demo')).plain).toMatch(/Contact/);
         const form = json((await run('site forms show Demo:Contact --json')).text);
         expect(form).toMatchObject({ name: 'Contact', submitLabel: 'Send' });

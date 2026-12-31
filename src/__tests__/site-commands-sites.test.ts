@@ -28,7 +28,7 @@ describe('site sites', () => {
         expect(shown).toMatchObject({ id: site.id, name: 'Demo', pathPrefix: '/demo' });
         const missing = await run('site sites show nothing');
         expect(missing.exitCode).toBe(1);
-        expect(missing.plain).toMatch(/site not found: nothing/);
+        expect(missing.plain).toMatch(/site not found: nothing; sites: Demo \([0-9A-Z]{26}\)/);
         expect((await run('site sites show')).plain).toMatch(/usage: site sites show <site>/);
     });
 

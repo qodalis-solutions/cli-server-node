@@ -48,6 +48,10 @@ export class SiteMcpToolProvider {
                 try {
                     return await fn(args, callerOf(context));
                 } catch (err) {
+                    // an unknown site names the sites the caller may read, so a model that guessed an id can pick one
+                    if (err instanceof SiteError && err.status === 404 && err.message === 'site not found' && typeof args.siteId === 'string') {
+                        return { text: await s.siteNotFoundMessage(args.siteId, callerOf(context)), isError: true };
+                    }
                     return { text: err instanceof SiteError || err instanceof Error ? err.message : String(err), isError: true };
                 }
             };

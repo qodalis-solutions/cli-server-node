@@ -426,6 +426,13 @@ export function cleanWarnings(list: string[]): string[] {
 
 const isChromeKind = (kind: string): boolean => kind === 'header' || kind === 'footer';
 
+/** The message of an unknown site (or form) for a caller who may read them: `<what> not found: <given>; <label>: name (id), …` (sorted by name, at most 10, then `, …`). */
+export function notFoundWithList(what: string, given: string, label: string, items: ReadonlyArray<{ id: string; name: string }>): string {
+    if (items.length === 0) return `${what} not found: ${given}; there are no ${label}`;
+    const shown = [...items].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 10).map((i) => `${i.name} (${i.id})`).join(', ');
+    return `${what} not found: ${given}; ${label}: ${shown}${items.length > 10 ? ', …' : ''}`;
+}
+
 export class SiteService {
     readonly store: SiteStore;
     private readonly now: () => Date;
@@ -834,6 +841,12 @@ export class SiteService {
             theme: s.theme, homePageId: s.homePageId, header: s.header, footer: s.footer, dataCollections: s.dataCollections, scripts: s.scripts ?? [], consent: s.consent ?? {}, maintenance: s.maintenance ?? null, activeVersionId: s.activeVersionId, revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt,
             themeId: s.themeId ?? 'base', themeVersion: s.themeVersion, themeScheme: s.themeScheme, pageCount: await this.store.countPages(s.id), url: s.baseUrl || s.pathPrefix || '/',
         };
+    }
+
+    /** The error text of an unknown site for an MCP tool or a command (never for a visitor): names the sites the caller may read, none without `site:read`. */
+    async siteNotFoundMessage(given: string, caller: SiteCaller): Promise<string> {
+        const sites = caller.can('site:read') ? await this.store.listSites() : [];
+        return notFoundWithList('site', given, 'sites', sites);
     }
 
     async listSites(query: Json) {
