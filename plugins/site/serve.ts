@@ -155,14 +155,17 @@ function baseHeaders(res: Response, cacheControl: string): void {
  * path, then: a trailing slash is a 301 to the path without it; a file of the active version is a 200 (`ETag`, 304 on `If-None-Match`); else a redirect is a 301; else
  * the version's `/404` file with 404, except for a site without prefix and hosts, where the request goes on to the host application (`next()`).
  */
-export function createSiteHandler(service: SiteService): RequestHandler {
+export function createSiteHandler(service: SiteService, only?: (req: import('express').Request) => string | undefined): RequestHandler {
     return (req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
         const path = req.path;
         if (RESERVED.test(path)) return next();
         void (async () => {
             const host = hostnameOf(req.hostname || String(req.headers.host ?? ''));
-            const site = pickSite(await service.routingTable(), host, path);
+            // `only`: the gate of a site-only host asks for that site alone, so a site without hosts (which matches every host) never answers there
+            const onlySite = only?.(req);
+            const table = await service.routingTable();
+            const site = pickSite(onlySite ? table.filter((e) => e.siteId === onlySite) : table, host, path);
             if (!site) return next();
             // Maintenance: every site answers the server's 503 page (the address of the Console, the API and the sockets are reserved above)
             const pages = service.options.errorPages?.();

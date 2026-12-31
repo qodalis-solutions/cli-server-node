@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import type { BlockPack } from '@qodalis/site-engine';
-import { STORES, api, startSite, publish, type Harness, type StoreKind } from './site/site-test-helpers';
+import { STORES, api, startSite, publish, upload, type Harness, type StoreKind } from './site/site-test-helpers';
 
 const SHOP = 'shop.example.com';
 const OTHER = 'other.example.com';
@@ -204,6 +204,25 @@ describe.each(STORES)('a site-only host (%s store)', (kind) => {
         h.plugin.service.blocks.register({ ...pack(), publicRoutes: ['/api/qd/shopx/public/'] } as BlockPack);
         expect((await get(SHOP, '/api/qd/shopx/public/exact/more')).status).toBe(200);
     });
+});
+
+describe.each(STORES)('an isolated host never serves another site (%s store)', (kind) => {
+    it('a site without hosts (it matches every host) does not answer on a site-only host: the isolated site\'s own 404 does', async () => {
+        const { a, get, isolate } = await start(kind);
+        const prefixed = await a.site({ name: 'Prefixed', pathPrefix: '/shop', hosts: ['pre.example.com'] });
+        const hostless = await a.site({ name: 'Hostless', pathPrefix: '/hl' });
+        const secret = await a.page(hostless.id, { title: 'Secret', slug: 'secret' });
+        await publish(a, prefixed.id, [prefixed.homePageId]);
+        await publish(a, hostless.id, [hostless.homePageId, secret.id]);
+        // before: the host-less site answers on the shared address
+        expect((await get('pre.example.com', '/hl/secret')).text).toContain('Secret');
+        expect((await isolate(true, CONSOLE, prefixed.id)).status).toBe(200);
+        const res = await get('pre.example.com', '/hl/secret');
+        expect(res.status).toBe(404);
+        expect(res.text).not.toContain('Secret');
+        expect((await get('pre.example.com', '/hl')).status).toBe(404);
+    });
+
 });
 
 describe.each(STORES)('sharesConsoleAddress and scriptsShareConsole (%s store)', (kind) => {

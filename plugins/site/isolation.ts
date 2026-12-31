@@ -21,7 +21,9 @@ function hostNames(headers: IncomingMessage['headers'], derived?: string): strin
  * Console, the private API, the sockets, other plugins' routes, another site's public routes) is the site's 404 page.
  */
 export function createSiteGate(service: SiteService): { http: RequestHandler; upgrade: (req: IncomingMessage) => Promise<boolean> } {
-    const siteHandler = createSiteHandler(service);
+    // the site the gate found for this request, so the handler serves that one only
+    const found = new WeakMap<object, string>();
+    const siteHandler = createSiteHandler(service, (req) => found.get(req));
     const isolatedOf = (req: IncomingMessage, derived?: string) => service.isolatedSiteOf(hostNames(req.headers, derived));
 
     /** Whether a public request is for this site's own resources, or for a route a pack declares. */
@@ -42,6 +44,7 @@ export function createSiteGate(service: SiteService): { http: RequestHandler; up
         void (async () => {
             const isolated = await isolatedOf(req, req.hostname);
             if (!isolated) return next();
+            found.set(req, isolated.siteId);
             const path = req.path;
             if ((req.method === 'GET' || req.method === 'HEAD') && !RESERVED.test(path)) {
                 // the site's own handler; whatever it does not serve is the site's 404 page
