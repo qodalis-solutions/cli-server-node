@@ -47,7 +47,7 @@ import {
 import { canonicalJson, collectRefs, sha256, stampOf, wireBundle } from './bundle';
 import { BASE_THEME_ID, THEME_ID_PATTERN } from './themes';
 import { buildExport, uniqueIds, type ExportMedia } from './theme-export';
-import { enabledScriptIds, scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
+import { enabledScriptIds, scriptIdentity, scriptHostsOf, scriptSummary, siteScriptBodies } from './site-scripts';
 import { warning, walk as walkBlocks, type SiteWarning, hasOpenForm, keepSiteOwn, mapMenus, packagePathsOf, remapDocument, tokensOf } from './theme-apply';
 type ThemePageJson = { name?: string; description?: string; slug?: string; seo?: { title?: string; description?: string }; document: PageDocument };
 import { MAX_FONT_BYTES, MEDIA_TYPES, UNLINKED_MEDIA_FOLDER, safeFileName, sniffMediaType, typeOfContentType, type MediaType } from './media-type';
@@ -1644,7 +1644,7 @@ export class SiteService {
                             id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
                             routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings([...warnings, ...(await this.packOriginTexts(bundle))]), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
                             ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
-                            kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.packs ? { packs: active.packs } : {}),
+                            kind: 'text', baseId, ...(active.themeSource ? { themeSource: active.themeSource } : {}), ...(active.themeScripts ? { themeScripts: active.themeScripts } : {}), ...(active.scriptIds ? { scriptIds: active.scriptIds } : {}), ...(active.scriptLabels ? { scriptLabels: active.scriptLabels } : {}), ...(active.packs ? { packs: active.packs } : {}),
                         };
                         await this.store.commitPublish({
                             siteId, version, source: JSON.stringify({ ...bundle, theme: undefined, packs: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
@@ -3067,13 +3067,14 @@ export class SiteService {
     }
 
     /** What the build is made of, recorded on the version: the theme's source and script hashes, the identity of each owner script, the block packs the pages use (id and hash). */
-    private async versionMeta(bundle: SiteBundle): Promise<Pick<VersionRecord, 'themeSource' | 'themeScripts' | 'scriptIds' | 'packs'>> {
+    private async versionMeta(bundle: SiteBundle): Promise<Pick<VersionRecord, 'themeSource' | 'themeScripts' | 'scriptIds' | 'scriptLabels' | 'packs'>> {
         const themeSource = bundle.theme ? (await this.store.getTheme(bundle.theme.id))?.source : undefined;
         const themeScripts = (bundle.theme?.js ?? []).map((j) => createHash('sha256').update(j.content, 'utf8').digest('hex').slice(0, 20));
         const scriptIds = enabledScriptIds(bundle.site.scripts);
+        const scriptLabels = Object.fromEntries((bundle.site.scripts ?? []).filter((x) => x.enabled).map((x) => [scriptIdentity(x), { id: x.id, name: x.name, kind: x.kind }]));
         const documents = JSON.stringify([bundle.pages, bundle.parts ?? []]);
         const packs = (bundle.packs ?? []).filter((p) => documents.includes(`"type":"${p.id}:`)).map((p) => ({ id: p.id, hash: packHash(p) }));
-        return { ...(themeSource ? { themeSource } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds } : {}), ...(packs.length ? { packs } : {}) };
+        return { ...(themeSource ? { themeSource } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds, scriptLabels } : {}), ...(packs.length ? { packs } : {}) };
     }
 
     private versionJson(v: VersionRecord, activeId: string | null) {
@@ -3112,7 +3113,7 @@ export class SiteService {
             // A version that carries scripts the site does not have now (removed on purpose, maybe because they were compromised) comes back only with `site:scripts`
             const extra = await this.scriptsOnlyIn(current.version, current.site);
             if (extra.length && !caller.can(SitePermissions.Scripts)) {
-                throw new SiteError(`this version runs scripts the site no longer has (${extra.join(', ')}); activating it needs ${SitePermissions.Scripts}`, 403, undefined, 'scripts_differ', { scripts: extra });
+                throw new SiteError(`this version runs scripts the site no longer has (${extra.map((x) => `${x.name} (${x.change})`).join(', ')}); activating it needs ${SitePermissions.Scripts}`, 403, undefined, 'scripts_differ', { scripts: extra });
             }
             await this.store.setActiveVersion(current.site.id, current.version.id, this.iso());
             return current;
@@ -3126,16 +3127,24 @@ export class SiteService {
      * pages, consent: `scriptIdentity`): a script that was removed or changed on purpose (maybe because it was compromised) comes back only with `site:scripts`. A version made
      * before identities were recorded is compared by its script files and outside hosts instead.
      */
-    private async scriptsOnlyIn(version: VersionRecord, site: SiteRecord): Promise<string[]> {
+    private async scriptsOnlyIn(version: VersionRecord, site: SiteRecord): Promise<Array<{ id?: string; name: string; kind: string; change: 'added' | 'changed' }>> {
         if (version.scriptIds) {
-            const now = new Set(enabledScriptIds(site.scripts));
-            return version.scriptIds.filter((id) => !now.has(id)).map((id) => `script ${id}`);
+            const live = (site.scripts ?? []).filter((x) => x.enabled);
+            const now = new Set(live.map(scriptIdentity));
+            return version.scriptIds
+                .filter((hash) => !now.has(hash))
+                .map((hash) => {
+                    const label = version.scriptLabels?.[hash];
+                    // the site has a script of that id with other contents now: the version has the older one ("changed"); else the script was removed and comes back ("added")
+                    const change = label && live.some((x) => x.id === label.id) ? 'changed' : 'added';
+                    return { ...(label ? { id: label.id } : {}), name: label?.name ?? 'a script', kind: label?.kind ?? 'unknown', change } as const;
+                });
         }
         const engine = new Set(Object.values(engineScripts).map((e) => e.address));
         const now = new Set([...siteScriptBodies(site.scripts).keys()].filter((a) => !engine.has(a)));
         const hosts = scriptHostsOf(site.scripts ?? []);
         const files = (await this.store.listVersionFiles(version.id)).map((f) => f.path).filter((p) => /^\/assets\/site\.[0-9a-f]{20}\.js$/.test(p) && !engine.has(p));
-        return [...files.filter((p) => !now.has(p)), ...(version.scriptHosts ?? []).filter((h) => !hosts.has(h))];
+        return [...files.filter((p) => !now.has(p)), ...(version.scriptHosts ?? []).filter((h) => !hosts.has(h))].map(() => ({ name: 'a script', kind: 'unknown', change: 'added' as const }));
     }
 
     async deleteVersion(id: string, caller: SiteCaller): Promise<void> {

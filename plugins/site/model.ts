@@ -353,6 +353,8 @@ export interface VersionRecord {
     themeScripts?: string[];
     /** The identity hash of each owner script (enabled) in the build: `site.<hash>.js` for code and presets, the whole entry for an external one. */
     scriptIds?: string[];
+    /** The label of each identity in `scriptIds` as the owner knew it then (id, name, kind), so a person can be told which script it is. */
+    scriptLabels?: Record<string, { id: string; name: string; kind: string }>;
     /** The block packs the pages were built with: the pack id and the hash of its files (css, js, templates, blocks). */
     packs?: Array<{ id: string; hash: string }>;
 }

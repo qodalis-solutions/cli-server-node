@@ -217,7 +217,7 @@ describe('activating an old version', () => {
         const v2 = await publish(a, site.id, []);
         const service = (h.plugin as any).service;
         const without = { signedIn: true, can: (p: string) => p !== 'site:scripts' };
-        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ', extra: { scripts: expect.arrayContaining([expect.stringMatching(/^script [0-9a-f]{20}$/)]) } });
+        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ status: 403, code: 'scripts_differ', extra: { scripts: expect.arrayContaining([{ id: 'chat', name: 'Chat', kind: 'external', change: 'added' }]) } });
         expect((await a.get(`/sites/${site.id}`)).body.activeVersionId).toBe(v2.id);
         expect((await service.activateVersion(v1.id, { signedIn: true, can: () => true })).id).toBe(v1.id);
         // back to the version with no scripts is always allowed
@@ -258,6 +258,7 @@ describe('activating an old version: the identity of every script', () => {
         };
         await still({ ...base, name: 'Renamed' }, true);
         await still({ ...base, attributes: { integrity: `sha384-${'B'.repeat(64)}`, crossorigin: 'anonymous' } }, false);
+        await expect(service.activateVersion(v1.id, without)).rejects.toMatchObject({ extra: { scripts: [{ id: 's', name: 's', kind: 'external', change: 'changed' }] } });
         await still({ ...base, placement: 'head' }, false);
         await still({ ...base, consent: 'analytics' }, false);
         await still({ ...base, pages: { only: [site.homePageId] } }, false);

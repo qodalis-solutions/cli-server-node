@@ -641,7 +641,7 @@ export class SqlSiteStore implements SiteStore {
     });
     /** What a version carries besides its columns, as JSON (null when nothing). */
     private static metaOf(v: VersionRecord): string | null {
-        const meta = { ...(v.themeSource ? { themeSource: v.themeSource } : {}), ...(v.themeScripts?.length ? { themeScripts: v.themeScripts } : {}), ...(v.scriptIds?.length ? { scriptIds: v.scriptIds } : {}), ...(v.packs?.length ? { packs: v.packs } : {}) };
+        const meta = { ...(v.themeSource ? { themeSource: v.themeSource } : {}), ...(v.themeScripts?.length ? { themeScripts: v.themeScripts } : {}), ...(v.scriptIds?.length ? { scriptIds: v.scriptIds } : {}), ...(v.scriptLabels ? { scriptLabels: v.scriptLabels } : {}), ...(v.packs?.length ? { packs: v.packs } : {}) };
         return Object.keys(meta).length ? JSON.stringify(meta) : null;
     }
 
