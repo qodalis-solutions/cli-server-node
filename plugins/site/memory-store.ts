@@ -40,6 +40,7 @@ export class MemorySiteStore implements SiteStore {
     private readonly media = new Map<string, MediaRecord>();
     private readonly versions = new Map<string, VersionRecord>();
     private readonly versionFiles = new Map<string, Map<string, VersionFileRecord>>();
+    private readonly versionSources = new Map<string, string>();
     private readonly redirects = new Map<string, RedirectRecord>();
     private readonly datasets = new Map<string, DatasetRecord>();
     private readonly themes = new Map<string, ThemeRecord>();
@@ -422,9 +423,13 @@ export class MemorySiteStore implements SiteStore {
     async listVersionFiles(versionId: string) {
         return [...(this.versionFiles.get(versionId)?.values() ?? [])].sort((a, b) => byText(a.path, b.path)).map(copy);
     }
+    async getVersionSource(id: string) {
+        return this.versionSources.get(id);
+    }
     async deleteVersion(id: string) {
         this.versions.delete(id);
         this.versionFiles.delete(id);
+        this.versionSources.delete(id);
     }
     async setActiveVersion(siteId: string, versionId: string | null, updatedAt: string) {
         const s = this.sites.get(siteId);
@@ -449,6 +454,7 @@ export class MemorySiteStore implements SiteStore {
         }
         this.versions.set(c.version.id, copy(c.version));
         this.versionFiles.set(c.version.id, new Map(c.files.map((f) => [f.path, copy(f)])));
+        if (c.source !== undefined) this.versionSources.set(c.version.id, c.source);
         site.activeVersionId = c.version.id;
         site.updatedAt = c.version.createdAt;
         for (const id of c.redirectIdsToDelete) this.redirects.delete(id);
@@ -462,6 +468,7 @@ export class MemorySiteStore implements SiteStore {
             if (v.id === site.activeVersionId) continue;
             this.versions.delete(v.id);
             this.versionFiles.delete(v.id);
+            this.versionSources.delete(v.id);
             pruned.push(v.id);
         }
         return pruned;

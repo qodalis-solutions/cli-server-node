@@ -90,4 +90,36 @@ describe('site texts', () => {
         expect(JSON.stringify((await a.get(`/parts/${part.id}`)).body.document)).not.toContain('"bind"');
         expect((await a.get(`/sites/${site.id}/texts`)).body.total).toBe(0);
     });
+
+    it('a text change never publishes anything else: pending drafts, parts and settings stay unpublished; a version without a stored source says publish_needed', async () => {
+        const a = await start();
+        const site = await a.site({ pathPrefix: '/p' });
+        await a.put(`/sites/${site.id}/texts/announcement`, { value: 'v1' });
+        const page = await a.page(site.id, { title: 'Bar', slug: 'bar', document: { version: 1, blocks: [bound('note', 'announcement')] } });
+        await publish(a, site.id, [site.homePageId, page.id]);
+        // pending: a new draft of the page, a new page, a new title of the site
+        const current = (await a.get(`/pages/${page.id}`)).body;
+        await a.put(`/pages/${page.id}`, { revision: current.revision, document: { version: 1, blocks: [bound('note', 'announcement'), { id: 'extra', type: 'richText', settings: { body: 'DRAFT ONLY' } }] } });
+        const draftOnly = await a.page(site.id, { title: 'Hidden', slug: 'hidden' });
+        await a.put(`/sites/${site.id}`, { title: 'A pending title', revision: (await a.get(`/sites/${site.id}`)).body.revision });
+        const changed = await a.put(`/sites/${site.id}/texts/announcement`, { value: 'v2' });
+        expect(changed.body).toMatchObject({ rebuilt: true, live: true });
+        const live = (await a.agent.get('/p/bar')).text;
+        expect(live).toContain('v2');
+        expect(live).not.toContain('DRAFT ONLY');
+        expect((await a.agent.get('/p/hidden')).status).toBe(404);
+        expect((await a.get(`/pages/${draftOnly.id}`)).body.state).toBe('draft');
+        expect((await a.get(`/pages/${page.id}`)).body.state).toBe('changed');
+        expect(live).not.toContain('A pending title');
+        // a flow-granted caller with site:edit only gets the same: no site:publish is needed
+        const editor = (h.plugin as any).service;
+        const sub = await editor.setText(site.id, 'announcement', { value: 'v3' }, { signedIn: true, can: (p: string) => p === 'site:edit' });
+        expect(sub).toMatchObject({ rebuilt: true, live: true });
+        // a version that has no stored source (made before it was kept) is not touched: the text waits for the next publish
+        const active = (await a.get(`/sites/${site.id}`)).body.activeVersionId;
+        (h.plugin as any).service.store.versionSources?.delete(active);
+        const waiting = await a.put(`/sites/${site.id}/texts/announcement`, { value: 'v4' });
+        expect(waiting.body).toMatchObject({ rebuilt: false, live: false, reason: 'publish_needed' });
+        expect((await a.agent.get('/p/bar')).text).toContain('v3');
+    });
 });

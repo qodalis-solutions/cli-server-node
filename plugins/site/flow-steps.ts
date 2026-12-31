@@ -3,7 +3,7 @@ import { SitePermissions, SiteError, SUBMISSION_STATUSES } from './model';
 import type { SiteCaller, SiteService } from './service';
 
 /** The part of the service the steps use. */
-export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId' | 'createPage' | 'updatePage' | 'duplicatePage' | 'deletePage' | 'editBlocks' | 'setMenuItem' | 'linkMedia' | 'setMaintenance' | 'findMenu' | 'ownerSiteId' | 'getPage' | 'setText'>;
+export type SiteFlowService = Pick<SiteService, 'findSite' | 'findPage' | 'pagesToPublish' | 'publish' | 'updateSubmission' | 'applyTheme' | 'getSubmission' | 'updateSubmissionValues' | 'deleteSubmission' | 'submissionSiteId' | 'createPage' | 'updatePage' | 'duplicatePage' | 'deletePage' | 'editBlocks' | 'setMenuItem' | 'linkMedia' | 'setMaintenance' | 'findMenu' | 'ownerSiteId' | 'getPage' | 'setText' | 'withFlow'>;
 
 export interface SiteFlowOptions {
     /** What the flow belongs to (`{ plugin: 'site', id }`), or null: a flow scoped to a site may only touch that site. */
@@ -54,7 +54,7 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
             throw failure(err);
         }
     };
-    return [
+    const steps: FlowStepType[] = [
         {
             type: 'site.publish',
             title: 'Publish a site',
@@ -281,6 +281,8 @@ export function createSiteFlowSteps(service: SiteFlowService, options: SiteFlowO
         ...pageSteps(),
         ...contentSteps(),
     ];
+    // what a step raises goes one hop deeper than its run, with the run's correlation id (the flows plugin's loop guard)
+    return steps.map((step) => ({ ...step, execute: (ctx: FlowStepContext) => service.withFlow(ctx.caller.flow, () => step.execute!(ctx)) }));
 
     function pageSteps(): FlowStepType[] {
         const pageProperty = { type: 'string', title: 'Page', description: 'The id of the page, or its path such as /about (then the site is needed)' } as const;

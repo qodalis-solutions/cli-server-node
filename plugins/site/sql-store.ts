@@ -44,7 +44,7 @@ import type { PublishCommit, SiteStore } from './store';
 export const SITE_MIGRATION_SOURCE = 'qd-site';
 
 /** Base names of the tables; the full name is the prefix (default `Qd`) + this (`QdSiteSites`, ...). */
-export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles', 'SiteActionPresses', 'SiteActionCounters'] as const;
+export const SITE_TABLES = ['SiteSites', 'SitePages', 'SiteRevisions', 'SiteMenus', 'SiteForms', 'SiteSubmissions', 'SiteMedia', 'SiteVersions', 'SiteVersionFiles', 'SiteRedirects', 'SiteDatasets', 'SiteParts', 'SiteThemes', 'SiteThemeFiles', 'SiteActionPresses', 'SiteActionCounters', 'SiteVersionSources'] as const;
 type TableBase = (typeof SITE_TABLES)[number];
 
 export interface SiteTableOptions extends Pick<QdTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -142,6 +142,12 @@ const SPECS: Record<TableBase, { cols: Col[]; pk: string[]; since?: number; inde
         since: 7,
     },
     // Presses of action buttons (step 7): outcome and reason are short words; the address is the salted hash used for the limits
+    // The bundle a version was built from (JSON without the theme's files), kept apart from the version row so that listing versions never reads it
+    SiteVersionSources: {
+        cols: [['VersionId', 'key'], ['Source', 'long']],
+        pk: ['VersionId'],
+        since: 7,
+    },
     SiteActionPresses: {
         cols: [['Id', 'key'], ['SiteId', 'key'], ['ActionId', 'key'], ['At', 'time'], ['IpHash', 'key', true]],
         pk: ['Id'],
@@ -436,7 +442,7 @@ export function siteMigrations(options: SiteTableOptions = {}): QdMigrationSourc
                     for (const [base, [name]] of [...STEP7_COLUMNS].reverse()) {
                         if (await columnExists(db, names[base], name, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${q(name)}`);
                     }
-                    for (const base of ['SiteActionCounters', 'SiteActionPresses', 'SiteThemeFiles', 'SiteThemes'] as const) {
+                    for (const base of ['SiteVersionSources', 'SiteActionCounters', 'SiteActionPresses', 'SiteThemeFiles', 'SiteThemes'] as const) {
                         if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(d, names[base], schema)}`);
                     }
                 },
@@ -669,6 +675,7 @@ export class SqlSiteStore implements SiteStore {
             const versionIds = `SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ?`;
             await db.query(`DELETE FROM ${t('SiteRevisions')} WHERE ${q('PageId')} IN (${pageIds})`, [id]);
             await db.query(`DELETE FROM ${t('SiteVersionFiles')} WHERE ${q('VersionId')} IN (${versionIds})`, [id]);
+            await db.query(`DELETE FROM ${t('SiteVersionSources')} WHERE ${q('VersionId')} IN (${versionIds})`, [id]);
             for (const base of ['SiteActionCounters', 'SiteActionPresses', 'SiteSubmissions', 'SiteRedirects', 'SiteVersions', 'SiteMedia', 'SiteForms', 'SiteMenus', 'SiteParts', 'SitePages'] as const) {
                 await db.query(`DELETE FROM ${t(base)} WHERE ${q('SiteId')} = ?`, [id]);
             }
@@ -1121,8 +1128,12 @@ export class SqlSiteStore implements SiteStore {
     listVersionFiles(versionId: string) {
         return this.many('SiteVersionFiles', [['VersionId', versionId]], [quoteIdent(this.connection.dialect, 'Path')], this.fileFrom);
     }
+    async getVersionSource(id: string) {
+        return this.session(async ({ db, t, q }) => str((await db.query<Row>(`SELECT ${q('Source')} FROM ${t('SiteVersionSources')} WHERE ${q('VersionId')} = ?`, [id]))[0]?.Source) ?? undefined);
+    }
     async deleteVersion(id: string) {
         await this.tx(async (c) => {
+            await this.remove(c, 'SiteVersionSources', [['VersionId', id]]);
             await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
             await this.remove(c, 'SiteVersions', [['Id', id]]);
         });
@@ -1139,6 +1150,7 @@ export class SqlSiteStore implements SiteStore {
                     ['Id', v.id], ['SiteId', v.siteId], ['Number', v.number], ['CreatedAt', v.createdAt], ['CreatedBy', v.createdBy], ['EngineVersion', v.engineVersion], ['Routes', JSON.stringify(v.routes)],
                     ['FileCount', v.fileCount], ['Note', v.note], ['Warnings', JSON.stringify(v.warnings)], ['SiteRevision', v.siteRevision ?? null], ['ThemeId', v.themeId ?? null], ['ThemeVersion', v.themeId ? (v.themeVersion ?? '') : null], ['ScriptHosts', v.scriptHosts?.length ? JSON.stringify(v.scriptHosts) : null],
                 ]);
+                if (commit.source !== undefined) await this.insert(c, 'SiteVersionSources', [['VersionId', v.id], ['Source', commit.source]]);
                 for (let i = 0; i < commit.files.length; i += ROWS_PER_INSERT) {
                     const part = commit.files.slice(i, i + ROWS_PER_INSERT);
                     await db.query(
@@ -1162,6 +1174,7 @@ export class SqlSiteStore implements SiteStore {
                 const old = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('SiteVersions')} WHERE ${q('SiteId')} = ? ORDER BY ${q('Number')} DESC${page.sql}`, [commit.siteId, ...page.params]);
                 const pruned = old.map((r) => String(r.Id)).filter((id) => id !== v.id);
                 for (const id of pruned) {
+                    await this.remove(c, 'SiteVersionSources', [['VersionId', id]]);
                     await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
                     await this.remove(c, 'SiteVersions', [['Id', id]]);
                 }

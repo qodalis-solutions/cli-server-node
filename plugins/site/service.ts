@@ -157,7 +157,8 @@ export interface SiteServiceOptions {
     /** Called after every change (an audited action): the plugin drops its routing table's copies and publishes `site:changed` from it. */
     changed?: (event: string, properties?: Record<string, unknown>) => void | Promise<void>;
     /** Publishes `site:published` and `site:form-submitted`. */
-    publishEvent?: (type: string, data: Record<string, unknown>) => void | Promise<void>;
+    /** Publishes an event; `chain` is set for what a flow's step caused (one hop deeper than its run, the run's correlation id), so the flows plugin's loop guard works. */
+    publishEvent?: (type: string, data: Record<string, unknown>, chain?: { hops: number; correlationId?: string }) => void | Promise<void>;
     notifications?: () => IQdNotifications | undefined;
     now?: () => Date;
     /** What the server says about a host name: `enforcing` (an unprotected server answers only the listed hosts) and `knows(host)`. */
@@ -441,8 +442,6 @@ export class SiteService {
         emit: (type, site, data) => this.emit(type, site, data),
         hashIp: (ip) => this.hashIp(ip),
         requireSite: (id) => this.requireSite(id),
-        rebuild: async (siteId, note) => void (await this.publish(siteId, { publish: [], unpublish: [], note }, SYSTEM_CALLER)),
-        canRebuild: () => this.render === 'server',
         limits: () => ({ perVisitor: this.options.actionsPerVisitorPerHour, perSite: this.options.actionsPerSitePerHour }),
     });
     }
@@ -524,10 +523,31 @@ export class SiteService {
      */
     private async emit(type: string, site: { id: string; name: string }, data: Record<string, unknown> = {}): Promise<void> {
         try {
-            await this.options.publishEvent?.(type, { siteId: site.id, siteName: site.name, ...data });
+            const ctx = this.cause.getStore();
+            const chain = ctx?.hops === undefined ? undefined : { hops: ctx.hops + 1, ...(ctx.correlationId ? { correlationId: ctx.correlationId } : {}) };
+            await this.options.publishEvent?.(type, { siteId: site.id, siteName: site.name, ...data }, chain);
         } catch (err) {
             this.options.logger?.warn(`site: publishing the event ${type} failed: ${String(err)}`);
         }
+    }
+
+    /** What is behind the work being done: a step of a flow (its run's depth and correlation id travel into the events the work raises) or a build the server started by itself. */
+    private readonly cause = new AsyncLocalStorage<{ hops?: number; correlationId?: string; cause: 'flow' | 'auto' }>();
+
+    /** Runs `work` as a step of a flow run: the events it raises are one hop deeper than the run. Without a flow, just runs it. */
+    withFlow<T>(flow: { hops?: number; correlationId?: string } | undefined, work: () => Promise<T>): Promise<T> {
+        return flow ? this.cause.run({ hops: flow.hops ?? 0, ...(flow.correlationId ? { correlationId: flow.correlationId } : {}), cause: 'flow' }, work) : work();
+    }
+
+    /** `flow` for what a step of a flow caused, `auto` for a build the server started by itself, `person` otherwise. */
+    private causeNow(): 'flow' | 'person' | 'auto' {
+        return this.cause.getStore()?.cause ?? 'person';
+    }
+
+    /** Runs `work` as a build the server started by itself (it keeps the depth of the flow that caused it, when one did). */
+    private asAuto<T>(work: () => Promise<T>): Promise<T> {
+        const outer = this.cause.getStore();
+        return this.cause.run({ ...(outer?.hops === undefined ? {} : { hops: outer.hops }), ...(outer?.correlationId ? { correlationId: outer.correlationId } : {}), cause: 'auto' }, work);
     }
 
     private readonly staging = new AsyncLocalStorage<{ audits: Array<() => Promise<void>>; undo: Array<() => Promise<void>> }>();
@@ -1456,13 +1476,82 @@ export class SiteService {
             await this.audit('site.text.' + action, caller, `site:${siteId}`, `Text "${name}" ${action === 'set' ? 'set' : 'deleted'}`, { siteId, name });
             return { site: next, changed: true };
         });
-        // The pages and parts that show the text go live again with the new value
-        let rebuilt = false;
+        // The text goes live in the pages that show it by building the active version again from its own stored source with only the texts replaced: nothing else that is
+        // pending (drafts, parts, menus, settings) goes live with it, so a text change needs no `site:publish`
+        let live: { rebuilt: boolean; live?: boolean; reason?: string } = { rebuilt: false };
         if (done.changed && done.site.activeVersionId && this.render === 'server' && (await this.textInUse(done.site, name))) {
-            await this.publish(siteId, { publish: [], unpublish: [], note: `Text "${name}" changed` }, SYSTEM_CALLER);
-            rebuilt = true;
+            const r = await this.rebuildTexts(siteId, `Text "${name}" changed`);
+            live = r.rebuilt ? { rebuilt: true, live: true } : { rebuilt: false, live: false, reason: r.reason };
         }
-        return { name, ...(action === 'set' ? { value: done.site.texts?.[name] ?? '' } : {}), changed: done.changed, rebuilt };
+        return { name, ...(action === 'set' ? { value: done.site.texts?.[name] ?? '' } : {}), changed: done.changed, ...live };
+    }
+
+    /** One at a time per key, and at most one more queued behind it: callers that arrive while one is queued share it (it reads the latest state when it runs). */
+    private readonly joined = new Map<string, { running?: Promise<unknown>; queued?: Promise<unknown> }>();
+    private coalesced<T>(key: string, work: () => Promise<T>): Promise<T> {
+        const state = this.joined.get(key) ?? {};
+        this.joined.set(key, state);
+        if (state.queued) return state.queued as Promise<T>;
+        const start = (): Promise<T> => {
+            const p = work().finally(() => {
+                if (state.running === p) state.running = undefined;
+                if (!state.running && !state.queued) this.joined.delete(key);
+            });
+            state.running = p;
+            return p;
+        };
+        if (!state.running) return start();
+        const queued = state.running.then(() => undefined, () => undefined).then(() => {
+            state.queued = undefined;
+            return start();
+        });
+        state.queued = queued;
+        return queued;
+    }
+
+    /**
+     * Builds the live version of a site again from the source it was published from (its bundle, stored with it) with the site's current texts and nothing else new; a new
+     * version is committed with the same pages. `publish_needed`: the version has no stored source (it is older than that), its theme was replaced since, or the build failed.
+     */
+    private rebuildTexts(siteId: string, note: string): Promise<{ rebuilt: boolean; reason?: string }> {
+        return this.coalesced(`rebuild:${siteId}`, () =>
+            this.asAuto(() =>
+                this.locked(`publish:${siteId}`, async () => {
+                    const site = await this.requireSite(siteId);
+                    const active = site.activeVersionId ? await this.store.getVersion(site.activeVersionId) : undefined;
+                    const source = active ? await this.store.getVersionSource(active.id) : undefined;
+                    if (!active || !source) return { rebuilt: false, reason: 'publish_needed' };
+                    try {
+                        const bundle = JSON.parse(source) as SiteBundle;
+                        if (site.texts && Object.keys(site.texts).length) bundle.site.texts = site.texts;
+                        else delete bundle.site.texts;
+                        if (active.themeId) {
+                            const t = await this.themes.bundleTheme(active.themeId);
+                            if (!t || t.theme.version !== active.themeVersion) return { rebuilt: false, reason: 'publish_needed' };
+                            bundle.theme = t.theme;
+                        }
+                        const { files, routes, warnings, scriptHosts } = this.buildOrThrow(bundle);
+                        this.checkBuild(files, routes, bundle, false);
+                        const now = this.iso();
+                        const version: VersionRecord = {
+                            id: newId(), siteId, number: (await this.store.lastVersionNumber(siteId)) + 1, createdAt: now, createdBy: null, engineVersion: ENGINE_VERSION,
+                            routes: [...routes].sort((a, b) => (a.path < b.path ? -1 : 1)), fileCount: files.length, note, warnings: cleanWarnings(warnings), ...(active.siteRevision === undefined ? {} : { siteRevision: active.siteRevision }),
+                            ...(bundle.theme ? { themeId: bundle.theme.id, themeVersion: bundle.theme.version } : {}), ...(scriptHosts?.length ? { scriptHosts } : {}),
+                        };
+                        await this.store.commitPublish({
+                            siteId, version, source: JSON.stringify({ ...bundle, theme: undefined }), publish: [], unpublish: [], redirectsToSave: [], redirectIdsToDelete: [], keepVersions: Math.max(1, this.options.keepVersions ?? 20),
+                            files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
+                        });
+                        await this.audit('site.publish', SYSTEM_CALLER, `site:${siteId}`, `Site "${site.name}" built again as version ${version.number}: ${note}`, { siteId, versionId: version.id, number: version.number, cause: 'auto' });
+                        await this.emit('site:published', site, { versionId: version.id, number: version.number, note, cause: 'auto' });
+                        return { rebuilt: true };
+                    } catch (err) {
+                        this.options.logger?.warn(`site: building the site again after a text change failed: ${err instanceof Error ? err.message : String(err)}`);
+                        return { rebuilt: false, reason: 'publish_needed' };
+                    }
+                }),
+            ),
+        );
     }
 
     /** Where each text is bound (`{ bind: { text } }`) in the draft documents of the pages and parts: name -> `{ pageId, pageTitle }` or `{ partId, partName }`. One scan. */
@@ -2794,6 +2883,7 @@ export class SiteService {
                     siteId,
                     version,
                     files: files.map((f): VersionFileRecord => ({ path: f.path, contentType: storedContentType(f.path, f.contentType), status: f.status ?? 200, content: f.content, etag: `"${sha256(f.content).slice(0, 32)}"`, ...(f.encoding === 'base64' ? { encoding: 'base64' as const } : {}) })),
+                    source: JSON.stringify({ ...bundle, theme: undefined }),
                     publish: toPublish.map((id) => ({ pageId: id, revision: revisions.get(id)!, at: now })),
                     unpublish: unpublish.filter((id) => byPage.get(id)?.status === 'published'),
                     redirectsToSave: [...toSave.values()],
@@ -2815,7 +2905,7 @@ export class SiteService {
             return { site, version, published, unpublished };
         }).catch(failed);
         await this.audit('site.publish', caller, `site:${siteId}`, `Site "${result.site.name}" published as version ${result.version.number}`, { siteId, versionId: result.version.id, number: result.version.number });
-        await this.emit('site:published', result.site, { versionId: result.version.id, number: result.version.number, note: result.version.note });
+        await this.emit('site:published', result.site, { versionId: result.version.id, number: result.version.number, note: result.version.note, cause: this.causeNow() });
         for (const page of result.published) await this.emit('site:page-published', result.site, { pageId: page.pageId, title: page.title, path: page.path, revision: page.revision, versionId: result.version.id });
         for (const page of result.unpublished) await this.emit('site:page-unpublished', result.site, { pageId: page.pageId, title: page.title, path: page.path, versionId: result.version.id });
         return this.versionJson(result.version, result.version.id);

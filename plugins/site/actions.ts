@@ -64,9 +64,6 @@ export interface ActionsHost {
     emit(type: string, site: { id: string; name: string }, data: Json): Promise<void>;
     hashIp(ip: string | undefined): string;
     requireSite(id: string): Promise<SiteRecord>;
-    /** Builds the live site again (a button changed what its page shows); only where the server renders. */
-    rebuild(siteId: string, note: string): Promise<void>;
-    canRebuild(): boolean;
     /** `perVisitor` and `perSite` defaults can be changed by the server's settings. */
     limits?: () => { perVisitor?: number; perSite?: number };
 }
@@ -391,7 +388,7 @@ export class SiteActions {
     /** Checks and saves one action in the site's list; builds the live site again when a published page shows its button. */
     private async save(siteId: string, caller: SiteCaller, wanted: SiteAction, how: 'create' | 'change' | 'enabled'): Promise<SiteAction> {
         let action = wanted;
-        const result = await this.host.lockSite(siteId, async () => {
+        await this.host.lockSite(siteId, async () => {
             const site = await this.host.requireSite(siteId);
             const pageIds = (await this.host.store.listPages(siteId)).map((p) => p.id);
             const errors = validateSiteActions([action], { pageIds });
@@ -406,7 +403,6 @@ export class SiteActions {
             await this.host.audit('site.action.' + how, caller, `site:${siteId}`, `Action "${action.name}" ${how === 'create' ? 'made' : how === 'enabled' ? (action.enabled ? 'turned on' : 'turned off') : 'changed'}`, { siteId, actionId: action.id, flowId: action.flowId ?? null, enabled: action.enabled });
             return site;
         });
-        await this.rebuildIfShown(result, action.id, `Action "${action.name}" changed`);
         return action;
     }
 
@@ -482,13 +478,6 @@ export class SiteActions {
             }
         }
         void site0;
-    }
-
-    private async rebuildIfShown(site: SiteRecord, actionId: string, note: string): Promise<void> {
-        if (!site.activeVersionId || !this.host.canRebuild()) return;
-        const needle = `"actionId":${JSON.stringify(actionId)}`;
-        const shown = (await this.host.store.listPages(site.id)).some((p) => p.status === 'published' && JSON.stringify(p.document).includes(needle)) || (await this.host.store.listParts(site.id)).some((p) => JSON.stringify(p.document).includes(needle));
-        if (shown) await this.host.rebuild(site.id, note);
     }
 
     // ------------------------------------------------------------------ recipes on an action

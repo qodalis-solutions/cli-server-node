@@ -31,6 +31,8 @@ export interface PublishCommit {
     /** Redirects saved (an existing row of the same `fromPath` is replaced) and removed in the same transaction. */
     redirectsToSave: RedirectRecord[];
     redirectIdsToDelete: string[];
+    /** The bundle the version was built from (JSON, without the theme's files): a text change builds the live site again from it, with nothing else new. */
+    source?: string;
     /** Versions beyond this count (newest first) are deleted, never the active one. */
     keepVersions: number;
 }
@@ -165,6 +167,8 @@ export interface SiteStore {
     themeUsage(): Promise<Record<string, number>>;
 
     // Versions
+    /** The source the version was built from, when it was stored (a version made before it was: undefined). */
+    getVersionSource(id: string): Promise<string | undefined>;
     getVersion(id: string): Promise<VersionRecord | undefined>;
     listVersions(siteId: string, skip: number, take: number): Promise<{ items: VersionRecord[]; total: number }>;
     /** The highest version number of the site (0 when none). */

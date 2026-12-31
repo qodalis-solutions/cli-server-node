@@ -89,7 +89,7 @@ describe('site migration step 7: themes', () => {
         const step = (await siteMigrations().load())[6];
         await step.up(session);
         const plain = sql.map((s) => s.replace(/["`\[\]]/g, ''));
-        expect(plain.filter((s) => /^CREATE TABLE/.test(s)).map((s) => s.split(' (')[0])).toEqual(['CREATE TABLE QdSiteThemes', 'CREATE TABLE QdSiteThemeFiles', 'CREATE TABLE QdSiteActionPresses', 'CREATE TABLE QdSiteActionCounters']);
+        expect(plain.filter((s) => /^CREATE TABLE/.test(s)).map((s) => s.split(' (')[0])).toEqual(['CREATE TABLE QdSiteThemes', 'CREATE TABLE QdSiteThemeFiles', 'CREATE TABLE QdSiteActionPresses', 'CREATE TABLE QdSiteActionCounters', 'CREATE TABLE QdSiteVersionSources']);
         expect(plain.filter((s) => /^ALTER TABLE/.test(s)).map((s) => s.replace(/ (COLUMN )?/, ' ').replace(/ADD (COLUMN )?/, 'ADD '))).toEqual([
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD ThemeId .* NULL$/),
             expect.stringMatching(/^ALTER TABLE QdSiteSites ADD ThemeVersion .* NULL$/),
@@ -118,7 +118,7 @@ describe('site migration step 7: themes', () => {
         const d = down.map((s) => s.replace(/["`\[\]]/g, ''));
         expect(d.findIndex((s) => /DROP INDEX/.test(s))).toBe(0);
         expect(d.filter((s) => /DROP COLUMN/.test(s)).map((s) => s.split(' DROP COLUMN ')[1])).toEqual(['Actions', 'ScriptHosts', 'Consent', 'Scripts', 'Texts', 'Maintenance', 'Moderation', 'Decorative', 'Encoding', 'ThemeVersion', 'ThemeId', 'ThemeScheme', 'ThemeVersion', 'ThemeId']);
-        expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteActionCounters', 'DROP TABLE QdSiteActionPresses', 'DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
+        expect(d.filter((s) => /DROP TABLE/.test(s))).toEqual(['DROP TABLE QdSiteVersionSources', 'DROP TABLE QdSiteActionCounters', 'DROP TABLE QdSiteActionPresses', 'DROP TABLE QdSiteThemeFiles', 'DROP TABLE QdSiteThemes']);
     });
 });
 
