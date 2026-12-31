@@ -62,6 +62,7 @@ import { JsonFileSecretStore } from '../secrets/secret-stores';
 import { QdConnections } from '../connections/qd-connections';
 import { JsonFileConnectionStore } from '../connections/connection-stores';
 import { upgradePluginSettings } from '../connections/connection-upgrade';
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
 import { serverExistedBefore } from '../server-plugins/qd-server-plugins';
 
@@ -114,7 +115,11 @@ function seed(s: Seed): void {
 const storedSettings = (id: string): Record<string, unknown> => (fs.existsSync(file('plugin-settings.json')) ? JSON.parse(fs.readFileSync(file('plugin-settings.json'), 'utf8'))[id]?.settings?.values ?? {} : {});
 
 async function boot(configure: (b: { addPlugin(entry: unknown, options?: Record<string, unknown>): unknown }) => void, extra: Record<string, unknown> = {}): Promise<QdServerResult> {
-    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => configure(b as never), ...extra });
+    const cli = createQdServer({ dataDir: dir, allowAnonymousAdmin: true, configure: (b) => {
+        // the site plugin keeps its media on Files and requires the filesystem plugin: every server here has a file storage (in memory)
+        (b as unknown as { setFileStorageProvider(p: unknown): void }).setFileStorageProvider(new InMemoryFileStorageProvider());
+        configure(b as never);
+    }, ...extra });
     servers.push(cli);
     await cli.serverPlugins.ready();
     return cli;

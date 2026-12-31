@@ -41,6 +41,7 @@ vi.mock('../../plugins/users-postgres/postgres-users-stores', () => ({
     },
 }));
 
+import { InMemoryFileStorageProvider } from '@qodalis/server-plugin-filesystem';
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as usersEntry from '../../plugins/users/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
@@ -158,6 +159,8 @@ function sqlServer(p: SqlPlugin, seeded: Seed, options: Record<string, unknown> 
     const others = p.before.includes(jobsEntry) && p.id !== 'jobs' ? { 'jobs-definitions': { database: 'none' } } : {};
     seed({ ...seeded, settings: { ...others, ...seeded.settings } });
     return boot((b) => {
+        // the site plugin keeps its media on Files and requires the filesystem plugin: every server here has a file storage (in memory)
+        (b as unknown as { setFileStorageProvider(p: unknown): void }).setFileStorageProvider(new InMemoryFileStorageProvider());
         for (const e of p.before) b.addPlugin(e, e === usersEntry ? { defaultAdminPassword: 'rootpass1', ipRateLimit: 10_000 } : {});
         b.addPlugin(p.entry, { ...(p.options ?? {}), ...options });
     });
