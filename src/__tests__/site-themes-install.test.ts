@@ -47,6 +47,21 @@ d.each(STORES)('themes: install and manage (%s store)', (kind: StoreKind) => {
         expect((await a.get('/themes')).body.total).toBe(0);
     });
 
+    it('paths equal when ASCII case is ignored, and a path below a file, are refused with the engine codes (duplicate_path; a file below a file is unknown_file), on check and on upload', async () => {
+        const a = await start();
+        const cases: Array<[string, string[], string]> = [
+            ['duplicate_path', ['licenses/Foo.txt', 'licenses/foo.txt'], 'duplicate_path'],
+            ['path_conflict', ['css/lone.css', 'css/lone.css/x.css'], 'unknown_file'], // the engine names a file below a file unknown (no part of a package) before it looks at the tree
+        ];
+        for (const [label, paths, code] of cases) {
+            const zip = packTheme('harbor', (files) => { for (const p of paths) files.push({ path: p, content: Buffer.from('a{}') } as never); });
+            const res = await uploadTo(a, '/themes/check', zip);
+            expect([label, res.status, res.body.errors.map((e: any) => e.code).includes(code) ? code : JSON.stringify(res.body.errors)]).toEqual([label, 200, code]);
+            expect((await uploadTo(a, '/themes/upload', zip)).status).toBe(400);
+        }
+        expect((await a.get('/themes')).body.total).toBe(0);
+    });
+
     it('uploads a package: 201 with the item; list, show, files, download answer from what was stored', async () => {
         const a = await start();
         const bytes = packTheme('harbor');
