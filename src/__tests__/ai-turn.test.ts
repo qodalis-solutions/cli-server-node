@@ -617,7 +617,8 @@ describe('which tools the model gets', () => {
     });
 
     it('the preload runs once, when a message starts the turn: a turn that goes on after an approval does not preload again', async () => {
-        const h = await harness({ extraTools: 50, script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        // t_change is not in the first list: the first call loads it, the second asks for the approval
+        const h = await harness({ extraTools: 50, script: [[call('c0', 't_change', { v: '1' }), END_CALLS], [call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
         const conv = await h.conversation();
         await h.runner.send(conv.id, h.caller, message('Run the tool 30 for me'));
         await h.runner.idle(conv.id);
