@@ -203,7 +203,7 @@ export function itemAddress(path: string): string {
     return `${path.slice(0, path.lastIndexOf('/'))}/[key]`;
 }
 const BUILD_PATH = /^\/[A-Za-z0-9._~/-]*$/;
-/** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is 16 to 64 hex characters of its SHA-256). */
+/** A file a theme or a block pack brought, as built: `/assets/theme.<hash>.<ext>` or `/assets/pack.<id>.<hash>.<ext>` (the hash is the first 20 hex characters of its SHA-256). */
 export const THEME_ASSET = /^\/assets\/(?:(?:theme|pack\.[a-z][a-z0-9-]{1,39})\.[0-9a-f]{20}\.(js|css|png|jpg|jpeg|webp|gif|avif|svg|woff2)|site\.[0-9a-f]{20}\.(js))$/;
 const ASSET_TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', woff2: 'font/woff2' };
 /** Built files that hold bytes, not text: sent and stored as base64. */
@@ -2664,8 +2664,11 @@ export class SiteService {
     private readonly versionThemes = new Map<string, string | null>();
 
     /** Runs `fn` holding the lock of a theme id (nothing for the built-in look): the lock `remove` takes. */
-    private withThemeLock<T>(themeId: string | undefined, fn: () => Promise<T>): Promise<T> {
-        return themeId && themeId.length <= 40 && themeId !== BASE_THEME_ID ? this.locked(`theme:${themeId}`, fn) : fn();
+    private async withThemeLock<T>(themeId: string | undefined, fn: () => Promise<T>): Promise<T> {
+        if (!themeId || themeId.length > 40 || themeId === BASE_THEME_ID) return fn();
+        // Lock order: the bundled install first (it takes this lock itself and every theme read waits for it), then the theme. Holding the lock while waiting for the install is a deadlock.
+        await this.themes.whenReady();
+        return this.locked(`theme:${themeId}`, fn);
     }
 
     /**

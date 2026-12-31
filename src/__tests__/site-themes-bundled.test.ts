@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SYSTEM_CALLER } from '../../plugins/site/service';
 import { MemorySiteStore } from '../../plugins/site/memory-store';
 import { defaultBundledThemesDir } from '../../plugins/site/themes';
 import { ADMIN, api, startSite, type Harness } from './site/site-test-helpers';
@@ -108,6 +109,44 @@ d('bundled themes', () => {
         expect((await api(second).get('/themes/harbor')).body).toMatchObject({ version: '3.1.1', usedBy: 1 });
         expect((await store.getSite(site.id))!.themeId).toBe('harbor');
     });
+
+    it('removing a theme while the bundled install is still running waits for it and does not deadlock', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        class SlowStore extends MemorySiteStore {
+            private first = true;
+            override async getTheme(id: string) {
+                if (this.first && id === 'harbor') { this.first = false; await gate; }
+                return super.getTheme(id);
+            }
+        }
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }), new SlowStore());
+        const removing = h.plugin.service.themes.remove('harbor', SYSTEM_CALLER);
+        await new Promise((r) => setTimeout(r, 150));
+        release();
+        await Promise.race([removing.catch(() => undefined), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('deadlock: remove never finished')), 5000))]);
+        await expect(removing).rejects.toMatchObject({ status: 409 });
+    }, 10000);
+
+    it('applying a bundled theme while the bundled install is still running waits for it and does not deadlock', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        class SlowStore extends MemorySiteStore {
+            private first = true;
+            override async getTheme(id: string) {
+                if (this.first && id === 'harbor') { this.first = false; await gate; }
+                return super.getTheme(id);
+            }
+        }
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }), new SlowStore());
+        const a = api(h);
+        const site = await a.site();
+        const applying = h.plugin.service.applyTheme(site.id, { themeId: 'harbor' }, SYSTEM_CALLER);
+        await new Promise((r) => setTimeout(r, 150));
+        release();
+        const res = await Promise.race([applying, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('deadlock: apply never finished')), 5000))]);
+        expect((res as any).site.themeId).toBe('harbor');
+    }, 10000);
 });
 
 describe('the packed themes of the package', () => {

@@ -408,6 +408,7 @@ export class SiteThemes {
     async remove(id: string, caller: SiteCaller): Promise<void> {
         this.o.require(caller, SitePermissions.Themes);
         if (id === BASE_THEME_ID) throw new SiteError('the built-in look cannot be removed', 409, undefined, 'theme_builtin');
+        await this.starting; // before the lock: the bundled install takes it too, and waiting for the install while holding it is a deadlock
         await this.o.locked(`theme:${id}`, async () => {
             const theme = await this.require(id);
             if (theme.source === 'bundled') throw new SiteError(`the theme "${id}" is bundled with the server and cannot be removed; install a newer version over it to replace it`, 409, undefined, 'theme_builtin');
