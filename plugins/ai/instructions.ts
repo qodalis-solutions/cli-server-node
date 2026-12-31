@@ -35,7 +35,12 @@ export interface InstructionsInput {
     toolAreas?: string;
     /** The administrator's text from the settings. */
     extra: string;
+    /** The guide topic that fits the request (`pickGuideTopic`): the last part of the instructions. */
+    guide?: { topic: string; text: string };
 }
+
+/** The characters of the guide topic in the instructions. */
+const GUIDE_LIMIT = 6000;
 
 const WHAT = 'You are the assistant of this Qodalis server. You act with the permissions of the person you talk to, using the tools you are given. Never invent the result of a tool.';
 const HOW =
@@ -60,5 +65,9 @@ export function buildInstructions(i: InstructionsInput): string {
     const page = pageLine(i.context);
     if (page) parts.push(page);
     if (i.extra.trim()) parts.push(i.extra.trim());
+    if (i.guide) {
+        const text = i.guide.text.length > GUIDE_LIMIT ? `${i.guide.text.slice(0, GUIDE_LIMIT - 1)}…` : i.guide.text;
+        parts.push(`Guide for this request (topic ${i.guide.topic}), follow it:\n\n${text}`);
+    }
     return parts.join('\n\n');
 }

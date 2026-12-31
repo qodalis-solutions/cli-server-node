@@ -87,6 +87,33 @@ export function searchTools(query: string, limit: number, visible: readonly AiTo
     return rankTools(query, limit, visible).map((s) => s.tool);
 }
 
+/** A word without its plural `s` (longer than 3 characters), so `report` finds the topic `reports` and the other way round. */
+const stem = (w: string): string => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
+
+/**
+ * The guide topic that fits the person's message best: per word of the message (same word rules as {@link rankTools}) 3 when it equals the topic id or a
+ * word of its title, else 1 when the topic text contains it; the best topic with a score of 3 or more (ties: topic id, ordinal), never `overview`.
+ */
+export function pickGuideTopic(message: string, guide: readonly GuideTopic[]): GuideTopic | undefined {
+    const wanted = words(message);
+    let best: { topic: GuideTopic; score: number } | undefined;
+    for (const topic of guide) {
+        if (topic.topic === 'overview') continue;
+        const id = stem(topic.topic.toLowerCase());
+        const title = words(topic.title).map(stem);
+        const text = topic.text.toLowerCase();
+        let score = 0;
+        for (const word of wanted) {
+            const f = forms(word);
+            if (f.some((x) => stem(x) === id || title.includes(stem(x)))) score += 3;
+            else if (f.some((x) => text.includes(x))) score += 1;
+        }
+        if (score < 3) continue;
+        if (!best || score > best.score || (score === best.score && topic.topic < best.topic.topic)) best = { topic, score };
+    }
+    return best?.topic;
+}
+
 /** The conversation's loaded tools after `found` were loaded: the newest last, the least recently used dropped past 40. */
 export function mergeLoaded(loaded: readonly string[], found: readonly string[]): string[] {
     const next = loaded.filter((n) => !found.includes(n)).concat(found);

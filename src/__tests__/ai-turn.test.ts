@@ -615,6 +615,21 @@ describe('which tools the model gets', () => {
         expect((await few.store.conversations.get(c3.id))!.loadedTools).toEqual([]);
     });
 
+    it('the guide topic of the request is the last part of the instructions of every call; nothing when none fits', async () => {
+        const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('Create a flow that runs every day'));
+        await h.runner.idle(conv.id);
+        const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
+        for (const r of requests) expect(r.system).toContain('Guide for this request (topic flows), follow it:');
+        expect(requests[0].system.indexOf('Guide for this request')).toBeGreaterThan(requests[0].system.indexOf('The person is'));
+        const none = await harness({ script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const c2 = await none.conversation();
+        await none.runner.send(c2.id, none.caller, message('hello there'));
+        await none.runner.idle(c2.id);
+        expect((none.provider as unknown as { requests: AiChatRequest[] }).requests[0].system).not.toContain('Guide for this request');
+    });
+
     it('an empty answer gets one more step with a note that is not stored; its text is the answer', async () => {
         const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [END_STOP], [{ type: 'text', delta: 'Here it is.' }, END_STOP]] });
         const conv = await h.conversation();

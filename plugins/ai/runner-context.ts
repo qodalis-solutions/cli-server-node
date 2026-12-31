@@ -5,6 +5,7 @@
 import type { CliOutputBlock, QdCaller, QdResolvedConnection } from '@qodalis/server-abstractions';
 import type { AiIdentity } from './identity';
 import type { AiCapabilities, AiConversation, IQdAiProvider } from './model';
+import type { GuideTopic } from './builtin-tools';
 import type { AiToolInfo } from './tool-list';
 import type { afterCall, buildRequest, modelCall, nextWithin, recordUsage, sleep, storeAssistant, stream, take, toModelMessages } from './model-step';
 import type { endIdentity, halt, lose, notOurs, suspend, takenInterrupted, takenRestarted } from './ownership';
@@ -75,6 +76,8 @@ export interface RunnerCtx {
     launch(run: Run, resume: boolean): void;
     resolveModel(settings: AiSettings): Promise<ResolvedModel>;
     visibleTools(run: Run): Promise<AiToolInfo[]>;
+    /** The operator guide (`guide_search`, and the topic put into the instructions). */
+    readonly guide: readonly GuideTopic[];
     afterCall: Bound<typeof afterCall>;
     buildRequest: Bound<typeof buildRequest>;
     modelCall: Bound<typeof modelCall>;

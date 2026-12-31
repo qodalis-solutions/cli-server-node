@@ -5,6 +5,7 @@ import { BUILTIN_TOOLS } from './builtin-tools';
 import { MODEL_RESULT_LIMIT } from './results';
 import { SENTENCES } from './sentences';
 import { selectTools, toolAreas } from './tool-list';
+import { pickGuideTopic } from './builtin-tools';
 import { truncateMiddle } from './truncate';
 import type { CallOutcome, PendingCall, ResolvedModel, Run, RunnerCtx } from './runner-context';
 import { buildInstructions, type AiPageContext, type ServerInfo } from './instructions';
@@ -289,6 +290,8 @@ export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel,
     const visible = await c.visibleTools(run);
     const selected = selectTools({ visible, builtin: BUILTIN_TOOLS, ...(context?.page ? { pagePlugin: context.page.plugin } : {}), loaded: conversation.loadedTools });
     const make = c.deps.instructions ?? buildInstructions;
+    const lastText = lastUser?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join(' ').trim();
+    const topic = lastText ? pickGuideTopic(lastText, c.guide) : undefined;
     const tools = selected.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
     const system = make({
         server: (await Promise.resolve(c.deps.serverInfo?.(c.callerOf(run))).catch(() => undefined)) ?? NO_SERVER,
@@ -296,6 +299,7 @@ export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel,
         ...(toolAreas(visible) ? { toolAreas: toolAreas(visible) } : {}),
         ...(context ? { context } : {}),
         extra: settings.instructions,
+        ...(topic ? { guide: { topic: topic.topic, text: topic.text } } : {}),
     });
     const request: AiChatRequest = {
         model: settings.model,
