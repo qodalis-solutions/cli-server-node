@@ -193,6 +193,13 @@ function withoutOrigin<T extends object>(def: T): T {
     return rest as T;
 }
 
+/** The valid values after an error, `; providers: a, b, c` (at most 20, then `…`); nothing when there are none. */
+export function validList(what: string, values: readonly string[]): string {
+    if (values.length === 0) return '';
+    const shown = [...values].sort().slice(0, 20).join(', ');
+    return `; ${what}: ${shown}${values.length > 20 ? ', …' : ''}`;
+}
+
 export class ReportsService implements IQdReports {
     readonly store: ReportsStore;
     private readonly codeReports = new Map<string, ReportDefinition>();
@@ -393,7 +400,7 @@ export class ReportsService implements IQdReports {
 
     private requireProvider(id: string): IReportDataProvider {
         const provider = this.providers.get(id);
-        if (!provider) throw ReportError.of('unknown_source', `unknown data provider "${id}"`, { provider: id });
+        if (!provider) throw ReportError.of('unknown_source', `unknown data provider "${id}"${validList('providers', [...this.providers.keys()])}`, { provider: id });
         return provider;
     }
 
@@ -401,7 +408,10 @@ export class ReportsService implements IQdReports {
     private async requireSource(provider: IReportDataProvider, source: string, caller: ReportsCaller): Promise<ReportSourceInfo> {
         if (!provider.canUse(caller, source)) throw ReportError.of('source_forbidden', `you may not use the source "${source}" of ${provider.id}`, { provider: provider.id, source });
         const info = (await provider.sources()).find((s) => s.id === source);
-        if (!info) throw ReportError.of('unknown_source', `unknown source "${source}" of the provider "${provider.id}"`, { provider: provider.id, source });
+        if (!info) {
+            const usable = (await provider.sources()).filter((s) => provider.canUse(caller, s.id)).map((s) => s.id);
+            throw ReportError.of('unknown_source', `unknown source "${source}" of the provider "${provider.id}"${validList('sources', usable)}`, { provider: provider.id, source });
+        }
         return info;
     }
 

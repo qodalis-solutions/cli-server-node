@@ -1,4 +1,5 @@
 /** The MCP tools that build reports: providers, sources, schema (read) and create, update, delete, preview, compile, schedules (write, hidden in read-only mode). */
+import { validList } from '../../plugins/reports/service';
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { ADMIN, MCP, startReports, sampleReport, type Harness } from './reports/reports-test-helpers';
@@ -82,6 +83,13 @@ describe('reports MCP: building reports', () => {
         const preview = await call('reports_preview', { definition: definition({ datasets: [{ id: 'd', source: { provider: 'nope', source: 's', query: 'q' } }], blocks: [] }) });
         expect(preview.isError).toBe(true);
         expect(preview.structuredContent.code).toBe('unknown_source');
+        // The error names the valid values
+        expect(preview.content[0].text).toMatch(/unknown data provider "nope"; providers: .*data-explorer/);
+        const schemaOfNothing = await call('reports_schema', { provider: 'demo-sqlite', source: 'users' });
+        expect(schemaOfNothing.isError).toBe(true);
+        expect(schemaOfNothing.content[0].text).toMatch(/^.*unknown data provider "demo-sqlite"; providers: /);
+        const badSource = await call('reports_schema', { provider: 'data-explorer', source: 'nope' });
+        expect(badSource.content[0].text).toMatch(/unknown source "nope" of the provider "data-explorer"; sources: .*main/);
     });
 
     it('preview runs an unsaved definition (rows capped), compile shows the builder query', async () => {
@@ -158,5 +166,14 @@ describe('reports MCP: read-only mode and permissions', () => {
         expect(secret.structuredContent.code).toBe('source_forbidden');
         const denied = await callRaw('reports_create', { definition: definition({ id: 'again' }) }, tokens.reader);
         expect(denied.error ?? denied.result?.isError).toBeTruthy();
+    });
+});
+
+describe('validList', () => {
+    it('sorts, shows at most 20 and marks the rest', () => {
+        const many = Array.from({ length: 25 }, (_, i) => `p${String(i).padStart(2, '0')}`);
+        expect(validList('providers', ['b', 'a'])).toBe('; providers: a, b');
+        expect(validList('providers', many)).toBe(`; providers: ${many.slice(0, 20).join(', ')}, …`);
+        expect(validList('sources', [])).toBe('');
     });
 });
