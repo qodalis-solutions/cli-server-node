@@ -102,6 +102,7 @@ import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
 import type { SiteStore } from './store';
 import { zip } from './zip';
 import * as v from './validation';
+import { requestHosts } from './request-hosts';
 import { hostnameOf, pickSite, scriptPageCsp, trustedPageCsp } from './serve';
 import { SiteBlockPacks, packHash } from './block-packs';
 import { SiteThemeStore, type PluginStoreApi } from './theme-store';
@@ -1095,8 +1096,10 @@ export class SiteService {
             if (next.isolateHost && next.hosts.length === 0) throw new SiteError('isolateHost needs at least one host on the site: add a host first (or turn isolateHost off)', 400, 'isolateHost', 'hosts_required');
             // Nobody removes the Console from under themselves: turning it on, or adding a host to a site that has it on, is refused when this very request arrives on one of the site's hosts
             if (next.isolateHost && (touched.has('isolateHost') || touched.has('hosts'))) {
-                const own = hostOfOrigin(getRequestOrigin());
-                if (own && next.hosts.some((h) => normalizeHost(h) === own)) throw new SiteError(`this request comes through ${own}, a host of the site: the Console would no longer answer there; make the change from another address or from a terminal with \`site sites set <site> isolate-host=off\``, 409, 'isolateHost', 'would_lock_out');
+                // the same host names the gate isolates on: the Host header, every X-Forwarded-Host value, the derived host
+                const names = [...requestHosts(), hostOfOrigin(getRequestOrigin()) ?? ''].map(normalizeHost).filter(Boolean);
+                const own = names.find((n) => next.hosts.some((h) => normalizeHost(h) === n));
+                if (own) throw new SiteError(`this request comes through ${own}, a host of the site: the Console would no longer answer there; make the change from another address or from a terminal with \`site sites set <site> isolate-host=off\``, 409, 'isolateHost', 'would_lock_out');
             }
             // The revision is checked before the palette: a stale request is a conflict first
             const expected = body.revision === undefined ? undefined : v.integer(body, 'revision', 1, 2_000_000_000);

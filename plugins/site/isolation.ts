@@ -1,6 +1,7 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IncomingMessage } from 'http';
 import { RESERVED, createSiteHandler, sendSiteNotFound } from './serve';
+import { withRequestHosts } from './request-hosts';
 import { normalizeHost, type SiteService } from './service';
 
 /** The anonymous public routes of the site plugin (`/api/qd/site/public/...`). */
@@ -42,8 +43,10 @@ export function createSiteGate(service: SiteService): { http: RequestHandler; up
 
     const http: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
         void (async () => {
-            const isolated = await isolatedOf(req, req.hostname);
-            if (!isolated) return next();
+            const names = hostNames(req.headers, req.hostname);
+            const isolated = await service.isolatedSiteOf(names);
+            // the rest of the request keeps the host names the gate judged (the lock-out refusal reads them)
+            if (!isolated) return withRequestHosts(names, () => next());
             found.set(req, isolated.siteId);
             const path = req.path;
             if ((req.method === 'GET' || req.method === 'HEAD') && !RESERVED.test(path)) {

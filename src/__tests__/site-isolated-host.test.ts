@@ -236,6 +236,16 @@ describe.each(STORES)('an isolated host never serves another site (%s store)', (
         expect(head.text ?? '').toBe('');
     });
 
+    it('the lock-out refusal sees every name of the request: a forwarded host that is the site\'s own host cannot be added by the one who sits on it', async () => {
+        const { a, h, site } = await start(kind);
+        const bare = await a.site({ name: 'Bare', pathPrefix: '/bare', hosts: ['bare.example.com'] });
+        // the request's Host is the Console's, but the proxy forwarded the host the site would take over
+        const turnOn = request(h.cli.app).put(`/api/v1/qd/site/sites/${bare.id}`).set({ Host: CONSOLE, 'X-Forwarded-Host': 'bare.example.com' }).send({ isolateHost: true });
+        const res = await turnOn;
+        expect([res.status, res.body.code]).toEqual([409, 'would_lock_out']);
+        expect((await request(h.cli.app).put(`/api/v1/qd/site/sites/${bare.id}`).set({ Host: CONSOLE }).send({ isolateHost: true })).status).toBe(200);
+        expect(site.id).toBeTruthy();
+    });
 });
 
 describe.each(STORES)('sharesConsoleAddress and scriptsShareConsole (%s store)', (kind) => {
