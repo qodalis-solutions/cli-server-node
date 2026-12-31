@@ -51,7 +51,7 @@ export interface AiChatRequest {
     messages: AiMessage[];
     tools: AiToolDefinition[];
     maxOutputTokens: number;
-    effort?: 'low' | 'medium' | 'high';
+    effort?: 'off' | 'low' | 'medium' | 'high';
     responseSchema?: object;
     /** Message indexes after which the prefix is stable (ignored without `promptCaching`). */
     cacheBreakpoints?: number[];

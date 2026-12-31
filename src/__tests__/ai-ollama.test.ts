@@ -154,7 +154,7 @@ describe('vectors: capabilities from show', () => {
             expect(model.info).toEqual({ id: c.tag.name, title: c.tag.name, listed: c.listed, capabilities: c.capabilities });
             expect(model.info.capabilities.prices).toBeUndefined();
             expect(model.thinking ?? null).toEqual(c.thinking);
-            for (const effort of ['low', 'medium', 'high'] as const) expect(thinkFor(effort, model) ?? null).toBe(c.think[effort]);
+            for (const effort of ['off', 'low', 'medium', 'high'] as const) expect(thinkFor(effort, model) ?? null).toBe(c.think[effort]);
             expect(thinkFor(undefined, model)).toBeUndefined();
         });
     }

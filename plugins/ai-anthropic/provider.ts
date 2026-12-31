@@ -170,9 +170,9 @@ export function toAnthropicBody(request: AiChatRequest, options: AnthropicBodyOp
 
     const body: Record<string, unknown> = { model: request.model, max_tokens: request.maxOutputTokens, stream: true };
     if (request.system) body.system = request.system;
-    if (request.effort) body.thinking = { type: 'adaptive', display: 'summarized' };
+    if (request.effort && request.effort !== 'off') body.thinking = { type: 'adaptive', display: 'summarized' };
     const output: Record<string, unknown> = {};
-    if (request.effort) output.effort = request.effort;
+    if (request.effort && request.effort !== 'off') output.effort = request.effort;
     if (request.responseSchema) output.format = { type: 'json_schema', schema: request.responseSchema };
     if (Object.keys(output).length > 0) body.output_config = output;
     if (request.tools.length > 0) body.tools = request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));

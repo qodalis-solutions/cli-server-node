@@ -154,6 +154,8 @@ export function toOpenAiBody(request: AiChatRequest, options: OpenAiBodyOptions 
     }
     // GPT-6 Sol and Luna take function calling in Chat Completions only with the reasoning off
     if (request.tools.length > 0 && modelCapabilities(request.model)?.toolsNeedNoReasoning) body.reasoning_effort = 'none';
+    // `off`: `none` on the models that take it (the rows with toolsNeedNoReasoning), else the lowest level, `low`
+    else if (request.effort === 'off') body.reasoning_effort = modelCapabilities(request.model)?.toolsNeedNoReasoning ? 'none' : 'low';
     else if (request.effort) body.reasoning_effort = request.effort;
     if (request.responseSchema) body.response_format = { type: 'json_schema', json_schema: { name: 'response', schema: request.responseSchema, strict: isStrictSchema(request.responseSchema) } };
     if (request.tools.length > 0) {

@@ -59,8 +59,8 @@ Ollama truncates a prompt that does not fit instead of refusing it, so `context_
 - **Tool calls have no id in Ollama.** The plugin names the calls of a response `call_0`, `call_1`, ... in the order received, and sends the results back as
   `tool` messages with `tool_name`, in the order of the calls (Ollama pairs a result with its call by name and position), so two calls to the same tool are
   paired correctly. Tool calls arrive whole; they are passed on after the last line.
-- Thinking: for a model that reports `thinking`, an effort sets `think` (the level of that name when the model's levels have it, else `true`); no effort leaves
-  the model's default. The streamed `thinking` is shown as reasoning and goes back with the model's next request (`message.thinking`).
+- Thinking: for a model that reports `thinking`, an effort sets `think` (the level of that name when the model's levels have it, else `true`); `off` sets `think: false` (or the level `off`; nothing when the model has neither); no effort
+  leaves the model's default. The streamed `thinking` is shown as reasoning and goes back with the model's next request (`message.thinking`).
 - Usage: `prompt_eval_count` (minus `prompt_eval_cached_count`, which is reported as the cache read) and `eval_count`; a server that sends none gives zeros.
 
 Errors map to the contract: `401`, `402` and `403` are `auth`; `429` is `rate_limited` (with `Retry-After`); `503` (the request queue is full) is

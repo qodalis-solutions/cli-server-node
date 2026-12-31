@@ -147,13 +147,15 @@ export function modelFromShow(tag: OllamaTag, show: unknown, settings: Record<st
 }
 
 /**
- * The `think` value for an effort: the level of that name when the model's levels have it, else `true` for a model with an on/off control (or one that says
+ * The `think` value for an effort (`off` is `false`, or the level `off`, or nothing when the model has neither): the level of that name when the model's levels have it, else `true` for a model with an on/off control (or one that says
  * nothing about its controls), else nothing. A model without the thinking capability never gets `think` (Ollama refuses it), and no effort leaves the
  * model's default.
  */
 export function thinkFor(effort: AiChatRequest['effort'], model: Pick<OllamaModel, 'info' | 'thinking'> | undefined): boolean | string | undefined {
     if (!effort || !model?.info.capabilities.reasoning) return undefined;
     const values = model.thinking?.values;
+    // `off`: thinking off where the model has a way to say it (no levels known, a boolean, or a level named off), else nothing
+    if (effort === 'off') return !values || values.includes(false) ? false : values.includes('off') ? 'off' : undefined;
     if (!values) return true;
     if (values.includes(effort)) return effort;
     return values.includes(true) ? true : undefined;
