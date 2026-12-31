@@ -36,7 +36,7 @@ const upload = (a: ReturnType<typeof api>, path: string, bytes: Buffer) => a.age
 d('bundled themes and block packs', () => {
     it('the ids of the bundled themes are taken before anything can register: a pack with one is refused at once, never a bundled install refused silently', async () => {
         const { QdSiteBuilder } = await import('../../plugins/site/index');
-        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'lumen-3.1.1.zip': packTheme('lumen') });
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')), 'lumen-3.1.1.zip': packTheme('lumen', withVersion('3.1.1')) });
         const plugin = new QdSiteBuilder().background(false).setConsoleDir(false).setBundledThemesDir(dir).build();
         try {
             // nothing has been installed yet (the work starts after the store is ready), and the ids are taken
@@ -57,7 +57,7 @@ d('bundled themes and block packs', () => {
     });
 
     it('a bundled theme that cannot be installed is an error in the log and an entry in the health list (`site`), not silence', async () => {
-        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') });
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) });
         const store = new MemorySiteStore();
         store.saveTheme = async () => {
             throw new Error('disk full');
@@ -75,7 +75,7 @@ d('bundled themes and block packs', () => {
 
 d('bundled themes', () => {
     it('are present on first start without an upload: source bundled, builtin, from the packed files', async () => {
-        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'lumen-3.1.1.zip': packTheme('lumen') });
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')), 'lumen-3.1.1.zip': packTheme('lumen', withVersion('3.1.1')) });
         const h = await start(dir);
         const a = api(h);
         const list = await a.get('/themes');
@@ -89,7 +89,7 @@ d('bundled themes', () => {
 
     it('a start without the folder, or with a bad file in it, still works: the bad file is left out and logged', async () => {
         const warnings: string[] = [];
-        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'broken-1.0.0.zip': Buffer.from('not a zip') });
+        const dir = bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')), 'broken-1.0.0.zip': Buffer.from('not a zip') });
         const h = await start(dir, new MemorySiteStore(), warnings);
         expect((await api(h).get('/themes')).body.items.map((t: any) => t.id)).toEqual(['harbor']);
         expect(warnings.some((w) => /broken-1\.0\.0\.zip is not valid/.test(w))).toBe(true);
@@ -99,7 +99,7 @@ d('bundled themes', () => {
     });
 
     it('cannot be removed (409 theme_builtin); only a newer upload replaces one, and an older one cannot', async () => {
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }));
         const a = api(h);
         const del = await a.del('/themes/harbor');
         expect([del.status, del.body.code]).toEqual([409, 'theme_builtin']);
@@ -111,15 +111,15 @@ d('bundled themes', () => {
     });
 
     it('an upload with the version of the bundled theme is refused, whatever its contents (409 theme_builtin); only a higher version replaces it', async () => {
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }));
         const a = api(h);
-        const other = await upload(a, '/themes/upload?replace=1', packTheme('harbor', (files) => { files.push({ path: 'css/extra.css', content: Buffer.from('/* more */') } as any); }));
+        const other = await upload(a, '/themes/upload?replace=1', packTheme('harbor', (files, manifest) => { withVersion('3.1.1')(files, manifest); files.push({ path: 'css/extra.css', content: Buffer.from('/* more */') } as any); }));
         expect([other.status, other.body.code]).toEqual([409, 'theme_builtin']);
         expect((await a.get('/themes/harbor')).body).toMatchObject({ source: 'bundled', version: '3.1.1' });
     });
 
     it('removing the upload that replaced one brings the bundled copy back', async () => {
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }));
         const a = api(h);
         await upload(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('3.2.0')));
         expect((await a.del('/themes/harbor')).status).toBe(204);
@@ -128,12 +128,12 @@ d('bundled themes', () => {
 
     it('the next start installs a newer bundled copy over an older install (even an upload), and leaves an equal or newer one alone', async () => {
         const store = new MemorySiteStore();
-        const first = await start(bundleDir({ 'harbor-3.0.0.zip': packTheme('harbor', withVersion('3.0.0')), 'lumen-3.1.1.zip': packTheme('lumen') }), store);
+        const first = await start(bundleDir({ 'harbor-3.0.0.zip': packTheme('harbor', withVersion('3.0.0')), 'lumen-3.1.1.zip': packTheme('lumen', withVersion('3.1.1')) }), store);
         expect((await api(first).get('/themes/harbor')).body.version).toBe('3.0.0');
         await upload(api(first), '/themes/upload?replace=1', packTheme('lumen', withVersion('3.5.0')));
         await first.dispose();
         harnesses.pop();
-        const second = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor'), 'lumen-3.1.1.zip': packTheme('lumen') }), store);
+        const second = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')), 'lumen-3.1.1.zip': packTheme('lumen', withVersion('3.1.1')) }), store);
         const a = api(second);
         expect((await a.get('/themes/harbor')).body).toMatchObject({ version: '3.1.1', source: 'bundled' });
         expect((await a.get('/themes/lumen')).body).toMatchObject({ version: '3.5.0', source: 'upload' });
@@ -145,7 +145,7 @@ d('bundled themes', () => {
         const site = await api(first).site();
         const record = (await store.getSite(site.id))!;
         await store.saveSite({ ...record, themeId: 'harbor', themeVersion: '3.0.0', revision: record.revision + 1 }, { create: false });
-        const second = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }), store);
+        const second = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }), store);
         expect((await api(second).get('/themes/harbor')).body).toMatchObject({ version: '3.1.1', usedBy: 1 });
         expect((await store.getSite(site.id))!.themeId).toBe('harbor');
     });
@@ -160,7 +160,7 @@ d('bundled themes', () => {
                 return super.getTheme(id);
             }
         }
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }), new SlowStore());
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }), new SlowStore());
         const removing = h.plugin.service.themes.remove('harbor', SYSTEM_CALLER);
         await new Promise((r) => setTimeout(r, 150));
         release();
@@ -178,7 +178,7 @@ d('bundled themes', () => {
                 return super.getTheme(id);
             }
         }
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }), new SlowStore());
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }), new SlowStore());
         const a = api(h);
         const site = await a.site();
         const applying = h.plugin.service.applyTheme(site.id, { themeId: 'harbor' }, SYSTEM_CALLER);
@@ -202,7 +202,7 @@ describe('the packed themes of the package', () => {
 
 d('replacing a bundled theme (review 3)', () => {
     it('no chain of replacements takes an id below its bundled copy: a newer upload replaces it, an older upload (even with downgrade=1) is refused', async () => {
-        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor') }));
+        const h = await start(bundleDir({ 'harbor-3.1.1.zip': packTheme('harbor', withVersion('3.1.1')) }));
         const a = api(h);
         expect((await upload(a, '/themes/upload?replace=1', packTheme('harbor', withVersion('3.2.0')))).status).toBe(200);
         const down = await upload(a, '/themes/upload?replace=1&downgrade=1', packTheme('harbor', withVersion('3.0.0')));
@@ -217,7 +217,7 @@ d('replacing a bundled theme (review 3)', () => {
     it('theme-removed goes out after the lock of the theme is released', async () => {
         const h = await start(false);
         const a = api(h);
-        expect((await upload(a, '/themes/upload', packTheme('harbor'))).status).toBe(201);
+        expect((await upload(a, '/themes/upload', packTheme('harbor', withVersion('3.1.1')))).status).toBe(201);
         const service = h.plugin.service as any;
         let held: boolean | undefined;
         const original = service.options.publishEvent;
