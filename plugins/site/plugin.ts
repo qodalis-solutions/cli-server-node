@@ -30,6 +30,7 @@ export const settings: QdConfigSettingDefinition[] = [
     { key: 'dataMaxRows', label: 'Rows fetched per collection', description: 'The most rows a site fetches of a collection of a data source', type: 'number', default: 1000, validation: { min: 1, max: 5000 } },
     { key: 'dataCacheSeconds', label: 'Data cache seconds', description: 'How long the rows of a collection are kept per process (0: not at all)', type: 'number', default: 30, validation: { min: 0, max: 86400 } },
     { key: 'themeScripts', label: 'Theme scripts', description: 'Whether the scripts of installed themes run on the sites: allow, official (bundled and Plugin store themes only) or deny', type: 'enum', default: 'allow', validation: { options: ['allow', 'official', 'deny'] } },
+    { key: 'disabledBlockPacks', label: 'Block packs switched off', description: 'The ids of block packs (blocks that other plugins add to the builder) that are switched off: their blocks are placeholders and their scripts do not run (`site blocks disable <id>`)', type: 'string[]', default: [] },
     { key: 'keepVersions', label: 'Versions kept', description: 'The versions kept per site, newest first (the live one is never deleted)', type: 'number', default: 20, validation: { min: 1, max: 1000 } },
 ];
 
@@ -61,6 +62,15 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     if (Number.isFinite(number('keepVersions'))) builder.keepVersions(number('keepVersions'));
     if (Number.isFinite(number('dataMaxRows'))) builder.dataMaxRows(number('dataMaxRows'));
     if (Number.isFinite(number('dataCacheSeconds'))) builder.dataCacheSeconds(number('dataCacheSeconds'));
+    builder.blockPackSettings({
+        disabled: () => {
+            const value = provider.value('settings', 'disabledBlockPacks');
+            return Array.isArray(value) ? value.map(String) : [];
+        },
+        save: async (ids) => {
+            await provider.update('settings', { disabledBlockPacks: ids }, undefined);
+        },
+    });
     builder.useServices(context.services);
     if (context.options.render === 'client') builder.render('client');
     if (context.options.background === false) builder.background(false);

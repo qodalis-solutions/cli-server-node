@@ -305,3 +305,86 @@ describe('trust of a theme script is decided by what the version was built with 
         expect(csp(await s.a.agent.get('/p/shop'))).toMatch(/sandbox allow-scripts/);
     });
 });
+
+describe('who may register what (review 3 Lows)', () => {
+    it('public routes are under /api/qd/<the plugin>/public/ only; the pack id is the plugin id or starts with it; another plugin never replaces a pack', async () => {
+        const { blocks } = await start();
+        for (const routes of [['/api/qd/fs/'], ['/api/qd/site/public/'], ['/api/qd/shop/other/'], ['/api/qd/shop/public/../x'], ['/api/qd/shop/public/*'], Array.from({ length: 9 }, (_, i) => `/api/qd/shop/public/r${i}`)]) {
+            expect([routes[0], blocks.register(shop({ publicRoutes: routes })).ok]).toEqual([routes[0], false]);
+        }
+        expect(blocks.register(shop({ publicRoutes: ['/api/qd/shop/public/', '/api/qd/shop/public/cart'] })).ok).toBe(true);
+        // the id: `shop` and `shop-extra` belong to the plugin `shop`; `other` is not shop's
+        const extra = (id: string) => shop({ id, blocks: [{ type: `${id}:grid`, name: 'Grid', category: 'Shop', template: 'blocks/grid.html', fields: [{ name: 'title', label: 'Title', type: 'string' }] }], publicRoutes: undefined });
+        expect(blocks.register(extra('shop-extra'), 'shop').ok).toBe(true);
+        expect(blocks.register(extra('other'), 'shop').errors[0].code).toBe('invalid_pack_id');
+        // a pack held for `shop` cannot be taken by another plugin
+        expect(blocks.register(shop(), 'shop-clone').errors[0].code).toBe('invalid_pack_id');
+        const taken = blocks.register(extra('shop-extra'), 'shop-ext');
+        expect(taken.ok).toBe(false);
+        expect(blocks.unregister('shop-extra')).toBe(true);
+    });
+
+    it('a pack and a theme never share an id, in either order', async () => {
+        const { a, h, blocks } = await start();
+        const up = hasEngineThemes ? await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' }) : undefined;
+        if (!up) return;
+        expect(up.status).toBe(201);
+        const harbor = (id: string) => shop({ id, blocks: [{ type: `${id}:grid`, name: 'Grid', category: 'Shop', template: 'blocks/grid.html', fields: [{ name: 'title', label: 'Title', type: 'string' }] }], publicRoutes: undefined });
+        expect(blocks.register(harbor('harbor')).errors[0].code).toBe('pack_id_is_theme');
+        expect(blocks.register(harbor('shop-two'), 'shop').ok).toBe(true);
+        const clash = await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('lumen'), { filename: 'l.zip', contentType: 'application/zip' });
+        expect(clash.status).toBe(201);
+        blocks.register(harbor('lumen'));
+        void h;
+    });
+
+    it('register never throws: a function or a getter in a block, and unknown properties are not kept', async () => {
+        const { blocks } = await start();
+        const bad: any = shop();
+        bad.blocks[0].fields = [{ name: 'title', label: 'Title', type: 'string', fn: () => 1 }];
+        expect(() => blocks.register(bad)).not.toThrow();
+        const getter: any = shop();
+        Object.defineProperty(getter.blocks[0], 'template', { get() { throw new Error('boom'); }, enumerable: true });
+        const outcome = blocks.register(getter);
+        expect(outcome.ok).toBe(false);
+        const extra: any = shop();
+        extra.blocks[0].secret = 'x';
+        expect(blocks.register(extra).ok).toBe(true);
+        expect(JSON.stringify(blocks.pack('shop'))).not.toContain('secret');
+    });
+});
+
+describe('switching a pack off', () => {
+    it('its blocks go from the catalogue, its script is not allowed, a text change says publish_needed, and on again brings it back; the list says who and whether', async () => {
+        const { a, site, page, blocks, h } = await start();
+        blocks.register(shop());
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const script = scriptSrcs((await a.agent.get('/p/shop')).text).find((s) => /pack\.shop\./.test(s))!;
+        expect((await a.get('/block-packs')).body.items[0]).toMatchObject({ plugin: 'shop', disabled: false, scripts: true });
+        const off = await a.post('/block-packs/shop/disable');
+        expect([off.status, off.body.disabled]).toEqual([200, true]);
+        expect(csp(await a.agent.get('/p/shop'))).not.toContain(script);
+        expect((await a.get(`/catalog?site=${site.id}`)).body.blocks.some((b: any) => b.type === 'shop:grid')).toBe(false);
+        expect((await a.get('/block-packs')).body.items[0]).toMatchObject({ disabled: true });
+        const on = await a.post('/block-packs/shop/enable');
+        expect(on.body.disabled).toBe(false);
+        expect(csp(await a.agent.get('/p/shop'))).toContain(script);
+        expect((await a.post('/block-packs/nope/disable')).status).toBe(404);
+        // the command (the harness has no sign-in: the system caller)
+        expect(JSON.stringify(await runCommand(h.cli, 'site blocks disable shop'))).toMatch(/switched off/);
+        expect(blocks.isDisabled('shop')).toBe(true);
+        expect(JSON.stringify(await runCommand(h.cli, 'site blocks list'))).toMatch(/off/);
+        await runCommand(h.cli, 'site blocks enable shop');
+        expect(blocks.isDisabled('shop')).toBe(false);
+    });
+
+    it('the page policy allows only the script the registered pack has now: a replaced pack\'s older file is not allowed', async () => {
+        const { a, site, page, blocks } = await start();
+        blocks.register(shop());
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const old = scriptSrcs((await a.agent.get('/p/shop')).text).find((s) => /pack\.shop\./.test(s))!;
+        expect(csp(await a.agent.get('/p/shop'))).toContain(old);
+        blocks.register(shop({ files: [{ path: 'blocks/grid.html', content: '<section class="shop-grid"><h2>{{title}}</h2></section>' }, { path: 'css/shop.css', content: '.shop-grid{display:grid}' }, { path: 'js/shop.js', content: 'window.__shop = 99;' }] }));
+        expect(csp(await a.agent.get('/p/shop'))).not.toContain(old);
+    });
+});

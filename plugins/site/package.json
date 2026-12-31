@@ -55,10 +55,10 @@
         "kind": "server",
         "plugin": "site",
         "entry": "./dist/plugin.js",
+        "order": 60,
         "requires": {
             "filesystem": "*"
         },
-        "order": 60,
         "title": "Site",
         "icon": "🌐",
         "config": {
@@ -152,6 +152,13 @@
                             "deny"
                         ]
                     }
+                },
+                {
+                    "key": "disabledBlockPacks",
+                    "label": "Block packs switched off",
+                    "description": "The ids of block packs (blocks that other plugins add to the builder) that are switched off: their blocks are placeholders and their scripts do not run (`site blocks disable <id>`)",
+                    "type": "string[]",
+                    "default": []
                 },
                 {
                     "key": "keepVersions",

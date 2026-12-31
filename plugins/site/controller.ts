@@ -441,6 +441,12 @@ export function createSiteController(service: SiteService): Router {
     router.get('/block-packs', wrap(async (req, res) => {
         res.json(service.listBlockPacks(req.query));
     }));
+    router.post('/block-packs/:id/disable', wrap(async (req, res) => {
+        res.json(await service.setBlockPackDisabled(req.params.id, true, caller(req)));
+    }));
+    router.post('/block-packs/:id/enable', wrap(async (req, res) => {
+        res.json(await service.setBlockPackDisabled(req.params.id, false, caller(req)));
+    }));
     router.get('/block-packs/:id', wrap(async (req, res) => {
         res.json(service.blocks.get(req.params.id));
     }));

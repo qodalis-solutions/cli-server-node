@@ -12,8 +12,11 @@ import { isServedThemePath, themeContentType } from './themes';
 /** The most packs a server holds (a plugin registers one). */
 export const MAX_BLOCK_PACKS = 100;
 
-/** A pack route is the address of an anonymous API of its plugin: `/api/...`, ending in `/` or a name, no query, no `..`, no `*`, never the Console's or an `/api/v1` route. */
-const PUBLIC_ROUTE = /^\/api\/qd\/[a-z0-9][a-z0-9-]{0,39}(\/[A-Za-z0-9._~-]{1,64}){0,6}\/?$/;
+/** The most public routes a pack names (the engine's own limit). */
+export const MAX_PACK_ROUTES = 8;
+const OWNER = /^[a-z][a-z0-9-]{1,39}$/;
+/** A pack route is under the anonymous prefix of its own plugin, `/api/qd/<plugin>/public/`: letters, digits and `._~-`, no query, no `..`, no `*`. */
+const publicRoute = (owner: string) => new RegExp(`^/api/qd/${owner}/public(/[A-Za-z0-9._~-]{1,64}){0,6}/?$`);
 
 export interface RegisterResult {
     ok: boolean;
@@ -29,12 +32,17 @@ export interface BlockPackInfo {
     blocks: Array<{ type: string; name: string; description?: string; needsStorage: boolean }>;
     scripts: boolean;
     publicRoutes: string[];
+    /** The plugin that registered the pack (its id; `registered by` in the administrator's list). */
+    plugin: string;
+    /** Switched off by the administrator (setting `disabledBlockPacks`): its blocks are placeholders and its scripts do not run. */
+    disabled: boolean;
     registeredAt: string;
     warnings: PackageIssue[];
 }
 
 interface Held {
     pack: BlockPack;
+    owner: string;
     registeredAt: string;
     warnings: PackageIssue[];
 }
@@ -54,39 +62,82 @@ export class SiteBlockPacks {
     /** Bumped on every change: the caches that depend on the packs. */
     revision = 0;
 
-    constructor(private readonly o: { now: () => Date; warn: (message: string) => void; onChange?: () => void }) {}
+    constructor(
+        private readonly o: {
+            now: () => Date;
+            warn: (message: string) => void;
+            onChange?: () => void;
+            /** Whether an installed theme has this id (a pack and a theme never share one: their block types share the prefix). */
+            hasTheme?: (id: string) => boolean;
+            /** The ids the administrator switched off (read on every use, so a change is effective at once), and how to save a change. */
+            disabled?: () => string[];
+            saveDisabled?: (ids: string[]) => Promise<void> | void;
+        },
+    ) {}
+    private readonly off = new Set<string>();
+
+    /** Whether the administrator switched the pack off. */
+    isDisabled(id: string): boolean {
+        return (this.o.disabled ? this.o.disabled() : [...this.off]).includes(id);
+    }
+
+    /** Switches a pack off or on (the setting `disabledBlockPacks`); the pack need not be registered at the moment. */
+    async setDisabled(id: string, disabled: boolean): Promise<void> {
+        const now = new Set(this.o.disabled ? this.o.disabled() : this.off);
+        if (disabled) now.add(id);
+        else now.delete(id);
+        if (this.o.saveDisabled) await this.o.saveDisabled([...now].sort());
+        else {
+            this.off.clear();
+            for (const x of now) this.off.add(x);
+        }
+        this.revision++;
+        this.o.onChange?.();
+    }
 
     /**
-     * `site.blocks.register(pack)`: checks the pack with the engine and holds it (the same id again replaces it). A bad pack is refused, its errors are logged and returned; this
-     * never throws, so a plugin that registers a bad pack still loads. The pack is copied: a later change of the object the plugin kept changes nothing here.
+     * `site.blocks.register(pack, plugin?)`: checks the pack with the engine and holds it (the same plugin registering the same id again replaces it). `plugin` is the id of the
+     * registering plugin (default: the first part of the pack id, up to the first `-`): the pack id must be that id or start with `<plugin>-`, its `publicRoutes` must be
+     * under `/api/qd/<plugin>/public/`, and a pack held for another plugin is never replaced. A bad pack is refused, its errors are logged and returned; this never throws,
+     * so a plugin that registers a bad pack still loads. The pack is copied (known properties only): a later change of the object the plugin kept changes nothing here.
      */
-    register(pack: BlockPack): RegisterResult {
+    register(pack: BlockPack, plugin?: string): RegisterResult {
         const fail = (errors: PackageIssue[]): RegisterResult => {
             this.o.warn(`site: the block pack ${String((pack as { id?: unknown })?.id).slice(0, 60)} was refused: ${errors.map((e) => `${e.path}: ${e.message}`).join('; ').slice(0, 1000)}`);
             return { ok: false, errors, warnings: [] };
         };
         const issue = (message: string, code = 'invalid_pack'): PackageIssue => ({ path: 'pack', code, message });
-        if (!pack || typeof pack !== 'object') return fail([issue('the pack must be an object')]);
-        if (!this.packs.has(pack.id) && this.packs.size >= MAX_BLOCK_PACKS) return fail([issue(`at most ${MAX_BLOCK_PACKS} block packs`, 'too_many_packs')]);
-        const routes = pack.publicRoutes ?? [];
-        if (!Array.isArray(routes) || routes.length > 10 || routes.some((r) => typeof r !== 'string' || !PUBLIC_ROUTE.test(r))) {
-            return fail([issue('publicRoutes is at most 10 addresses of the form /api/qd/<plugin>/<name>/ (no query, no wildcard)', 'invalid_public_routes')]);
-        }
-        let result: ReturnType<typeof checkBlockPack>;
         try {
-            result = checkBlockPack(pack);
+            if (!pack || typeof pack !== 'object' || typeof pack.id !== 'string') return fail([issue('the pack must be an object with an id')]);
+            const owner = plugin ?? pack.id.split('-')[0];
+            if (!OWNER.test(owner)) return fail([issue('the plugin id is [a-z][a-z0-9-]{1,39}', 'invalid_plugin')]);
+            if (pack.id !== owner && !pack.id.startsWith(`${owner}-`)) return fail([issue(`the pack id must be the plugin id "${owner}" or start with "${owner}-"`, 'invalid_pack_id')]);
+            const held = this.packs.get(pack.id);
+            if (held && held.owner !== owner) return fail([issue(`the pack id "${pack.id}" is held by the plugin "${held.owner}"`, 'pack_id_taken')]);
+            if (this.o.hasTheme?.(pack.id)) return fail([issue(`a theme with the id "${pack.id}" is installed: a pack and a theme cannot share an id`, 'pack_id_is_theme')]);
+            if (!held && this.packs.size >= MAX_BLOCK_PACKS) return fail([issue(`at most ${MAX_BLOCK_PACKS} block packs`, 'too_many_packs')]);
+            const routes = pack.publicRoutes ?? [];
+            const pattern = publicRoute(owner);
+            if (!Array.isArray(routes) || routes.length > MAX_PACK_ROUTES || routes.some((r) => typeof r !== 'string' || !pattern.test(r) || r.split('/').some((seg) => seg === '.' || seg === '..'))) {
+                return fail([issue(`publicRoutes is at most ${MAX_PACK_ROUTES} addresses under /api/qd/${owner}/public/ (no query, no wildcard)`, 'invalid_public_routes')]);
+            }
+            const result = checkBlockPack(pack);
+            if (result.errors.length) return fail(result.errors);
+            const known = ['type', 'name', 'category', 'icon', 'description', 'template', 'container', 'needsStorage'] as const;
+            const copy: BlockPack = {
+                id: pack.id, name: pack.name,
+                blocks: pack.blocks.map((b) => ({ ...Object.fromEntries(known.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])), fields: structuredClone(b.fields) }) as BlockPack['blocks'][number]),
+                ...(pack.css ? { css: [...pack.css] } : {}), ...(pack.js ? { js: [...pack.js] } : {}),
+                files: pack.files.map((f) => ({ path: f.path, content: typeof f.content === 'string' ? f.content : new Uint8Array(f.content) })), ...(routes.length ? { publicRoutes: [...routes] } : {}),
+            };
+            if (held && packHash(held.pack) !== packHash(copy)) this.o.warn(`site: the block pack "${pack.id}" of the plugin "${owner}" was replaced by a new version of itself (pages built with the old one need a publish)`);
+            this.packs.set(pack.id, { pack: copy, owner, registeredAt: this.o.now().toISOString(), warnings: result.warnings });
+            this.revision++;
+            this.o.onChange?.();
+            return { ok: true, errors: [], warnings: result.warnings };
         } catch (err) {
-            return fail([issue(`the pack could not be checked: ${err instanceof Error ? err.message : String(err)}`)]);
+            return fail([issue(`the pack could not be read: ${err instanceof Error ? err.message : String(err)}`)]);
         }
-        if (result.errors.length) return fail(result.errors);
-        const copy: BlockPack = {
-            id: pack.id, name: pack.name, blocks: structuredClone(pack.blocks), ...(pack.css ? { css: [...pack.css] } : {}), ...(pack.js ? { js: [...pack.js] } : {}),
-            files: pack.files.map((f) => ({ path: f.path, content: typeof f.content === 'string' ? f.content : new Uint8Array(f.content) })), ...(routes.length ? { publicRoutes: [...routes] } : {}),
-        };
-        this.packs.set(pack.id, { pack: copy, registeredAt: this.o.now().toISOString(), warnings: result.warnings });
-        this.revision++;
-        this.o.onChange?.();
-        return { ok: true, errors: [], warnings: result.warnings };
     }
 
     /** `site.blocks.unregister(id)`: true when the pack was there. Sites that use its blocks show placeholders and publish with a warning. */
@@ -101,21 +152,27 @@ export class SiteBlockPacks {
 
     /** The registered pack (as held: a copy of what the plugin gave), or undefined. */
     pack(id: string): BlockPack | undefined {
-        return this.packs.get(id)?.pack;
+        return this.isDisabled(id) ? undefined : this.packs.get(id)?.pack;
     }
 
+    /** Whether the pack is registered and not switched off (its script may run, its blocks are offered). */
     has(id: string): boolean {
+        return this.packs.has(id) && !this.isDisabled(id);
+    }
+
+    /** Whether a plugin has registered the pack (switched off or not). */
+    registered(id: string): boolean {
         return this.packs.has(id);
     }
 
     /** The packs as the bundle carries them, sorted by id. */
     bundlePacks(): BlockPack[] {
-        return [...this.packs.values()].map((h) => h.pack).sort((a, b) => (a.id < b.id ? -1 : 1));
+        return [...this.packs.values()].filter((h) => !this.isDisabled(h.pack.id)).map((h) => h.pack).sort((a, b) => (a.id < b.id ? -1 : 1));
     }
 
     /** The public routes a pack's scripts may call (what the page policy puts in `connect-src`); empty for a pack that is not registered. */
     routesOf(id: string): string[] {
-        return this.packs.get(id)?.pack.publicRoutes ?? [];
+        return this.has(id) ? (this.packs.get(id)?.pack.publicRoutes ?? []) : [];
     }
 
     /** `GET /block-packs`: the packs by id, paged. */
@@ -135,7 +192,7 @@ export class SiteBlockPacks {
         return {
             id: pack.id, name: pack.name,
             blocks: pack.blocks.map((b) => ({ type: b.type, name: b.name, ...(b.description ? { description: b.description } : {}), needsStorage: !!b.needsStorage })),
-            scripts: !!pack.js?.length, publicRoutes: pack.publicRoutes ?? [], registeredAt: h.registeredAt, warnings: h.warnings,
+            scripts: !!pack.js?.length, publicRoutes: pack.publicRoutes ?? [], plugin: h.owner, disabled: this.isDisabled(pack.id), registeredAt: h.registeredAt, warnings: h.warnings,
         };
     }
 
@@ -146,6 +203,17 @@ export class SiteBlockPacks {
         if (!file) throw new SiteError('file not found', 404, undefined, 'not_found');
         const bytes = typeof file.content === 'string' ? Buffer.from(file.content, 'utf8') : Buffer.from(file.content);
         return { contentType: themeContentType(path), bytes, hash: createHash('sha256').update(bytes).digest('hex') };
+    }
+
+    /** The hashes (first 20 hex characters of SHA-256) of the scripts of a registered pack that is on: a page may link only these. */
+    scriptHashes(id: string): Set<string> {
+        const held = this.has(id) ? this.packs.get(id) : undefined;
+        const out = new Set<string>();
+        for (const path of held?.pack.js ?? []) {
+            const file = held!.pack.files.find((f) => f.path === path);
+            if (file) out.add(createHash('sha256').update(textOf(file), 'utf8').digest('hex').slice(0, 20));
+        }
+        return out;
     }
 
     /** The text of a pack's script (for the known scripts). */

@@ -153,6 +153,8 @@ export interface SiteServiceOptions {
     themeScripts?: ThemeScriptsMode;
     /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds). */
     textRebuildSeconds?: number;
+    /** The block packs the administrator switched off (setting `disabledBlockPacks`): read on every use, and how to save a change. Absent: kept in memory. */
+    blockPacks?: { disabled(): string[]; save(ids: string[]): Promise<void> | void };
     /** The sources other plugins share (`site.sources:<id>`), looked up when needed. */
     sources?: () => SiteDataSource[];
     /** The data explorer service, when the server has one. */
@@ -408,7 +410,7 @@ export class SiteService {
     constructor(readonly options: SiteServiceOptions) {
         this.store = options.store;
         this.now = options.now ?? (() => new Date());
-        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined });
+        this.blocks = new SiteBlockPacks({ now: () => this.now(), warn: (m) => this.options.logger?.warn(m), onChange: () => undefined, hasTheme: (id) => this.themes.knownIds.has(id), ...(options.blockPacks ? { disabled: () => options.blockPacks!.disabled(), saveDisabled: (ids) => options.blockPacks!.save(ids) } : {}) });
         this.blocks.originAllowed = async (origin) => {
             try {
                 const host = new URL(origin).hostname;
@@ -418,6 +420,7 @@ export class SiteService {
             }
         };
         this.themes = new SiteThemes({
+            hasPack: (id) => this.blocks.registered(id),
             store: options.store,
             require: (caller, permission) => this.require(caller, permission),
             audit: (event, caller, target, details, properties) => this.audit(event, caller, target, details, properties),
@@ -653,6 +656,15 @@ export class SiteService {
     }
 
     /** The block catalogue of the engine. */
+    /** `POST /block-packs/{id}/disable|enable`: switches a pack off or on (`site:admin`); the setting `disabledBlockPacks`. A switched-off pack's blocks are placeholders and its scripts do not run. */
+    async setBlockPackDisabled(id: string, disabled: boolean, caller: SiteCaller) {
+        this.require(caller, SitePermissions.Admin);
+        if (!/^[a-z][a-z0-9-]{1,39}$/.test(id) || !this.blocks.registered(id)) throw new SiteError('block pack not found', 404, undefined, 'not_found');
+        await this.blocks.setDisabled(id, disabled);
+        await this.audit(disabled ? 'site.blockpack.disable' : 'site.blockpack.enable', caller, `blockpack:${id}`, `Block pack "${id}" ${disabled ? 'switched off' : 'switched on'}`, { packId: id });
+        return this.blocks.get(id);
+    }
+
     /** `GET /block-packs`: the packs the plugins registered (`site.blocks`), by id, paged. */
     listBlockPacks(query: Record<string, unknown>) {
         const { page, size } = v.pageParams(query);
@@ -1523,10 +1535,13 @@ export class SiteService {
     }
 
     /** One at a time per key, and at most one more queued behind it: callers that arrive while one is queued share it (it reads the latest state when it runs). */
-    private readonly joined = new Map<string, { running?: Promise<unknown>; queued?: Promise<unknown> }>();
+    private readonly joined = new Map<string, { running?: Promise<unknown>; queued?: Promise<unknown>; hops?: number }>();
     private coalesced<T>(key: string, work: () => Promise<T>): Promise<T> {
         const state = this.joined.get(key) ?? {};
         this.joined.set(key, state);
+        // a caller that joins a queued build is part of it: the build carries the deepest chain of those who asked
+        const outer = this.cause.getStore();
+        if (outer?.hops !== undefined) state.hops = Math.max(state.hops ?? 0, outer.hops);
         if (state.queued) return state.queued as Promise<T>;
         const start = (): Promise<T> => {
             const p = work().finally(() => {
@@ -1539,7 +1554,10 @@ export class SiteService {
         if (!state.running) return start();
         const queued = state.running.then(() => undefined, () => undefined).then(() => {
             state.queued = undefined;
-            return start();
+            const store = this.cause.getStore();
+            const hops = state.hops;
+            state.hops = undefined;
+            return store && hops !== undefined && hops > (store.hops ?? 0) ? this.cause.run({ ...store, hops }, start) : start();
         });
         state.queued = queued;
         return queued;
@@ -2808,9 +2826,10 @@ export class SiteService {
         // A pack's script is code of a server plugin: it runs while the plugin is there (registered), whatever `themeScripts` says (that setting is about themes)
         const packIds = new Set<string>();
         const runPacks = packs.filter((a) => {
-            const id = /^pack\.([a-z][a-z0-9-]*)\.[0-9a-f]{20}\.js$/.exec(a.slice(base.length))?.[1];
-            if (!id || !this.blocks.has(id)) return false;
-            packIds.add(id);
+            const m = /^pack\.([a-z][a-z0-9-]*)\.([0-9a-f]{20})\.js$/.exec(a.slice(base.length));
+            // only a script the registered pack has now (a replaced or switched-off pack's older file is not allowed)
+            if (!m || !this.blocks.scriptHashes(m[1]).has(m[2])) return false;
+            packIds.add(m[1]);
             return true;
         });
         const routes = [...new Set([...packIds].flatMap((id) => this.blocks.routesOf(id)))];

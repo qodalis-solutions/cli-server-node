@@ -63,6 +63,8 @@ export function compareVersions(a: string, b: string): number {
 }
 
 export interface SiteThemesOptions {
+    /** Whether a block pack is registered with this id (a theme cannot take it). */
+    hasPack?: (id: string) => boolean;
     store: SiteStore;
     require(caller: SiteCaller, permission: string): void;
     audit(event: string, caller: SiteCaller, target: string, details: string, properties?: Record<string, unknown>): Promise<void>;
@@ -118,6 +120,9 @@ const bytesOf = (c: Uint8Array | string): Buffer => (typeof c === 'string' ? Buf
 export class SiteThemes {
     constructor(private readonly o: SiteThemesOptions) {}
 
+    /** The ids of the installed themes, kept in memory so the block packs can check theirs without waiting (filled when the bundled themes are done, and on every install and removal). */
+    readonly knownIds = new Set<string>();
+
     /** Resolves when the bundled themes are installed (every read waits for it); never rejects. */
     private starting: Promise<void> = Promise.resolve();
     private readonly bundled = new Map<string, BundledTheme>();
@@ -158,6 +163,12 @@ export class SiteThemes {
                 }
             } catch (err) {
                 warn(`site: the bundled themes were not installed: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+                try {
+                    for (const t of await this.store.allThemes()) this.knownIds.add(t.id);
+                } catch {
+                    // the store failed: the ids are added as themes are installed
+                }
             }
         })();
         return this.starting;
@@ -271,6 +282,7 @@ export class SiteThemes {
 
     /** Stores a checked package. Also used by the export of a site and by the bundled themes. */
     async install(manifest: ThemeManifest, files: PackageFile[], packed: Uint8Array, caller: SiteCaller, flags: InstallFlags, warnings: PackageIssue[] = []): Promise<{ theme: Record<string, unknown>; created: boolean }> {
+        if (this.o.hasPack?.(manifest.id)) throw new SiteError(`the id "${manifest.id}" is taken by a block pack of a plugin: a theme cannot have it`, 409, undefined, 'pack_id');
         const source = flags.source ?? 'upload';
         const stored: ThemeFileRecord[] = files.map((f) => {
             const data = bytesOf(f.content);
@@ -288,6 +300,7 @@ export class SiteThemes {
             if (same) return { created: false, previous: installed, same: true };
             try {
                 await this.store.saveTheme(record, stored, { replace: !!installed });
+                this.knownIds.add(record.id);
             } catch (err) {
                 if (err instanceof StoreConflictError) throw new SiteError('the theme was installed at the same moment; try again', 409, undefined, 'conflict');
                 throw err;
@@ -422,6 +435,7 @@ export class SiteThemes {
                 throw inUse();
             }
             await this.o.audit('site.theme.remove', caller, `theme:${id}`, `Theme "${theme.name}" ${theme.version} removed`, { themeId: id, version: theme.version, source: theme.source });
+            this.knownIds.delete(id);
             await this.o.emit('site:theme-removed', { themeId: id, name: theme.name, version: theme.version, source: theme.source });
             // A bundled theme that an upload replaced goes back to the bundled copy (in the same lock: an upload cannot slip in between)
             const bundled = this.bundled.get(id);

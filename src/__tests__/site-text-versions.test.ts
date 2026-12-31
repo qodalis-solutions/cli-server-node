@@ -95,3 +95,19 @@ describe('the rate of text builds', () => {
         expect((await a.put(`/sites/${site.id}/texts/note`, { value: 'person' })).body).toMatchObject({ rebuilt: true, live: true });
     });
 });
+
+describe('joining a queued build (review 3 L-A2)', () => {
+    it('the queued build carries the deepest chain of the callers that joined it', async () => {
+        const { h, site } = await start('memory');
+        const service = h.plugin.service as any;
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const seen: Array<number | undefined> = [];
+        const first = service.withFlow({ id: 'f', hops: 1, correlationId: 'c1' }, () => service.coalesced(`t:${site.id}`, async () => { await gate; }));
+        const low = service.withFlow({ id: 'f', hops: 2, correlationId: 'c2' }, () => service.coalesced(`t:${site.id}`, async () => { seen.push(service.cause.getStore()?.hops); }));
+        const high = service.withFlow({ id: 'f', hops: 6, correlationId: 'c3' }, () => service.coalesced(`t:${site.id}`, async () => { seen.push(-1); }));
+        release();
+        await Promise.all([first, low, high]);
+        expect(seen).toEqual([6]);
+    });
+});

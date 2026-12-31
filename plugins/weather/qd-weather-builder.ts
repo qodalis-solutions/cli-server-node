@@ -11,7 +11,7 @@ import { WeatherModule } from './weather-module';
 
 /** What the weather plugin uses of the site plugin's `site.blocks` (the plugin works without it). */
 interface SiteBlocks {
-    register(pack: ReturnType<typeof weatherBlockPack>): { ok: boolean };
+    register(pack: ReturnType<typeof weatherBlockPack>, plugin?: string): { ok: boolean };
     unregister(id: string): boolean;
     /** Whether a page of this origin is served by a site on its own host name (the route then sends it a CORS header). */
     originAllowed?(origin: string): Promise<boolean>;
@@ -121,7 +121,7 @@ export class QdWeatherBuilder {
                 // The site plugin is optional: with it the builder offers the block `weather:forecast` (mount this plugin after it)
                 blocks?.unregister('weather');
                 blocks = services.get<SiteBlocks>('site.blocks');
-                const result = blocks?.register(weatherBlockPack());
+                const result = blocks?.register(weatherBlockPack(), 'weather');
                 if (result && !result.ok) blocks = undefined;
             },
             dispose: () => {

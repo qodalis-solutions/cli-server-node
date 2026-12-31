@@ -35,11 +35,14 @@ const SCRIPT = `(function () {
         }
     }
     function failed(box) {
+        box.className = box.className.replace(' is-loading', '');
         box.setAttribute('aria-busy', 'false');
         box.textContent = '';
         box.appendChild(el('p', 'weather-forecast__status', 'The forecast is not available right now.'));
     }
     function fill(box) {
+        box.className = box.className + ' is-loading';
+        box.setAttribute('aria-busy', 'true');
         var units = box.getAttribute('data-units') === 'imperial' ? 'imperial' : 'metric';
         var unit = units === 'imperial' ? '\\u00b0F' : '\\u00b0C';
         var url = ROUTE + '?city=' + encodeURIComponent(box.getAttribute('data-city') || '') + '&units=' + units;
@@ -67,6 +70,7 @@ const SCRIPT = `(function () {
                 table.appendChild(body);
                 box.textContent = '';
                 box.appendChild(table);
+                box.className = box.className.replace(' is-loading', '');
                 box.setAttribute('aria-busy', 'false');
             })
             .catch(function () { failed(box); });
@@ -108,7 +112,7 @@ export function weatherBlockPack(): WeatherBlockPack {
         css: ['css/weather.css'],
         js: ['js/weather.js'],
         files: [
-            { path: 'blocks/forecast.html', content: '<div class="weather-forecast" data-city="{{city}}" data-units="{{units}}" aria-busy="true" aria-live="polite"><p class="weather-forecast__status">Loading the forecast\u2026</p><div class="weather-forecast__skeleton" aria-hidden="true"><span></span><span></span><span></span></div></div>' },
+            { path: 'blocks/forecast.html', content: '<div class="weather-forecast" data-city="{{city}}" data-units="{{units}}" aria-live="polite"><p class="weather-forecast__status">Forecast for {{city}}</p><div class="weather-forecast__skeleton" aria-hidden="true"><span></span><span></span><span></span></div></div>' },
             {
                 path: 'css/weather.css',
                 content: [
@@ -121,7 +125,8 @@ export function weatherBlockPack(): WeatherBlockPack {
                     '.weather-forecast__amount::before{content:"";display:inline-block;width:.45em;height:.65em;margin-right:.3em;border-radius:50% 50% 50% 50%/65% 65% 35% 35%;background:currentColor;opacity:.6;transform:rotate(0deg)}',
                     '.weather-forecast__sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}',
                     '.weather-forecast__status{margin:0;opacity:.7}',
-                    '.weather-forecast__skeleton{display:grid;gap:.5rem;margin-top:.75rem}',
+                    '.weather-forecast__skeleton{display:none;gap:.5rem;margin-top:.75rem}',
+                    '.weather-forecast.is-loading .weather-forecast__skeleton{display:grid}',
                     '.weather-forecast__skeleton span{display:block;height:1rem;border-radius:.25rem;background:rgba(127,127,127,.25);animation:weather-forecast-pulse 1.2s ease-in-out infinite}',
                     '@keyframes weather-forecast-pulse{50%{opacity:.4}}',
                     '@media (prefers-reduced-motion:reduce){.weather-forecast__skeleton span{animation:none}}',

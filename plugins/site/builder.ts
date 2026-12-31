@@ -167,6 +167,12 @@ export class QdSiteBuilder {
     }
 
     /** Whether the scripts of installed themes run on the sites: `allow` (default), `official` (only bundled and Plugin store themes) or `deny`. Without them the pages are built without the scripts and the install says so. */
+    /** Where the block packs the administrator switched off are kept (the setting `disabledBlockPacks`); without it they are kept in memory. */
+    blockPackSettings(settings: { disabled(): string[]; save(ids: string[]): Promise<void> | void }): this {
+        this.serviceOptions.blockPacks = settings;
+        return this;
+    }
+
     /** The shortest time between two builds of a site for text changes, in seconds (default 10; 0: every change builds, for tests). */
     textRebuildSeconds(seconds: number): this {
         this.serviceOptions.textRebuildSeconds = seconds;
