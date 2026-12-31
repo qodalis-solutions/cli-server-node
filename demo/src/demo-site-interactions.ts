@@ -1,5 +1,5 @@
 /**
- * The visitor-to-flow interactions of the demo site Harbor (`/site`): four forms on four pages in the main menu, and the site flows they start. Everything is made
+ * The visitor-to-flow interactions of the demo site Harbor (at `/`): four forms on four pages in the main menu, and the site flows they start. Everything is made
  * once, as ordinary records (the Console edits them; a record that exists is left alone), after the site, flows, tasks and users plugins are ready.
  *
  *   Contact     topic sales | support | other | break  -> sales: captured email + task; support: urgent task; other: notification; break: fails on purpose
@@ -27,7 +27,7 @@ const text = (id: string, body: string): Block => ({ id, type: 'richText', setti
 
 export async function seedSiteInteractions({ sitePlugin, flowsPlugin, tasksPlugin, flowsCaller, siteCaller }: Deps): Promise<void> {
     const service = sitePlugin.service;
-    const site = (await sitePlugin.store.listSites()).find((x: { pathPrefix: string }) => x.pathPrefix === '/site');
+    const site = (await sitePlugin.store.listSites()).find((x: { pathPrefix: string }) => x.pathPrefix === '' || x.pathPrefix === '/site');
     if (!site) return;
     const forms = (await service.listForms(site.id, { size: 100 })).items as Array<{ id: string; name: string }>;
     const formOf = async (name: string, body: Record<string, unknown>) => forms.find((f) => f.name === name) ?? (await service.createForm(site.id, { name, ...body }, siteCaller));

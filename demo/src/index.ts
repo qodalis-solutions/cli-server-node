@@ -739,7 +739,7 @@ async function seedDemoParts(siteId: string, options: { chrome?: boolean } = {})
     return true;
 }
 
-/** The demo site: named after the product its pages are about (see demo-site.ts), at /site. */
+/** The demo site: named after the product its pages are about (see demo-site.ts), at the server's root (`/`); a database made when it was at `/site` is moved to `/` once. */
 const DEMO_SITE = {
     name: 'Harbor',
     title: 'Harbor · Shared inbox for small teams',
@@ -750,7 +750,12 @@ const siteSeeded = sitePlugin.ready
     .then(async () => {
         if ((await sitePlugin.store.countSites()) > 0) {
             // A demo database made before parts existed gets the header and footer once, and is published again
-            const existing = (await sitePlugin.store.listSites()).find((x) => x.pathPrefix === '/site' && (x.name === 'Demo site' || x.name === DEMO_SITE.name));
+            let existing = (await sitePlugin.store.listSites()).find((x) => (x.pathPrefix === '/site' || x.pathPrefix === '') && (x.name === 'Demo site' || x.name === DEMO_SITE.name));
+            // A demo database made when the site was at /site: the site moves to the root (the live version is built again for the new address)
+            if (existing && existing.pathPrefix === '/site') {
+                await sitePlugin.service.updateSite(existing.id, { pathPrefix: '', revision: existing.revision }, SITE_SYSTEM_CALLER);
+                existing = await sitePlugin.store.getSite(existing.id);
+            }
             // A demo database made when the site was still called "Demo site" gets the name, title and description of the product its pages are about
             if (existing && existing.name === 'Demo site') {
                 await sitePlugin.service.updateSite(existing.id, { name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, revision: existing.revision }, SITE_SYSTEM_CALLER);
@@ -761,7 +766,7 @@ const siteSeeded = sitePlugin.ready
             return;
         }
         const service = sitePlugin.service;
-        const site = await service.createSite({ name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, pathPrefix: '/site' }, SITE_SYSTEM_CALLER);
+        const site = await service.createSite({ name: DEMO_SITE.name, title: DEMO_SITE.title, description: DEMO_SITE.description, pathPrefix: '' }, SITE_SYSTEM_CALLER);
         // The demo's pages are about a made-up product (see demo-site.ts); the home page is written once the Blog page exists, because it links to it
         const landing = await service.createPage(site.id, { title: 'Landing', slug: 'landing', document: landingDocument({ home: site.homePageId, landing: '', about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
         const about = await service.createPage(site.id, { title: 'About', slug: 'about', document: aboutDocument({ home: site.homePageId, landing: landing.id, about: '', blog: '' }) }, SITE_SYSTEM_CALLER);
@@ -1003,7 +1008,7 @@ const server = app.listen(port, () => {
     console.log(`  MCP:       http://localhost:${port}/api/qd/mcp`);
     console.log(`  Databases: http://localhost:${port}/api/v1/qd/databases`);
     console.log(`  Content:   http://localhost:${port}/api/qd/content/public/articles (admin API: /api/v1/qd/content)`);
-    console.log(`  Site:      http://localhost:${port}/site (admin API: /api/v1/qd/site)`);
+    console.log(`  Site:      http://localhost:${port}/ (the demo site Harbor; admin API: /api/v1/qd/site)`);
     console.log(`  Messaging: admin API /api/v1/qd/messaging (capture inbox: GET /capture; Console page /qd/admin)`);
     console.log(`  Portal:    http://localhost:${port}/qd/portal/`);
     console.log(`  Swagger:   http://localhost:${port}/qd/api/swagger`);
