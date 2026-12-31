@@ -89,6 +89,12 @@ function storeItem(i: Record<string, unknown>): Record<string, unknown> {
     });
 }
 
+/**
+ * Whether the store's word counts for the scripts of an item on this server: the store is https, it says `theme.scriptsReviewed === true` for the version, and it lists the
+ * scripts (so there are some). The install adds the last check (the files installed are exactly the listed ones); the list shows this as `willTrustScripts`.
+ */
+export const storeWordCounts = (httpsStore: boolean, reviewed: boolean, listed: readonly ThemeScriptHash[] | undefined): boolean => httpsStore && reviewed && !!listed && listed.length > 0;
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -146,12 +152,14 @@ export class SiteThemeStore {
         const body = await this.ask(`/plugins?${qs}`);
         if (!isObject(body) || !Array.isArray(body.items)) throw this.storeUnavailable('unreachable', 'unexpected answer');
         const installed = await this.o.themes.allRecords();
+        const httpsStore = this.api().url.startsWith('https://');
         const items = body.items.filter(isObject).filter((i) => typeof i.name === 'string' && NPM_NAME.test(i.name)).map((i) => {
             const name = i.name as string;
             const themeId = text(i.themeId, 40);
             const have = installed.find((t: ThemeRecord) => t.package === name) ?? (themeId ? installed.find((t: ThemeRecord) => t.id === themeId && t.source === 'store') : undefined);
             const version = text(i.latest, 64) ?? text(i.version, 64);
-            return { ...storeItem(i), name, installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
+            const info = isObject(i.theme) ? i.theme : undefined;
+            return { ...storeItem(i), name, willTrustScripts: storeWordCounts(httpsStore, info?.scriptsReviewed === true, scriptsOf(info?.scripts)), installed: have ? { version: have.version, id: have.id } : null, update: !!(have && version && SEMVER.test(version) && SEMVER.test(have.version) && compareVersions(version, have.version) > 0) };
         });
         return {
             items,
@@ -242,7 +250,7 @@ export class SiteThemeStore {
                 if (sameScripts(prev.scripts, scripts)) return { trust: { ...prev, ...base } };
                 note = `Trust of theme "${previous!.name}" dropped: scripts changed`;
             }
-            const trusted = httpsStore && resolved.reviewed && scripts.length > 0 && sameScripts(resolved.scripts, scripts);
+            const trusted = storeWordCounts(httpsStore, resolved.reviewed, resolved.scripts) && scripts.length > 0 && sameScripts(resolved.scripts, scripts);
             return { trust: { ...base, trusted, givenBy: 'store', scripts, by: caller.name ?? null, at }, ...(note ? { note } : {}) };
         };
         const flagsOf = { source: 'store' as const, package: name, replace: body.replace === true || options.forceReplace === true, downgrade: body.downgrade === true, trustFor };

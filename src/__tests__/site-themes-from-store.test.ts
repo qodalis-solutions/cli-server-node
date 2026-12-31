@@ -471,6 +471,29 @@ d('lows of the review (L1 to L4, L6)', () => {
     });
 });
 
+d('willTrustScripts on the store list', () => {
+    it('is what the install would do for the item: https and scriptsReviewed and listed scripts; false over http, unreviewed, or without scripts', async () => {
+        for (const https of [true, false]) {
+            const net = new FakeServerNet();
+            if (!https) net.storeBase = 'http://market.test';
+            net.publishTheme('@acme/reviewed', { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+            net.publishTheme('@acme/unreviewed', { themeId: 'harbor', verified: true, reviewed: false, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+            net.publishTheme('@acme/no-list', { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true, scripts: 'omit' }] });
+            net.publishTheme('@acme/no-scripts', { themeId: 'harbor', verified: true, reviewed: true, versions: [{ version: '1.0.0', files: harbor('1.0.0').filter((f) => !f.path.startsWith('js/')), hasScripts: false }] });
+            const env = await start(net);
+            const items = (await env.get('/themes/store')).body.items as Array<{ name: string; willTrustScripts: boolean }>;
+            const seen = Object.fromEntries(items.map((i) => [i.name, i.willTrustScripts]));
+            expect([https, seen]).toEqual([https, { '@acme/reviewed': https, '@acme/unreviewed': false, '@acme/no-list': false, '@acme/no-scripts': false }]);
+            // and the install does what the list said
+            for (const name of ['@acme/reviewed', '@acme/unreviewed']) {
+                const res = await env.post('/themes/store/install', { name, replace: true });
+                expect([https, name, res.body.trusted]).toEqual([https, name, seen[name]]);
+            }
+            await cleanupServerHosts();
+        }
+    });
+});
+
 d('site themes store commands', () => {
     it('store, install --store, update and trust', async () => {
         const net = new FakeServerNet();
