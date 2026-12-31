@@ -15,7 +15,8 @@ export const EVENT_BLOCKS_LIMIT = 16 * 1024;
 /**
  * The text of a stored result as the model gets it, before the cut: JSON the renderers printed with indentation goes compact (the stored text and
  * what the Console shows stay as they are). Structured data whose pretty-printed form is the text, or a text that parses as JSON and starts with
- * `{` or `[` and a line break, is written with `JSON.stringify` and no spaces; any other text is unchanged.
+ * `{` or `[` and a line break, is written with `JSON.stringify` and no spaces, but only when that changes nothing but white space (a number such as
+ * `12345678901234567890` or `1.0` that would not survive is sent as it is); any other text is unchanged.
  */
 export function modelText(result: Pick<AiToolResult, 'text' | 'structured'>): string {
     const { text, structured } = result;
@@ -29,12 +30,34 @@ export function modelText(result: Pick<AiToolResult, 'text' | 'structured'>): st
     }
     if (/^[{[]\r?\n/.test(text)) {
         try {
-            return JSON.stringify(JSON.parse(text));
+            const compact = JSON.stringify(JSON.parse(text));
+            // Only when nothing but white space changes: a number that does not survive (an integer over 2^53, `1.0`, `1e3`) or an escape that is printed differently is sent as it is
+            return withoutJsonWhitespace(text) === compact ? compact : text;
         } catch {
             return text;
         }
     }
     return text;
+}
+
+/** The JSON text without the white space outside its strings. */
+function withoutJsonWhitespace(text: string): string {
+    let out = '';
+    let inString = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            out += ch;
+            if (ch === '\\') out += text[++i] ?? '';
+            else if (ch === '"') inString = false;
+        } else if (ch === '"') {
+            inString = true;
+            out += ch;
+        } else if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+            out += ch;
+        }
+    }
+    return out;
 }
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);

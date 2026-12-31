@@ -201,6 +201,20 @@ describe('tool results sent to the model are compact JSON', () => {
         expect(sent(withResult('{\n  "a": 1\n}'))).toBe('{"a":1}');
     });
 
+    it('a text with a number that JSON.parse and JSON.stringify would change is sent as it is', () => {
+        const big = '{\n  "id": 12345678901234567890,\n  "n": 1\n}';
+        expect(sent(withResult(big))).toBe(big);
+        const float = '{\n  "price": 1.0,\n  "e": 1e3\n}';
+        expect(sent(withResult(float))).toBe(float);
+        const escaped = '{\n  "a": "\\u00e9"\n}';
+        expect(sent(withResult(escaped))).toBe(escaped);
+        // an unchanged number of any size that survives goes compact; so does other indentation
+        expect(sent(withResult('{\n    "id": 9007199254740991,\n    "t": "a b"\n}'))).toBe('{"id":9007199254740991,"t":"a b"}');
+        // structured data whose printed text was written by hand with a number that does not survive
+        const data = JSON.parse('{"id": 1}');
+        expect(sent(withResult(JSON.stringify(data, null, 2), data))).toBe('{"id":1}');
+    });
+
     it('other texts, text that differs from the structured data and invalid JSON are unchanged', () => {
         expect(sent(withResult('plain text'))).toBe('plain text');
         expect(sent(withResult('[1, 2]'))).toBe('[1, 2]');
