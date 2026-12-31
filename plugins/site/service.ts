@@ -3356,11 +3356,22 @@ export class SiteService {
 
     async deleteVersion(id: string, caller: SiteCaller): Promise<void> {
         this.require(caller, SitePermissions.Admin);
-        const { version, site } = await this.requireVersion(id);
-        const variant = version.kind === 'text' ? undefined : await this.store.findTextVariant(id);
-        if (site.activeVersionId === id || (variant && site.activeVersionId === variant.id)) throw new SiteError('the active version cannot be deleted; activate another one first', 409, undefined, 'active_version');
-        if (variant) await this.store.deleteVersion(variant.id);
-        await this.store.deleteVersion(id);
+        const first = await this.requireVersion(id);
+        // Serialised with publish and activation of the same site: a delete that races an activation never leaves the site pointing at a deleted version
+        const { version, site } = await this.locked(`publish:${first.site.id}`, async () => {
+            const { version, site } = await this.requireVersion(id);
+            const variant = version.kind === 'text' ? undefined : await this.store.findTextVariant(id);
+            const active = new SiteError('the active version cannot be deleted; activate another one first', 409, undefined, 'active_version');
+            if (site.activeVersionId === id || (variant && site.activeVersionId === variant.id)) throw active;
+            try {
+                if (variant) await this.store.deleteVersion(variant.id);
+                await this.store.deleteVersion(id);
+            } catch (err) {
+                if (err instanceof StoreConflictError && err.what === 'active version') throw active;
+                throw err;
+            }
+            return { version, site };
+        });
         await this.audit('site.version.delete', caller, `version:${id}`, `Version ${version.number} of "${site.name}" deleted`, { siteId: site.id, versionId: id });
     }
 

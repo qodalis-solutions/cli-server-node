@@ -1222,6 +1222,8 @@ export class SqlSiteStore implements SiteStore {
     }
     async deleteVersion(id: string) {
         await this.tx(async (c) => {
+            // the store never leaves a site pointing at a version that is gone, whoever asks and whenever
+            if ((await c.db.query(`SELECT 1 AS x FROM ${c.t('SiteSites')} WHERE ${c.q('ActiveVersionId')} = ?`, [id])).length > 0) throw new StoreConflictError('active version');
             await this.remove(c, 'SiteVersionSources', [['VersionId', id]]);
             await this.remove(c, 'SiteVersionFiles', [['VersionId', id]]);
             await this.remove(c, 'SiteVersions', [['Id', id]]);

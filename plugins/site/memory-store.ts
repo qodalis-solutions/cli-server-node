@@ -478,6 +478,7 @@ export class MemorySiteStore implements SiteStore {
         return this.versionSources.get(id);
     }
     async deleteVersion(id: string) {
+        if ([...this.sites.values()].some((s) => s.activeVersionId === id)) throw new StoreConflictError('active version');
         this.versions.delete(id);
         this.versionFiles.delete(id);
         this.versionSources.delete(id);
