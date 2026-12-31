@@ -46,6 +46,9 @@ COPY plugins/data-explorer-mssql/package.json plugins/data-explorer-mssql/
 COPY plugins/data-explorer-redis/package.json plugins/data-explorer-redis/
 COPY plugins/data-explorer-elasticsearch/package.json plugins/data-explorer-elasticsearch/
 COPY plugins/aws/package.json plugins/aws/
+COPY plugins/events-database/package.json plugins/events-database/
+COPY plugins/events-rabbitmq/package.json plugins/events-rabbitmq/
+COPY plugins/cache-redis/package.json plugins/cache-redis/
 RUN npm install
 
 COPY tsconfig.json ./
@@ -53,6 +56,11 @@ COPY packages/abstractions/ packages/abstractions/
 RUN cd packages/abstractions && npx tsc
 
 COPY plugins/ plugins/
+# The site plugin has dependencies of its own (the site engine, from npm): install them as the workflows do, and pack the ten bundled themes (from the installed engine) into the plugin,
+# so the image runs the site builder with its themes. The abstractions come from this repository
+RUN cd plugins/site && npm install --omit=dev --no-save ../../packages/abstractions && node scripts/pack-themes.js
+# files of the plugin compiled with the server (dist/plugins/site, demo/dist/plugins/site) look for the engine from the root
+RUN mkdir -p node_modules/@qodalis && ln -sfn ../../plugins/site/node_modules/@qodalis/site-engine node_modules/@qodalis/site-engine
 RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../filesystem-json && npx tsc \
     && cd ../filesystem-sqlite && (npx tsc || true) \
@@ -88,6 +96,9 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../data-explorer-mssql && npx tsc \
     && cd ../data-explorer-redis && npx tsc \
     && cd ../data-explorer-elasticsearch && npx tsc \
+    && cd ../events-database && npx tsc \
+    && cd ../events-rabbitmq && npx tsc \
+    && cd ../cache-redis && npx tsc \
     && cd ../public-api && npx tsc \
     && cd ../docs && npx tsc \
     && cd ../portal && node scripts/copy-portal.js && npx tsc \
@@ -106,7 +117,8 @@ RUN npx tsc
 
 # Providers import their host plugin (a peer dependency) at runtime; node resolves it from the provider's real path
 # (/app/plugins/<provider>), so the host plugins must be reachable from /app/node_modules
-RUN for host in messaging reports users identity; do ln -sfn ../../plugins/$host /app/node_modules/@qodalis/server-plugin-$host; done
+# (every plugin, not a list of four: the users plugin imports the audit plugin, the site plugin the filesystem and databases plugins, and so on)
+RUN for dir in /app/plugins/*/; do name=$(basename "$dir"); [ -e "/app/node_modules/@qodalis/server-plugin-$name" ] || ln -sfn "../../plugins/$name" "/app/node_modules/@qodalis/server-plugin-$name"; done
 
 FROM node:22-alpine
 WORKDIR /app

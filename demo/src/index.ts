@@ -667,7 +667,12 @@ void contentPlugin.ready
 // /site (the engine renders it in this process); the media of a site are files of Files (the demo's file storage, found through the
 // `filesystem.files` service), uploaded into /site-media/<site> by default. QD_DEMO_SITE_MEDIA (the uploads folder of earlier builds) is ignored: set QD_DEMO_FILES=<path> to keep the files (and so the media) across restarts.
 // -----------------------------------------------------------
+// The ten themes the plugin ships are packed into plugins/site/bundled-themes (`npm run pack-themes`). The site plugin looks for them next to its own compiled files, which are not where the
+// demo's own build puts them (demo/dist/plugins/site): the demo says where they are, from its source folder or from its build (the Docker image)
+const bundledThemes = [['..', '..', 'plugins', 'site', 'bundled-themes'], ['..', '..', '..', '..', 'plugins', 'site', 'bundled-themes']].map((p) => path.join(__dirname, ...p)).find((d) => fs.existsSync(d));
 const sitePlugin = new QdSiteBuilder()
+    // (undefined: the plugin's own default)
+    .setBundledThemesDir(bundledThemes as string)
     .useDatabase(databasesPlugin, 'demo')
     .useServices(builder.pluginServices)
     .useJobs(jobsPlugin.scheduler)
