@@ -14,7 +14,8 @@ export const SITE_CSP =
 export function hostnameOf(value: string): string {
     const v = value.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
     if (v.startsWith('[')) return v.slice(1, v.indexOf(']') === -1 ? undefined : v.indexOf(']'));
-    return v.replace(/:\d*$/, '');
+    // one host rule for the page lookup and the gate: `shop.test.` is `shop.test` (a trailing dot names the same host in DNS)
+    return v.replace(/:\d*$/, '').replace(/\.+$/, '');
 }
 
 /**

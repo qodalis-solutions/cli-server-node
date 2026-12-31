@@ -53,7 +53,7 @@ describe.each(STORES)('a site-only host (%s store)', (kind) => {
         const { a, h, site, isolate } = await start(kind);
         const bare = await a.site({ name: 'Bare', pathPrefix: '/bare' });
         const noHost = await isolate(true, CONSOLE, bare.id);
-        expect([noHost.status, noHost.body.field, noHost.body.code]).toEqual([400, 'isolateHost', 'isolate_needs_host']);
+        expect([noHost.status, noHost.body.field, noHost.body.code]).toEqual([400, 'isolateHost', 'hosts_required']);
         const lock = await isolate(true, SHOP);
         expect([lock.status, lock.body.code]).toEqual([409, 'would_lock_out']);
         // the same request with a different name for the same host (case, port, trailing dot) is the same host
@@ -150,14 +150,45 @@ describe.each(STORES)('a site-only host (%s store)', (kind) => {
         expect(await upgrade(CONSOLE, '/ws/v1/qd/events')).toBe(101);
     });
 
-    it('the command: `site address <site> --isolate-host on|off` turns it on and off and says what it did (audited)', async () => {
+    it('the command: `site sites set <site> isolate-host=on|off` turns it on and off (audited)', async () => {
         const { h, a, site } = await start(kind);
         const { runCommand } = await import('./command-test-helpers');
-        expect(JSON.stringify(await runCommand(h.cli, `site address ${site.id} --isolate-host on --json`))).toMatch(/"isolateHost\\?": ?true/);
+        expect(JSON.stringify(await runCommand(h.cli, `site sites set ${site.id} isolate-host=on`))).toMatch(/changed/);
         expect((await a.get(`/sites/${site.id}`)).body.isolateHost).toBe(true);
         expect(h.audit.some((e) => e.event === 'site.isolate-host')).toBe(true);
-        expect(JSON.stringify(await runCommand(h.cli, `site address ${site.id} --isolate-host off --json`))).toMatch(/"isolateHost\\?": ?false/);
-        expect(JSON.stringify(await runCommand(h.cli, `site address ${site.id} --isolate-host maybe`))).toMatch(/on or off/);
+        expect(JSON.stringify(await runCommand(h.cli, `site sites set ${site.id} isolate-host=off`))).toMatch(/changed/);
+        expect((await a.get(`/sites/${site.id}`)).body.isolateHost).toBe(false);
+    });
+
+    it('a host with a trailing dot is the same host for the gate and for the page lookup: it serves the page and never the Console', async () => {
+        const { get, isolate } = await start(kind);
+        expect((await isolate(true)).status).toBe(200);
+        for (const host of [`${SHOP}.`, `${SHOP.toUpperCase()}.`, `${SHOP}.:8080`]) {
+            expect([host, (await get(host, '/')).status, (await get(host, '/about')).status]).toEqual([host, 200, 200]);
+            expect([host, (await get(host, '/api/v1/qd/version')).status]).toEqual([host, 404]);
+        }
+    });
+
+    it('a site that is isolated but has no live version still keeps the Console off its host (its answer is a plain 404)', async () => {
+        const { a, get, isolate } = await start(kind);
+        const draft = await a.site({ name: 'Draft', pathPrefix: '', hosts: ['draft.example.com'] });
+        expect((await isolate(true, CONSOLE, draft.id)).status).toBe(200);
+        for (const path of ['/', '/api/v1/qd/version', '/qd/admin/']) expect([path, (await get('draft.example.com', path)).status]).toEqual([path, 404]);
+        expect((await get(CONSOLE, '/api/v1/qd/version')).status).toBe(200);
+    });
+
+    it('a pack route is allowed exactly, or as a prefix when it ends in a slash', async () => {
+        const { h, get, isolate } = await start(kind);
+        h.cli.app.get('/api/qd/shopx/public/exact', (_req, res) => void res.json({ exact: true }));
+        h.cli.app.get('/api/qd/shopx/public/exact/more', (_req, res) => void res.json({ more: true }));
+        h.plugin.service.blocks.register({ ...pack(), publicRoutes: ['/api/qd/shopx/public/ping', '/api/qd/shopx/public/exact'] } as BlockPack);
+        expect((await isolate(true)).status).toBe(200);
+        expect((await get(SHOP, '/api/qd/shopx/public/ping')).status).toBe(200);
+        expect((await get(SHOP, '/api/qd/shopx/public/exact')).status).toBe(200);
+        expect((await get(SHOP, '/api/qd/shopx/public/exact/more')).status).toBe(404);
+        // the same pack with a prefix route (ending in a slash) allows what is below it
+        h.plugin.service.blocks.register({ ...pack(), publicRoutes: ['/api/qd/shopx/public/'] } as BlockPack);
+        expect((await get(SHOP, '/api/qd/shopx/public/exact/more')).status).toBe(200);
     });
 });
 

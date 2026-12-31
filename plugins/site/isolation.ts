@@ -32,7 +32,8 @@ export function createSiteGate(service: SiteService): { http: RequestHandler; up
             if (req.method === 'POST' && parts[0] === 'forms' && parts.length === 2) return (await service.siteOfForm(parts[1])) === siteId;
             return false;
         }
-        return service.blocks.bundlePacks().some((p) => (p.publicRoutes ?? []).some((r) => path.startsWith(r)));
+        // a route a pack declares: exact, or a prefix when it ends in `/`
+        return service.blocks.bundlePacks().some((p) => (p.publicRoutes ?? []).some((r) => (r.endsWith('/') ? path.startsWith(r) : path === r)));
     }
 
     const http: RequestHandler = (req: Request, res: Response, next: NextFunction) => {

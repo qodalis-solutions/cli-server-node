@@ -51,29 +51,6 @@ function showSite(c: Ctx, s: Json): void {
     });
 }
 
-/** `site address <site> [--isolate-host on|off]`: the way to turn the site-only host on or off from a terminal (no request, so nothing to lock out of). */
-export function addressCommand(service: SiteService): ICliCommandProcessor {
-    return command(service, {
-        command: 'address',
-        description: 'Shows the address of a site and whether its hosts answer only the site; --isolate-host on|off keeps the Console off the hosts (needs site:admin)',
-        usage: 'site address <site> [--isolate-host on|off] [--json]',
-        example: 'site address shop --isolate-host on',
-        permission: SitePermissions.Read,
-        parameters: [new CliCommandParameterDescriptor('isolate-host', 'on: the hosts of the site answer only the site (no Console, no private API, no sockets); off: they serve the Console too', false, 'string'), jsonOutParam],
-        async run(c) {
-            const site = await resolveSite(c, need(c, 0, 'site address <site> [--isolate-host on|off]'));
-            const wanted = arg(c, 'isolate-host');
-            let now = site;
-            if (wanted !== undefined) {
-                if (!['on', 'off', 'true', 'false'].includes(wanted)) throw new SiteError('--isolate-host is on or off', 400, 'isolate-host', 'usage');
-                now = (await service.updateSite(site.id, { isolateHost: wanted === 'on' || wanted === 'true' }, c.caller)) as Json;
-            }
-            if (c.wantsJson) return void printJson(c, { id: now.id, hosts: now.hosts, pathPrefix: now.pathPrefix, isolateHost: now.isolateHost, sharesConsoleAddress: now.sharesConsoleAddress, scriptsShareConsole: now.scriptsShareConsole });
-            c.out.keyValue({ Site: now.name, Address: address(now), 'Console kept off the hosts': now.isolateHost ? 'yes' : 'no', 'Shares the Console address': now.sharesConsoleAddress ? 'yes' : 'no', 'Scripts run on the Console address': now.scriptsShareConsole ? 'yes' : 'no' });
-        },
-    });
-}
-
 export function siteCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',

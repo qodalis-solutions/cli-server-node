@@ -192,7 +192,7 @@ type Json = Record<string, unknown>;
 const ROUTING_TTL_MS = 5000;
 
 /** A host name as the gate compares it: lower case, no port, no trailing dot (`example.com.` is the same name in DNS). */
-export const normalizeHost = (host: string): string => hostnameOf(host).replace(/\.+$/, '');
+export const normalizeHost = (host: string): string => hostnameOf(host);
 
 /** The host name of a request origin (`https://shop.example.com:8443` -> `shop.example.com`); undefined without one. */
 const hostOfOrigin = (origin: string | undefined): string | undefined => (origin ? normalizeHost(origin) || undefined : undefined);
@@ -1069,7 +1069,7 @@ export class SiteService {
                 if (touched.has(key) && next[key] && (await this.store.getMenu(next[key]!))?.siteId !== site.id) throw new SiteError(`${key} must be a menu of this site`, 400, key, 'unknown_menu');
             }
             // A site-only host needs a host to be the site's (also when the last host is removed while it is on: refused, not turned off silently)
-            if (next.isolateHost && next.hosts.length === 0) throw new SiteError('isolateHost needs at least one host on the site: add a host first (or turn isolateHost off)', 400, 'isolateHost', 'isolate_needs_host');
+            if (next.isolateHost && next.hosts.length === 0) throw new SiteError('isolateHost needs at least one host on the site: add a host first (or turn isolateHost off)', 400, 'isolateHost', 'hosts_required');
             // Nobody removes the Console from under themselves: turning it on, or adding a host to a site that has it on, is refused when this very request arrives on one of the site's hosts
             if (next.isolateHost && (touched.has('isolateHost') || touched.has('hosts'))) {
                 const own = hostOfOrigin(getRequestOrigin());

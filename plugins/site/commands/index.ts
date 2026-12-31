@@ -7,7 +7,7 @@ import { menusGroup } from './menus';
 import { pagesGroup } from './pages';
 import { partsGroup } from './parts';
 import { exportCommand, flowsGroup, publishCommand, redirectsGroup, versionsGroup } from './publish';
-import { addressCommand, infoCommands, sitesGroup } from './sites';
+import { infoCommands, sitesGroup } from './sites';
 import { blocksGroup } from './blocks';
 import { textsGroup } from './texts';
 import { scriptsGroup } from './scripts';
@@ -35,7 +35,6 @@ export class CliSiteCommandProcessor extends CliCommandProcessor {
         this.processors = [
             ...infoCommands(service),
             sitesGroup(service),
-            addressCommand(service),
             pagesGroup(service),
             partsGroup(service),
             menusGroup(service),
