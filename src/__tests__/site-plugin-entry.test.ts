@@ -64,7 +64,8 @@ describe('site plugin entry', () => {
         const states = cli.serverPlugins.states();
         expect(states.map((s) => [s.name, s.status])).toEqual([['databases', 'loaded'], ['jobs', 'loaded'], ['site', 'loaded']]);
         expect(states.find((s) => s.name === 'site')).toMatchObject({ package: '@qodalis/server-plugin-site', source: 'code' });
-        expect(cli.builder.pluginServices.has('site')).toBe(true);
+        expect(cli.builder.pluginServices.has('site')).toBe(false); // the whole service is not shared
+        expect(cli.builder.pluginServices.has('site.blocks')).toBe(true);
         const migrations = (await request(cli.app).get(`${V1}/databases/local/migrations`)).body;
         expect(migrations.sources).toContain('qd-site');
         expect(migrations.migrations.find((m: any) => m.source === 'qd-site')).toMatchObject({ id: '1', status: 'applied' });
@@ -231,7 +232,7 @@ describe('site builder', () => {
             ['site:theme-removed', { permission: 'site:themes' }],
             ['site:address-changed', { permission: 'site:read' }],
         ]);
-        expect(plugin.shared).toEqual([{ name: 'site', value: plugin.service }, { name: 'site.blocks', value: plugin.service.blocks }]);
+        expect(plugin.shared).toEqual([{ name: 'site.blocks', value: plugin.service.blocks }]);
         expect(plugin.routePermissions).toEqual([{ path: '/api/v1/qd/site', read: 'site:read', write: 'site:read' }]);
         expect(plugin.publicRoutes).toEqual(['GET /api/qd/site/public/*']);
         expect(plugin.assetRoutes.map((r) => r.prefix)).toEqual(['/api/qd/site/public']);

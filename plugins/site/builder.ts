@@ -77,7 +77,7 @@ export interface QdSitePluginResult {
     consolePages: QdConsoleModulePage[];
     /** The `site_*` MCP tools. */
     mcpProviders: SiteMcpToolProvider[];
-    /** Shared with other plugins as the plugin service `site`. */
+    /** Shared with other plugins: `site.blocks` only (never the whole service). */
     shared: Array<{ name: string; value: unknown }>;
     /** The steps `site.publish`, `site.page.unpublish`, `site.rebuild` and `site.submission.mark` for the flows plugin (the server shares them as `flows.steps:site`). */
     flowSteps: { plugin: 'site'; steps: FlowStepType[] };
@@ -364,7 +364,7 @@ export class QdSiteBuilder {
             installedPlugin: siteInstalledPlugin,
             consolePages: page ? [page] : [],
             mcpProviders: [new SiteMcpToolProvider(service)],
-            shared: [{ name: 'site', value: service }, { name: 'site.blocks', value: service.blocks }],
+            shared: [{ name: 'site.blocks', value: service.blocks }],
             // The steps for the flows plugin (the server shares them as `flows.steps:site`); nothing reads them without it
             flowSteps: { plugin: 'site', steps: createSiteFlowSteps(service, { scopeOf: async (flowId, version) => (service.options.flows?.() as { scopeOf?: (id: string, v?: number) => Promise<{ plugin: string; id: string } | null> } | undefined)?.scopeOf?.(flowId, version) ?? null }) },
             service,

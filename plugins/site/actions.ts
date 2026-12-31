@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto';
 import { validateSiteActions, type SiteAction } from '@qodalis/site-engine';
 import { LIMITS, SiteError, SitePermissions, newId, type ActionStats, type FormRecord, type PageRecord, type PartRecord, type SiteRecord, SITE_PUBLIC_PREFIX } from './model';
 import type { SiteCaller } from './service';
+import { treeHas } from './tree';
 import type { SiteStore } from './store';
 import { buildRecipeFlow, checkParams, eventLabel, eventRecipe, humanSchedule, isEventRecipe, plainText, recipeCatalogue, recipeIds, recipeSentence, unmetNeeds, type RecipeTarget } from './action-recipes';
 
@@ -539,13 +540,12 @@ export class SiteActions {
     }
 
     private async usedBy(site: SiteRecord, actionId: string) {
-        const needle = `"actionId":${JSON.stringify(actionId)}`;
         const out: Array<{ pageId: string | null; pageTitle: string | null; partId?: string; partName?: string; blockId: string }> = [];
         for (const p of await this.host.store.listPages(site.id)) {
-            for (const b of blocksOf(p.document.blocks)) if (JSON.stringify(b.settings ?? {}).includes(needle)) out.push({ pageId: p.id, pageTitle: p.title, blockId: b.id });
+            for (const b of blocksOf(p.document.blocks)) if (treeHas(b.settings ?? {}, (o) => o.actionId === actionId)) out.push({ pageId: p.id, pageTitle: p.title, blockId: b.id });
         }
         for (const part of await this.host.store.listParts(site.id) as PartRecord[]) {
-            for (const b of blocksOf(part.document.blocks)) if (JSON.stringify(b.settings ?? {}).includes(needle)) out.push({ pageId: null, pageTitle: null, partId: part.id, partName: part.name, blockId: b.id });
+            for (const b of blocksOf(part.document.blocks)) if (treeHas(b.settings ?? {}, (o) => o.actionId === actionId)) out.push({ pageId: null, pageTitle: null, partId: part.id, partName: part.name, blockId: b.id });
         }
         return out;
     }

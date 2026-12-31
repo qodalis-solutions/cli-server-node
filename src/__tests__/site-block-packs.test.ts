@@ -359,6 +359,21 @@ describe('who may register what (review 3 Lows)', () => {
         expect([...blockTypesOf([{ blocks: [{ id: 'a', type: 'hero', settings: { link: { type: 'shop:grid' } } }] }])]).toEqual(['hero']);
     });
 
+    it('the packs a version uses, the blocks lost with a theme change, the bindings of a text and the uses of an action come from the block tree, never from the text of the JSON', async () => {
+        const { h } = await start();
+        const service = (h.plugin as any).service;
+        const { hasTextBinding, treeHas } = await import('../../plugins/site/tree');
+        const text = '"type":"shop:grid" and "bind":{"text":"promo"} and "actionId":"a1"';
+        const page = (blocks: unknown[]) => ({ id: 'p', document: { version: 1, blocks } });
+        const meta = async (blocks: unknown[]) => (await service.versionMeta({ pages: [page(blocks)], parts: [], packs: [{ id: 'shop', blocks: [], files: [] }], site: { scripts: [] } })).packs;
+        expect(await meta([{ id: 'b', type: 'richText', settings: { body: text, type: 'shop:grid' } }])).toBeUndefined();
+        expect(await meta([{ id: 'b', type: 'columns', children: [{ id: 'c', type: 'shop:grid', settings: {} }] }])).toEqual([expect.objectContaining({ id: 'shop' })]);
+        expect(hasTextBinding([{ settings: { body: text } }], 'promo')).toBe(false);
+        expect(hasTextBinding([{ settings: { title: { bind: { text: 'promo' } } } }], 'promo')).toBe(true);
+        expect(treeHas({ settings: { body: text } }, (o) => o.actionId === 'a1')).toBe(false);
+        expect(treeHas({ settings: { x: [{ actionId: 'a1' }] } }, (o) => o.actionId === 'a1')).toBe(true);
+    });
+
     it('a pack and a theme never share an id, in either order', async () => {
         const { a, h, blocks } = await start();
         const up = hasEngineThemes ? await a.agent.post(`${ADMIN}/themes/upload`).attach('file', packTheme('harbor'), { filename: 'h.zip', contentType: 'application/zip' }) : undefined;

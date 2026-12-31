@@ -83,8 +83,8 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;
-    context.services.set('site', result.service);
-    // Other plugins add blocks to the builder through this (`services.get('site.blocks')?.register(pack)`); optional for them
+    // The whole service is not shared: it holds the themes, actions and every owner argument of the plugin. Other plugins add blocks through `site.blocks` only
+    // (`services.get('site.blocks')?.register(pack)`; optional for them): a plugin the loader initialised gets a facade bound to its own identity.
     context.services.set('site.blocks', result.service.blocks);
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('site', () => result.dispose());
     return result;

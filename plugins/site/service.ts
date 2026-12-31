@@ -1,3 +1,4 @@
+import { blockTypesOf, forEachBlock, hasTextBinding, treeHas } from './tree';
 import { hasQdPermission } from '@qodalis/server-abstractions';
 import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -386,27 +387,17 @@ export function withSuffix(base: string, suffix: string, max: number): string {
 /** What two names are compared by: trimmed, NFC, the Unicode default lower-casing of JavaScript (no case folding: `Straße` and `STRASSE` differ). */
 export const nameKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 
-/** Control characters (C0, C1 and DEL, NUL included) are removed from a text of a build log. */
-/** The types of the blocks in documents (any depth: the `blocks` and `children` lists of the trees); a text that merely contains `"type":"x"` is not a block. */
-export function blockTypesOf(documents: unknown): Set<string> {
-    const out = new Set<string>();
-    const walk = (node: unknown, depth: number): void => {
-        if (depth > 200 || node === null || typeof node !== 'object') return;
-        if (Array.isArray(node)) {
-            for (const item of node) walk(item, depth + 1);
-            return;
-        }
-        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-            if ((key === 'blocks' || key === 'children') && Array.isArray(value)) {
-                for (const block of value) if (block && typeof block === 'object' && typeof (block as { type?: unknown }).type === 'string') out.add((block as { type: string }).type);
-            }
-            walk(value, depth + 1);
-        }
-    };
-    walk(documents, 0);
-    return out;
-}
+const parseSource = (source: string): unknown => {
+    try {
+        return JSON.parse(source);
+    } catch {
+        return undefined;
+    }
+};
 
+export { blockTypesOf, forEachBlock, hasTextBinding, treeHas };
+
+/** Control characters (C0, C1 and DEL, NUL included) are removed from a text of a build log. */
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
 
 /** The warnings of a build as they are stored: no control characters, each at most 500 code points, at most 100 lines (more: the first 99 and `… and N more`). */
@@ -1470,7 +1461,7 @@ export class SiteService {
                     if (own.length) {
                         const cat = await this.catalogOf(site.id);
                         let count = 0;
-                        for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) count += JSON.stringify(doc).split('"type":"').filter((t) => own.some((o) => t.startsWith(`${o}"`))).length;
+                        for (const d of await this.documentsOf(site.id)) for (const doc of d.documents) forEachBlock(doc, (b) => { if (own.includes(b.type)) count++; });
                         if (count) warnings.push(warning('blocks_unavailable', `${count} block(s) of the earlier theme "${site.themeId}" are not in "${themeId}"; they show a placeholder and are left out of the built pages`, { count, from: site.themeId!, to: themeId }));
                         void cat;
                     }
@@ -1573,7 +1564,7 @@ export class SiteService {
         if (done.changed && done.site.activeVersionId && this.render === 'server') {
             const source = await this.store.getVersionSource(done.site.activeVersionId);
             if (!source) live = { rebuilt: false, live: false, reason: 'publish_needed' };
-            else if (source.includes(`"bind":{"text":${JSON.stringify(name)}}`)) {
+            else if (hasTextBinding(parseSource(source), name)) {
                 const r = await this.rebuildTexts(siteId, `Text "${name}" changed`);
                 live = r.rebuilt ? { rebuilt: true, live: true } : { rebuilt: false, live: false, reason: r.reason };
             }
@@ -1744,16 +1735,15 @@ export class SiteService {
             }
             return node;
         };
-        const needle = `"bind":{"text":${JSON.stringify(name)}}`;
         await this.lockSite(site.id, async () => {
             const now = this.iso();
             for (const page of await this.store.listPages(site.id)) {
-                if (!JSON.stringify(page.document).includes(needle)) continue;
+                if (!hasTextBinding(page.document, name)) continue;
                 const next = { ...page, document: swap(page.document) as PageDocument, revision: page.revision + 1, updatedAt: now, updatedBy: actorName(caller) };
                 await this.writePage(next, { create: false, expectedRevision: page.revision, revision: { pageId: page.id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: actorName(caller) } });
             }
             for (const part of await this.store.listParts(site.id)) {
-                if (!JSON.stringify(part.document).includes(needle)) continue;
+                if (!hasTextBinding(part.document, name)) continue;
                 await this.writePart({ ...part, document: swap(part.document) as PageDocument, revision: part.revision + 1, updatedAt: now, updatedBy: actorName(caller) }, { create: false, expectedRevision: part.revision });
             }
         });
@@ -3158,8 +3148,8 @@ export class SiteService {
         const themeScripts = (bundle.theme?.js ?? []).map((j) => createHash('sha256').update(j.content, 'utf8').digest('hex').slice(0, 20));
         const scriptIds = enabledScriptIds(bundle.site.scripts);
         const scriptLabels = Object.fromEntries((bundle.site.scripts ?? []).filter((x) => x.enabled).map((x) => [scriptIdentity(x), { id: x.id, name: x.name, kind: x.kind }]));
-        const documents = JSON.stringify([bundle.pages, bundle.parts ?? []]);
-        const packs = (bundle.packs ?? []).filter((p) => documents.includes(`"type":"${p.id}:`)).map((p) => ({ id: p.id, hash: packHash(p) }));
+        const used = blockTypesOf([bundle.pages, bundle.parts ?? []]);
+        const packs = (bundle.packs ?? []).filter((p) => [...used].some((t) => t.startsWith(`${p.id}:`))).map((p) => ({ id: p.id, hash: packHash(p) }));
         return { ...(themeSource ? { themeSource, themeTrusted } : {}), ...(themeScripts.length ? { themeScripts } : {}), ...(scriptIds.length ? { scriptIds, scriptLabels } : {}), ...(packs.length ? { packs } : {}) };
     }
 

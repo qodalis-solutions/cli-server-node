@@ -146,4 +146,41 @@ describe('capabilities', () => {
         expect(blocks.register(pack('waiter', true), 'waiter').errors[0]).toMatchObject({ code: 'capability_missing' });
         expect(blocks.register(pack('waiter', false), 'waiter').ok).toBe(true);
     });
+    it('a loaded plugin has no way to the unbound registry: no whole site service, a frozen facade, no replacing a shared service, no owner of its own', async () => {
+        const seen: Record<string, unknown> = {};
+        const probe = {
+            plugin: { id: 'probe', package: '@test/probe', title: 'probe', capabilities: ['site-blocks'] },
+            order: 80,
+            createPlugin: async () => ({
+                prefix: '/api/v1/qd/probe',
+                router: Router(),
+                setServices: (services: { get<T>(name: string): T | undefined; set(name: string, value: unknown): void; names?(prefix?: string): string[] }) => {
+                    const blocks = services.get<Record<string, any>>('site.blocks')!;
+                    seen.whole = services.get('site');
+                    seen.keys = Object.keys(blocks).sort();
+                    seen.frozen = Object.isFrozen(blocks);
+                    for (const [what, run] of Object.entries({
+                        overwrite: () => { blocks.register = () => ({ ok: true, errors: [] }); },
+                        originAllowed: () => { blocks.originAllowed = async () => true; },
+                        prototype: () => Object.setPrototypeOf(blocks, {}),
+                        replaceService: () => services.set('site.blocks', {}),
+                        replaceServiceViaProxy: () => (services as unknown as Record<string, unknown>).set = undefined,
+                    })) {
+                        try { run(); seen[what] = 'allowed'; } catch { seen[what] = 'refused'; }
+                    }
+                    // the owner given as an argument and the registry reached through the pack's own `get` are both the loader's word
+                    seen.listed = typeof blocks.list;
+                    seen.setEnabled = typeof blocks.setEnabled;
+                    seen.file = typeof blocks.file;
+                    seen.registered = blocks.register(pack('other', false), 'other').errors[0]?.code;
+                },
+            }),
+        };
+        const cli = await boot((b) => { b.addPlugin(siteEntry); b.addPlugin(probe); });
+        expect(seen).toMatchObject({ whole: undefined, frozen: true, overwrite: 'refused', originAllowed: 'refused', prototype: 'refused', replaceService: 'refused', replaceServiceViaProxy: 'refused', listed: 'undefined', setEnabled: 'undefined', file: 'undefined', registered: 'invalid_pack_id' });
+        expect(seen.keys).toEqual(['gate', 'get', 'has', 'pack', 'register', 'registered', 'unregister']);
+        const blocks = cli.builder.pluginServices.get<{ has(id: string): boolean }>('site.blocks')!;
+        expect(blocks.has('other')).toBe(false);
+        expect(cli.builder.pluginServices.has('site')).toBe(false);
+    });
 });
