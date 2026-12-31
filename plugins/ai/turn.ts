@@ -12,7 +12,7 @@ import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { approvalView, argsHash, canonicalJson, canGrantApproval, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
-import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, rankTools, runBuiltin, type GuideTopic } from './builtin-tools';
+import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, preloadNames, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 import { AiIdentity, type QdServerAuthContext } from './identity';
 import { AI_DECIDED_EVENT, AI_STOP_EVENT, type AiLease } from './lease';
@@ -896,8 +896,8 @@ export class AiTurnRunner {
     }
 
     /**
-     * Before the first model step of a turn, on a server with more tools than are listed: the tools that fit the person's message best (score 3 or more:
-     * a word of the message is a segment of the tool's name or its plugin) are loaded as a `tools_search` would. Nothing is shown and no event is written.
+     * Before the first model step of a turn, on a server with more tools than are listed: the tools the request needs (the ones the guide topic names, the feature tools of an area
+     * the message names, the best ranked matches: `preloadNames`) are loaded as a `tools_search` would. Nothing is shown and no event is written.
      */
     private async preloadTools(run: Run): Promise<void> {
         try {
@@ -906,7 +906,7 @@ export class AiTurnRunner {
             const last = [...(await this.deps.store.messages.all(run.conversationId))].reverse().find((m) => m.role === 'user');
             const text = last?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join(' ').trim();
             if (!text) return;
-            const found = rankTools(text, 8, visible).filter((r) => r.score >= 3).map((r) => r.tool.name);
+            const found = preloadNames(text, visible, this.guide);
             if (found.length > 0 && !(await this.notOurs(run))) await this.loadTools(run.conversationId, found);
         } catch (error) {
             this.deps.logger?.debug(`ai: the tools for the request of conversation ${run.conversationId} were not loaded: ${(error as Error)?.message ?? error}`);

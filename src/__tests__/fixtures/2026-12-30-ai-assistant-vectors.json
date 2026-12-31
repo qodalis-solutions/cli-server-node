@@ -2947,6 +2947,465 @@
           }
         }
       ]
+    },
+    "preload": {
+      "description": "Wave T, `preloadNames(message, visible, guide)`: the tools loaded before the first step, in this order, no duplicates, at most 30. 1) the visible tools (never the built-ins) whose name is a whole identifier (`[a-z0-9_]+` token, lower case) of the text of the guide topic picked for the message (`guidePick` rules), in order of first appearance. 2) for every word of the message (lower case, split on non letters and digits, 2+ characters, singular form) that equals an area in singular form (an area is the part of a tool name before the first `_`), once per word in the order of the words: the visible tools of the area whose provider is not `commands`, read-only (`readOnly`: annotation readOnlyHint) first, then by name (ordinal), at most 20. 3) the ranked matches of `tools_search` with a score of 3 or more, at most 8. `expected` are the names.",
+      "tools": [
+        {
+          "name": "server_info",
+          "provider": "server",
+          "description": "Server version",
+          "readOnly": true
+        },
+        {
+          "name": "site_sites_list",
+          "provider": "site",
+          "description": "Lists the sites",
+          "readOnly": true
+        },
+        {
+          "name": "site_page_create",
+          "provider": "site",
+          "description": "Creates a page"
+        },
+        {
+          "name": "site_page_get",
+          "provider": "site",
+          "description": "Reads a page",
+          "readOnly": true
+        },
+        {
+          "name": "site_themes_add",
+          "provider": "commands",
+          "description": "Adds a theme to a site"
+        },
+        {
+          "name": "site_theme_apply",
+          "provider": "site",
+          "description": "Applies a theme"
+        },
+        {
+          "name": "flows_list",
+          "provider": "flows",
+          "description": "Lists flows",
+          "readOnly": true
+        },
+        {
+          "name": "flows_run",
+          "provider": "flows",
+          "description": "Runs a flow"
+        },
+        {
+          "name": "tasks_list",
+          "provider": "tasks",
+          "description": "Lists tasks",
+          "readOnly": true
+        },
+        {
+          "name": "tasks_create",
+          "provider": "tasks",
+          "description": "Creates a task"
+        },
+        {
+          "name": "big_01",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_02",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_03",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_04",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_05",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_06",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_07",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_08",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_09",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_10",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_11",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_12",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_13",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_14",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_15",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_16",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_17",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_18",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_19",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_20",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_21",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_22",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_23",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "big_24",
+          "provider": "big",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "big_25",
+          "provider": "big",
+          "description": "Item"
+        },
+        {
+          "name": "huge_01",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_02",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_03",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_04",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_05",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_06",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_07",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_08",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_09",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_10",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_11",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_12",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_13",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_14",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_15",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_16",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_17",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_18",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_19",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_20",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_21",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_22",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_23",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_24",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        },
+        {
+          "name": "huge_25",
+          "provider": "huge",
+          "description": "Item",
+          "readOnly": true
+        }
+      ],
+      "guide": [
+        {
+          "topic": "overview",
+          "title": "How to work",
+          "text": "Start here"
+        },
+        {
+          "topic": "site",
+          "title": "Site",
+          "text": "Call site_sites_list first. Then site_page_get; mention flows_list and also site_sites_list again, plus site_unknown. site_pages is not a tool."
+        },
+        {
+          "topic": "flows",
+          "title": "Flows",
+          "text": "Use flows_run."
+        }
+      ],
+      "cases": [
+        {
+          "name": "the topic names the first tool, 'them' loads nothing by itself, the site area adds its feature tools, the ranking adds a command tool that names the site",
+          "message": "Which sites do I have and what pages are on them?",
+          "expected": [
+            "site_sites_list",
+            "site_page_get",
+            "flows_list",
+            "site_page_create",
+            "site_theme_apply",
+            "site_themes_add"
+          ]
+        },
+        {
+          "name": "no topic, no area: only the ranked matches (run is a segment of flows_run)",
+          "message": "run the tasks",
+          "expected": [
+            "tasks_list",
+            "tasks_create",
+            "flows_run"
+          ]
+        },
+        {
+          "name": "an area of the message: read-only first, then by name, commands left out, at most 20",
+          "message": "show the big items",
+          "expected": [
+            "big_02",
+            "big_04",
+            "big_06",
+            "big_08",
+            "big_10",
+            "big_12",
+            "big_14",
+            "big_16",
+            "big_18",
+            "big_20",
+            "big_22",
+            "big_24",
+            "big_01",
+            "big_03",
+            "big_05",
+            "big_07",
+            "big_09",
+            "big_11",
+            "big_13",
+            "big_15"
+          ]
+        },
+        {
+          "name": "nothing fits",
+          "message": "hello",
+          "expected": []
+        },
+        {
+          "name": "the whole word rule: them matches nothing",
+          "message": "them",
+          "expected": []
+        },
+        {
+          "name": "at most 30 in total",
+          "message": "big huge",
+          "expected": [
+            "big_02",
+            "big_04",
+            "big_06",
+            "big_08",
+            "big_10",
+            "big_12",
+            "big_14",
+            "big_16",
+            "big_18",
+            "big_20",
+            "big_22",
+            "big_24",
+            "big_01",
+            "big_03",
+            "big_05",
+            "big_07",
+            "big_09",
+            "big_11",
+            "big_13",
+            "big_15",
+            "huge_01",
+            "huge_02",
+            "huge_03",
+            "huge_04",
+            "huge_05",
+            "huge_06",
+            "huge_07",
+            "huge_08",
+            "huge_09",
+            "huge_10"
+          ]
+        }
+      ]
     }
   },
   "truncation": {

@@ -6,6 +6,7 @@ import { argsHash } from '../../plugins/ai/approvals';
 import { AiError } from '../../plugins/ai/turn';
 import { BUNDLED_GUIDE, runBuiltin } from '../../plugins/ai/builtin-tools';
 import { AiProviderError, type AiChatEvent, type AiChatRequest } from '../../plugins/ai/model';
+import { mcpObjectSchema, type McpTool, type McpToolProvider } from '../mcp';
 import { redactDeep } from '../../plugins/ai/results';
 import { aiHarness, customProvider, stepFromVector, SECRET_VALUE, type Harness, type HarnessOptions } from './ai-test-helpers';
 
@@ -615,6 +616,28 @@ describe('which tools the model gets', () => {
         expect((await few.store.conversations.get(c3.id))!.loadedTools).toEqual([]);
     });
 
+    it('the tools the guide topic names and the feature tools of an area the message names are loaded before the first step; "them" loads nothing by itself', async () => {
+        const mk = (name: string, description: string, readOnly: boolean): McpTool => ({ name, description, inputSchema: mcpObjectSchema({}, []), requiredPermissions: [], annotations: readOnly ? { readOnlyHint: true } : {}, call: async () => ({ text: 'ok' }) });
+        const extraProviders: McpToolProvider[] = [
+            { name: 'site', getTools: () => [mk('site_sites_list', 'Lists the sites', true), mk('site_page_create', 'Creates a page', false)] },
+            { name: 'commands', getTools: () => [mk('site_themes_add', 'Adds a theme to a site', false)] },
+        ];
+        const guide = [{ topic: 'site', title: 'Site', text: 'Call site_sites_list first.' }];
+        const options = { extraTools: 50, extraProviders, guide, settings: { tools: ['f_*', 'site_*', 'server_info'] }, script: [[{ type: 'text', delta: 'ok' } as const, END_STOP]] };
+        const h = await harness(options);
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('Which sites do I have and what pages are on them?'));
+        await h.runner.idle(conv.id);
+        const loaded = (await h.store.conversations.get(conv.id))!.loadedTools;
+        expect(loaded.slice(0, 2)).toEqual(['site_sites_list', 'site_page_create']);
+        expect(names(h, 1)).toEqual(expect.arrayContaining(['site_sites_list', 'site_page_create']));
+        const them = await harness(options);
+        const c2 = await them.conversation();
+        await them.runner.send(c2.id, them.caller, message('them'));
+        await them.runner.idle(c2.id);
+        expect((await them.store.conversations.get(c2.id))!.loadedTools).toEqual([]);
+    });
+
     it('the guide topic of the request is the last part of the instructions of every call; nothing when none fits', async () => {
         const h = await harness({ script: [[call('c1', 't_read'), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
         const conv = await h.conversation();
@@ -772,7 +795,7 @@ describe('which tools the model gets', () => {
 
     it('the bundled operator guide: searching for publish finds the flows topic first, an unknown topic lists the topics', () => {
         const context = { visible: [], guide: BUNDLED_GUIDE };
-        expect(BUNDLED_GUIDE.map((g) => g.topic)).toEqual(['overview', 'plugins', 'flows', 'jobs', 'reports', 'data', 'tasks', 'messaging', 'commands', 'shell', 'connections-and-secrets']);
+        expect(BUNDLED_GUIDE.map((g) => g.topic)).toEqual(['overview', 'plugins', 'flows', 'jobs', 'reports', 'data', 'tasks', 'messaging', 'commands', 'shell', 'connections-and-secrets', 'site']);
         const found = runBuiltin('guide_search', { query: 'publish' }, context);
         expect(found.isError).toBe(false);
         expect(found.text.split('\n')[0]).toMatch(/^flows: /);
