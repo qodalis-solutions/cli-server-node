@@ -103,7 +103,7 @@ describe('demo site interactions', () => {
             expect(actions).toEqual([expect.objectContaining({ id: expect.stringMatching(/^act-/), name: 'Request a callback', enabled: true, flow: expect.objectContaining({ state: 'on' }) })]);
             const html = (await w.a.agent.get('/site/callback')).text;
             expect(html).toContain(`/actions/${CB}"`);
-            const press = await w.a.agent.post(`/api/qd/site/public/sites/${w.site.id}/actions/${CB}`).set({ Origin: 'http://[::1]', Accept: 'application/json' }).type('form').send({ _page: '/callback', _t: '4000' });
+            const press = await w.a.agent.post(`/api/qd/site/public/sites/${w.site.id}/actions/${CB}`).set({ Host: 'localhost', Origin: 'http://localhost', Accept: 'application/json' }).type('form').send({ _page: '/callback', _t: '4000' });
             expect(press.body).toEqual({ ok: true, message: 'Thank you: we will call you back.', redirect: null });
             const tasks = await settle(async () => ((await w.taskList()).length >= 1 ? await w.taskList() : undefined));
             expect(tasks.map((t: any) => t.title)).toEqual(['Call back a visitor of /callback']);
