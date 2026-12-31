@@ -492,7 +492,7 @@ const privateV4 = (ip: string): boolean => {
     const [a, b, c] = ip.split('.').map(Number);
     return (
         a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-        (a === 192 && b === 0 && c <= 2) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || a >= 224
+        (a === 192 && b === 0 && c <= 2) || (a === 192 && b === 88 && c === 99) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || a >= 224
     );
 };
 
@@ -516,7 +516,7 @@ function bytesOfV6(address: string): number[] | undefined {
 
 /**
  * Whether an address is one a download must not go to: private, loopback, link-local, unspecified, multicast, carrier-grade NAT, benchmarking, documentation, unique-local, and the
- * IPv6 forms that carry an IPv4 address or hide one (IPv4-mapped in both spellings, IPv4-compatible, NAT64, 6to4, Teredo). An address that cannot be read is refused.
+ * IPv6 forms (IPv4-translated, discard-only 100::/64 too) that carry an IPv4 address or hide one (IPv4-mapped in both spellings, IPv4-compatible, NAT64, 6to4, Teredo). An address that cannot be read is refused.
  */
 export function isPrivateAddress(address: string): boolean {
     const bare = address.replace(/^\[|\]$/g, '').split('%')[0];
@@ -526,6 +526,8 @@ export function isPrivateAddress(address: string): boolean {
     const v4 = (at: number) => privateV4(`${b[at]}.${b[at + 1]}.${b[at + 2]}.${b[at + 3]}`);
     if (b.slice(0, 12).every((x) => x === 0)) return true; // ::, ::1 and the IPv4-compatible ::a.b.c.d
     if (b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff) return v4(12); // IPv4-mapped, dotted or hex
+    if (b.slice(0, 8).every((x) => x === 0) && b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0) return v4(12); // IPv4-translated ::ffff:0:a.b.c.d (RFC 2765)
+    if (b[0] === 0x01 && b.slice(1, 8).every((x) => x === 0)) return true; // discard-only 100::/64
     if (b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) return b.slice(4, 12).every((x) => x === 0) ? v4(12) : true; // NAT64 (the local-use 64:ff9b:1::/48 is refused)
     if (b[0] === 0x20 && b[1] === 0x02) return v4(2); // 6to4
     if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) return true; // Teredo
