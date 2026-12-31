@@ -471,7 +471,7 @@ export class SiteThemes {
                 const colors = { ...(theme.manifest.tokens.colors as unknown as Record<string, string>), ...((s.tokens as { colors?: Record<string, string> }).colors ?? {}) };
                 return { id: s.id, name: s.name, primary: colors.primary ?? null, background: colors.background ?? null };
             }),
-            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, unconfirmedSince: theme.trust.unconfirmedSince ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, reviewed: theme.trust.reviewed ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
+            hasScripts: theme.hasScripts, integrity: theme.integrity, scriptsActive: this.scriptsActive(theme), cover: cover ? this.fileUrl(theme.id, cover.path) : null, usedBy, update: this.o.updateOf?.(theme) ?? null, trusted: isTrustedTheme(theme), ...(theme.package ? { package: theme.package } : {}), ...(theme.trust ? { trust: { givenBy: theme.trust.givenBy ?? null, unconfirmedSince: theme.trust.unconfirmedSince ?? null, publisher: theme.trust.publisher ?? null, verified: theme.trust.verified ?? null, storeReviewed: theme.trust.storeReviewed ?? null, withdrawnAt: theme.trust.withdrawnAt ?? null, by: theme.trust.by ?? null, at: theme.trust.at ?? null } } : {}), size: theme.size, installedAt: theme.installedAt,
         };
     }
 
@@ -518,7 +518,9 @@ export class SiteThemes {
             // the bytes, not the label: a theme removed and uploaded again under the same version is another package
             if (theme.version !== wanted || theme.integrity !== wantedIntegrity) throw new SiteError(`the theme "${id}" is not the package you looked at (version ${theme.version} now): look at it again`, 409, 'version', 'theme_changed');
             const scripts = themeScripts(theme.manifest.js, await this.store.listThemeFiles(id));
-            const trust: ThemeTrust = { ...(theme.trust ?? {}), trusted: body.trusted as boolean, givenBy: 'admin', scripts, by: caller.name ?? null, at: this.o.now().toISOString() };
+            // a fresh record: the store's facts (publisher, verified, what it said about the review) stay, nothing of the store's decision state (`unconfirmedSince`, `withdrawnAt`)
+            const was = theme.trust;
+            const trust: ThemeTrust = { trusted: body.trusted as boolean, givenBy: 'admin', scripts, ...(was?.publisher !== undefined ? { publisher: was.publisher } : {}), ...(was?.verified !== undefined ? { verified: was.verified } : {}), ...(was?.storeReviewed !== undefined ? { storeReviewed: was.storeReviewed } : {}), by: caller.name ?? null, at: this.o.now().toISOString() };
             if (!(await this.store.setThemeTrust(id, trust))) throw new SiteError('theme not found', 404, undefined, 'not_found');
             this.built.delete(id);
             return theme.name;

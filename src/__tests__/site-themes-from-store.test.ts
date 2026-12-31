@@ -448,7 +448,7 @@ d('trust the store gave is not a snapshot (review M2)', () => {
         expect((await trustOf(env)).trusted).toBe(false);
         reviewedAt(net, true);
         await store.checkTrust();
-        expect(await trustOf(env)).toMatchObject({ trusted: true, trust: { givenBy: 'store', reviewed: true } });
+        expect(await trustOf(env)).toMatchObject({ trusted: true, trust: { givenBy: 'store', storeReviewed: true } });
         expect(String(env.audit.at(-1)!.details)).toMatch(/given back/);
         // an administrator's no stays whatever the store says, an administrator's yes is left alone when the store turns negative
         const t = await trustOf(env);
@@ -681,7 +681,7 @@ d('what the routes send of a store theme (the Console needs integrity and who ga
         let { list, one } = await shapes();
         for (const item of [list, one]) {
             expect(item.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
-            expect(item).toMatchObject({ trusted: false, source: 'store', package: NAME, trust: { givenBy: 'store', at: expect.any(String), verified: false, reviewed: false } });
+            expect(item).toMatchObject({ trusted: false, source: 'store', package: NAME, trust: { givenBy: 'store', at: expect.any(String), verified: false, storeReviewed: false } });
             expect(Object.keys(item.trust)).toContain('by');
         }
         expect(list.integrity).toBe(one.integrity);
@@ -858,5 +858,83 @@ describe('private addresses a download must not go to', () => {
         for (const a of ['64:ff9b::808:808', '2002:808:808::1', '::ffff:808:808', '198.20.0.1', '2606:4700::1']) expect([a, isPrivateAddress(a)]).toEqual([a, false]);
         for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1']) expect([a, isPrivateAddress(a)]).toEqual([a, true]);
         for (const a of ['8.8.8.8', '172.32.0.1', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) expect([a, isPrivateAddress(a)]).toEqual([a, false]);
+    });
+});
+
+d('review 4: trust record fields, installed lookup, exact pictures, first grant', () => {
+    const publish = (net: FakeServerNet, reviewed: boolean, name = NAME, themeId = 'harbor') =>
+        net.publishTheme(name, { themeId, verified: true, reviewed, versions: [{ version: '1.0.0', files: harbor('1.0.0'), hasScripts: true }] });
+    const theme = async (env: Env) => (await env.get('/themes/harbor')).body;
+
+    it('an administrator\'s decision is a fresh record: no unconfirmedSince or withdrawnAt of the store stays, its facts do', async () => {
+        const net = new FakeServerNet();
+        publish(net, true);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        net.resolveAnswer = () => ({ status: 404, body: { error: 'not found' } });
+        await (env.site as any).service.themeStore.checkTrust();
+        expect(typeof (await theme(env)).trust.unconfirmedSince).toBe('string');
+        const t = await theme(env);
+        expect((await env.post('/themes/harbor/trust', { trusted: true, version: t.version, integrity: t.integrity })).status).toBe(200);
+        expect((await theme(env)).trust).toMatchObject({ givenBy: 'admin', unconfirmedSince: null, withdrawnAt: null, verified: true, storeReviewed: true });
+        expect(Object.keys((await theme(env)).trust)).not.toContain('reviewed');
+    });
+
+    it('the list marks a theme installed under another package name by the theme id the item shows (theme.id, shortName)', async () => {
+        const net = new FakeServerNet();
+        publish(net, true);
+        publish(net, true, '@acme/site-theme-harbor-next');
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        const items = (await env.get('/themes/store')).body.items as any[];
+        expect(items.find((i) => i.name === NAME).installed).toMatchObject({ id: 'harbor' });
+        expect(items.find((i) => i.name === '@acme/site-theme-harbor-next').installed).toMatchObject({ id: 'harbor' });
+    });
+
+    it('a picture is answered only for the exact version asked: an unknown version is picture_not_found, not the newest version\'s picture', async () => {
+        const net = new FakeServerNet();
+        const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
+        net.publishTheme(NAME, { themeId: 'harbor', versions: [{ version: '1.0.0', files: harbor('1.0.0') }], cover: { url: 'https://market.test/files/cover.png', bytes: PNG } });
+        const env = await start(net);
+        const get = (version: string) => request(env.h.cli.app).get(`${ADMIN}/themes/store/pictures?${new URLSearchParams({ name: NAME, version, file: 'cover' })}`);
+        expect((await get('1.0.0')).status).toBe(200);
+        // a store that answers the newest listed item for a version it does not have (the resolve contract allows it): the item is not the one asked for
+        const entry = net.themes.get(NAME)!;
+        const newest = (net as any).themeItem(NAME, entry, entry.versions[0], '1.0.0');
+        net.resolveAnswer = (u) => (u.searchParams.get('version') === '9.9.9' ? { status: 200, body: { matches: [newest] } } : undefined);
+        const other = await get('9.9.9');
+        expect([other.status, other.body.code]).toEqual([404, 'picture_not_found']);
+    });
+
+    it('over a plain-http store the record says what the store said as storeReviewed, and trusted false is the server\'s decision', async () => {
+        const net = new FakeServerNet();
+        publish(net, true);
+        net.storeBase = 'http://market.test';
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        const t = await theme(env);
+        expect(t).toMatchObject({ trusted: false, trust: { givenBy: 'store', storeReviewed: true } });
+        expect(Object.keys(t.trust)).not.toContain('reviewed');
+    });
+
+    it('a first grant (installed untrusted, the store reviews later) is "granted"; only a trust the store withdrew is "given back"', async () => {
+        const net = new FakeServerNet();
+        publish(net, false);
+        const env = await start(net);
+        await env.post('/themes/store/install', { name: NAME });
+        expect((await theme(env)).trusted).toBe(false);
+        publish(net, true);
+        const store = (env.site as any).service.themeStore;
+        await store.checkTrust();
+        expect((await theme(env)).trusted).toBe(true);
+        expect(String(env.audit.at(-1)!.details)).toMatch(/granted/);
+        expect(String(env.audit.at(-1)!.details)).not.toMatch(/given back/);
+        publish(net, false);
+        await store.checkTrust();
+        expect((await theme(env)).trust.withdrawnAt).toEqual(expect.any(String));
+        publish(net, true);
+        await store.checkTrust();
+        expect(String(env.audit.at(-1)!.details)).toMatch(/given back/);
+        expect((await theme(env)).trust.withdrawnAt).toBeNull();
     });
 });

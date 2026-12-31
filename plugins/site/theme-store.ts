@@ -142,6 +142,12 @@ const omitUnconfirmed = (t: ThemeTrust): ThemeTrust => {
     return rest;
 };
 
+const omitWithdrawn = (t: ThemeTrust): ThemeTrust => {
+    const { withdrawnAt, ...rest } = t;
+    void withdrawnAt;
+    return rest;
+};
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max = 300): string | undefined => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -212,8 +218,9 @@ export class SiteThemeStore {
         const httpsStore = this.api().url.startsWith('https://');
         const items = body.items.filter(isObject).filter((i) => typeof i.name === 'string' && NPM_NAME.test(i.name)).map((i) => {
             const name = i.name as string;
-            const themeId = text(i.themeId, 40);
-            const have = installed.find((t: ThemeRecord) => t.package === name) ?? (themeId ? installed.find((t: ThemeRecord) => t.id === themeId && t.source === 'store') : undefined);
+            // the item of the real store has `shortName` and `theme.id` (the theme's id); a theme installed from the store under another package name is still the same theme
+            const themeIds = [text(isObject(i.theme) ? i.theme.id : undefined, 40), text(i.shortName, 100)].filter((x): x is string => !!x);
+            const have = installed.find((t: ThemeRecord) => t.package === name) ?? installed.find((t: ThemeRecord) => t.source === 'store' && themeIds.includes(t.id));
             const version = text(i.latest, 64) ?? text(i.version, 64);
             const info = isObject(i.theme) ? i.theme : undefined;
             const picked = storeItem(i);
@@ -318,7 +325,7 @@ export class SiteThemeStore {
         const httpsStore = api.url.startsWith('https://');
         const at = new Date(this.o.now()).toISOString();
         const trustFor = (previous: ThemeRecord | undefined, scripts: ThemeScriptHash[]): { trust: ThemeTrust; note?: string } => {
-            const base = { verified: resolved.verified, reviewed: resolved.reviewed, ...(resolved.publisher ? { publisher: resolved.publisher } : {}) };
+            const base = { verified: resolved.verified, storeReviewed: resolved.reviewed, ...(resolved.publisher ? { publisher: resolved.publisher } : {}) };
             const prev = previous?.trust;
             let note: string | undefined;
             if (prev?.givenBy === 'admin') {
@@ -387,7 +394,12 @@ export class SiteThemeStore {
         const key = `${name}\n${version ?? ''}\n${file}`;
         const kept = this.pictures.get(key);
         if (kept) return kept;
-        const info = (await this.askItem(name, version)).theme;
+        const item = await this.askItem(name, version);
+        // only the item that was asked for: the store answers the newest version for one it does not have, and an unknown version has no pictures. An item that is not compatible
+        // with this server has no `version` (its `latest` is what the list shows), so its pictures are those of `latest`.
+        const itemVersion = typeof item.version === 'string' ? item.version : item.compatible === false && typeof item.latest === 'string' ? item.latest : undefined;
+        if (version !== undefined && itemVersion !== version) throw new SiteError('the Plugin store has no such picture', 404, 'file', 'picture_not_found');
+        const info = item.theme;
         const theme = isObject(info) ? info : undefined;
         const address = file === 'cover' ? text(theme?.cover, 2000) : (Array.isArray(theme?.screenshots) ? theme.screenshots : []).filter((x): x is string => typeof x === 'string').find((x) => lastSegment(x) === file);
         if (!address) throw new SiteError('the Plugin store has no such picture', 404, 'file', 'picture_not_found');
@@ -521,14 +533,14 @@ export class SiteThemeStore {
             if (verdict.is === 'positive') {
                 if (trust.unconfirmedSince) await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t) }, note: 'the Plugin store confirmed it again' } : undefined));
             } else if (verdict.is === 'negative') {
-                await change((t) => (t.trusted ? { trust: { ...omitUnconfirmed(t), trusted: false, reviewed: false, at: now }, note: `withdrawn: ${verdict.why}` } : undefined));
+                await change((t) => (t.trusted ? { trust: { ...omitUnconfirmed(t), trusted: false, storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: ${verdict.why}` } : undefined));
             } else if (!trust.unconfirmedSince) {
                 await change((t) => (t.trusted && !t.unconfirmedSince ? { trust: { ...t, unconfirmedSince: now }, note: `the Plugin store cannot confirm it (${verdict.why}); kept for ${UNCONFIRMED_DAYS} days` } : undefined));
             } else if (new Date(now).getTime() - new Date(trust.unconfirmedSince).getTime() >= UNCONFIRMED_DAYS * 86_400_000) {
-                await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t), trusted: false, reviewed: false, at: now }, note: `withdrawn: the Plugin store could not confirm it for ${UNCONFIRMED_DAYS} days (${verdict.why})` } : undefined));
+                await change((t) => (t.trusted && t.unconfirmedSince ? { trust: { ...omitUnconfirmed(t), trusted: false, storeReviewed: false, withdrawnAt: now, at: now }, note: `withdrawn: the Plugin store could not confirm it for ${UNCONFIRMED_DAYS} days (${verdict.why})` } : undefined));
             }
         } else if (verdict.is === 'positive' && httpsStore) {
-            await change((t) => (!t.trusted && t.scripts && t.scripts.length > 0 ? { trust: { ...omitUnconfirmed(t), trusted: true, reviewed: true, at: now }, note: 'given back: the Plugin store lists and reviews exactly the installed scripts' } : undefined));
+            await change((t) => (!t.trusted && t.scripts && t.scripts.length > 0 ? { trust: { ...omitWithdrawn(omitUnconfirmed(t)), trusted: true, storeReviewed: true, at: now }, note: t.withdrawnAt ? 'given back: the Plugin store lists and reviews exactly the installed scripts' : 'granted: the Plugin store lists and reviews exactly the installed scripts' } : undefined));
         }
     }
 

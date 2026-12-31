@@ -182,7 +182,7 @@ describe('site scripts', () => {
         expect(up.status).toBe(201);
         if (source) {
             const store = (h.plugin as any).service.store;
-            await store.saveTheme({ ...(await store.getTheme('harbor')), source, trust: { trusted: true, verified: true, reviewed: true } }, await store.readThemeFiles('harbor'), { replace: true });
+            await store.saveTheme({ ...(await store.getTheme('harbor')), source, trust: { trusted: true, verified: true, storeReviewed: true } }, await store.readThemeFiles('harbor'), { replace: true });
         }
         await a.post(`/sites/${site.id}/theme`, { themeId: 'harbor', chrome: 'keep' });
         return { h, a, site };

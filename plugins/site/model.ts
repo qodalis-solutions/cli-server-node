@@ -382,7 +382,10 @@ export interface ThemeTrust {
     /** What the Plugin store said at install (a store theme only). */
     publisher?: string;
     verified?: boolean;
-    reviewed?: boolean;
+    /** What the Plugin store said about the review of these scripts (its word, never the server's decision: `trusted` is that). */
+    storeReviewed?: boolean;
+    /** Store-given trust only: set when the Plugin store took its word back (a definite no, or 7 days of "I do not know"); only a trust with this mark can be "given back". */
+    withdrawnAt?: string;
     /** Who set `trusted` last and when (the installer for a store theme, the administrator who marked it). */
     by?: string | null;
     at?: string;
