@@ -1,6 +1,6 @@
 /** History fitting (spec 4.7) and the title of a conversation (4.3 step 6): the pure step, then the turn that uses it. */
 import { afterEach, describe, expect, it } from 'vitest';
-import { fitHistory } from '../../plugins/ai/history';
+import { fitHistory, toModelMessages } from '../../plugins/ai/history';
 import { AiProviderError, type AiChatEvent, type AiChatRequest, type AiStoredMessage } from '../../plugins/ai/model';
 import { aiHarness, type Harness, type HarnessOptions } from './ai-test-helpers';
 
@@ -182,5 +182,29 @@ describe('the turn: summary, context_too_long and the title', () => {
         await h.runner.idle(conv.id);
         expect([...(await h.events(conv.id))].reverse().find((e) => e.type === 'done')?.data).toEqual({ status: 'completed' });
         expect((await h.store.conversations.get(conv.id))?.title).toBe('');
+    });
+});
+
+describe('tool results sent to the model are compact JSON', () => {
+    const withResult = (text: string, structured?: unknown): AiStoredMessage => ({ ...result('c1', text), result: { callId: 'c1', text, ...(structured !== undefined ? { structured } : {}), isError: false, truncated: false } });
+    const sent = (m: AiStoredMessage) => (toModelMessages([m])[0] as { text: string }).text;
+
+    it('structured data printed with indentation goes compact; the stored message is unchanged', () => {
+        const data = { items: [{ id: 1, name: 'a' }], total: 1 };
+        const stored = withResult(JSON.stringify(data, null, 2), data);
+        expect(sent(stored)).toBe('{"items":[{"id":1,"name":"a"}],"total":1}');
+        expect(stored.result!.text).toContain('\n');
+    });
+
+    it('a text that is JSON with a line break after the first bracket goes compact when there is no structured data', () => {
+        expect(sent(withResult('[\n  1,\n  2\n]'))).toBe('[1,2]');
+        expect(sent(withResult('{\n  "a": 1\n}'))).toBe('{"a":1}');
+    });
+
+    it('other texts, text that differs from the structured data and invalid JSON are unchanged', () => {
+        expect(sent(withResult('plain text'))).toBe('plain text');
+        expect(sent(withResult('[1, 2]'))).toBe('[1, 2]');
+        expect(sent(withResult('Found 1 item', { a: 1 }))).toBe('Found 1 item');
+        expect(sent(withResult('{\n  broken'))).toBe('{\n  broken');
     });
 });

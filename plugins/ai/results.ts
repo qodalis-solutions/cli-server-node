@@ -12,6 +12,31 @@ export const EVENT_RESULT_LIMIT = 4000;
 /** The most the blocks of a result may weigh (JSON text) in an event. */
 export const EVENT_BLOCKS_LIMIT = 16 * 1024;
 
+/**
+ * The text of a stored result as the model gets it, before the cut: JSON the renderers printed with indentation goes compact (the stored text and
+ * what the Console shows stay as they are). Structured data whose pretty-printed form is the text, or a text that parses as JSON and starts with
+ * `{` or `[` and a line break, is written with `JSON.stringify` and no spaces; any other text is unchanged.
+ */
+export function modelText(result: Pick<AiToolResult, 'text' | 'structured'>): string {
+    const { text, structured } = result;
+    if (structured !== undefined && structured !== null) {
+        try {
+            if (JSON.stringify(structured, null, 2) === text) return JSON.stringify(structured);
+        } catch {
+            return text;
+        }
+        return text;
+    }
+    if (/^[{[]\r?\n/.test(text)) {
+        try {
+            return JSON.stringify(JSON.parse(text));
+        } catch {
+            return text;
+        }
+    }
+    return text;
+}
+
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** The text cut in the middle to at most `limit` bytes of UTF-8. */
 export function cutToBytes(text: string, limit: number): { text: string; truncated: boolean } {
