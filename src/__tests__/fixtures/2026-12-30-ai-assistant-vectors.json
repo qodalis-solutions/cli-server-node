@@ -404,6 +404,9 @@
     "tasks_projects": "read",
     "tasks_update": "change",
     "updates_list": "read",
+    "users_get": "read",
+    "users_groups": "read",
+    "users_list": "read",
     "weather": "read",
     "weather_current": "read",
     "weather_forecast": "read"
