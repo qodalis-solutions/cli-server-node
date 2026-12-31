@@ -31,7 +31,7 @@ export function createSiteGate(service: SiteService): { http: RequestHandler; up
         const path = req.path;
         if (path.startsWith(PUBLIC)) {
             const parts = path.slice(PUBLIC.length).split('/');
-            if (req.method === 'GET' && parts[0] === 'media' && parts.length === 3) return (await service.store.getMedia(parts[1]))?.siteId === siteId;
+            if ((req.method === 'GET' || req.method === 'HEAD') && parts[0] === 'media' && parts.length === 3) return (await service.store.getMedia(parts[1]))?.siteId === siteId;
             if (req.method === 'POST' && parts[0] === 'sites' && parts[2] === 'actions' && parts.length === 4) return parts[1] === siteId;
             if (req.method === 'POST' && parts[0] === 'forms' && parts.length === 2) return (await service.siteOfForm(parts[1])) === siteId;
             return false;

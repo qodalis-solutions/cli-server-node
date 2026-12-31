@@ -223,6 +223,19 @@ describe.each(STORES)('an isolated host never serves another site (%s store)', (
         expect((await get('pre.example.com', '/hl')).status).toBe(404);
     });
 
+    it('HEAD of the site\'s own media answers like GET (headers, no body), as the media route does', async () => {
+        const { a, h, site, isolate } = await start(kind);
+        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+        const media = (await upload(a, site.id, png, 'pic.png', { alt: 'A' })).body;
+        expect((await isolate(true)).status).toBe(200);
+        const url = `/api/qd/site/public/media/${media.id}/pic.png`;
+        const get = await request(h.cli.app).get(url).set({ Host: SHOP });
+        const head = await request(h.cli.app).head(url).set({ Host: SHOP });
+        expect([get.status, head.status]).toEqual([200, 200]);
+        expect(head.headers['content-length']).toBe(get.headers['content-length']);
+        expect(head.text ?? '').toBe('');
+    });
+
 });
 
 describe.each(STORES)('sharesConsoleAddress and scriptsShareConsole (%s store)', (kind) => {
