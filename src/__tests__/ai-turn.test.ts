@@ -616,6 +616,36 @@ describe('which tools the model gets', () => {
         expect((await few.store.conversations.get(c3.id))!.loadedTools).toEqual([]);
     });
 
+    it('the preload runs once, when a message starts the turn: a turn that goes on after an approval does not preload again', async () => {
+        const h = await harness({ extraTools: 50, script: [[call('c1', 't_change', { v: '1' }), END_CALLS], [{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation();
+        await h.runner.send(conv.id, h.caller, message('Run the tool 30 for me'));
+        await h.runner.idle(conv.id);
+        expect((await h.store.conversations.get(conv.id))!.loadedTools).toContain('f_30');
+        // what the model loaded and lost since is not put back by the resumed turn
+        await h.store.conversations.update(conv.id, { loadedTools: [] });
+        await h.runner.decide(conv.id, (await h.approvalOf(conv.id, 'c1'))!.id, h.caller, { decision: 'approve' });
+        await h.runner.idle(conv.id);
+        expect((await h.store.conversations.get(conv.id))!.loadedTools).toEqual([]);
+    });
+
+    it('the preload never pushes a tool out: a conversation at the cap keeps its loaded tools through the preload of a new turn', async () => {
+        const pad = (n: number): string => `f_${String(n).padStart(2, '0')}`;
+        const loadedTools = [...Array.from({ length: 29 }, (_, i) => pad(i + 1)), ...Array.from({ length: 11 }, (_, i) => pad(i + 31))];
+        expect(loadedTools).toHaveLength(40);
+        const h = await harness({ extraTools: 50, script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const conv = await h.conversation({ loadedTools });
+        await h.runner.send(conv.id, h.caller, message('Run the tool 30 for me'));
+        await h.runner.idle(conv.id);
+        expect((await h.store.conversations.get(conv.id))!.loadedTools).toEqual(loadedTools);
+        // below the cap the preloaded names are added after the loaded ones
+        const room = await harness({ extraTools: 50, script: [[{ type: 'text', delta: 'ok' }, END_STOP]] });
+        const c2 = await room.conversation({ loadedTools: loadedTools.slice(0, 38) });
+        await room.runner.send(c2.id, room.caller, message('Run the tool 30 for me'));
+        await room.runner.idle(c2.id);
+        expect((await room.store.conversations.get(c2.id))!.loadedTools).toEqual([...loadedTools.slice(0, 38), 'f_30']);
+    });
+
     it('the tools the guide topic names and the feature tools of an area the message names are loaded before the first step; "them" loads nothing by itself', async () => {
         const mk = (name: string, description: string, readOnly: boolean): McpTool => ({ name, description, inputSchema: mcpObjectSchema({}, []), requiredPermissions: [], annotations: readOnly ? { readOnlyHint: true } : {}, call: async () => ({ text: 'ok' }) });
         const extraProviders: McpToolProvider[] = [

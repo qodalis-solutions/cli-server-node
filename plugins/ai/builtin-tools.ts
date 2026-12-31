@@ -151,6 +151,13 @@ export function mergeLoaded(loaded: readonly string[], found: readonly string[])
     return next.slice(Math.max(0, next.length - MAX_LOADED_TOOLS));
 }
 
+/** The conversation's loaded tools after the preload of a turn: the names not loaded yet are added at the end only while there is room (below 40); nothing is dropped. */
+export function mergePreloaded(loaded: readonly string[], found: readonly string[]): string[] {
+    const next = [...loaded];
+    for (const name of found) if (next.length < MAX_LOADED_TOOLS && !next.includes(name)) next.push(name);
+    return next;
+}
+
 export interface BuiltinResult {
     text: string;
     isError: boolean;

@@ -12,7 +12,7 @@ import { randomUUID } from 'crypto';
 import { redactSecretValues, type CliOutputBlock, type QdCaller, type QdToolOrigin } from '@qodalis/server-abstractions';
 import { approvalView, argsHash, canonicalJson, canGrantApproval, decideApproval } from './approvals';
 import { utcDayRange, utcMonthRange } from './budget';
-import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, preloadNames, runBuiltin, type GuideTopic } from './builtin-tools';
+import { BUILTIN_NAMES, BUILTIN_TOOLS, BUNDLED_GUIDE, mergeLoaded, mergePreloaded, preloadNames, runBuiltin, type GuideTopic } from './builtin-tools';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from './guard';
 import { AiIdentity, type QdServerAuthContext } from './identity';
 import { AI_DECIDED_EVENT, AI_STOP_EVENT, type AiLease } from './lease';
@@ -636,7 +636,7 @@ export class AiTurnRunner {
                         await this.closeOpenCalls(run.conversationId, SENTENCES.interrupted);
                     }
                 }
-                await this.loop(run);
+                await this.loop(run, !resume);
             } catch (error) {
                 if (error instanceof IdentityEnded) await this.endIdentity(run).catch((e) => this.crash(run, e));
                 else await this.crash(run, error);
@@ -705,7 +705,8 @@ export class AiTurnRunner {
 
     // ---- the loop: steps 2 to 6 --------------------------------------------------------------------------------------------------------------------
 
-    private async loop(run: Run): Promise<void> {
+    /** `preload`: a person's message started this turn (a turn that goes on after an approval, a `continue` or a takeover does not preload again). */
+    private async loop(run: Run, preload: boolean): Promise<void> {
         for (;;) {
             if (this.halted(run)) return this.suspend(run);
             if (run.controller.signal.aborted) return this.finish(run, 'stopped');
@@ -714,7 +715,7 @@ export class AiTurnRunner {
             const used = await this.usedToday(run.userId);
             const blocked = await this.budgetProblem(run.userId, used);
             if (blocked) return this.finish(run, 'error', blocked.code, blocked.message);
-            if (run.steps === 0) await this.preloadTools(run);
+            if (preload && run.steps === 0) await this.preloadTools(run);
             run.steps++;
             const outcome = await this.modelCall(run, used);
             run.nudging = false;
@@ -918,15 +919,15 @@ export class AiTurnRunner {
             const text = last?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join(' ').trim();
             if (!text) return;
             const found = preloadNames(text, visible, this.guide);
-            if (found.length > 0 && !(await this.notOurs(run))) await this.loadTools(run.conversationId, found);
+            if (found.length > 0 && !(await this.notOurs(run))) await this.loadTools(run.conversationId, found, mergePreloaded);
         } catch (error) {
             this.deps.logger?.debug(`ai: the tools for the request of conversation ${run.conversationId} were not loaded: ${(error as Error)?.message ?? error}`);
         }
     }
 
-    private async loadTools(conversationId: string, found: string[]): Promise<void> {
+    private async loadTools(conversationId: string, found: string[], merge: (loaded: readonly string[], found: readonly string[]) => string[] = mergeLoaded): Promise<void> {
         const conversation = (await this.deps.store.conversations.get(conversationId))!;
-        await this.deps.store.conversations.update(conversationId, { loadedTools: mergeLoaded(conversation.loadedTools, found) });
+        await this.deps.store.conversations.update(conversationId, { loadedTools: merge(conversation.loadedTools, found) });
     }
 
     // ---- approvals that were decided --------------------------------------------------------------------------------------------------------------
