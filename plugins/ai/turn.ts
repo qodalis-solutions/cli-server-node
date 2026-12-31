@@ -830,6 +830,11 @@ export class AiTurnRunner {
         const earlier = run.failed?.get(callKey(call.name, call.args));
         if (earlier !== undefined) return refuse(SENTENCES.repeatedCall.replace('{error}', () => earlier), call.args, false);
         if (!info) return refuse(SENTENCES.unknownTool, call.args);
+        // A visible tool the model was not given in this step (the provider passed the call through): load it and have the model call it again
+        if (!builtin && run.listed && !run.listed.has(call.name)) {
+            if (!(await this.notOurs(run))) await this.loadTools(run.conversationId, [call.name]);
+            return refuse(SENTENCES.toolLoaded.replace('{name}', () => call.name), call.args, false);
+        }
         if (!isPlainObject(call.args)) return refuse(SENTENCES.notAnObject, call.args);
         const args = call.args;
         if (targetsOwnSettings(call.name, args)) return refuse(OWN_SETTINGS_MESSAGE, args);
