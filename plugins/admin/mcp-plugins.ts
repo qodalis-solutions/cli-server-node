@@ -91,13 +91,38 @@ export function pluginsMcpProvider(
     const installedVersion = (name: string) => marketplace.installedRecords().find((r) => r.name === name)?.version;
     const planOf = (action: 'install' | 'update' | 'remove', args: Args) => marketplace.plan(action, str(args.name), action === 'remove' ? undefined : str(args.version));
 
+    /**
+     * The plan as the call will really carry it out: `force` turns the plugins an update or a removal breaks from a refusal into what will happen (named in a
+     * note, they wait for their dependencies); `withDependencies: false` leaves the required plugins out, and the note says which.
+     */
+    const asCarriedOut = (action: 'install' | 'update' | 'remove', args: Args, plan: ServerPluginPlan): { plan: ServerPluginPlan; notes: string[] } => {
+        if (action === 'install' && args.withDependencies === false) {
+            const left = [
+                ...[...plan.install, ...plan.update].map((i) => `${i.name} ${i.version}`),
+                ...plan.conflicts.filter((c) => c.kind !== 'dependent').map((c) => c.id),
+            ];
+            const note = `withDependencies is false: only ${plan.plugin.name} is installed${left.length ? `; left out: ${[...new Set(left)].join(', ')}` : ''}. It shows needs-dependencies until the plugins it requires are there.`;
+            return { plan: { ...plan, ok: true, install: [], update: [], satisfied: [], capabilities: [], optional: [], conflicts: [], dependents: [] }, notes: [note] };
+        }
+        if (action === 'update' && args.force === true) {
+            const breaking = plan.conflicts.filter((c) => c.reason === 'breaks-dependent');
+            if (!breaking.length) return { plan, notes: [] };
+            const rest = plan.conflicts.filter((c) => c.reason !== 'breaks-dependent');
+            return { plan: { ...plan, conflicts: rest, ok: rest.length === 0 }, notes: breaking.map((c) => `force is true: ${c.message}; it is updated anyway and ${c.id} waits for its dependencies (needs-dependencies).`) };
+        }
+        if (action === 'remove' && args.force === true && plan.dependents.length) {
+            return { plan: { ...plan, ok: true }, notes: plan.dependents.map((d) => `force is true: ${d.name} requires ${plan.plugin.name} (${d.range}); it is removed anyway and ${d.name} waits for its dependencies (needs-dependencies).`) };
+        }
+        return { plan, notes: [] };
+    };
+
     /** A preview: the plan as blocks; a refusal of the store becomes a callout, nothing is installed. */
-    const preview = (action: 'install' | 'update' | 'remove', notes?: (args: Args) => string[]) => async (args: Args) => {
+    const preview = (action: 'install' | 'update' | 'remove') => async (args: Args) => {
         const refused = refuse([PLUGINS_INSTALL_PERMISSION]);
         if (refused) return { blocks: [{ type: 'callout' as const, tone: 'danger' as const, title: 'Not allowed', value: refused }] };
         try {
-            const plan = await planOf(action, args);
-            return { blocks: planBlocks(plan, action === 'update' ? installedVersion(plan.plugin.name) : undefined, notes?.(args) ?? []) };
+            const { plan, notes } = asCarriedOut(action, args, await planOf(action, args));
+            return { blocks: planBlocks(plan, action === 'update' ? installedVersion(plan.plugin.name) : undefined, notes) };
         } catch (err) {
             if (err instanceof ConsoleMarketplaceError) return { blocks: [{ type: 'callout' as const, tone: 'danger' as const, title: 'The plugin store refuses it', value: err.message }] };
             throw err;
@@ -187,7 +212,7 @@ export function pluginsMcpProvider(
             inputSchema: schema({ ...nameArg, ...versionArg, withDependencies: { type: 'boolean', default: true, description: 'Install the plugins it requires too (default true)' } }, ['name']),
             requiredPermissions: change,
             annotations: { readOnlyHint: false, destructiveHint: false },
-            preview: preview('install', (args) => (args.withDependencies === false ? ['withDependencies is false: only this plugin is installed, it waits for the plugins it requires.'] : [])),
+            preview: preview('install'),
             call: (args) =>
                 guarded(async () => {
                     const refused = refuse([PLUGINS_INSTALL_PERMISSION]);

@@ -7,7 +7,7 @@ import { QdStoredConfigProvider, qdConfigContext, type QdCaller } from '@qodalis
 import { QD_TOOLS_SERVICE, type QdTools } from '../tools/qd-tools';
 import { pluginsMcpProvider } from '../../plugins/admin/mcp-plugins';
 import { anonymousRefusalOf } from '../../plugins/admin/qd-admin-builder';
-import { cleanupServerHosts, FakeServerNet, startServer, type ServerHost } from './server-marketplace-test-helpers';
+import { cleanupServerHosts, FakeServerNet, pluginPackage, startServer, type ServerHost } from './server-marketplace-test-helpers';
 
 afterEach(cleanupServerHosts);
 
@@ -345,5 +345,58 @@ describe('plugin tools: the restart callout of a preview', () => {
         const refused = await tools.preview(root, 'plugins_install', { name: 'jobs' });
         expect(refused!.blocks.some((b) => b.type === 'callout' && b.tone === 'danger')).toBe(true);
         expect(restartCallouts(refused!.blocks)).toHaveLength(0);
+    });
+});
+
+describe('plugin tools: the previews honour force and withDependencies', () => {
+    const publish = (net: FakeServerNet, name: string, versions: Array<{ version: string; requires?: Record<string, string> }>) =>
+        net.publish(name, {
+            versions: versions.map(({ version, requires }) => ({
+                version,
+                plugin: requires ? { requires } : {},
+                files: pluginPackage(`@qodalis/server-plugin-${name}`, version, { command: name, qodalis: requires ? { requires } : {} }),
+            })),
+        });
+    async function shop() {
+        const net = new FakeServerNet();
+        publish(net, 'contacts', [{ version: '1.3.0' }, { version: '2.0.0' }]);
+        publish(net, 'media', [{ version: '1.0.0' }]);
+        publish(net, 'store', [{ version: '1.0.0', requires: { contacts: '^1.2', media: '*' } }]);
+        const h = await startServer({ net });
+        return { h, tools: h.cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)! };
+    }
+    const callouts = (p: { blocks: Array<{ type: string; tone?: string; value?: string }> } | undefined) => (p?.blocks ?? []).filter((b) => b.type === 'callout');
+    const rowsOf = (p: { blocks: Array<{ type: string }> } | undefined) => ((p?.blocks.find((b) => b.type === 'table') as { rows: unknown[][] } | undefined)?.rows ?? []).map((r) => `${r[0]}:${r[1]}`);
+
+    it('an install with withDependencies false lists only the plugin and says which dependencies are left out', async () => {
+        const { tools } = await shop();
+        const withThem = await tools.preview(root, 'plugins_install', { name: 'store' });
+        expect(rowsOf(withThem)).toEqual(expect.arrayContaining(['store:install', 'contacts:install', 'media:install']));
+        const alone = await tools.preview(root, 'plugins_install', { name: 'store', withDependencies: false });
+        expect(rowsOf(alone)).toEqual(['store:install']);
+        const note = callouts(alone).find((c) => /withDependencies is false/.test(c.value ?? ''))!;
+        expect(note.value).toMatch(/left out: .*contacts 1\.3\.0.*media 1\.0\.0/);
+        expect(callouts(alone).some((c) => c.tone === 'danger')).toBe(false);
+    });
+
+    it('an update that breaks a dependent is refused in the preview, and with force it is previewed as it will happen, naming the plugin it breaks', async () => {
+        const { tools } = await shop();
+        expect((await tools.call(root, 'plugins_install', { name: 'store' })).isError).toBe(false);
+        const plain = await tools.preview(root, 'plugins_update', { name: 'contacts', version: '2.0.0' });
+        expect(callouts(plain).some((c) => c.tone === 'danger')).toBe(true);
+        const forced = await tools.preview(root, 'plugins_update', { name: 'contacts', version: '2.0.0', force: true });
+        expect(callouts(forced).some((c) => c.tone === 'danger')).toBe(false);
+        expect(callouts(forced).find((c) => /force is true/.test(c.value ?? ''))!.value).toMatch(/store needs contacts \^1\.2.*updated anyway.*store waits for its dependencies/);
+        expect(callouts(forced).some((c) => c.title === 'Restart required')).toBe(true);
+    });
+
+    it('a removal that dependents require is refused in the preview, and with force it names them', async () => {
+        const { tools } = await shop();
+        await tools.call(root, 'plugins_install', { name: 'store' });
+        const plain = await tools.preview(root, 'plugins_remove', { name: 'contacts' });
+        expect(callouts(plain).some((c) => c.tone === 'danger')).toBe(true);
+        const forced = await tools.preview(root, 'plugins_remove', { name: 'contacts', force: true });
+        expect(callouts(forced).some((c) => c.tone === 'danger')).toBe(false);
+        expect(callouts(forced).find((c) => /force is true/.test(c.value ?? ''))!.value).toMatch(/store requires contacts.*removed anyway/);
     });
 });
