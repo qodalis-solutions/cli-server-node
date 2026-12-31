@@ -3,9 +3,17 @@ import { Router } from 'express';
 import { weatherConsolePage } from './console-page';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
 import { weatherInstalledPlugin } from './package-info';
+import { weatherBlockPack } from './weather-block-pack';
 import { createWeatherController } from './weather-controller';
+import { createWeatherPublicRouter, WEATHER_PUBLIC_PREFIX } from './weather-public';
 import { WeatherCache, WeatherCacheOptions, WeatherFetch } from './weather-data';
 import { WeatherModule } from './weather-module';
+
+/** What the weather plugin uses of the site plugin's `site.blocks` (the plugin works without it). */
+interface SiteBlocks {
+    register(pack: ReturnType<typeof weatherBlockPack>): { ok: boolean };
+    unregister(id: string): boolean;
+}
 
 export interface QdWeatherPluginResult {
     /** Default mount prefix for this plugin. */
@@ -14,6 +22,9 @@ export interface QdWeatherPluginResult {
     router: Router;
     /** The `weather` commands, registered by `mountPlugin`. */
     module: WeatherModule;
+    /** The anonymous forecast (`GET /api/qd/weather/public/forecast?city=&units=`), mounted outside the authenticated API for the block `weather:forecast`. */
+    assetRoutes: Array<{ prefix: string; handler: Router }>;
+    publicRoutes: string[];
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: QdInstalledPlugin;
     /** The Qodalis Console's Weather page and Overview card (`/qd/modules/weather`), when a build is found. */
@@ -75,6 +86,7 @@ export class QdWeatherBuilder {
         const defaultLocation = this._defaultLocation;
         // Open-Meteo is the outside service: `ok` when it answered, `failing` when it could not be reached or answered 5xx (a place it does not know is not a failure)
         let health: QdPluginHealthHandle | undefined;
+        let blocks: SiteBlocks | undefined;
         const base = this._cache.fetch ?? (globalThis.fetch as unknown as WeatherFetch);
         const watched: WeatherFetch = async (url, init) => {
             try {
@@ -93,6 +105,8 @@ export class QdWeatherBuilder {
         return {
             prefix: '/api/v1/qd/weather',
             router: createWeatherController(cache, defaultLocation),
+            assetRoutes: [{ prefix: WEATHER_PUBLIC_PREFIX, handler: createWeatherPublicRouter(cache, defaultLocation) }],
+            publicRoutes: [`GET ${WEATHER_PUBLIC_PREFIX}/*`],
             module: new WeatherModule({ defaultLocation, fetch: watched }),
             installedPlugin: weatherInstalledPlugin,
             consolePages: page ? [page] : [],
@@ -102,10 +116,17 @@ export class QdWeatherBuilder {
             setServices: (services) => {
                 health?.unregister();
                 health = registerPluginHealth(services, 'weather', 'Weather', 'Open-Meteo');
+                // The site plugin is optional: with it the builder offers the block `weather:forecast` (mount this plugin after it)
+                blocks?.unregister('weather');
+                blocks = services.get<SiteBlocks>('site.blocks');
+                const result = blocks?.register(weatherBlockPack());
+                if (result && !result.ok) blocks = undefined;
             },
             dispose: () => {
                 health?.unregister();
                 health = undefined;
+                blocks?.unregister('weather');
+                blocks = undefined;
             },
             [QD_INSTALLED_PLUGIN]: weatherInstalledPlugin,
         };

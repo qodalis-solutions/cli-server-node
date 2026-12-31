@@ -8,6 +8,9 @@ import { DEFAULT_WEATHER_LOCATION } from './defaults';
 import { QdWeatherBuilder } from './qd-weather-builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
+/** After the site plugin (its order is 60), so `site.blocks` exists when the weather block is offered. */
+export const order = 80;
+
 export const plugin: QdPluginEntryInfo = { id: 'weather', package: '@qodalis/server-plugin-weather', title: 'Weather', icon: '🌤️' };
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */

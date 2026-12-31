@@ -1,0 +1,124 @@
+/**
+ * The weather plugin's block pack for the site builder (`weather:forecast`) and the anonymous route it reads
+ * (`GET /api/qd/weather/public/forecast`). Open-Meteo is never called: the fetch is injected.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QdWeatherBuilder, type WeatherFetch } from '@qodalis/server-plugin-weather';
+import { createMinuteLimiter } from '../../plugins/weather/weather-public';
+import { ADMIN, api, publish, startSite, type Harness } from './site/site-test-helpers';
+
+const GEO = { results: [{ name: 'Paris', country: 'France', country_code: 'FR', latitude: 48.85, longitude: 2.35 }] };
+const WX = {
+    utc_offset_seconds: 3600,
+    current: { time: '2026-12-03T11:15', temperature_2m: 12.4 },
+    daily: { time: ['2026-12-03', '2026-12-04', '2026-12-05'], weather_code: [61, 0, 3], temperature_2m_max: [10, 20, 30], temperature_2m_min: [0, 5, 10], precipitation_probability_max: [80, 0, 10] },
+};
+const fakeFetch = (fail = false) => {
+    const urls: string[] = [];
+    const fn = vi.fn(async (url: string) => {
+        urls.push(url);
+        if (fail) throw new Error('upstream secret detail');
+        return { ok: true, status: 200, statusText: 'OK', json: async () => (new URL(url).hostname === 'geocoding-api.open-meteo.com' ? GEO : WX) };
+    });
+    return { fn: fn as unknown as WeatherFetch, urls };
+};
+
+const harnesses: Harness[] = [];
+afterEach(async () => {
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+async function start(fetchFn: WeatherFetch, mountWeather = true) {
+    const h = await startSite('memory');
+    harnesses.push(h);
+    let weather: ReturnType<QdWeatherBuilder['build']> | undefined;
+    if (mountWeather) {
+        weather = new QdWeatherBuilder().setFetch(fetchFn).setConsoleDir(false).build();
+        h.cli.mountPlugin(weather);
+    }
+    return { h, weather, a: api(h) };
+}
+
+describe('the public forecast route', () => {
+    it('answers without credentials, in metric or imperial, with CORS and a short cache; the place is looked up once', async () => {
+        const { fn, urls } = fakeFetch();
+        const { a } = await start(fn);
+        const res = await a.agent.get('/api/qd/weather/public/forecast?city=Paris');
+        expect(res.status).toBe(200);
+        expect(res.headers['access-control-allow-origin']).toBe('*');
+        expect(res.headers['cache-control']).toBe('public, max-age=300');
+        expect(res.body).toMatchObject({ location: 'Paris, France', units: 'metric', days: [{ date: '2026-12-03', min: 0, max: 10, rain: 80 }, expect.anything(), expect.anything()] });
+        const f = await a.agent.get('/api/qd/weather/public/forecast?city=Paris&units=imperial');
+        expect(f.body.days.map((d: any) => [d.min, d.max])).toEqual([[32, 50], [41, 68], [50, 86]]);
+        expect(urls.filter((u) => /geocoding/.test(u))).toHaveLength(1);
+        expect((await a.agent.options('/api/qd/weather/public/forecast')).status).toBe(204);
+    });
+
+    it('refuses a long city, other units and a repeated parameter (400); an unknown place is 404; an upstream failure is 502 without its text', async () => {
+        const ok = await start(fakeFetch().fn);
+        expect((await ok.a.agent.get(`/api/qd/weather/public/forecast?city=${'x'.repeat(101)}`)).status).toBe(400);
+        expect((await ok.a.agent.get('/api/qd/weather/public/forecast?city=Paris&units=kelvin')).status).toBe(400);
+        expect((await ok.a.agent.get('/api/qd/weather/public/forecast?city=a&city=b')).status).toBe(400);
+        const bad = await start(fakeFetch(true).fn);
+        const res = await bad.a.agent.get('/api/qd/weather/public/forecast?city=Paris');
+        expect(res.status).toBe(502);
+        expect(JSON.stringify(res.body)).not.toContain('secret');
+    });
+
+    it('is limited per address: the sixty-first request in a minute is 429', async () => {
+        const { a } = await start(fakeFetch().fn);
+        let last = 0;
+        for (let i = 0; i < 61; i++) last = (await a.agent.get('/api/qd/weather/public/forecast?city=Paris')).status;
+        expect(last).toBe(429);
+        let t = 0;
+        const allowed = createMinuteLimiter(2, () => t);
+        expect([allowed('a'), allowed('a'), allowed('a')]).toEqual([true, true, false]);
+        t = 61_000;
+        expect(allowed('a')).toBe(true);
+    });
+});
+
+describe('the block weather:forecast', () => {
+    it('is registered when the site plugin is there, and is not when it is not (the plugin still works)', async () => {
+        const { h, a } = await start(fakeFetch().fn);
+        const pack = (await a.get('/block-packs/weather')).body;
+        expect(pack).toMatchObject({ id: 'weather', scripts: true, publicRoutes: ['/api/qd/weather/public/'], blocks: [{ type: 'weather:forecast', needsStorage: false }] });
+        expect(h.plugin.service.blocks.has('weather')).toBe(true);
+        const alone = await startSite('memory');
+        harnesses.push(alone);
+        alone.cli.mountPlugin(new QdWeatherBuilder().setFetch(fakeFetch().fn).setConsoleDir(false).build());
+        expect(alone.plugin.service.blocks.has('weather')).toBe(true);
+        const bare = (await import('../create-qd-server')).createQdServer();
+        expect(() => bare.mountPlugin(new QdWeatherBuilder().setConsoleDir(false).build())).not.toThrow();
+        bare.eventSocketManager.dispose();
+        bare.logSocketManager.dispose();
+    });
+
+    it('a page with the block: the template has the city and units, the script is served and allowed with the public route, and it only reads text the route sends', async () => {
+        const { a } = await start(fakeFetch().fn);
+        const site = await a.site({ pathPrefix: '/p' });
+        const page = await a.page(site.id, { title: 'Visit', path: '/visit' });
+        const current = (await a.get(`/pages/${page.id}`)).body;
+        const put = await a.put(`/pages/${page.id}`, { revision: current.revision, document: { version: 1, blocks: [{ id: 'w', type: 'weather:forecast', settings: { city: 'Paris "<b>"', units: 'imperial' } }] } });
+        expect([put.status, put.body.error]).toEqual([200, undefined]);
+        await publish(a, site.id, [site.homePageId, page.id]);
+        const res = await a.agent.get('/p/visit');
+        expect(res.text).toContain('class="weather-forecast"');
+        expect(res.text).toContain('data-units="imperial"');
+        expect(res.text).toContain('data-city="Paris &quot;&lt;b&gt;&quot;"');
+        const script = [...res.text.matchAll(/<script\b[^>]*?\bsrc="([^"]+)"/g)].map((m) => m[1]).find((s) => /pack\.weather\./.test(s))!;
+        expect(script).toBeTruthy();
+        const policy = String(res.headers['content-security-policy']);
+        expect(policy).toContain(script);
+        expect(policy).not.toMatch(/sandbox/);
+        expect(policy).toMatch(/connect-src [^;]*\/api\/qd\/weather\/public\//);
+        const js = await a.agent.get(script);
+        expect(js.status).toBe(200);
+        expect(js.text).toContain('/api/qd/weather/public/forecast');
+        expect(js.text).not.toMatch(/innerHTML|insertAdjacentHTML|eval\(/);
+        expect(res.text).toMatch(/pack\.weather\.[0-9a-f]{20}\.css/);
+        // the block is in the catalogue of the site under the plugin's name
+        const cat = (await a.get(`/catalog?site=${site.id}`)).body.blocks.find((b: any) => b.type === 'weather:forecast');
+        expect(cat).toMatchObject({ pack: { id: 'weather', name: 'Weather' } });
+        void ADMIN;
+    });
+});
