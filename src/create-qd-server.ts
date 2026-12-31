@@ -737,12 +737,13 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
     };
     // Sending a message takes attachments (base64, 10 MB by default): the messaging router reads that body itself (16 MB), after authentication,
     // so an unauthenticated request is refused before anything is buffered
-    const readsItsOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/messaging\/send\/?$/.test(req.path) || /^\/api\/qd\/flows\/hooks\//.test(req.path));
+    const readsItsOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/messaging\/send\/?$/i.test(req.path) || /^\/api\/qd\/flows\/hooks\//i.test(req.path));
     // The tasks router reads its own body (2 MB, after authentication) and answers a body that is not JSON in its own error shape (`invalid_json`, `too_large`)
-    const tasksOwnBody = (req: express.Request) => /^\/api\/v1\/qd\/tasks(\/|$)/.test(req.path);
+    const tasksOwnBody = (req: express.Request) => /^\/api\/v1\/qd\/tasks(\/|$)/i.test(req.path);
+    // (the patterns are case-insensitive, as Express routing is: `/API/...` reaches the same route, so it must skip the same parser)
     // An uploaded site build (client rendering: every file of the site, up to 20 MB) is read by the site router itself (26 MB), after authentication
     // A public form post or button press (64 KB) is read by the site router itself, after it asked whether the site is in maintenance and refused a body that declares more: no 1 MB parse first
-    const siteOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/.test(req.path) || /^\/api\/qd\/site\/public\/(forms\/[^/]+|sites\/[^/]+\/actions\/[^/]+)\/?$/.test(req.path));
+    const siteOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qd\/site\/sites\/[^/]+\/versions\/?$/i.test(req.path) || /^\/api\/qd\/site\/public\/(forms\/[^/]+|sites\/[^/]+\/actions\/[^/]+)\/?$/i.test(req.path));
     app.use((req, res, next) => {
         if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req) || siteOwnBody(req)) {
             next();

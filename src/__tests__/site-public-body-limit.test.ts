@@ -60,3 +60,28 @@ describe.each(STORES)('the public body limit (%s store)', (kind) => {
         expect(await small('application/json', '{"who":"Ada"}')).toBe(201);
     });
 });
+
+describe.each(STORES)('the public body limit on a path spelled in capitals (%s store)', (kind) => {
+    it('`/API/qd/site/public/forms/<id>` skips the 1 MB global parser like the lower case path, so the 64 KB limit answers 413 for a chunked 100 KB body (a global parser that read it first would count nothing)', async () => {
+        const h = await startSite(kind, { server: { allowedHosts: ['*'] } });
+        harnesses.push(h);
+        const a = api(h);
+        const site = await a.site({ name: 'Shop', pathPrefix: '' });
+        await publish(a, site.id, [site.homePageId]);
+        const form = (await a.post(`/sites/${site.id}/forms`, { name: 'Guestbook', fields: [{ name: 'who', label: 'Who', type: 'text', required: true }] })).body;
+        const server = http.createServer(h.cli.app);
+        servers.push(server);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = (server.address() as AddressInfo).port;
+        const body = JSON.stringify({ who: 'x'.repeat(100_000) });
+        const status = (path: string) =>
+            new Promise<number>((resolve) => {
+                const req = http.request({ host: '127.0.0.1', port, method: 'POST', path, headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Transfer-Encoding': 'chunked' } }, (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+                req.on('error', () => resolve(0));
+                req.end(body);
+            });
+        expect(await status(`/api/qd/site/public/forms/${form.id}`)).toBe(413);
+        expect(await status(`/API/qd/site/public/forms/${form.id}`)).toBe(413);
+        expect(await status(`/Api/QD/Site/Public/Forms/${form.id}`)).toBe(413);
+    });
+});
