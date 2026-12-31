@@ -59,7 +59,7 @@ function matches(actual: unknown, expected: unknown, path = ''): string | undefi
 describe('scripted turns (vectors turns)', () => {
     for (const c of vectors.turns.cases) {
         it(c.name, async () => {
-            const h = await harness({ script: c.script.map(stepFromVector), settings: c.settings });
+            const h = await harness({ script: c.script.map(stepFromVector), settings: c.settings, ...(c.extraTools ? { extraTools: c.extraTools } : {}) });
             const conv = await h.conversation();
             for (const action of c.actions) {
                 if ('send' in action) {
@@ -706,7 +706,7 @@ describe('which tools the model gets', () => {
         const requests = (h.provider as unknown as { requests: AiChatRequest[] }).requests;
         expect(requests).toHaveLength(3);
         const note = requests[2].messages[requests[2].messages.length - 1];
-        expect(note).toEqual({ role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. Call the tool you need now, or write the answer for the person.' }] });
+        expect(note).toEqual({ role: 'user', parts: [{ kind: 'text', text: 'Your last step had no answer and no tool call. If the tool you need is not in your list, call tools_search with its name now. Otherwise call the tool, or write the answer for the person.' }] });
         expect(JSON.stringify(requests[1].messages)).not.toContain('Your last step had no answer');
         const stored = await h.messages(conv.id);
         expect(JSON.stringify(stored)).not.toContain('Your last step had no answer');

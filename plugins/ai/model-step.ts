@@ -289,6 +289,7 @@ export async function buildRequest(c: RunnerCtx, run: Run, model: ResolvedModel,
     const context = lastUser?.context as AiPageContext | undefined;
     const visible = await c.visibleTools(run);
     const selected = selectTools({ visible, builtin: BUILTIN_TOOLS, ...(context?.page ? { pagePlugin: context.page.plugin } : {}), loaded: conversation.loadedTools });
+    run.listed = new Set(selected.map((t) => t.name));
     const make = c.deps.instructions ?? buildInstructions;
     const lastText = lastUser?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join(' ').trim();
     const topic = lastText ? pickGuideTopic(lastText, c.guide) : undefined;
