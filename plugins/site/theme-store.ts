@@ -103,9 +103,14 @@ export class SiteThemeStore {
     private async resolve(name: string, version?: string): Promise<{ name: string; version: string; tarball: string; integrity: string; verified: boolean; reviewed: boolean; publisher?: string }> {
         const qs = new URLSearchParams({ name, kind: 'site-theme', siteThemeApi: '1' });
         if (version) qs.set('version', version);
-        const body = await this.ask(`/resolve?${qs}`);
-        if (body === undefined || body === null) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
-        if (!isObject(body)) throw this.storeUnavailable('unreachable', 'unexpected answer');
+        const answer = await this.ask(`/resolve?${qs}`);
+        // `{ matches }`: the items of that package name or short name; the one with this package name is meant (the item is the one of `list`)
+        const matches = isObject(answer) && Array.isArray(answer.matches) ? answer.matches.filter(isObject) : undefined;
+        if (!matches) throw this.storeUnavailable('unreachable', 'unexpected answer');
+        const body = matches.find((m) => m.name === name);
+        if (!body) throw new SiteError(`the Plugin store has no theme "${name}"${version ? ` in version ${version}` : ''}`, 404, 'name', 'theme_not_found');
+        // the store answers the newest listed version for one it does not have
+        if (version && body.version !== version && body.compatible !== false) throw new SiteError(`the Plugin store has no version ${version} of the theme "${name}"`, 404, 'version', 'theme_not_found');
         const publisher = isObject(body.publisher) ? body.publisher : undefined;
         const info = isObject(body.theme) ? body.theme : undefined;
         if (body.compatible === false) throw new SiteError(`the theme "${name}" cannot be installed on this server${text(body.reason, 300) ? `: ${text(body.reason, 300)}` : ''}`, 409, undefined, 'theme_incompatible');
@@ -122,7 +127,6 @@ export class SiteThemeStore {
         if (resolved.name !== name || !SEMVER.test(resolved.version) || !resolved.tarball || !SHA512.test(resolved.integrity)) {
             throw new SiteError('the Plugin store answered with a theme that cannot be installed (no tarball, version or sha512 integrity, or another name)', 502, undefined, 'store_invalid');
         }
-        if (version && resolved.version !== version) throw new SiteError(`the Plugin store answered version ${resolved.version}, not ${version}`, 502, undefined, 'store_invalid');
         return resolved;
     }
 

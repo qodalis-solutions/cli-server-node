@@ -259,23 +259,46 @@ export class FakeServerNet {
         });
     }
 
+    /** The store's site theme item (`summaryView` + `themeView` of the real store): the version asked for when listed, else the newest. */
+    private themeItem(name: string, e: NonNullable<ReturnType<FakeServerNet['themes']['get']>>, want?: string | null) {
+        const sorted = [...e.versions].sort((a, b) => cmp(b.version, a.version));
+        const v = (want && e.versions.find((x) => x.version === want)) || sorted[0];
+        return {
+            name,
+            shortName: e.themeId,
+            kind: 'site-theme',
+            title: e.title,
+            description: `The ${name} theme`,
+            category: 'themes',
+            tags: [],
+            publisher: { id: name.split('/')[0], name: 'qodalis', verified: e.verified },
+            official: false,
+            featured: false,
+            downloads: { weekly: 0 },
+            latest: sorted[0].version,
+            compatible: !e.incompatible,
+            version: v.version,
+            ...(e.incompatible ? { reason: e.incompatible } : {}),
+            updatedAt: '2026-12-30T00:00:00.000Z',
+            siteThemeApi: 1,
+            theme: { id: e.themeId, name: e.title, api: 1, engine: '1.0.0', hasScripts: v.hasScripts ?? false, schemes: ['light'], validatedBy: 'engine', scriptsReviewed: !!v.hasScripts && e.reviewed === true },
+            tarball: v.tarball,
+            integrity: v.integrity,
+            size: v.size,
+        };
+    }
+
     private themeStore(u: URL, path: string) {
-        const newest = (e: { versions: Array<{ version: string }> }) => [...e.versions].sort((a, b) => cmp(b.version, a.version))[0];
         if (path === '/plugins') {
-            const query = (u.searchParams.get('query') ?? '').toLowerCase();
-            const items = [...this.themes.entries()]
-                .filter(([name]) => name.toLowerCase().includes(query))
-                .map(([name, e]) => ({ name, kind: 'site-theme', title: e.title, themeId: e.themeId, publisher: { name: 'qodalis', verified: e.verified }, latest: newest(e).version, hasScripts: newest(e) && (e.versions.find((x) => x.version === newest(e).version)?.hasScripts ?? false) }));
-            return response(200, { items, total: items.length, page: Number(u.searchParams.get('page') ?? 1), pageSize: Number(u.searchParams.get('pageSize') ?? 24) });
+            const query = (u.searchParams.get('query') ?? u.searchParams.get('q') ?? '').toLowerCase();
+            const items = [...this.themes.entries()].filter(([name]) => name.toLowerCase().includes(query)).map(([name, e]) => this.themeItem(name, e));
+            return response(200, { items, total: items.length, page: Number(u.searchParams.get('page') ?? 1), pageSize: Number(u.searchParams.get('size') ?? u.searchParams.get('pageSize') ?? 24) });
         }
         if (path === '/resolve') {
-            const name = u.searchParams.get('name') ?? '';
-            const e = this.themes.get(name);
-            if (!e) return response(404, { error: 'not found' });
-            const want = u.searchParams.get('version');
-            const v = want ? e.versions.find((x) => x.version === want) : e.versions.find((x) => x.version === newest(e).version);
-            if (!v) return response(404, { error: 'version not found' });
-            return response(200, { name, version: v.version, tarball: v.tarball, integrity: v.integrity, size: v.size, publisher: { name: 'qodalis', verified: e.verified }, compatible: !e.incompatible, ...(e.incompatible ? { reason: e.incompatible } : {}), theme: { id: e.themeId, hasScripts: v.hasScripts ?? false, scriptsReviewed: e.reviewed === true, validatedBy: 'engine' } });
+            // `{ matches }`: the items of the package name or the short name (the theme id)
+            const name = (u.searchParams.get('name') ?? '').toLowerCase();
+            const matches = [...this.themes.entries()].filter(([n, e]) => n === name || e.themeId === name).map(([n, e]) => this.themeItem(n, e, u.searchParams.get('version')));
+            return response(200, { matches });
         }
         return response(404, { error: 'not found' });
     }
