@@ -22,6 +22,7 @@ async function setInput(c: Ctx): Promise<Json> {
 export function dataCommands(service: SiteService): ICliCommandProcessor[] {
     const collections = command(service, {
         command: 'collections',
+        mark: 'read',
         description: 'Lists the collections the server offers a site, and whether the site may use them',
         usage: 'site data collections <site> [--page n --size n] [--json]',
         example: 'site data collections shop',
@@ -34,6 +35,7 @@ export function dataCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rows = command(service, {
         command: 'rows',
+        mark: 'read',
         description: 'Shows sample rows of a collection the site may use',
         usage: 'site data rows <site> <collection> [--limit n] [--json]',
         example: 'site data rows shop content/articles --limit 5',
@@ -52,6 +54,7 @@ export function dataCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the data sets (collections made of a query of the data explorer; needs site:admin)',
         usage: 'site data sets list [--page n --size n] [--json]',
         example: 'site data sets list',
@@ -63,6 +66,7 @@ export function dataCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a data set; with --json what `sets set --json` accepts',
         usage: 'site data sets show <id> [--json]',
         example: 'site data sets show orders --json',
@@ -107,6 +111,7 @@ export function dataCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a data set (needs site:admin)',
         usage: 'site data sets rm <id> --yes',
         example: 'site data sets rm orders --yes',

@@ -54,6 +54,7 @@ function showSite(c: Ctx, s: Json): void {
 export function siteCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the sites: address, pages and whether a version is live',
         usage: 'site sites list [--q <text>] [--page n --size n] [--json]',
         example: 'site sites list --q shop',
@@ -68,6 +69,7 @@ export function siteCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a site (by id, name or address); with --json what `site sites set --json` accepts',
         usage: 'site sites show <site> [--json]',
         example: 'site sites show shop --json',
@@ -120,6 +122,7 @@ export function siteCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a site with its pages, versions and links (the files stay in Files; needs site:admin)',
         usage: 'site sites rm <site> --yes',
         example: 'site sites rm shop --yes',
@@ -134,6 +137,7 @@ export function siteCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const check = command(service, {
         command: 'check-address',
+        mark: 'read',
         description: 'Checks an address without saving it: whether it is free and served',
         usage: 'site sites check-address path=<prefix> [hosts=a,b] [site=<site>] [--json]',
         example: 'site sites check-address path=/shop hosts=shop.example.com',
@@ -196,6 +200,7 @@ export function infoCommands(service: SiteService): ICliCommandProcessor[] {
         }),
         command(service, {
             command: 'info',
+            mark: 'read',
             description: 'The engine, the render mode and the file types uploads accept',
             usage: 'site info [--json]',
             example: 'site info',
@@ -209,6 +214,7 @@ export function infoCommands(service: SiteService): ICliCommandProcessor[] {
         }),
         command(service, {
             command: 'stats',
+            mark: 'read',
             description: 'How many sites and pages there are and how many submissions are new',
             usage: 'site stats [--json]',
             example: 'site stats',

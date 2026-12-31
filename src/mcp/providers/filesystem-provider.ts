@@ -234,6 +234,8 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                     ['from', 'to'],
                 ),
                 requiredPermissions: [P.FilesWrite],
+                // replacing what is at the destination loses it, as fs_write does
+                classify: (args) => (args.overwrite === true ? 'destructive' : 'change'),
                 call: (args) =>
                     run(async () => {
                         const outcome = await this.files.move(args.from, args.to, (args.overwrite as boolean | undefined) ?? false);
@@ -252,6 +254,8 @@ export class FilesystemMcpToolProvider implements McpToolProvider {
                     ['from', 'to'],
                 ),
                 requiredPermissions: [P.FilesWrite],
+                // replacing what is at the destination loses it, as fs_write does
+                classify: (args) => (args.overwrite === true ? 'destructive' : 'change'),
                 call: (args) =>
                     run(async () => {
                         const outcome = await this.files.copy(args.from, args.to, (args.overwrite as boolean | undefined) ?? false);

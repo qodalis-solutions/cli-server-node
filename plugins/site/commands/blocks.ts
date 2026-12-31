@@ -7,6 +7,7 @@ import { col, type ICliCommandProcessor } from '@qodalis/server-abstractions';
 export function blocksGroup(service: SiteService): ICliCommandProcessor {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the block packs that other plugins added to the builder and their blocks',
         usage: 'site blocks list [--page n --size n] [--json]',
         example: 'site blocks list',

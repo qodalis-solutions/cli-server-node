@@ -11,6 +11,7 @@ const list_ = (value: string | undefined): string[] => (value ? value.split(',')
 export function publishCommand(service: SiteService): ICliCommandProcessor {
     return command(service, {
         command: 'publish',
+        mark: 'destructive',
         description: 'Publishes the site again (a new version with the current menus, theme and uploads); --pages publishes pages too, --unpublish takes pages off, --all publishes every draft and changed page',
         usage: 'site publish <site> [--pages <page>,<page>] [--unpublish <page>,<page>] [--all] [--note <text>]',
         example: 'site publish shop --all --note "Spring update"',
@@ -60,6 +61,7 @@ const versionTarget = async (c: Ctx, ref: string): Promise<Json> => {
 export function versionCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the versions of a site, newest first; the live one is marked',
         usage: 'site versions list <site> [--page n --size n] [--json]',
         example: 'site versions list shop',
@@ -72,6 +74,7 @@ export function versionCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Shows a version (id or <site>:<number>)',
         usage: 'site versions show <version> [--json]',
         example: 'site versions show shop:3',
@@ -85,6 +88,7 @@ export function versionCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const activate = command(service, {
         command: 'activate',
+        mark: 'destructive',
         description: 'Makes a version the live one (a rollback)',
         usage: 'site versions activate <version> --yes',
         example: 'site versions activate shop:2 --yes',
@@ -99,6 +103,7 @@ export function versionCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a version that is not the live one (needs site:admin)',
         usage: 'site versions rm <version> --yes',
         example: 'site versions rm shop:1 --yes',
@@ -113,6 +118,7 @@ export function versionCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const exportV = command(service, {
         command: 'export',
+        mark: 'read',
         description: 'Prints the address that downloads a version as a zip (needs site:admin; a terminal does not carry the file)',
         usage: 'site versions export <version>',
         example: 'site versions export shop:3',
@@ -134,6 +140,7 @@ export const versionsGroup = (service: SiteService): ICliCommandProcessor => {
 export function redirectCommands(service: SiteService): ICliCommandProcessor[] {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the redirects of a site',
         usage: 'site redirects list <site> [--page n --size n] [--json]',
         example: 'site redirects list shop',
@@ -159,6 +166,7 @@ export function redirectCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const rm = command(service, {
         command: 'rm',
+        mark: 'destructive',
         description: 'Deletes a redirect',
         usage: 'site redirects rm <id> --yes',
         example: 'site redirects rm 01H... --yes',
@@ -182,6 +190,7 @@ export const redirectsGroup = (service: SiteService): ICliCommandProcessor => {
 export function exportCommand(service: SiteService): ICliCommandProcessor {
     return command(service, {
         command: 'export',
+        mark: 'read',
         description: 'Prints the address that downloads the live version of a site as a zip',
         usage: 'site export <site>',
         example: 'site export shop',
@@ -197,6 +206,7 @@ export function exportCommand(service: SiteService): ICliCommandProcessor {
 export function flowsGroup(service: SiteService): ICliCommandProcessor {
     const list = command(service, {
         command: 'list',
+        mark: 'read',
         description: 'Lists the flows of the flows plugin that belong to a site (needs flows:read; only with the flows plugin)',
         usage: 'site flows list <site> [--page n --size n] [--json]',
         example: 'site flows list shop',
@@ -210,5 +220,5 @@ export function flowsGroup(service: SiteService): ICliCommandProcessor {
             printList(c, result, 'No flows for this site.', [col.code('Name'), col.text('Title'), col.text('Enabled'), col.text('Published')], (f: any) => [f.name, f.title, f.enabled ? 'yes' : 'no', f.publishedVersion ?? '-']);
         },
     });
-    return group('flows', 'Flows of a site (flows plugin): list', [list], { fallback: list, example: 'site flows list shop' });
+    return group('flows', 'Flows of a site (flows plugin): list', [list], { fallback: list, example: 'site flows list shop', readOnly: true });
 }

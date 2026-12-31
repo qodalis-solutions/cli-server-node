@@ -225,6 +225,8 @@ export class SiteMcpToolProvider {
                     ['siteId', 'script'],
                 ),
                 requiredPermissions: [SitePermissions.Scripts],
+                // the script runs in every visitor's browser once the site is published: always asked, never granted for a conversation
+                annotations: { destructiveHint: true },
                 call: guarded(async (args, caller) => {
                     const siteId = String(args.siteId ?? '');
                     const script = args.script as { id?: unknown } | undefined;
@@ -314,6 +316,8 @@ export class SiteMcpToolProvider {
                     ['siteId'],
                 ),
                 requiredPermissions: [SitePermissions.Publish],
+                // makes the pages and the whole build public and replaces the live version: always asked, never granted for a conversation
+                annotations: { destructiveHint: true },
                 call: guarded(async (args, caller) => {
                     const version = await s.publish(String(args.siteId ?? ''), { publish: ids(args.publish), unpublish: ids(args.unpublish), ...(typeof args.note === 'string' ? { note: args.note } : {}) }, caller);
                     return json({ ...version }, `Version ${version.number} is live (${version.fileCount} files)`);

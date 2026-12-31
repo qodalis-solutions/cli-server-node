@@ -7,6 +7,7 @@ import { command, group, jsonOutParam, need, printJson, requireStructured, resol
 export function themeCommands(service: SiteService): ICliCommandProcessor[] {
     const show = command(service, {
         command: 'show',
+        mark: 'read',
         description: 'Prints the theme of a site (colours, fonts, spacing) as JSON, what `theme set` accepts',
         usage: 'site theme show <site>',
         example: 'site theme show shop',
@@ -34,6 +35,7 @@ export function themeCommands(service: SiteService): ICliCommandProcessor[] {
     });
     const presets = command(service, {
         command: 'presets',
+        mark: 'read',
         description: 'Lists the ready-made themes',
         usage: 'site theme presets [--json]',
         example: 'site theme presets',
