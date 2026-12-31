@@ -1,4 +1,4 @@
-import { Router, json, urlencoded, type Request, type Response } from 'express';
+import { Router, json, urlencoded, type Request, type RequestHandler, type Response } from 'express';
 import multer from 'multer';
 import { siteErrorHandler, wrap } from './controller';
 import { LIMITS, SiteError } from './model';
@@ -34,6 +34,27 @@ const maintenanceFirst = (siteOf: (req: Request) => Promise<string | undefined |
  * of a multipart body (the robot trap `website`, `_t`, `_page`, `_block` and the form's values) never reached the checks. Fields only: a file is refused.
  */
 const multipartFields = multer({ storage: multer.memoryStorage(), limits: { fieldSize: LIMITS.maxFormBodyBytes, fields: 200, files: 0, parts: 210 } }).none();
+
+/**
+ * One total limit for the body of a public post, whatever its encoding, enforced while it is read: the bytes are counted as they stream and the request is answered 413 and cut off
+ * when they pass `max` (the declared `Content-Length` is checked first, but a chunked body declares nothing, and the multipart parser has no total limit of its own). Put right before the
+ * parsers and after anything that waits: it attaches its listener at once, so no chunk is lost to the parsers.
+ */
+const countBody = (max: number): RequestHandler => (req, res, next) => {
+    let total = 0;
+    const onData = (chunk: Buffer): void => {
+        total += chunk.length;
+        if (total <= max) return;
+        req.removeListener('data', onData);
+        req.unpipe();
+        req.pause();
+        res.setHeader('Connection', 'close');
+        res.status(413).json({ error: 'the body is too large', code: 'too_large' });
+        res.once('finish', () => req.destroy());
+    };
+    req.on('data', onData);
+    next();
+};
 
 const acceptsJson = (req: Request): boolean => /application\/json/i.test(String(req.headers.accept ?? ''));
 
@@ -119,7 +140,7 @@ export function createPublicSiteController(service: SiteService): Router {
     router.post('/sites/:siteId/actions/:actionId', (req, _res, next) => {
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, maintenanceFirst(async (req) => req.params.siteId, (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
+    }, maintenanceFirst(async (req) => req.params.siteId, (id) => service.inMaintenance(id)), countBody(LIMITS.maxFormBodyBytes), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const pressing = await service.inMaintenance(req.params.siteId);
         if (pressing) return void refuseMaintenance(res, pressing.retryAfter);
@@ -147,7 +168,7 @@ export function createPublicSiteController(service: SiteService): Router {
         // The size the client declares is checked first, before any parser (also one the host mounted before this router) reads the body
         const declared = Number(req.headers['content-length']);
         next(Number.isFinite(declared) && declared > LIMITS.maxFormBodyBytes ? Object.assign(new Error('the body is too large'), { type: 'entity.too.large' }) : undefined);
-    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
+    }, maintenanceFirst((req) => service.siteOfForm(req.params.formId), (id) => service.inMaintenance(id)), countBody(LIMITS.maxFormBodyBytes), json({ limit: LIMITS.maxFormBodyBytes }), urlencoded({ extended: false, limit: LIMITS.maxFormBodyBytes, parameterLimit: 200 }), multipartFields, wrap(async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
         const wantsJson = acceptsJson(req);
         const formSite = await service.siteOfForm(req.params.formId);

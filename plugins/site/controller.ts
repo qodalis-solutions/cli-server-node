@@ -21,6 +21,8 @@ export function callerOf(req: Request): SiteCaller {
 
 /** Answers a {@link SiteError} as `{ error, code, field?, ...extra }`; a bad body as 400 or 413. */
 export function siteErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
+    // an answer was sent already (a body that was refused while it streamed): nothing more to say
+    if (res.headersSent) return;
     if (err instanceof SiteError) {
         res.status(err.status).json({ error: err.message, code: err.code, ...(err.field ? { field: err.field } : {}), ...(err.extra ?? {}) });
         return;
