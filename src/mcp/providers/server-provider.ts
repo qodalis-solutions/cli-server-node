@@ -10,9 +10,11 @@ export interface ServerInfoSource {
     capabilities: () => Record<string, unknown>;
     /** Live list of enabled features. */
     features: () => string[];
+    /** Live ids of the loaded server plugins (optional: none when absent). */
+    plugins?: () => string[];
 }
 
-/** `server_info`: version, capabilities, enabled features and registered command names. */
+/** `server_info`: version, capabilities, enabled features, loaded plugins and registered command names. */
 export class ServerMcpToolProvider implements McpToolProvider {
     readonly name = 'server';
 
@@ -22,7 +24,7 @@ export class ServerMcpToolProvider implements McpToolProvider {
         return [
             {
                 name: 'server_info',
-                description: 'Server version, capabilities, enabled features and registered command names',
+                description: 'Server version, capabilities, enabled features, loaded plugins and registered command names',
                 inputSchema: mcpObjectSchema(),
                 requiredPermissions: [],
                 annotations: { readOnlyHint: true },
@@ -37,6 +39,7 @@ export class ServerMcpToolProvider implements McpToolProvider {
                             ...this.source.capabilities(),
                         },
                         features: this.source.features(),
+                        plugins: [...new Set(this.source.plugins?.() ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
                         commands: this.source.registry.processors.map((p) => p.command),
                     });
                 },

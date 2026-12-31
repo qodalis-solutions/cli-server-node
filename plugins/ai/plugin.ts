@@ -16,7 +16,7 @@ import { AiCompletion } from './completion';
 import { createAiController } from './controller';
 import { AI_CLIENT_EVENTS, AI_CONVERSATION_UPDATED, AiEventHub, AiStreams, type AiStreamOptions } from './events';
 import { aiConsolePage } from './console-page';
-import type { ServerInfo } from './instructions';
+import { serverInfoOf, type ServerInfo } from './instructions';
 import { AiIdentity, type IQdServerAuth } from './identity';
 import { AI_EVENTS, AiLease } from './lease';
 import { AiTurnRunner, type AiAuditEvent, type AiSettings, type AiToolService } from './turn';
@@ -270,15 +270,10 @@ export async function createPlugin(context: QdPluginContext): Promise<QdPluginEn
             }),
         ).catch(() => undefined);
     };
-    /** What the instructions say of the server: from the tool `server_info` (name, version and the features that are on). */
+    /** What the instructions say of the server: from the tool `server_info` (name, version and the plugins that are loaded). */
     const serverInfo = async (caller: Parameters<NonNullable<AiToolService['call']>>[0]): Promise<ServerInfo> => {
         const out = await tools!.call(caller, 'server_info', {});
-        const info = (out.structured ?? JSON.parse(out.text)) as { name?: unknown; version?: unknown; features?: unknown };
-        return {
-            name: typeof info.name === 'string' && info.name ? info.name : 'Qodalis server',
-            version: typeof info.version === 'string' ? info.version : '',
-            plugins: Array.isArray(info.features) ? info.features.map(String) : [],
-        };
+        return serverInfoOf((out.structured ?? JSON.parse(out.text)) as Record<string, unknown>);
     };
     const runner = tools
         ? new AiTurnRunner({

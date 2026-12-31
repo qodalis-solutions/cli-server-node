@@ -1222,6 +1222,10 @@ export function createQdServer(options: QdServerOptions = {}): QdServerResult {
             serverName: MCP_SERVER_NAME,
             version: MCP_SERVER_VERSION,
             capabilities: () => ({ ...shellCapabilities() }),
+            plugins: () => [
+                ...builder.serverPlugins.states().filter((s) => s.status === 'loaded').map((s) => s.name),
+                ...builder.installedPlugins.filter((p) => !p.status).map((p) => p.id),
+            ],
             features: () => {
                 const features = [...mcpFeatures];
                 if (eventSocketManager.shellAuthMode) features.push('shell');
