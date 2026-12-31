@@ -184,7 +184,7 @@ export function pluginsMcpProvider(
         },
         {
             name: 'plugins_installed',
-            description: 'The server plugins installed from the Plugin store: package, version, status (loaded, pending restart, needs configuration, failed), whether an update is available',
+            description: 'The server plugins installed from the Plugin store: package, version, status (loaded, pending restart, needs configuration, failed), whether an update is available. The plugins built into this server\'s code are not listed here: server_info names every loaded plugin.',
             inputSchema: schema({}, []),
             requiredPermissions: read,
             annotations: { readOnlyHint: true },

@@ -141,6 +141,17 @@ describe('tool classes', () => {
         for (const name of ['http_get', 'http_post', 'secrets_mount-test', 'messaging_send', 'fs_write', 'events_types']) expect(classes[name], name).not.toBe('read');
     }, 60_000);
 
+    it('the descriptions that steer a model to the right tool say so', async () => {
+        const cli = await fullServer();
+        const tools = cli.builder.pluginServices.get<QdTools>(QD_TOOLS_SERVICE)!;
+        const description = async (name: string) => (await tools.list(administrator)).find((t) => t.name === name)!.description;
+        expect(await description('flows_import')).toMatch(/^Creates flows from YAML text \(the usual way to create a flow\): imports them as drafts, all or none /);
+        expect(await description('flows_save_draft')).toMatch(/^Creates a flow/);
+        for (const name of ['flows_actions_create', 'flows_action_save']) expect(await description(name), name).toMatch(/^A custom action is a reusable step, not a flow \(to create a flow use flows_import\)\. /);
+        expect(await description('plugins_installed')).toMatch(/ The plugins built into this server's code are not listed here: server_info names every loaded plugin\.$/);
+        expect(await description('reports_create')).toMatch(/ Read the guide topic reports and the columns of the data source \(data tools\) before you write the definition\.$/);
+    }, 60_000);
+
     it('match the vectors file for every tool of the server with all plugins', async () => {
         const classes = await currentClasses();
         const expected = JSON.parse(readFileSync(VECTORS, 'utf8')).toolClasses as Record<string, string>;

@@ -177,7 +177,7 @@ export class FlowsMcpToolProvider {
             },
             {
                 name: 'flows_import',
-                description: 'Imports the flows of a YAML text as drafts, all or none (a problem anywhere imports nothing and returns invalid_yaml with the errors). A flow with enabled: true is published and enabled. overwrite replaces the draft of an existing flow of the same name',
+                description: 'Creates flows from YAML text (the usual way to create a flow): imports them as drafts, all or none (a problem anywhere imports nothing and returns invalid_yaml with the errors). A flow with enabled: true is published and enabled. overwrite replaces the draft of an existing flow of the same name',
                 inputSchema: schema({ yaml: { type: 'string', description: 'The flows as YAML, documents separated by ---' }, overwrite: { type: 'boolean', description: 'Replace the draft of a flow of the same name', default: false } }, ['yaml']),
                 requiredPermissions: [FlowsPermissions.edit],
                 // overwrite replaces a draft that is not kept elsewhere
@@ -355,7 +355,7 @@ export class FlowsMcpToolProvider {
                 },
                 {
                     name: 'flows_action_save',
-                    description: 'Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, permissions, run, output } (permissions: what the action may do, default none; the saver must hold each) or YAML/JSON text in `yaml`; nothing is saved when it has problems',
+                    description: 'A custom action is a reusable step, not a flow (to create a flow use flows_import). Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, permissions, run, output } (permissions: what the action may do, default none; the saver must hold each) or YAML/JSON text in `yaml`; nothing is saved when it has problems',
                     inputSchema: schema({ definition: { type: 'object', description: 'The action definition' }, yaml: { type: 'string', description: 'The action as YAML or JSON text (instead of definition)' } }),
                     requiredPermissions: [FlowsPermissions.edit],
                     preview: previewed(async (args, caller) => {
