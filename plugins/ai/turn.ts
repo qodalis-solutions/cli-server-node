@@ -250,6 +250,7 @@ export class AiTurnRunner {
             launch: (run, resume) => this.launch(run, resume),
             resolveModel: (settings) => this.resolveModel(settings),
             visibleTools: (run) => this.visibleTools(run),
+            guide: this.guide,
             afterCall: this.afterCall,
             buildRequest: this.buildRequest,
             modelCall: this.modelCall,

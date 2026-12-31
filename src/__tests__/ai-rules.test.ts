@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { SHELL_ASK_TOOLS, argsHash, decideApproval } from '../../plugins/ai/approvals';
 import { OWN_SETTINGS_MESSAGE, targetsOwnSettings } from '../../plugins/ai/guard';
-import { runBuiltin } from '../../plugins/ai/builtin-tools';
+import { pickGuideTopic, runBuiltin } from '../../plugins/ai/builtin-tools';
 import { filterVisible, matchesList, selectTools, toolAreas, type AiToolInfo } from '../../plugins/ai/tool-list';
 import { truncateMiddle } from '../../plugins/ai/truncate';
 import { billableTokens, utcDayRange, utcMonthRange } from '../../plugins/ai/budget';
@@ -151,6 +151,14 @@ describe('instructions (vectors instructions)', () => {
         const [a, b] = vectors.instructions.cases;
         expect(a.text.split('\n\n').slice(0, 3)).toEqual(b.text.split('\n\n').slice(0, 3));
     });
+});
+
+describe('guide topic pick (vectors guidePick)', () => {
+    for (const c of vectors.guidePick.cases) {
+        it(`${c.message} -> ${c.expected}`, () => {
+            expect(pickGuideTopic(c.message, vectors.guidePick.guide)?.topic ?? null).toBe(c.expected);
+        });
+    }
 });
 
 describe('server info of the instructions', () => {
