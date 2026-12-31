@@ -71,20 +71,21 @@ const FORM_FIELD_TYPE: Record<FormField['type'], SiteFieldType> = { text: 'text'
 const TEXT_TYPES: SiteFieldType[] = ['text', 'longtext', 'markdown', 'url', 'image', 'date'];
 
 /** A value of the type, or null when it does not fit (a source may be wrong: the site never trusts it). */
-export function coerceValue(value: unknown, type: SiteFieldType): string | number | boolean | string[] | null {
+export function coerceValue(value: unknown, type: SiteFieldType, numericText = false): string | number | boolean | string[] | null {
     if (value === null || value === undefined) return null;
     if (TEXT_TYPES.includes(type)) return typeof value === 'string' ? value.replace(/\u0000/g, '') : null;
-    if (type === 'number') return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    // a form's values are text (a flow writes them as text): there a number field takes a numeric text (optional sign, digits, optional decimals), anything else is null; other sources must send numbers
+    if (type === 'number') return typeof value === 'number' && Number.isFinite(value) ? value : numericText && typeof value === 'string' && /^[+-]?\d+(\.\d+)?$/.test(value) && Number.isFinite(Number(value)) ? Number(value) : null;
     if (type === 'boolean') return typeof value === 'boolean' ? value : null;
     if (type === 'list') return Array.isArray(value) && value.every((x) => typeof x === 'string') ? (value as string[]).map((x) => x.replace(/\u0000/g, '')) : null;
     return null;
 }
 
 /** The row with exactly the declared fields, each coerced. */
-export function coerceRow(raw: unknown, fields: SiteCollection['fields']): SiteRow {
+export function coerceRow(raw: unknown, fields: SiteCollection['fields'], numericText = false): SiteRow {
     const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     const row: SiteRow = {};
-    for (const f of fields) row[f.name] = Object.prototype.hasOwnProperty.call(source, f.name) ? coerceValue(source[f.name], f.type) : null;
+    for (const f of fields) row[f.name] = Object.prototype.hasOwnProperty.call(source, f.name) ? coerceValue(source[f.name], f.type, numericText) : null;
     return row;
 }
 
@@ -303,7 +304,7 @@ export class SiteData {
                 if (err instanceof SourceUnavailableError) throw err;
                 throw new SourceUnavailableError(`${c.id}: ${message}`);
             }
-            const rows = raw.slice(0, cap).map((r) => coerceRow(r, c.fields));
+            const rows = raw.slice(0, cap).map((r) => coerceRow(r, c.fields, c.source === FORMS_SOURCE));
             if (this.version(c.id) === version) this.rowCache.set(c.id, { at: this.options.now(), value: rows });
             return rows;
         })().finally(() => {
@@ -378,7 +379,7 @@ export class SiteData {
             const s = await this.options.store.getSubmission(key);
             const form = s ? await this.options.store.getForm(s.formId) : undefined;
             if (!s || s.formId !== collection.formId || !(form && form.moderation === false ? PUBLIC_UNMODERATED.includes(s.status) : s.status === 'approved')) return null;
-            return coerceRow({ ...s.data, id: s.id, createdAt: s.createdAt }, collection.fields);
+            return coerceRow({ ...s.data, id: s.id, createdAt: s.createdAt }, collection.fields, true);
         }
         const rows = await this.fetchRows(collection, Math.max(1, this.options.maxRows()));
         return rows.find((r) => String(r[collection.keyField!] ?? '') === key) ?? null;

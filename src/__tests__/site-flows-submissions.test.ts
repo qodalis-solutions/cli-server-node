@@ -1,6 +1,7 @@
 /**
  * Form moderation, fields set by a flow, the statuses and the steps site.submission.get|set_status|update|delete, with the event site:submission-status-changed.
  */
+import { coerceRow } from '../../plugins/site/data';
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
@@ -76,6 +77,10 @@ describe('submissions: moderation, flow fields, statuses and steps', () => {
         const ok = await run('set-estimate', [['u', 'site.submission.update', { submission: sub.id, values: { estimate: 290 } }]]);
         expect(ok.status).toBe('completed');
         expect((await a.get(`/forms/${form.id}/submissions`)).body.items[0].data).toEqual({ who: 'Ada', estimate: '290' });
+        // a flow writes text: the public list reads it as the number it is
+        expect(coerceRow({ who: 'Ada', estimate: '290' }, [{ name: 'estimate', label: 'E', type: 'number' } as any], true)).toEqual({ estimate: 290 });
+        expect(coerceRow({ estimate: '-1.5' }, [{ name: 'estimate', label: 'E', type: 'number' } as any], true)).toEqual({ estimate: -1.5 });
+        for (const bad of ['', ' 1', '1e3', '0x10', '1,5', 'lots', '1.', '.5']) expect(coerceRow({ estimate: bad }, [{ name: 'estimate', label: 'E', type: 'number' } as any], true)).toEqual({ estimate: null });
         const bad = await run('set-who', [['u', 'site.submission.update', { submission: sub.id, values: { who: 'Mallory' } }]]);
         expect(bad.status).toBe('failed');
         expect((await a.get(`/forms/${form.id}/submissions`)).body.items[0].data.who).toBe('Ada');
