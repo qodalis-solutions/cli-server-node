@@ -1911,11 +1911,17 @@ Every package in this repository (`@qodalis/server-node`, `@qodalis/server-abstr
 npm install
 npm run build        # tsc -> dist/
 npm test             # vitest run (data explorer wall-clock tests are skipped when CI is set, DX_TIMING=1 runs them; "(completes)" variants run instead)
+npm run test:heavy   # the heavy tests only (QD_TEST_HEAVY=1 vitest run), see below
 npm run test:watch   # vitest in watch mode
 npm run dev          # standalone server with watch (tsx)
 
 cd demo && npm install && npm start   # full demo: all plugins, users (root / root), MCP, shell
 ```
+
+**Heavy tests.** A test whose purpose is scale or timing (hostile inputs of 100,000+ characters, 10,000 requests) lives in a file named `*.heavy.test.ts`.
+`npm test` and the pull-request checks leave these files out; each keeps a small version of the same cases in the normal run, so the code stays covered.
+`npm run test:heavy` (`QD_TEST_HEAVY=1`) runs only the heavy files; run it before a release (locally, or the manual workflow *Heavy tests* on GitHub, which also runs the wall-clock cases of CI with `DX_TIMING=1`).
+Pull requests run the tests in four parallel shards (`vitest run --shard=i/4`); to run one locally: `npx vitest run --shard=1/4`.
 
 ### Try the services with the demo
 

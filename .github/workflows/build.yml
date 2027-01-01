@@ -8,7 +8,14 @@ on:
 
 jobs:
   build:
+    name: build (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    # The test files are split into four shards (vitest --shard: by a hash of the file name); every shard builds what the tests import.
+    # The checks that are not tests (names, types) run in shard 1 only.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # PostgreSQL for the users-postgres store tests (QD_TEST_POSTGRES)
     services:
       postgres:
@@ -47,6 +54,7 @@ jobs:
         run: npm ci
 
       - name: Check the names (no retired name outside scripts/check-names.allow; the rename's identifier check)
+        if: matrix.shard == 1
         run: |
           node scripts/check-names.mjs
           node scripts/rename-qd/check-identifiers.mjs
@@ -129,10 +137,11 @@ jobs:
         run: npm run build
 
       - name: Plugins mount in an app (types)
+        if: matrix.shard == 1
         run: npx tsc -p tsconfig.typecheck.json
 
-      - name: Test
-        run: npm test
+      - name: Test (shard ${{ matrix.shard }}/4)
+        run: npx vitest run --shard=${{ matrix.shard }}/4
         env:
           QD_TEST_POSTGRES: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/qd_test
           FLOWS_TEST_PG: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/qd_test
