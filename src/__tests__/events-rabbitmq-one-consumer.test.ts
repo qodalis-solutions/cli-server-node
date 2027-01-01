@@ -32,7 +32,8 @@ function fakeBroker(initiallyPaused = false) {
             },
             deleteQueue: async (queue: string) => { markers.delete(queue); },
             close: async () => undefined,
-            nack() {}, ack() {}, publish: () => true, waitForConfirms: async () => undefined,
+            nack() {}, ack() {}, // The broker confirms a publish at once (a publish that is never confirmed makes `setGroupState` wait for the 10 s publish timeout)
+            publish: (_exchange: string, _key: string, _body: unknown, _options: unknown, confirm?: (err: Error | null) => void) => { confirm?.(null); return true; }, waitForConfirms: async () => undefined,
         };
     };
     const driver: any = { connect: async () => ({ on() {}, createChannel: async () => channel(), createConfirmChannel: async () => channel(), close: async () => undefined }) };
