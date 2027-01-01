@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-node",
-    "version": "3.5.0",
+    "version": "3.6.0",
     "description": "Qodalis server for Node.js: Express, plugins, an HTTP and WebSocket API. Use it as a library in an existing Express app or run it standalone",
     "main": "dist/src/index.js",
     "types": "dist/src/index.d.ts",

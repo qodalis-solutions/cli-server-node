@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-users-postgres",
-    "version": "3.5.0",
+    "version": "3.6.0",
     "description": "PostgreSQL stores for the Qodalis server users plugin: users, groups, passwords, sessions, API tokens and the audit log survive restarts; the schema is versioned with the migrations plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

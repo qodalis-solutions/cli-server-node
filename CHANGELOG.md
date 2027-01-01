@@ -3,7 +3,7 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
-## Unreleased
+## 3.6.0
 
 ### Added
 
@@ -22,6 +22,12 @@ Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodal
 
 - **Tools marked `alwaysAsk` always ask for approval.** The assistant's setting `alwaysAsk` defaults to `plugins_install` and `plugins_update`: they ask every time; "don't ask again for this conversation" does not apply to them.
 - **Read-only and destructive marks:** a tool that changes something no longer carries `readOnlyHint`, and one that deletes or cannot be undone carries `destructiveHint`. For example `fs_write` (it overwrites a file), `docker_stop` and `docker_restart` are now `destructiveHint`. The endpoint's `readOnly` option still lists only `readOnlyHint` tools.
+
+### Upgrading
+
+- Nothing to do. The assistant is off until the `ai` plugin and a provider plugin are added and set up.
+- The MCP endpoint lists tools differently (see Changed): check a client that names tools by hand.
+- The admin plugin embeds Qodalis Console 3.6.0.
 
 ## 3.5.0
 
