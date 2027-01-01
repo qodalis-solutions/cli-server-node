@@ -50,17 +50,17 @@ describe('updates: consolePlugins and dashboardPlugins', () => {
 describe('the Console API: consoleApi ?? dashboardApi; kind console accepted', () => {
     it('consoleApi wins over dashboardApi; dashboardApi alone still counts', async () => {
         const net = new FakeNet();
-        net.publish(TICKETS, { versions: [{ version: '1.0.0', consoleApi: 2, dashboardApi: 1 }] });
-        net.publish('@acme/console-plugin-reports', { versions: [{ version: '1.0.0', consoleApi: 1, dashboardApi: 2 }] });
-        net.publish('@acme/console-plugin-legacy', { versions: [{ version: '1.0.0', dashboardApi: 2 }] });
+        net.publish(TICKETS, { versions: [{ version: '1.0.0', consoleApi: 3, dashboardApi: 1 }] });
+        net.publish('@acme/console-plugin-reports', { versions: [{ version: '1.0.0', consoleApi: 1, dashboardApi: 3 }] });
+        net.publish('@acme/console-plugin-legacy', { versions: [{ version: '1.0.0', dashboardApi: 3 }] });
         const h = await start({ net });
-        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS })).body).toEqual({ error: 'needs Console API 2' });
+        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS })).body).toEqual({ error: 'needs Console API 3' });
         expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-reports' })).status).toBe(201);
-        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-legacy' })).body).toEqual({ error: 'needs Console API 2' });
+        expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: '@acme/console-plugin-legacy' })).body).toEqual({ error: 'needs Console API 3' });
         // The server asks the marketplace with the old query, which every marketplace understands
-        expect(net.calls.some((c) => c.includes('/plugins?') && c.includes('kind=dashboard') && c.includes('dashboardApi=1'))).toBe(false);
+        expect(net.calls.some((c) => c.includes('/plugins?') && c.includes('kind=dashboard') && c.includes('dashboardApi=2'))).toBe(false);
         await request(h.cli.app).get(`${BASE}/plugins`).set(auth(h.token)).expect(200);
-        expect(net.calls.some((c) => c.includes('/plugins?') && c.includes('kind=dashboard') && c.includes('dashboardApi=1'))).toBe(true);
+        expect(net.calls.some((c) => c.includes('/plugins?') && c.includes('kind=dashboard') && c.includes('dashboardApi=2'))).toBe(true);
     });
 
     it('a record of kind console is a Console plugin', async () => {

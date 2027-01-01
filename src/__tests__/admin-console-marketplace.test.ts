@@ -84,7 +84,7 @@ describe('Console marketplace: browsing', () => {
         const res = await request(h.cli.app).get(BASE).set(auth(h.token));
         expect(res.status).toBe(200);
         expect(res.headers['cache-control']).toBe('no-store');
-        expect(res.body).toEqual({ marketplaceUrl: MARKET, install: 'verified', consoleApi: 1 });
+        expect(res.body).toEqual({ marketplaceUrl: MARKET, install: 'verified', consoleApi: 2 });
         expect((await request(h.cli.app).get(BASE)).status).toBe(401);
     });
 
@@ -92,14 +92,14 @@ describe('Console marketplace: browsing', () => {
         const net = new FakeNet();
         net.publish(JOBS, { icon: '⏱️', title: 'Jobs', serverPackages: [{ ecosystem: 'npm', name: '@qodalis/server-plugin-jobs', install: 'npm install @qodalis/server-plugin-jobs' }, { ecosystem: 'pypi', name: 'qodalis-server-plugin-jobs', install: 'pip install qodalis-server-plugin-jobs' }], versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         net.publish(TICKETS, { verified: false, versions: [{ version: '2.0.0' }] });
-        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
+        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 3 }] });
         net.publish('@acme/web-thing', { kind: 'web', versions: [{ version: '1.0.0' }] });
         const h = await start({ net });
         const res = await request(h.cli.app).get(`${BASE}/plugins?query=&page=1&pageSize=10`).set(auth(h.token));
         expect(res.status).toBe(200);
         const listUrl = net.calls.find((c) => c.startsWith(`${API}/plugins?`))!;
         expect(new URL(listUrl).searchParams.get('kind')).toBe('dashboard');
-        expect(new URL(listUrl).searchParams.get('dashboardApi')).toBe('1');
+        expect(new URL(listUrl).searchParams.get('dashboardApi')).toBe('2');
         expect(new URL(listUrl).searchParams.get('pageSize')).toBe('10');
         expect(res.body).toMatchObject({ total: 3, page: 1, pageSize: 10 });
         const byName = Object.fromEntries(res.body.items.map((i: { name: string }) => [i.name, i]));
@@ -115,7 +115,7 @@ describe('Console marketplace: browsing', () => {
         });
         expect(byName[JOBS].blockedReason).toBeUndefined();
         expect(byName[TICKETS]).toMatchObject({ allowed: false, blockedReason: 'unverified publisher', requires: null });
-        expect(byName['@acme/console-plugin-next']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 2' });
+        expect(byName['@acme/console-plugin-next']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 3' });
     });
 
     it('a plugin store that ignores the kind filter: only its Console plugins, counted on their own', async () => {
@@ -210,7 +210,7 @@ describe('Console marketplace: browsing', () => {
 
     it('GET /plugins/{name} returns details and versions, annotated; scoped names raw or encoded', async () => {
         const net = new FakeNet();
-        net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.1.0', status: 'flagged' }, { version: '2.0.0', dashboardApi: 2 }] });
+        net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.1.0', status: 'flagged' }, { version: '2.0.0', dashboardApi: 3 }] });
         const h = await start({ net });
         for (const path of [`${BASE}/plugins/${TICKETS}`, `${BASE}/plugins/${encodeURIComponent(TICKETS)}`]) {
             const res = await request(h.cli.app).get(path).set(auth(h.token));
@@ -219,7 +219,7 @@ describe('Console marketplace: browsing', () => {
             const versions = Object.fromEntries(res.body.versions.map((v: { version: string }) => [v.version, v]));
             expect(versions['1.0.0']).toMatchObject({ allowed: true, files: [{ path: 'dist/extension.js' }, { path: 'dist/extension.css' }] });
             expect(versions['1.1.0']).toMatchObject({ allowed: false, blockedReason: 'version flagged' });
-            expect(versions['2.0.0']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 2' });
+            expect(versions['2.0.0']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 3' });
         }
         expect((await request(h.cli.app).get(`${BASE}/plugins/@acme/missing`).set(auth(h.token))).body).toEqual({ error: 'plugin not found: @acme/missing' });
         expect((await request(h.cli.app).get(`${BASE}/plugins/..%2F..%2Fetc`).set(auth(h.token))).status).toBe(400);
@@ -255,7 +255,7 @@ describe('Console marketplace: browsing', () => {
 describe('Console marketplace: install, update, remove', () => {
     it('installs the newest fitting version: verified, stored, registered live and served from this server', async () => {
         const net = new FakeNet();
-        net.publish(JOBS, { title: 'Jobs', icon: '⏱️', versions: [{ version: '1.0.0' }, { version: '1.1.0' }, { version: '2.0.0', dashboardApi: 2 }, { version: '1.2.0', status: 'pending' }] });
+        net.publish(JOBS, { title: 'Jobs', icon: '⏱️', versions: [{ version: '1.0.0' }, { version: '1.1.0' }, { version: '2.0.0', dashboardApi: 3 }, { version: '1.2.0', status: 'pending' }] });
         const h = await start({ net });
         const before = await request(h.cli.app).get(`${V1}/console/extensions`).set(auth(h.token));
         expect(before.body.extensions.some((e: { id: string }) => e.id === 'jobs')).toBe(false);
@@ -343,12 +343,12 @@ describe('Console marketplace: install, update, remove', () => {
 
     it('installs a given version; refuses unknown, unlisted, invalid and too-new versions', async () => {
         const net = new FakeNet();
-        net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.1.0', status: 'flagged' }, { version: '2.0.0', dashboardApi: 2 }] });
+        net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.1.0', status: 'flagged' }, { version: '2.0.0', dashboardApi: 3 }] });
         const h = await start({ net });
         const post = (body: object) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send(body);
         expect((await post({ name: TICKETS, version: '9.9.9' })).body).toEqual({ error: `version not found: ${TICKETS}@9.9.9` });
         expect((await post({ name: TICKETS, version: '1.1.0' })).status).toBe(404);
-        expect((await post({ name: TICKETS, version: '2.0.0' })).body).toEqual({ error: 'needs Console API 2' });
+        expect((await post({ name: TICKETS, version: '2.0.0' })).body).toEqual({ error: 'needs Console API 3' });
         expect((await post({ name: TICKETS, version: '../1' })).body).toEqual({ error: 'invalid version' });
         expect((await post({})).body).toEqual({ error: 'invalid package name' });
         expect((await post({ name: '@acme/missing' })).body).toEqual({ error: 'plugin not found: @acme/missing' });
@@ -358,15 +358,25 @@ describe('Console marketplace: install, update, remove', () => {
         expect((await post({ name: TICKETS })).body).toEqual({ error: `already installed: ${TICKETS}@1.0.0` });
     });
 
+    it('accepts a plugin needing Console API 2 (the shared runtime) and refuses one needing 3', async () => {
+        const net = new FakeNet();
+        net.publish('@acme/console-plugin-two', { versions: [{ version: '1.0.0', consoleApi: 2 }] });
+        net.publish('@acme/console-plugin-three', { versions: [{ version: '1.0.0', consoleApi: 3 }] });
+        const h = await start({ net });
+        const post = (name: string) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name });
+        expect((await post('@acme/console-plugin-two')).status).toBe(201);
+        expect((await post('@acme/console-plugin-three')).body).toEqual({ error: 'needs Console API 3' });
+    });
+
     it('refuses a plugin needing a newer Console API, a web plugin, and a version with bad file records', async () => {
         const net = new FakeNet();
-        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 2 }] });
+        net.publish('@acme/console-plugin-next', { versions: [{ version: '3.0.0', dashboardApi: 3 }] });
         net.publish('@acme/web-thing', { kind: 'web', versions: [{ version: '1.0.0' }] });
         net.publish('@acme/console-plugin-bad', { versions: [{ version: '1.0.0' }] });
         ((net.plugins.get('@acme/console-plugin-bad')!.versions as Array<{ files: Array<{ path: string }> }>)[0].files[0].path = '../../evil.js');
         const h = await start({ net });
         const post = (name: string) => request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name });
-        expect((await post('@acme/console-plugin-next')).body).toEqual({ error: 'needs Console API 2' });
+        expect((await post('@acme/console-plugin-next')).body).toEqual({ error: 'needs Console API 3' });
         // The marketplace does not find a plugin of another kind; an older one that does is refused here
         expect((await post('@acme/web-thing')).body).toEqual({ error: 'plugin not found: @acme/web-thing' });
         net.ignoresKind = true;
