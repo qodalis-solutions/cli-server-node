@@ -159,7 +159,9 @@ describe.each(STORES)('public API on %s', (kind) => {
         expect(urlset.name).toBe('urlset');
         expect(sitemap.text).toContain('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
         const urls = urlset.children.map((u: any) => [u.children.find((c: any) => c.name === 'loc').text, u.children.find((c: any) => c.name === 'lastmod').text.slice(0, 4)]);
-        expect(urls).toEqual([['https://example.com/blog/a-link', '2026'], ['https://example.com/blog/al-doilea', '2026'], ['https://example.com/blog/first-post', '2026']]);
+        // lastmod is the day the entries were written: this run's year
+        const year = String(new Date().getUTCFullYear());
+        expect(urls).toEqual([['https://example.com/blog/a-link', year], ['https://example.com/blog/al-doilea', year], ['https://example.com/blog/first-post', year]]);
     });
 
     it('feeds: no description or summary elements for empty text, the channel description defaults to the title, invalid XML characters are dropped, self comes from the request without publicApiBaseUrl', async () => {
