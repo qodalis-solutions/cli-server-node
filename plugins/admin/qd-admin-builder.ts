@@ -1,5 +1,5 @@
 import { Router, RequestHandler, Request, static as expressStatic } from 'express';
-import { getQdCaller, redactUrl, type CliOutputBlock, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
+import { getQdCaller, qdCompressedStatic, qdServeCompressedFile, redactUrl, type CliOutputBlock, type QdChoiceRegistration, type IQdCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, IQdEventBus, IQdConfigProvider, IQdConfigStore, QdConfigPermissions, QD_CONFIG_CHANGED_EVENT } from '@qodalis/server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -672,19 +672,22 @@ export class QdAdminBuilder {
             } catch {
                 // the folder is checked as given
             }
-            consoleRouter.use(
-                expressStatic(consoleDistDir, {
-                    setHeaders: (res, file) => {
-                        if (file.startsWith(assetsDir) || file.startsWith(join(consoleDistDir, 'assets') + sep)) res.setHeader('Cache-Control', QdCacheControl.immutable);
-                        else if (file.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
-                    },
-                }),
-            );
+            const cacheHeaders = (res: { setHeader(name: string, value: string): unknown }, file: string) => {
+                if (file.startsWith(assetsDir) || file.startsWith(join(consoleDistDir, 'assets') + sep)) res.setHeader('Cache-Control', QdCacheControl.immutable);
+                else if (file.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+            };
+            // The compressible files (scripts, styles, pages ...) are sent compressed (br or gzip) when the client accepts it; the rest, and
+            // Range requests, by express.static as before
+            consoleRouter.use(qdCompressedStatic(consoleDistDir, { setHeaders: cacheHeaders }));
+            consoleRouter.use(expressStatic(consoleDistDir, { setHeaders: (res, file) => cacheHeaders(res, file) }));
 
             // SPA fallback: serve index.html for all non-file routes
-            consoleRouter.get('*', (_req, res) => {
+            consoleRouter.get('*', (req, res) => {
                 res.setHeader('Cache-Control', 'no-cache');
-                res.sendFile(join(consoleDistDir, 'index.html'));
+                const index = join(consoleDistDir, 'index.html');
+                void qdServeCompressedFile(req, res, index).then((done) => {
+                    if (!done) res.sendFile(index);
+                });
             });
         } else {
             consoleRouter.get('*', (_req, res) => {
