@@ -28,26 +28,10 @@ describe('a publish that was not taken fails (22)', () => {
 });
 
 // ------------------------------------------------------------------ the response cache (22)
-import express from 'express';
 import request from 'supertest';
-import { qdResponseCache } from '@qodalis/server-abstractions';
 import { QdCache } from '../cache/qd-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
-
-function cached(options: { tags?: string[] } = {}) {
-    const cache = new QdCache({ store: new MemoryCacheStore() });
-    const calls = { n: 0 };
-    const app = express();
-    app.use('/api', qdResponseCache({ cache, ttl: 60, tags: options.tags ?? ['t'] }) as never);
-    app.get('/api/*', (_req, res) => {
-        calls.n++;
-        res.setHeader('Access-Control-Allow-Origin', 'https://one.example');
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.json({ n: calls.n });
-    });
-    return { app, calls, cache };
-}
-const settle = () => new Promise((r) => setTimeout(r, 30));
+import { cached, settle } from './events-review3-cache';
 
 describe('the response cache (22)', () => {
     it('a key or a tag over the length limit is answered uncached, never an error', async () => {
@@ -63,17 +47,16 @@ describe('the response cache (22)', () => {
         expect((await request(tagged.app).get('/api/y')).body).toEqual({ n: 2 });
     });
 
-    it('the table of known paths never stops new paths from being cached', async () => {
+    it('the table of known paths never stops new paths from being cached (25 paths; the bound of 10,000 is in events-review3.heavy.test.ts)', async () => {
         const { app, calls } = cached();
-        // 10,000 distinct paths fill the table; the next path is still cached
-        for (let i = 0; i < 10_000; i++) await request(app).get(`/api/p${i}`);
+        for (let i = 0; i < 25; i++) await request(app).get(`/api/p${i}`);
         await settle();
         await request(app).get('/api/late');
         await settle();
         const before = calls.n;
         expect((await request(app).get('/api/late')).headers['x-cache']).toBe('HIT');
         expect(calls.n).toBe(before);
-    }, 120_000);
+    });
 
     it('Access-Control-* headers are never stored with an answer', async () => {
         const { app } = cached();
