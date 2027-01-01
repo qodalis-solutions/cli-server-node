@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { Router, Request, Response, NextFunction } from 'express';
+import { qdServeCompressedFile } from '@qodalis/server-abstractions';
 import type { QdInstalledPlugin, IQdConfigProvider, IQdConfigStore, ICliModule } from '@qodalis/server-abstractions';
 import {
     PortalLink,
@@ -273,7 +274,8 @@ export class QdPortalBuilder {
                 next();
                 return;
             }
-            res.sendFile(join(siteDir, 'favicon.svg'), (err) => err && !res.headersSent && next());
+            const favicon = join(siteDir, 'favicon.svg');
+            void qdServeCompressedFile(req, res, favicon).then((done) => done || res.sendFile(favicon, (err) => err && !res.headersSent && next()));
         });
         router.get('/assets/:file', (req: Request, res: Response, next: NextFunction) => {
             const file = req.params.file;
@@ -282,7 +284,8 @@ export class QdPortalBuilder {
                 return;
             }
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            res.sendFile(join(assetsDir, file), (err) => err && !res.headersSent && next());
+            const asset = join(assetsDir, file);
+            void qdServeCompressedFile(req, res, asset).then((done) => done || res.sendFile(asset, (err) => err && !res.headersSent && next()));
         });
 
         // Every path under a prefix the gate opens is the portal's: its own 404, never a host
