@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-abstractions",
-    "version": "3.6.0",
+    "version": "3.6.1",
     "description": "Shared interfaces and base classes for plugins and command processors of the Qodalis server for Node.js: zero framework dependencies",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

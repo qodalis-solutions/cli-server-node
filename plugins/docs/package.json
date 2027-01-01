@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-docs",
-    "version": "3.6.0",
+    "version": "3.6.1",
     "description": "Docs plugin for Qodalis server — markdown guides from folders or code, with front matter and variables, served as JSON",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

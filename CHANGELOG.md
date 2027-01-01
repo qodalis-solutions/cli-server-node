@@ -3,6 +3,23 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.6.1
+
+### Fixed
+
+- **The demo image starts the flows worker again and has the demo's flows, reports and jobs.** The compiled demo looked for its `flows`, `reports` and `jobs` folders one level too shallow, so none were found.
+- **The demo image serves the portal.** The portal plugin's dependencies were not installed in the image, so its site was not copied and `/qd/portal/` gave nothing.
+- A flaky test of the webhook limit (60 calls a minute) is deterministic: it runs on a frozen clock instead of depending on the wall clock minute.
+
+### Changed
+
+- **Site plugin:** `@qodalis/site-engine` `^3.6.1`. The ten themes ship inside the engine.
+- **The admin plugin embeds Qodalis Console 3.6.1:** different words in several languages for Jobs, Tasks and other terms, Reports in the Data menu section, and the Console's docs site in eleven languages.
+
+### Upgrading
+
+- Nothing to do.
+
 ## 3.6.0
 
 ### Added
