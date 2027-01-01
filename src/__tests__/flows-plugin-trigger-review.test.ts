@@ -9,6 +9,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FlowStepType } from '@qodalis/server-abstractions';
 import { createQdServer, type QdServerResult } from '../create-qd-server';
+import { MemoryEventTransport } from '../events/memory-event-transport';
 import { QdFlowsBuilder, SYSTEM_CALLER, type QdFlowsPluginResult } from '../../plugins/flows/index';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -84,8 +85,10 @@ afterEach(async () => {
         w.cli.logSocketManager.dispose();
     }
 });
-async function start(clock?: () => Date): Promise<World> {
+/** `retryDelay`: the event bus's own redelivery back-off (seconds by default); a test that waits for a redelivery shortens it. */
+async function start(clock?: () => Date, retryDelay?: () => number): Promise<World> {
     const cli = createQdServer({ allowAnonymousAdmin: true });
+    if (retryDelay) cli.eventBus.useTransport(new MemoryEventTransport({ retryDelay }));
     const seen: Seen = { accepted: [], resolved: 0, boomOnResolve: false };
     const demo = { prefix: '/api/v1/qd/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
     const flows = new QdFlowsBuilder()
@@ -177,11 +180,12 @@ describe('waits: a resolveWait that throws, and failEventWaits', () => {
     }
 
     it('a resolveWait that throws keeps the row and the event is delivered again: the run is signalled once when it works', async () => {
-        const w = await start();
+        // The bus's redelivery back-off is seconds (wall-clock): 50 ms here, the test waits for the second delivery itself
+        const w = await start(undefined, () => 50);
         const { runId } = await parked(w, 'throws', 'k1');
         w.seen.boomOnResolve = true;
         await w.cli.eventBus.publish('demo:ping', { key: 'k1' }, {} as never);
-        // the bus delivers the event again after its own back-off (wall-clock, a few seconds, longer on a busy machine): wait for the second delivery itself, not for a time
+        // wait for the second delivery itself, not for a time
         await until(() => w.seen.resolved >= 2 || undefined, 30_000);
         expect((await w.flows.service.run(SYSTEM_CALLER, runId)).status).toBe('waiting');
         expect(await w.flows.store.eventWaitsOfTypes(['demo:ping'])).toHaveLength(1);
