@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-site",
-    "version": "3.5.0",
+    "version": "3.6.0",
     "description": "Site builder for the Qodalis server: several sites, a page tree of blocks, drafts and publishing, revisions, site versions with rollback, redirects, menus, forms, uploads, sitemap and robots, zip export, managed from the Console, the terminal and MCP, and served by host name or path",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
