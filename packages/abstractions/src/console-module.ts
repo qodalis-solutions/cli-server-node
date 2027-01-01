@@ -1,4 +1,5 @@
 import { QdCacheControl, qdNotModified, qdWeakEtag } from './http/cache';
+import { qdServeCompressed } from './http/static-compression';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -163,19 +164,24 @@ export function consoleModulePage(dir: string, info: QdConsoleModuleInfo, prefix
         res.setHeader('Cache-Control', asked && current && asked === current ? QdCacheControl.immutable : 'no-cache');
         res.setHeader('ETag', etag);
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        if (qdNotModified(req.headers, { etag })) {
-            res.statusCode = 304;
-            res.end();
-            return;
-        }
-        res.statusCode = 200;
-        res.setHeader('Content-Type', CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream');
-        res.setHeader('Content-Length', size);
-        if (req.method === 'HEAD') {
-            res.end();
-            return;
-        }
-        createReadStream(file).on('error', next).pipe(res);
+        const contentType = CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+        // Compressed (br or gzip, by Accept-Encoding) when the client accepts it; else the file as it is
+        void qdServeCompressed(req, res, file, { size, mtimeMs: mtime }, { etag, contentType }).then((done) => {
+            if (done) return;
+            if (qdNotModified(req.headers, { etag })) {
+                res.statusCode = 304;
+                res.end();
+                return;
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', contentType);
+            res.setHeader('Content-Length', size);
+            if (req.method === 'HEAD') {
+                res.end();
+                return;
+            }
+            createReadStream(file).on('error', next).pipe(res);
+        });
     };
     return {
         prefix,

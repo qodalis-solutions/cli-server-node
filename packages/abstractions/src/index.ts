@@ -476,3 +476,20 @@ export type { FlowActors, FlowActorCandidate, ActorIssue } from './definitions/a
 export * from './events/qd-scheduled-event';
 export * from './site-data';
 export * from './client-address';
+export {
+    QdStaticCompressionCache,
+    QdStaticEncoding,
+    QdServeCompressedOptions,
+    QdCompressedStaticOptions,
+    QD_STATIC_MIN_SIZE,
+    QD_STATIC_MAX_SIZE,
+    QD_STATIC_CACHE_BYTES,
+    qdStaticCompressionCache,
+    qdIsCompressible,
+    qdNegotiateEncoding,
+    qdCompressedEtag,
+    qdStaticEtag,
+    qdServeCompressed,
+    qdServeCompressedFile,
+    qdCompressedStatic,
+} from './http/static-compression';
