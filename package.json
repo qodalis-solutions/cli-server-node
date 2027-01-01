@@ -19,6 +19,7 @@
         "start": "tsx src/server.ts",
         "dev": "tsx watch src/server.ts",
         "test": "vitest run",
+        "test:heavy": "QD_TEST_HEAVY=1 vitest run",
         "test:watch": "vitest",
         "sync:plugin-config": "tsx scripts/sync-plugin-config.ts",
         "generate:docker-expected": "tsx scripts/generate-docker-expected.ts",

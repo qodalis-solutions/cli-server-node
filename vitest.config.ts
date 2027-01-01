@@ -1,6 +1,10 @@
 import { defineConfig } from 'vitest/config';
 import path from 'path';
 
+// Heavy tests (scale or timing is their purpose: hostile inputs of 100,000+ characters, tens of thousands of rows) live in
+// `*.heavy.test.ts`. The normal run leaves them out; `npm run test:heavy` (QD_TEST_HEAVY=1) runs only them.
+const heavy = process.env.QD_TEST_HEAVY === '1';
+
 export default defineConfig({
     resolve: {
         // One copy of each driver, the root's, even when a plugin has its own (after building it): the tests mock them
@@ -216,6 +220,7 @@ export default defineConfig({
         // The data explorer suites that run on real databases (DX_IT_*) share them and list what they hold: one file at a time
         fileParallelism: !Object.keys(process.env).some((k) => /^DX_IT_/.test(k) && process.env[k]),
         setupFiles: ['src/__tests__/setup/supertest-loopback.ts'],
-        exclude: ['dist/**', '**/node_modules/**', 'packages/**', 'demo/**'],
+        include: heavy ? ['**/*.heavy.test.ts'] : ['**/*.{test,spec}.?(c|m)[jt]s?(x)'],
+        exclude: ['dist/**', '**/node_modules/**', 'packages/**', 'demo/**', ...(heavy ? [] : ['**/*.heavy.test.ts'])],
     },
 });
