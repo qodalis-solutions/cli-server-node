@@ -109,7 +109,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../cache-redis && npx tsc \
     && cd ../public-api && npx tsc \
     && cd ../docs && npx tsc \
-    && cd ../portal && node scripts/copy-portal.js && npx tsc \
+    && cd ../portal && npm install && node scripts/copy-portal.js && npx tsc \
     && cd ../aws && npm install && npx tsc \
     && cd ../admin && npm install && node scripts/copy-console.js && npx tsc
 
