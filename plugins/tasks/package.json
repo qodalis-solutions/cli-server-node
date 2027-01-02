@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-tasks",
-    "version": "3.6.1",
+    "version": "3.8.0",
     "description": "Tasks for the Qodalis server: projects with a board and a list, tasks with a workflow, people, comments and a history, and My work, one inbox per person",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-databases",
-    "version": "3.6.1",
+    "version": "3.8.0",
     "description": "Databases for the Qodalis server: size, load and largest tables of PostgreSQL, MySQL, SQL Server and SQLite databases, and their migrations, applied under a lock, tracked and run from the Console, the terminal and the API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

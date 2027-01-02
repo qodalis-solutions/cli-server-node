@@ -3,6 +3,22 @@
 Notable changes to the Node CLI server packages (`@qodalis/server-node`, `@qodalis/server-abstractions`,
 `@qodalis/server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 3.8.0
+
+### Added
+
+- **Console files are sent compressed.** The Console's files, the portal's assets and every Console module's `extension.js` and `extension.css` are sent as Brotli or gzip, chosen by the browser's `Accept-Encoding`, and cached in memory (up to 64 MB). API responses are not touched.
+- **A helper for plugins that serve Console files.** `@qodalis/server-abstractions` exports `qdServeCompressed`, `qdServeCompressedFile`, `qdCompressedStatic`, `qdNegotiateEncoding`, `qdIsCompressible`, `qdCompressedEtag`, `qdStaticEtag`, `QdStaticCompressionCache`, `qdStaticCompressionCache`, the limits `QD_STATIC_MIN_SIZE`, `QD_STATIC_MAX_SIZE` and `QD_STATIC_CACHE_BYTES`, and the types `QdStaticEncoding`, `QdServeCompressedOptions` and `QdCompressedStaticOptions`.
+- **Console API 2.** The server offers modules built for the Console's shared runtime (Console 3.8.0). Modules that declare `consoleApi: 1` keep working. The Plugin store query sends `dashboardApi=2`.
+
+### Changed
+
+- **The admin plugin embeds Qodalis Console 3.8.0:** it loads faster (the entry script went from 495 KB to about 178 KB gzipped, the terminal's code loads when its panel is opened, and one language's texts load instead of eleven), and its modules are smaller because React and the kit come from the Console.
+
+### Upgrading
+
+- Nothing to do. Console modules built for Console API 1 still work.
+
 ## 3.6.1
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/server-plugin-content",
-    "version": "3.6.1",
+    "version": "3.8.0",
     "description": "Content for the Qodalis server: articles and news links, categories, tags and taxonomies, feed importers (RSS, Atom), comments with moderation, a public read API with feeds and a sitemap, managed from the Console, the terminal and MCP",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
